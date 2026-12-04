@@ -3116,6 +3116,7 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
 - Stacked 206+207+208 vs `87fc890` (`out/hill/exp206-208-stack/`): `medium.en` training
   **11.92 → 7.95 % (BETTER)**, held-out **7.00 → 7.33 %**. Harvard female **8.75 → 3.75 %**;
   female *dark blue background* gone from the error list; male *canoe* still *glue*.
+- Commit: `9cfeefd`.
 
 ### 209. English /oʊ/ back-u + 60% nucleus and female /ɔ/ raise-round; keep WER path, leave creak off (recorded; not merged on 95a4d05)
 
@@ -3158,6 +3159,5 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   harmful. mHuBERT-147 L8 does not rank `zero < k3 < now`; UTMOS does.
 - Worktrees left for reuse: `exp/ow-ao-wer` (baked candidate on 95a4d05), `exp/velum-203`,
   `exp/ow-diphthong`, `exp/female-ao`, `exp/creak-190`, `exp/combined-wave2`.
-- Next: leave OW/AO bake-in parked until after *green chair* / residual CH work; if needed
-  later, re-A/B the style-only form on the then-current HEAD. Creak is a separate naturalness
-  track, not to be stacked with the WER stack without a new gate.
+- Next: *green chair* is fixed on `9cfeefd`; if revisiting OW/AO, re-A/B the style-only form on
+  that HEAD (not `95a4d05`). Creak stays a separate naturalness track.

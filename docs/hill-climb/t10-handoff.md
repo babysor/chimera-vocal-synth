@@ -9,34 +9,24 @@
 
 ## 当前分支与基线状态
 
-- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `468fcff`（已叠入实验 201–203）。
+- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `9cfeefd`（已叠入实验 201–203 + 206–208）。
 - **已合入本分支的内容**：
   1. 丢失的 `t10/integrated`（至实验 199）保留下来的英语朗读改动（`1360a3f`）。
   2. **实验 200（已并入默认气道，开关已清理）**：声门上湍流按 `1/k³` 缩放（女声 ×1.37、儿童 ×2.47），
-     边音 `/l/` 不再驱动门牙与中线嘶声，门牙辐射频带平直化（`teethRadExp = 0.5`）（`fd84697`、`25c8925`、`f39d4ad`）。
-  3. **已移除说话人裁判（`cc59565`）**：`chimera compare tsp`、`tools/tsp/`、`docs/speech-comparison.md`
-     已删除。TSP 的 MFA 对齐与下载脚本移至 `tools/phone-compare/alignment.tsv.gz` 和
-     `tools/phone-compare/fetch-tsp.sh`，供 `compare.py gate` 与真人 `gop` 继续使用。
-  4. **中文舌尖元音 `ɿ` 重标定（`0c6f971`）**：修复 `1360a3f` 先标元音后标 `/s/` 导致的错位，
-     英语目标未变。
-  5. **实验 201–203（`1b68512`、`c20f1d0`、`468fcff`）**：
-     - 201：词首清塞音接非重读元音时收紧送气尾段（保住 ~40 ms 正常发声，治 *canoe*→*glue*，`tests/aspiration.rs`）；
-     - 202：女声 `/ʃ/` 在口腔管段边界跳格进远衰减区时按连续抛物线算门牙距离（治女声 *chair*/*chopped* 4–9 kHz +1.9 dB，`tests/sibilant_place.rs`）；
-     - 203：后龈音 `/ʃ ʒ tʃ dʒ/` 补柔和舌体前拱（`TbX = 3.4, TbY = 7.0`, strength 1.2，与齿龈音齐平；初版 `TRAIL_SHARE` 跳过内段 + `c20` + strength 5.0 在 `medium.en` 上把女声 *green chair* 推成 *shirt* 且拉坏留出集，已收敛回纯柔和 dome）。
-- **当前基线成绩**（201+202+203 收敛版，40 条训练句 + 40 条留出句；`out/hill/exp203-dome12/`）：
-  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **11.92%**（基线 `9e86d1a` 11.59%），
-    **留出 7.00%**（基线 8.00%，**−1.00 pp**；留出女 nonsense `8.45% → 5.63%`，男 `15.49% → 14.08%`）。
-  - **双音素识别器**（40 条训练句，新版 `to_arpa` + `compare.py gop`）：
-    - 重点音素 GOP（`out/hill/exp203-dome12/gop-{meta,hubert}.json`）：
-      - **`JH`** Meta +2.53→**+3.66** / HuBERT +2.20→**+2.75**；
-      - **`CH`** HuBERT +1.43→**+1.69**（Meta −0.80）；
-      - **`SH`** Meta +3.86 / HuBERT **+5.17**（双后端 0% < 0）；
-      - **`L`**、**`S`**、**`Z`** 均保持健康。
-      - 仍待改善：**`TH`**, **`/h/`**（*hears→fears*）, *green chair* 残留, *canoe*（男 `medium.en` 仍 *glue*）。
-        **`OW`/`AO`**：真短板已定位（见 log §209）；可懂度栈（OW60+女声 AO bback、无 creak）在 87fc890 上 medium.en 11.92→9.93，但叠到 206–207 后暂不默认合入。
-  - **UTMOS22 strong（自然度参考，统一响度至 −23 dBFS）**：
-    - 当前 **3.428**（女 **3.454**、男 3.402；基线 3.420）。
-    - TSP 1378 条真人录音参考：**4.21 ± 0.17**（女 4.27、男 4.14，第 5 百分位 3.88）。
+     边音 `/l/` 不再驱动门牙与中线嘶声，门牙辐射频带平直化（`teethRadExp = 0.5`）。
+  3. **已移除说话人裁判（`cc59565`）**：`chimera compare tsp` 等已删；MFA 对齐留在 `tools/phone-compare/`。
+  4. **中文舌尖元音 `ɿ` 重标定（`0c6f971`）**。
+  5. **实验 201–203（`1b68512`、`c20f1d0`、`87fc890`）**：非重读送气尾、女声 `/ʃ/` `s_min` 抛物线、柔和后龈 dome（strength 1.2）。
+  6. **实验 206–208（`95a4d05`、`9cfeefd`）**：`/n d/→tʃ` 闭塞静音、清 `/t s/` 沟槽交接、同器官塞音连发保持闭塞
+     （治 *green chair* / *sweet stone* / 女 *dark blue background*）。
+- **当前基线成绩**（206–208 叠在 203 上；`out/hill/exp206-208-stack/`）：
+  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **7.95%**（相对 `87fc890` 的 11.92%，**−3.97 pp BETTER**），
+    留出 **7.33%**。Harvard 女 **8.75 → 3.75%**。
+  - **仍待改善**：男 *birch canoe→glue*；*hears→fears* / *Her*；*fine punch→hand punch*；*wet bird*；
+    *black chain* 偶发；*One tall cloud…*；`/θ/`。
+  - **`OW`/`AO`（实验 209，未并入默认）**：真短板已定位；WER 路径（OW60+女声 AO bback、无 creak）在
+    `95a4d05` 上叠测 9.27→9.60，暂留 worktree；细节见 `log.md` §209。
+  - **UTMOS22**：叠测前各线约 **3.42–3.44**；真人 TSP 参考 **4.21 ± 0.17**。
 
 ## 已定与已收尾，不要重开
 
@@ -62,12 +52,14 @@
      `noLatConstr`、`teethRadExp` 会直接报错，避免二次乘算。
    - **已否决，不要重跑**：`teethRadExp 0.8/1.0`（男声词尾 `/t/` 嘶声，`green chair` 变 `shirt`）、
      `noiseScaleK 4`、只缩放 `teethScaleK` 不缩 constriction、`gridSmin`、`teethBranchFix`、`lipProt -0.35`。
-6. **实验 201–204 已定/已否决项**
-   - 已定（201–203）：见顶部状态块。
+6. **实验 201–208 已定/已否决项**
+   - 已定（201–203、206–208）：见顶部状态块。
    - **已否决（204），不要重跑**：把 `/θ/` 标定缝隙面积从 `0.15` 缩到 `0.11 / 0.095 / 0.085 cm²`
      不能提高摩擦（流量同降，中段仍 −53~−59 dBFS，≤0.095 还会让 `thrown` 触发嘶声）；
      全帧套用 `s_min` 抛物线（伤 `chicken` 与 `/t/`）；`POSTALV_DOME_TBY = 7.45`（女声在 section 22 夹腭，
      `sibilant_place` 牙齿增益掉到 ×0.077）。
+   - **已否决（205），不要重跑**：短语首 `/h/` 收窄到 0.14 cm²——修了男 *hears*，但伤女 *Her*、HH GOP 弱尾变负。
+   - **已否决（208 旁路）**：加长非重读送气尾治男 *canoe*（两声都变 *glue*）；16/12 ms 爆破不变。
 7. **`/w/` 识别器偏差（见 `ear-vs-phone.zh.md`）**
    识别器容易把听感正常的圆唇 `/w/` 判成 `/l/` 或删掉，不要为了刷识别器去硬改 `/w/`。
 
@@ -78,40 +70,24 @@
 
 ## 值得新一波实验探索的方向（按当前实测短板排序）
 
-### 1. 塞擦音 `/tʃ/ (CH)` 与 `/dʒ/ (JH)`（头号辅音短板）
-- **实测现象**（`out/hill/exp200/wer-now.run.log` + `phone/hubert-now.log` + GOP）：
-  - `CH` 是双后端最差辅音（Meta GOP 中位 −0.10、58% < 0；HuBERT +1.43、33% < 0）。
-  - 典型坏例：女声 `black chain` → Whisper `black gin` / HuBERT `B L AE K JH IH N`；
-    `green chair` → 男声 HuBERT `K EH`（Meta `JH ER`），女声整段丢掉 `CH`；
-    `fed chopped corn` → 男女 `chopped` 均丢 `CH`；
-    `The juice of lemons` → 男女 HuBERT 读成 `D R UW (P) S`（塞擦变塞音）。
-- **物理与计划切入点**：
-  1. 先在当前二进制上复核女声（`scale = 0.9`）的 `ʃ/tʃ/dʒ` 缩窄点网格落点：
-     读 `crates/chimera/src/anatomy/human.rs` 与 `voice/human_airway.rs:355-425`。此前诊断显示
-     女声 `s_min` 跳后一格落在 `behind ≈ 3.03` body-cm（男声 `2.49`），撞上
-     `1.0 - smooth(2.6, 4.0, behind)` 衰减区，且前腔长度反超男声。确认当前代码上是否仍存在。
-  2. 查 `crates/chimera/src/phonetics/planner.rs` 里塞擦音的闭塞/摩擦段占比、释放时序、清浊切换与
-     协同发音（特别是紧跟鼻音或塞音时：`green chair`、`black chain`、`fed chopped`）。
+### 1. 男声 *birch canoe*→*glue*（送气/软腭爆破听成 `/g/`）
+- 实验 201 已把非重读送气尾收到能发声的 schwa；实验 208 再加长尾段会把女声也推回 *glue*。
+- HuBERT 在 208 候选上已是 `B ER CH K AH N UW`，GOP 健康——缺口更像 `medium.en` 把偏长气音软腭听成 `/g/`，
+  不是缺 `/k/`。下一步应换物理切口（爆破频谱重心、软腭闭塞噪声、或与 *birch* 的协同），不要再拧 VOT 长度。
 
-### 2. 辅音弱化、词尾吞音与极短音节（Whisper 11.92% 剩余错误的主力）
-- **实测现象**：
-  - `/θ/` 偏弱：`The thin road` 中 HuBERT 直接丢 `TH`（`DH AH IH N OW D`），Whisper 在男声听成 `fears`；
-    此前逐音拆解也看到合并后男声 `/θ/` 绝对电平下降 ~5.6 dB。
-  - 连读与词尾塞音/弱元音被吞：`birch canoe` → Whisper `birch glue`（HuBERT `K N UW`）；
-    `steady work faced us` → `face test/dust`（`work` 丢 `ER`、`faced us` 合并）；
-    `long fork` 丢 `K`；`chicken leg is a rare dish` → `is our dish`；
-    `fast window ... sweet stone` → `first window ... switch tone`。
-  - 与 `ear-vs-phone.zh.md` 早前耳朵点名的 `work` 缺 `/k/` 一致。
+### 2. `/h/`、`/θ/` 与残余吞音（Whisper 训练 7.95% 的主力）
+- **实测现象**（`out/hill/exp206-208-stack/wer-medium/`）：
+  - `/h/`：*hears→fears*、*Her* 丢（205 收窄声门已否决）。
+  - `/θ/` 仍弱；*fine punch→hand punch*；*wet bird*；*black chain* 偶发；*One tall cloud…*。
+  - *green chair* / *sweet stone* / 女 *dark blue background* 已清。
 - **切入点**：针对具体坏句做波形/频谱与计划手势单点诊断（`chimera render` / `chimera track`），
   区分词首、词尾与清浊协同，不要一刀切拉全局爆破或摩擦增益。
 
-### 3. 元音 `AO / OW` 与自然度天花板（UTMOS 3.42 → 真人 4.21）
-- **短期**：核查 `OW`（`bowls`、`rope`、`stone`）与 `AO`（`walks` → `locks`、`corn`、`tall`）的错误里，
-  哪些来自双元音滑移/时长不足，哪些是 G2P 音标差异，哪些是声学目标问题。
-- **中长期（跨过电子感→真人声源）**：当前 UTMOS 3.42 离真人 4.21 仍有 ~0.8 差距；
-  更深层的差距在声源本身（1–4 kHz 能量、真实声带振动、句末 creak、韵律微动态），
-  不在参数化声门里硬凑。历史上有 `t13/physics-zeyue` 三质量声带原型（不在本机分支列表里，
-  若要续做需先从远端/历史找回状态）。
+### 3. 自然度天花板（UTMOS ~3.42 → 真人 4.21）与已停放的 OW/AO
+- **OW/AO**：实验 209 已定位并做了 WER 路径候选（暂不并入；见 log §209）。不要在未重测当前
+  `9cfeefd` 基线前把 creak 与 OW/AO 一起叠。
+- **中长期**：差距更在声源（1–4 kHz、真实声带、句末 creak、韵律微动态）。历史上有
+  `t13/physics-zeyue` 三质量声带原型可对照。
 
 ### 4. 分支收尾工程债（合入 `main` 前必处理，与声学实验解耦）
 - 当前 `consonant_artifacts`（3/3）和 `chimera-cli` 测试（31/31）全过，但 `crates/chimera`
@@ -171,7 +147,7 @@
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
   在指定新裁判前，用多路客观信号交叉验证，**耳朵做最终裁决**：
   1. **Whisper（优先用 `medium.en` CUDA，`beam=5`，80 句仅 ~12 秒）**：
-     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp200/wer-now/wer-medium.json`
+     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp206-208-stack/wer-medium/wer.json`
      （不传 `--model` 时默认兼容旧的 `small.en` greedy CPU；`--against` 会检查模型/beam 一致性）。
   2. **双音素识别器与 GOP**：`tools/phone-compare/compare.py`。
      注意本机没有 `~/.cache/chimera-phone/`：HuBERT 走 `~/.cache/chimera-asr/.venv/bin/python`；
