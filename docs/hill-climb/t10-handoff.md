@@ -1,5 +1,5 @@
 > 这是丢失的 `t10/integrated`（`9c009b2`，实验 199 已收）留下的交接，不是本分支的声音，也不是本分支的保留线。
-> 本分支要验收的是 [exp200-accept.md](exp200-accept.md)：齿擦三项挂在 `CHIMERA_SPEECH_STYLE` 后面，默认关闭。
+> 本分支要验收的是 [exp200-accept.md](exp200-accept.md)。齿擦三项已并进默认气道，`CHIMERA_SPEECH_STYLE` 已删除。
 > 实验 199 的重读肺压、短语切分，以及那棵树上其余的气道改动，没有叠到本分支的引擎上。文中的音素错误率和 TSP 0.757 是那棵树的数字。
 > `out/hill/t10-now/` 的测量文件没有收回来。判别器在 [tools/phone-compare](../../tools/phone-compare/README.md)（2026-12-03 的最后一版全文，含 `to_arpa` 和 `gop`）。TSP 报告里还在的那一份是实验 199 之前的训练分 0.676，见 [t10-tsp-report.md](t10-tsp-report.md)。
 

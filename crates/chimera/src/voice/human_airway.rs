@@ -103,17 +103,6 @@ pub struct HumanAirway {
     base_dt: f64,
     noise_list: Vec<NoiseSpec>,
     scratch_frame: HumanFrame,
-    /// Trial, default off, so an unset voice is the one the goldens render.
-    /// A lateral approximant keeps a side channel; it does not hit the incisors or hiss down
-    /// the midline. On, those two sources fade with `lateral` (experiment 200, `noLatTeeth` /
-    /// `noLatConstr`).
-    pub trial_no_lat_teeth: bool,
-    pub trial_no_lat_constr: bool,
-    /// Extra exponent on the teeth source's band-spreading. 0 keeps `spread ∝ 1/√f_top`.
-    /// 0.5 makes the radiated level flat in `f_top` (`spread ∝ 1/f_top`), which is what a /ʃ/
-    /// loses against an /s/ when the pressure source is levelled but the lips radiate flow
-    /// (experiment 200, `teethRadExp`).
-    pub trial_teeth_rad_exp: f64,
 }
 
 impl HumanAirway {
@@ -203,7 +192,10 @@ impl HumanAirway {
             ph_len: 8.8,
             or_len: 8.3,
             dx_stable: (C_SOUND / fs) / 0.97,
-            noise_gain: NoiseGains { glottis: 3.2e-6, constriction: 1.364e-6, teeth: 3.0e-6 },
+            // The two supraglottal gains were levelled on the male (k = 1). Re² noise scales as
+            // 1/k³ (experiment 200): his stay put, hers (k = 0.9) rise ×1.37, a child's (k = 0.74)
+            // ×2.47. Glottal aspiration is the fold's own jet and is not part of that scale.
+            noise_gain: NoiseGains { glottis: 3.2e-6, constriction: 1.364e-6 / pow(k, 3.0), teeth: 3.0e-6 / pow(k, 3.0) },
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,
@@ -215,9 +207,6 @@ impl HumanAirway {
             base_dt: 0.0,
             noise_list: Vec::with_capacity(8),
             scratch_frame: HumanFrame::with_capacity(),
-            trial_no_lat_teeth: false,
-            trial_no_lat_constr: false,
-            trial_teeth_rad_exp: 0.0,
         }
     }
 
@@ -385,7 +374,8 @@ impl HumanAirway {
             let fwd = to_branch((n_tot - 2).min(min_i + off));
             let bwd = to_branch(0.max(min_i - off));
             if src >= 0 && fwd >= 0 && bwd >= 0 {
-                let w_lat_c = if self.trial_no_lat_constr { 1.0 - smooth(0.65, 0.95, lateral) } else { 1.0 };
+                // A lateral keeps a side channel: it does not hiss down the midline (experiment 200).
+                let w_lat_c = 1.0 - smooth(0.65, 0.95, lateral);
                 list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c).band(2600.0, 350.0));
                 // obstacle source: a narrow anterior jet impinging on the incisors (sibilants)
                 let s_min = if min_i < n_ph_i { (min_i as f64 + 0.5) * dx_ph } else { self.ph_len + ((min_i - n_ph_i) as f64 + 0.5) * dx_or };
@@ -394,7 +384,8 @@ impl HumanAirway {
                 // sits 0.7-0.9 cm behind them, /s/'s 1.8-1.9 (hill-climb log, experiment 30)
                 let w_dist = smooth(1.0, 1.5, behind) * (1.0 - smooth(2.6, 4.0, behind));
                 let w_jet = 1.0 - smooth(0.2 * k2, 0.5 * k2, min_a);
-                let w_lat = if self.trial_no_lat_teeth { 1.0 - smooth(0.15, 0.6, lateral) } else { 1.0 };
+                // nor does it strike the incisors.
+                let w_lat = 1.0 - smooth(0.15, 0.6, lateral);
                 let wt = w_dist * w_jet * w_lat;
                 if wt > 1e-3 {
                     let teeth_i = n_ph_i + js_min((n_or - 2) as f64, js_max(0.0, js_round((f.teeth_s - self.ph_len) / dx_or))) as isize;
@@ -410,12 +401,11 @@ impl HumanAirway {
                         let d_jet = 2.0 * sqrt(a_jet / PI);
                         let eddy = js_max(d_jet, JET_SPREAD * (f.teeth_s - s_min));
                         let top = TEETH_STROUHAL * (v_jet * d_jet / (eddy * eddy));
+                        // Anchor /s/ (about 10.5 kHz) at 0 dB. The extra √(10.5 kHz / f_top) — the
+                        // kept teethRadExp of 0.5 — stops a slower jet (/ʃ/, a stop burst) being
+                        // diluted by a band the lips then radiate harder (experiment 200).
                         let mut spread = sqrt(TEETH_LEVEL_HZ / js_max(top, TEETH_HIGHPASS_HZ));
-                        if self.trial_teeth_rad_exp != 0.0 {
-                            // Anchor /s/ (about 10.5 kHz) at 0 dB; a slower jet (/ʃ/, a stop burst)
-                            // is no longer diluted by a band the lips then radiate harder.
-                            spread *= pow(10500.0 / js_max(top, 4500.0), self.trial_teeth_rad_exp);
-                        }
+                        spread *= sqrt(10500.0 / js_max(top, 4500.0));
                         list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, g.teeth * wt * spread).band(top, TEETH_HIGHPASS_HZ));
                     }
                 }

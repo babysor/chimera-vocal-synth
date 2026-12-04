@@ -1,9 +1,10 @@
-# Experiment 200: candidates waiting for an ear
+# Experiment 200: kept
 
-Three levers from the lost `t10/integrated` run, ported onto this tree behind
-`CHIMERA_SPEECH_STYLE`. Unset, `render text` and `compare tsp` are the voice this
-commit's parent already has. Nothing here is a keep. The speakers, Whisper and a
-listener decide, in that order (`docs/hill-climb/README.md`).
+The three levers are the human airway now. There is no `CHIMERA_SPEECH_STYLE`
+switch. Supraglottal noise scales as 1/k³, a lateral no longer drives the teeth
+or the midline hiss, and the teeth source's radiated level is flat in frequency
+(`teethRadExp` 0.5). The numbers below are what decided the keep, measured while
+the levers were still a switch. The log entry is experiment 200 in [log.md](log.md).
 
 The lost tree's phone-error table (Meta 0.1910 → 0.1838, HuBERT 0.2095 → 0.2021,
 TSP 0.757 → 0.647) was measured after experiment 199, on an engine this branch is
@@ -25,7 +26,7 @@ it only certifies the switch left off.
 
 `k3` is the one worth the GPU time. `nolat` is the ablation if `k3` breaks a term: it says whether the lateral fix or the level fix did it.
 
-Local probe, same numbers as the table: `cargo run --release -q -p chimera --example sib200_probe`.
+The on/off probe (`sib200_probe`) went with the switch.
 
 ## Do not rerun
 
@@ -71,4 +72,4 @@ Then listen, both voices, synth of `k3` against `zero`. Training sentences only:
 | `/dʒ/` | The juice of lemons makes fine punch. |
 | male final `/t/` not a hiss | The green chair drinks the late song. |
 
-A keep is `k3` (or only `nolat`, if that is the part that passed) made the default, the switch deleted, and a log entry written. Until then the default stays off.
+Kept as `k3`: the default airway, the switch deleted. `nolat` was not run alone; the lateral fade landed with the level fix.
