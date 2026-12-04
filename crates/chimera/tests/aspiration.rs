@@ -166,3 +166,28 @@ fn weak_vowel_floor_includes_affricates() {
     assert_eq!(v.ipa, "ʌ");
     assert!((v.t1 - v.t0 - 0.1).abs() < 1e-9);
 }
+
+/// Spoken /h/ is the following vowel whispered: non-open nuclei ("hears", "Her") take their
+/// posture from the start of /h/, not only open vowels (experiment 210).
+#[test]
+fn spoken_h_anticipates_non_open_vowels() {
+    let opts = PlanOptions { body: BodyMix::MALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    for (ipa, v_ipa) in [("hˈiɹz", "i"), ("hɝ", "ɝ"), ("hˈɪl", "ɪ")] {
+        let plan = plan_utterance(&tokenize_ipa(ipa), &opts);
+        let h = plan.segments.iter().find(|s| s.ipa == "h").expect("h");
+        let v_g = plan.gestures.iter().find(|g| g.label_str() == v_ipa).expect("vowel gesture");
+        assert!((v_g.t0 - h.t0).abs() < 1e-9, "{ipa}: vowel gesture t0 {:.4} != /h/ t0 {:.4}", v_g.t0, h.t0);
+    }
+}
+
+/// Post-/w/ rounding carry stays brief and moderate so it doesn't overpower the nucleus (experiment 211).
+#[test]
+fn w_round_carry_is_short_and_moderate() {
+    let opts = PlanOptions { body: BodyMix::FEMALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    let plan = plan_utterance(&tokenize_ipa("wˈɔks"), &opts);
+    let v = plan.segments.iter().find(|s| s.ipa == "ɔ").expect("ɔ");
+    let wr = plan.gestures.iter().find(|g| g.label_str() == "w-round").expect("w-round");
+    assert!((wr.t0 - v.t0).abs() < 1e-9);
+    assert!(wr.t1 - wr.t0 <= 0.025 + 1e-9, "w-round hold {:.4} s", wr.t1 - wr.t0);
+    assert!((wr.strength - 4.0).abs() < 1e-9, "w-round strength {}", wr.strength);
+}

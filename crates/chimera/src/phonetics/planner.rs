@@ -758,24 +758,27 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let span = times[i + 1].t1 - times[i + 1].t0;
             r_out = js_max(0.01, 0.65 * span);
         }
-        // /h/ before an open vowel takes that vowel's posture early (experiment 147).
-        let open = matches!(base_of(segs[i].ipa), "ɑ" | "æ" | "ʌ" | "ɔ" | "a" | "ɒ");
-        let (hold0, hold_in) = if spoken && open && i > 0 && matches!(base_of(segs[i - 1].ipa), "h" | "ɦ") {
+        // /h ɦ/ is the following vowel whispered, so that vowel's posture starts with the
+        // /h/ (experiment 147 did open vowels only; experiment 210 extends it to all nuclei).
+        let h_vowel = spoken && !segs[i].glide_from && i > 0 && matches!(base_of(segs[i - 1].ipa), "h" | "ɦ");
+        let (hold0, hold_in) = if h_vowel {
             (times[i - 1].t0, 0.025)
         } else {
             (times[i].t0, r_in)
         };
         gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, artic_targets(segs[i].vowel.as_ref().unwrap())).label(segs[i].ipa));
-        // after /w/: keep lip rounding into the nucleus (~50 ms) for labial on-glide (experiment 142).
+        // after /w/: short lip rounding into the nucleus (experiment 211; softened from
+        // experiment 142's strength 12 / 50 ms so the on-glide doesn't overpower the vowel).
         if spoken && i > 0 && base_of(segs[i - 1].ipa) == "w" && !segs[i].glide_from {
-            let hold = js_min(0.05, (times[i].t1 - times[i].t0) * 0.45);
+            let dur = times[i].t1 - times[i].t0;
+            let hold = js_min(0.025, 0.25 * dur);
             gestures.push(
                 Gesture::new(
                     times[i].t0,
                     times[i].t0 + hold,
                     0.015,
-                    0.025,
-                    12.0,
+                    0.020,
+                    4.0,
                     Targets::default()
                         .with(ArticKey::LipProt, 1.4)
                         .with(ArticKey::LipWidth, 0.05)
