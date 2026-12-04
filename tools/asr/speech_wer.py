@@ -1,12 +1,15 @@
 """Speech intelligibility of the engine, scored by Whisper: render each sentence with
 `chimera render text` in the male and female voices, transcribe it with faster-whisper
-(small.en, greedy, so the same audio gives the same words) and count word errors.
+and count word errors.
 
-usage: speech_wer.py <outdir> [--against earlier/wer.json]
+usage: speech_wer.py <outdir> [--against earlier/wer.json] [--model NAME] [--beam N] [--device cpu|cuda|auto]
 
-Writes <outdir>/wer.json and the renders. With --against it compares the training sentences'
-word error rate: BETTER if it fell by at least MARGIN points, WORSE if it rose by more than
-SLACK, and NO CLEAR CHANGE between. The held-out sentences are reported but never decide.
+Defaults to `small.en`, beam 1 on CPU (legacy baseline). For faster and sharper English
+evaluation on a GPU box, pass `--model medium.en --beam 5 --device auto` (uses CUDA float16
+when available, else CPU int8). Writes <outdir>/wer.json and the renders. With --against it
+compares the training sentences' word error rate: BETTER if it fell by at least MARGIN points,
+WORSE if it rose by more than SLACK, and NO CLEAR CHANGE between. The held-out sentences are
+reported but never decide.
 
 Set up once with tools/asr/setup.sh (a Python env and the model in ~/.cache/chimera-asr).
 The sentences are in sentences.tsv (kind, text, set): Harvard sentences (IEEE 1969) and
@@ -15,6 +18,7 @@ the ones a tuning loop may listen to; "held" ones (Harvard list 2, and unpredict
 dense in sh, ch and j) only check that gains carry over.
 """
 
+import argparse
 import json
 import os
 import re
@@ -23,6 +27,7 @@ import sys
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
+import ctranslate2
 import numpy as np
 from faster_whisper import WhisperModel
 
@@ -61,13 +66,21 @@ def load16k(path):
 
 
 def main():
-    args = sys.argv[1:]
-    against = None
-    if "--against" in args:
-        i = args.index("--against")
-        against = args[i + 1]
-        del args[i : i + 2]
-    out = args[0]
+    ap = argparse.ArgumentParser(description="Score CHIMERA speech with faster-whisper.")
+    ap.add_argument("out", help="Output directory for renders and wer.json")
+    ap.add_argument("--against", help="Earlier wer.json to compare against")
+    ap.add_argument("--model", default="small.en", help="Whisper model name (default: small.en)")
+    ap.add_argument("--beam", type=int, default=None, help="Beam size (default: 1 for small.en, 5 otherwise)")
+    ap.add_argument("--device", choices=("cpu", "cuda", "auto"), default=None,
+                    help="Inference device (default: cpu for small.en, auto otherwise)")
+    args = ap.parse_args()
+
+    beam = args.beam if args.beam is not None else (1 if args.model == "small.en" else 5)
+    dev_req = args.device if args.device is not None else ("cpu" if args.model == "small.en" else "auto")
+    device = ("cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu") if dev_req == "auto" else dev_req
+    compute = "float16" if device == "cuda" else "int8"
+
+    out = args.out
     os.makedirs(out, exist_ok=True)
     sentences = [(line.rstrip("\n").split("\t") + ["train"])[:3] for line in open(os.path.join(HERE, "sentences.tsv"))]
     chimera = os.path.join(REPO, "target/release/chimera")
@@ -81,11 +94,13 @@ def main():
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         list(pool.map(render, jobs))
 
-    model = WhisperModel("small.en", device="cpu", compute_type="int8", cpu_threads=os.cpu_count(),
-                         download_root=CACHE)
+    kwargs = {"device": device, "compute_type": compute, "download_root": CACHE}
+    if device == "cpu":
+        kwargs["cpu_threads"] = os.cpu_count()
+    model = WhisperModel(args.model, **kwargs)
     rows, totals = [], {}
     for kind, text, body, stem, part in jobs:
-        segs, _ = model.transcribe(load16k(stem + ".wav"), language="en", beam_size=1, temperature=0.0,
+        segs, _ = model.transcribe(load16k(stem + ".wav"), language="en", beam_size=beam, temperature=0.0,
                                    condition_on_previous_text=False, vad_filter=False)
         heard = " ".join(s.text.strip() for s in segs)
         ref = words(text)
@@ -98,20 +113,25 @@ def main():
             t[0] += e
             t[1] += len(ref)
     wer = {k: round(100.0 * e / n, 2) for k, (e, n) in totals.items()}
-    report = {"wer": wer, "sentences": rows}
+    report = {"model": args.model, "beam_size": beam, "device": device, "wer": wer, "sentences": rows}
     with open(os.path.join(out, "wer.json"), "w") as f:
         json.dump(report, f, indent=1)
     # only the training sentences' transcripts: a tuning loop must not read the held-out ones
     for r in rows:
         if r["errors"] and r["set"] == "train":
             print(f"  {r['set']:5s} {r['kind']:8s} {r['body']:6s} {r['errors']}/{r['words']}  {r['text']}  →  {r['heard']}")
+    print(f"model: {args.model} (beam={beam}, device={device})")
     print("word error rate (%): " + ", ".join(f"{k} {v}" for k, v in sorted(wer.items())))
-    if against:
-        before = json.load(open(against))["wer"]
+    if args.against:
+        prev = json.load(open(args.against))
+        pm, pb = prev.get("model", "small.en"), prev.get("beam_size", 1)
+        if pm != args.model or pb != beam:
+            print(f"WARNING: comparing {args.model} (beam={beam}) against {pm} (beam={pb})!", file=sys.stderr)
+        before = prev["wer"]
         old, new = before["all"], wer["all"]
         verdict = "WORSE" if new > old + SLACK else "BETTER" if new <= old - MARGIN else "NO CLEAR CHANGE"
         held = f"; held-out {before['held']} → {wer['held']} %, not used to decide" if "held" in before else ""
-        print(f"speech verdict against {against}: {verdict} (training word error rate {old} → {new} %, "
+        print(f"speech verdict against {args.against}: {verdict} (training word error rate {old} → {new} %, "
               f"better from -{MARGIN}, worse past +{SLACK}{held})")
 
 

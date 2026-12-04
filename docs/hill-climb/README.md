@@ -101,7 +101,7 @@ structural fixes, not a judge loosened until a change passes. So:
 
 ```sh
 cargo build --release -p chimera-cli
-~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py out/hill/try/speech --against out/hill/baseline/speech/wer.json
+~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py out/hill/try/speech --model medium.en --against out/hill/baseline/speech/wer-medium.json
 target/release/chimera compare csd ~/datasets/csd/CSD out/hill/try --against out/hill/baseline/score.json
 cargo run --release -q -p chimera --example bench > out/hill/try/bench.txt
 ```
