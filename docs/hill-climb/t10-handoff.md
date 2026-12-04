@@ -1,3 +1,5 @@
+> `chimera compare tsp` 和 `tools/tsp/` 已于 2026-12-04 删除（log.md，"Between batches: the speakers' judge is removed"）。下文用到它们的步骤只能在 `f39d4ad` 或更早的提交上跑。
+>
 > 这是丢失的 `t10/integrated`（`9c009b2`，实验 199 已收）留下的交接，不是本分支的声音，也不是本分支的保留线。
 > 本分支要验收的是 [exp200-accept.md](exp200-accept.md)。齿擦三项已并进默认气道。`CHIMERA_SPEECH_STYLE` 还在，只管语速、声门上区和其它计划参数；`noiseScaleK`、`noLatTeeth`、`noLatConstr`、`teethRadExp` 会报错，避免在默认气道上再乘一次。
 > 实验 199 及之前已保留的英语朗读改动，已由 `1360a3f` 叠到本分支。文中的音素错误率和 TSP 0.757 仍是丢失那棵树的数字，不是这支引擎的成绩。

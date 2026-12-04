@@ -97,7 +97,6 @@ Offline renders and measurement:
 cargo run --release -p chimera-cli -- render speech|text|song|notes|beatbox|creature|vowels …
 cargo run --release -p chimera-cli -- diagnose       # nasal leakage, formants, bandwidths, pitch
 cargo run --release -p chimera-cli -- compare csd    # against a real singer (docs/csd-comparison.md)
-cargo run --release -p chimera-cli -- compare tsp    # against 23 real speakers (docs/speech-comparison.md)
 bun tools/spectrogram.ts in.wav out.png
 bun tools/musicxml-to-notes.ts score.mxl P1 --out p1.json   # a score's part → `render notes` melody
 ```
@@ -112,8 +111,6 @@ bun tools/musicxml-to-notes.ts score.mxl P1 --out p1.json   # a score's part →
   display look.
 - [docs/csd-comparison.md](docs/csd-comparison.md): scoring the voice against the Children's
   Song Dataset.
-- [docs/speech-comparison.md](docs/speech-comparison.md): scoring the speech against real
-  speakers, phone by phone (the TSP speech database).
 - [docs/russian.md](docs/russian.md): how Russian text is read, and what is approximate.
 - [docs/turkish.md](docs/turkish.md): how Turkish text is read: k, g and l, ğ, stress.
 - [docs/finnish.md](docs/finnish.md): how Finnish text is read: vowel calibration, diphthongs, quantity, clusters.

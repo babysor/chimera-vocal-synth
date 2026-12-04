@@ -21,7 +21,7 @@ and the CLI) under a React UI. See the README.
 ## Map
 
 - `crates/chimera/`: the engine (no I/O). `crates/chimera-wasm/`: the browser's C ABI.
-  `crates/chimera-cli/`: `chimera render | compare csd | compare tsp | diagnose | calibrate`.
+  `crates/chimera-cli/`: `chimera render | compare csd | diagnose | calibrate`.
   `crates/chimera-plugin/`: CLAP, VST3 and AU (`docs/plugin.md`).
 - `src/wasm/`: the UI's facade over the engine. `src/worklet/`: the AudioWorklet. `src/ui/`: React
   and the canvas renderers. `src/song/`: Sing's tunes, fitting words to them, clip recording.
@@ -29,7 +29,7 @@ and the CLI) under a React UI. See the README.
   (wireframe and nerve x-ray), and `tools/rig/gen-body.ts` makes its mesh
   (`src/rig/body.rig.bin`: generated, never edited).
 - `tests/`: bun tests on the wasm build. `tools/`: e2e, layout lint, spectrogram, speech judges
-  (`asr/` Whisper, `tsp/` the real speakers' data).
+  (`asr/` Whisper).
 - `docs/`: architecture, the engine contract (`rust-engine.md`), the UI look, the singer and
   speech judges, the hill-climb rules, and how a language plugs in (`language-front-ends.md`).
 

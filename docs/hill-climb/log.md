@@ -2860,3 +2860,41 @@ recognizer still hears /s/ as /ʃ/ in [usu].
 - Verdict: kept. The ear has not signed off. Listen for /l/ in *slid*, *small*, *milk*, the female *sheet*, *juice*, and whether the male *green chair* hisses into *shirt*.
 - Commit: fd84697.
 - Next: her /ʃ/ is still about 4 dB low and its centroid went the wrong way. Don't raise `teethRadExp` to 0.8 or 1, and don't take the noise exponent to 4: both were rejected on the lost tree (the first hissed a final /t/).
+
+### Between batches: the speakers' judge is removed (2026-12-04)
+
+The owner removed `chimera compare tsp` (`compare/tsp.rs`, `tools/tsp/`, `docs/speech-comparison.md`)
+after it called the merged voice WORSE while every other measure called it better. Batch 3 has no
+deciding judge until the owner names one; until then nothing is kept (README).
+
+What it said on the merged engine (experiment 200's airway plus the t10 reading changes), against
+experiment 200's k3 run, the same 20 training sentences in two voices:
+
+| measure | k3 | merged |
+|---|---|---|
+| speakers, training (lower is better) | 0.448 | 0.650, WORSE, 31 terms past the 0.5 slack |
+| Whisper `small.en`, training / held-out | 23.84 / 33.67 % | 11.92 / 14.0 % |
+| Meta phone error (40 wavs) | 0.200 | 0.099 |
+| HuBERT phone error (40 wavs) | 0.221 | 0.164 |
+| UTMOS22 strong, loudness-normalized | 3.18 | 3.42 (35 of 40 sentences higher) |
+
+Why it disagreed: its scored terms are relative. Level is a consonant against the utterance's
+stressed vowels and duration is a phone against the mean phone. The merged voice reads at rate
+0.88 (experiment 63) and its vowels are 2.4 dB (female) and 3.0 dB (male) louder. Paired phone by
+phone, most consonants' absolute level moved −0.6 to +1.5 dB and their durations by ±10 ms, while
+the articulation rate fell from 11.6 to 10.0 phones/s (the speakers' 11.3) and the mean phone
+grew ×1.16. Two global changes moved the references, and a verdict that counts terms turned them
+into 31 breaks. Some of the change was real (the male /θ/ fell 5.6 dB absolute), but the verdict
+can't separate that from a moved reference.
+
+UTMOS, as a check on the ear rather than a judge (SpeechMOS `utmos22_strong`, every file
+normalized to −23 dBFS): the TSP recordings 4.21 ± 0.17 (1378 adult files, female 4.27, male 4.14,
+5th percentile 3.88); zero 3.14, k3 3.18, merged 3.42, the merged engine at rate 1.0 3.40 (merged
+minus rate 1.0: +0.03, 25 of 40 higher). By voice, female / male: k3 3.25 / 3.11, merged 3.44 / 3.40.
+The rate costs UTMOS nothing measurable; the t10 reading changes gave the +0.24. It is not yet
+checked against the owner's blind tests (the renders of #135 and earlier are not on disk).
+
+Kept: the MFA alignment of the TSP recordings and the script that fetches them moved to
+`tools/phone-compare/` (`alignment.tsv.gz`, `fetch-tsp.sh`), because `compare.py gate` qualifies a
+recognizer on them. The rest of `tools/tsp/` (aligner setup, `align.py`, the sentence list) is in
+history at `f39d4ad`. Targets 1–3 in the README still stand; they were measured by this judge.

@@ -65,13 +65,14 @@ the real 10th-percentile score; a matching distribution sits at 0.10.
 ```sh
 $PY tools/phone-compare/compare.py frames --backend hubert --out DIR wavs...
 $PY tools/phone-compare/compare.py gop --frames DIR \
-    --alignments tools/tsp/alignment.tsv.gz --out real.json
+    --alignments tools/phone-compare/alignment.tsv.gz --out real.json
 $PY tools/phone-compare/compare.py gop --frames DIR2 --refs synth_refs.tsv \
     --against real.json --out synth.json
 ```
 
 Refs come from `--refs` (stem, TAB, ARPAbet phones), `--alignments` (an MFA
-tsv.gz like `tools/tsp/alignment.tsv.gz`) or `--sidecars` (a directory of
+tsv.gz like `alignment.tsv.gz`, the TSP recordings aligned by the Montreal
+Forced Aligner; `fetch-tsp.sh` downloads the recordings) or `--sidecars` (a directory of
 planner sidecar JSON, diphthongs merged back to one phone). This is a
 report, not a judge: GOP also shifts down across the board on synth
 (medians positive but below real even where greedy hits 0.95+), so a phone

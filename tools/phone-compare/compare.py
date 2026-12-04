@@ -679,7 +679,7 @@ def cmd_gate(args):
     real_root = os.path.expanduser(args.real_dir)
     import gzip
     refs = {}
-    with gzip.open(os.path.join(os.path.dirname(__file__), "..", "tsp", "alignment.tsv.gz"), "rt") as f:
+    with gzip.open(os.path.join(os.path.dirname(__file__), "alignment.tsv.gz"), "rt") as f:
         for line in f:
             utt, tier, _t0, _t1, lab = line.rstrip("\n").split("\t")
             if tier == "phone":

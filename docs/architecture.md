@@ -230,9 +230,7 @@ aren't a source of the current sound.
 ### Data and tools that measure the voice
 
 These judge the voice and aren't part of its sound: the Children's Song Dataset (Choi, Kim,
-Park, Yong & Nam, ISMIR 2020; [csd-comparison.md](csd-comparison.md)); the TSP speech database
-(P. Kabal, McGill University, 2018) aligned with the Montreal Forced Aligner (McAuliffe et al.,
-Interspeech 2017; [speech-comparison.md](speech-comparison.md)); Google FLEURS `fi_fi` (Conneau et
+Park, Yong & Nam, ISMIR 2020; [csd-comparison.md](csd-comparison.md)); Google FLEURS `fi_fi` (Conneau et
 al., IEEE SLT 2022, doi 10.1109/SLT54892.2023.10023141, CC BY 4.0) for Finnish formant
 cross-checks ([finnish.md](finnish.md)); Whisper (`small.en` through
 faster-whisper) on Harvard sentences (IEEE 1969); YIN pitch (de Cheveigné & Kawahara 2002);

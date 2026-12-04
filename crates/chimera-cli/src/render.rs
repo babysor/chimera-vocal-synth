@@ -277,7 +277,7 @@ pub fn text_f0(body_name: &str) -> f64 {
 }
 
 /// Say `text` the way `render text` does: CMUdict G2P, the phrase planner from t0 = 50 ms, the
-/// body's speaking f0, 300 ms of tail. `chimera compare tsp` measures exactly these renders.
+/// body's speaking f0, 300 ms of tail.
 pub fn say(g: &EnglishG2P, text: &str, body_name: &str) -> Result<Spoken, String> {
     say_phrases(&g.to_phrases(text), body_name, true)
 }

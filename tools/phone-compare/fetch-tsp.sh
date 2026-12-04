@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch the TSP speech database (P. Kabal, McGill University, v2 2018-11; CC BY 4.0 / Simplified
-# BSD, "Copyright (c) 2018 Peter Kabal") at 48 kHz, for `chimera compare tsp`.
-#   tools/tsp/fetch.sh [dir]     (default ~/datasets/tsp; the files land in <dir>/48k/<speaker>/)
+# BSD, "Copyright (c) 2018 Peter Kabal") at 48 kHz, for `compare.py gate` and real-speech `gop`.
+#   tools/phone-compare/fetch-tsp.sh [dir]   (default ~/datasets/tsp; files land in <dir>/48k/<speaker>/)
 set -euo pipefail
 dir="${1:-$HOME/datasets/tsp}"
 url="https://www.mmsp.ece.mcgill.ca/Documents/Data/TSP-Speech-Database/48k.zip"

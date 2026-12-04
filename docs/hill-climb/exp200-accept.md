@@ -1,5 +1,8 @@
 # Experiment 200: kept
 
+> `chimera compare tsp` and `tools/tsp/` were removed on 2026-12-04 (log.md, "Between batches:
+> the speakers' judge is removed"). The commands below that use them run at `f39d4ad` or earlier.
+
 The three levers are the human airway now. `CHIMERA_SPEECH_STYLE` still sets
 the plan and the other voice fields; `noiseScaleK`, `noLatTeeth`, `noLatConstr`
 and `teethRadExp` are refused, because those three are no longer a switch.
