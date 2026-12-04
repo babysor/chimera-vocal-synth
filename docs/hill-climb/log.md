@@ -3301,3 +3301,50 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
 - Verdict: reverted. No variant cleared both bars: creak still trades +0.024 UTMOS (female-only)
   for +2.64 pp WER; open-phase loss barely moves tilt/UTMOS; syllable-level tension jumps sound harsh.
 - Next: build a quantitative synth-vs-real TSP diagnostic microscope before tuning more UTMOS levers.
+
+### 216. Phrase-scoped vowel hiatus ʔ and strong-form prepositions (kept)
+
+- Hypothesis: autopsy against real TSP (`MA01_01`/`FA01_01`) and `out/hill/exp213-r4` found two
+  English front-end bugs: (1) `english.rs` inserted hiatus `ʔ` before `phrase_cuts`, placing a
+  35 ms glottal stop at the start of a new phrase right after a 140 ms subject pause + 60 ms
+  breath lead; (2) `english.rs` reduced `on` to stress-0 `ə`, turning *slid on* into a 16 ms
+  flap `ɾ` + `ə` (female *slides onto*), whereas real speakers say full `AA1` + 50 ms `/d/` and
+  Standard English strong-form prepositions (`on in by with up off out then nor their`) do not
+  reduce to schwa (Gimson / Wells).
+- Change: `crates/chimera/src/phonetics/english.rs` runs `insert_vowel_hiatus` per phrase after
+  `phrase_cuts`, and excludes `STRONG_FORMS` from function-word schwa reduction. Two regression
+  tests added in `crates/chimera/tests/english.rs`.
+- Whisper `medium.en` (`beam=5`, CUDA) vs `bdb51e9` (`out/hill/exp216-h3/`):
+  - H1 (phrase-scoped `ʔ`) alone: train 3.64% (11/302), held 7.33%, UTMOS 3.450.
+  - H2 (strong-form prepositions) alone: train **3.31%** (10/302), held 7.33%, UTMOS 3.447.
+  - Combined H3 (`4cf20df`): train **3.64 → 3.31 %** (11 → 10 / 302; Harvard F **2.50 → 0.00 %**;
+    female *slides onto* → *slid on*; male *on* → *down* +1 due to 205 ms `AA1`), held-out **7.33 %**.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.443 → 3.453 (+0.010)**.
+- Tests (release): `english` 14/14, `affricates` 5/5, `aspiration` 14/14, `consonant_artifacts` 3/3,
+  `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1, `singer_alloc` 4/4,
+  `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `chimera-cli` 19/19.
+- Listen: `out/hill/exp216-h3/listen/`.
+- Verdict: kept.
+- Commit: `4cf20df`.
+- Next: shorten strong-form function-word duration (without flapping `/d/`) so male *on* stops
+  reading as *down*.
+
+### 217. Tighten /w/ LipAp and shorten /w/ anticipation (reverted)
+
+- Hypothesis: autopsy found synth `/w/` F2 bottoms around 890–960 Hz vs real `MA01_03` 656 Hz
+  (F3 already matches at ~2250 Hz), and `/w/` anticipates 31 ms early at strength 40. Tightening
+  `/w/` `LipAp` (0.28 → 0.18 / 0.15 / 0.12) and shortening its anticipation/release hold should
+  deepen the labial glide and stop rounding adjacent vowels (*wet*, *One*, *warm*, *of a*).
+- Change tried (isolated worktree, discarded; vs `bdb51e9` 3.64% / 7.33% / UTMOS 3.443):
+  - `LipAp 0.18` / `0.15`: train 3.64% (flat), held 7.33%, UTMOS 3.448; F2 min only fell ~40 Hz
+    (926→885 Hz on *wet*, 913→882 Hz on *One*).
+  - `LipAp 0.12`: train 4.30% (13/302; female *fed chopped*→*fetch up*), held 7.33%, UTMOS 3.446;
+    F2 min 877/866/811 Hz (still far above 656 Hz; lips never sealed).
+  - Shorter anticipation/release (W2a/W2b/W3): train 4.30–6.29%, held 7.33–8.33%, UTMOS 3.386–3.418;
+    *well*→*whale*, *walks*→*rocks*, *window*→*first*; *warm* `/ɔ/` F2 stayed ~750 Hz regardless.
+- Verdict: reverted. Do not chase `/w/` F2 via `LipAp` or cut `/w/` anticipation.
+- Next: note from the parallel male `/k/` probe (Exp 216C): halving open-mouth wall monopole
+  `-dV/dt` jumped UTMOS **3.443 → 3.499 (+0.056)** and lifted male `/k/` +16 ms centroid
+  **689 → 1425 Hz**, but gating on `lip` area weakened sealed-cavity pressure behind tongue seals
+  (`/tʃ/` in *green chair*, `/ð/` voice bar). Next test: gate `-dV/dt` on **oral tract openness**
+  (`min_oral_area`), not lip area.
