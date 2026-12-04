@@ -2848,3 +2848,15 @@ the nonsense words were can't tell to a listener who speaks English only.
 Still open: lead 10's front-teeth area (4–6 cm² at the teeth for a held /s/, where a 1–3 mm incisor gap
 gives well under 1 cm²) and lead 11's 15–25 dB too much above 10 kHz in every fricative. Before /u/ the
 recognizer still hears /s/ as /ʃ/ in [usu].
+
+### 200. Supraglottal noise scales as 1/k³, a lateral leaves the teeth, and the teeth band is flat in frequency (kept)
+
+- Hypothesis: her sibilants are short of level because the supraglottal gains were levelled on the male, and a lateral was driving the incisors and the midline hiss. The Re² scale with body size is 1/k³ (male ×1, female ×1.37). A teeth source levelled in pressure and then radiated as flow loses a slower jet (/ʃ/, a burst) against /s/; flattening that radiation (`teethRadExp` 0.5) puts the level back without retuning /s/.
+- Change: `HumanAirway::new` multiplies `noise_gain.constriction` and `.teeth` by 1/k³ (a child, k = 0.74, gets ×2.47; glottal aspiration is not scaled). `update_noise` always fades both sources with `lateral`, and multiplies the teeth `spread` by √(10.5 kHz / f_top). The `CHIMERA_SPEECH_STYLE` switch and its probe example are gone, so speech, song and the UI all take it. `nolat` was not measured alone.
+- Speakers: 0.520 → 0.448 (training, BETTER, no term over the 0.5 slack), 0.510 → 0.466 (held-out). Female 0.730 → 0.638, male 0.311 → 0.257. Level group 0.75 → 0.42 / 0.30 → 0.23; sibilants 1.04 → 1.11 / 0.41 → 0.33 (her centroids darkened: /ʃ/ 1.82 → 2.01, /tʃ/ 0.33 → 0.52). Level /ʃ/ −16.4 → −11.2 dB (women −7.0), /tʃ/ −17.4 → −12.3 (women −8.8), /s/ cost 0.09 → 0. His /ʃ/ and /tʃ/ costs go to 0. `level s` and `centroid s` do not break.
+- Whisper: 25.83 → 23.84 % (training, BETTER), 35.33 → 33.67 % (held-out). `small.en`, greedy.
+- Phoneme screens, the updated `to_arpa`, on the 40 training wavs (952 phones, espeak reference; not the 658-sentence set): Meta 0.210 → 0.200, HuBERT 0.226 → 0.221. /l/ errors 6/48 → 2/48 (Meta) and 10/48 → 7/48 (HuBERT). CH and JH stay the hole: Meta CH GOP median −1.49 → −1.95, "juice" still `D/T R UW`.
+- Singer: not run. The levers used to apply only in `say`; they are now the airway, so sung fricatives move too.
+- Verdict: kept. The ear has not signed off. Listen for /l/ in *slid*, *small*, *milk*, the female *sheet*, *juice*, and whether the male *green chair* hisses into *shirt*.
+- Commit: fd84697.
+- Next: her /ʃ/ is still about 4 dB low and its centroid went the wrong way. Don't raise `teethRadExp` to 0.8 or 1, and don't take the noise exponent to 4: both were rejected on the lost tree (the first hissed a final /t/).
