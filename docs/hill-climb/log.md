@@ -3238,3 +3238,66 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   adds brightness with flat training WER/UTMOS and a clear held-out female regression (+3.3 pp).
 - Next: close PR #192 on this branch; focus on remaining 14 training errors or UTMOS naturalness
   (prosody contour, dynamic voice quality, open-phase damping, low-OQ creak).
+
+### 213. Release dark /ɫ/ before /ɹ/ and lead /f/ after /s ʃ θ/ (kept)
+
+- Hypothesis: (1) `sides_close_lead` shut the lateral side channel before stops/nasals/affricates/taps
+  but not `/ɹ/`, letting dark `/ɫ/`'s open sides and strength-40 tongue body bleed into `/ɹ/`
+  (*small river* → *small lever*). (2) Across `/s f/` (*makes fine punch* → *makes hand punch*), the
+  glottis stays abducted while `/s/` releases before `/f/` lands its labiodental slit, leaving an
+  open `/h/` gap. Also tested releasing `/tʃ/` lip rounding before `/k/`, `#167` posterior velar
+  noise (5.5–9.5 body-cm), and `/v/` burst diagnostics.
+- Change: `crates/chimera/src/phonetics/planner.rs` (1) closes the lateral channel 25 ms before
+  spoken `/ɹ ɻ/` (`RHOTIC_SIDES_LEAD`), splits dark `/ɫ/`'s strength-40 `TbX`/`TbY` early
+  (`split_keys_ending_early`), and adds a strength-8 `rhotic-body` gesture on `/ɹ/` after a
+  velarized lateral; (2) starts spoken `/f/`'s oral constriction 25 ms early after voiceless
+  `/s ʃ θ/` (`CROSS_FRIC_F_LEAD`). Two regression tests added in `crates/chimera/tests/aspiration.rs`.
+  Ruled out: releasing `/tʃ/` lips before `/k/` (train 5.30%; `/k/` burst is ~80 ms after `/tʃ/`),
+  `#167` posterior velar/uvular noise 5.5–9.5 body-cm (train 6.62%, held 8.00%; hurt *work* and
+  *green chair*, didn't brighten *canoe*), and shortening `/v/`'s 60 ms opening delay (measured
+  `/v/` is a 0.13 cm² slit with no stop burst; female *eats*→*beats* is the hiatus glottal stop).
+- Whisper `medium.en` (`beam=5`, CUDA) vs `e3185e6`:
+  - R1 (`/ɫ/→/ɹ/`) alone: train **4.64 → 3.97 %** (12/302), held **7.33 %**, UTMOS 3.444.
+  - R3 (`/s ʃ θ/→/f/`) alone: train **4.64 → 4.30 %** (13/302), held **7.33 %**, UTMOS 3.445.
+  - Stacked R1 + R3 (`out/hill/exp213-r4/`): train **4.64 → 3.64 %** (14 → 11 / 302, −1.00 pp),
+    held-out **7.33 %**. Harvard M 3.75 → **2.50 %**, Harvard F **2.50 %**, nonsense M 9.86 →
+    **7.04 %**, nonsense F **2.82 %**. Male *small river eats* and *fine punch* both 0 errors;
+    zero training regressions.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.446 → 3.443** (flat).
+- Tests (release): `affricates` 5/5, `aspiration` 14/14, `consonant_artifacts` 3/3, `english`
+  12/12, `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1,
+  `singer_alloc` 4/4, `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `chimera-cli` 19/19.
+- Listen: `out/hill/exp213-r4/listen/`.
+- Verdict: kept.
+- Commit: `bdb51e9`.
+- Next: female *eats*→*beats* is the hiatus glottal stop before stressed *eats*.
+
+### 214. Spoken English micro-F0 perturbations and deeper 15% declination (reverted)
+
+- Hypothesis: replacing the 10% linear declination staircase and flat consonant F0 with segmental
+  micro-F0 (intrinsic vowel F0, post-voiceless onset boost, ~0.8 st voiced-closure dip matching TSP)
+  and a 15% slope through the post-nuclear tail should improve UTMOS naturalness (3.446 → 4.21).
+- Change tried (isolated worktree, discarded; all 6 speech-only variants vs `e3185e6` 4.64% / 7.33% / UTMOS 3.446):
+  - P1 (IF0 + onset + dip): train 7.95%, held 5.67%, UTMOS **3.413** (18/40 wins).
+  - P1a (IF0 only): train 4.97%, held 9.00%, UTMOS **3.400** (17/40).
+  - P1b (voiceless onset boost only): train 6.29%, held 7.67%, UTMOS **3.433** (22/40).
+  - P1c (voiced-closure dip only): train 4.64% (swapped *fed* for female *wet*/*river*), held 7.67%, UTMOS **3.424** (14/40).
+  - P2 (15% declination + post-nuclear slope): train 5.30%, held 7.67%, UTMOS **3.414** (15/40).
+  - P3 (P1 + P2): train 6.62%, held 7.33%, UTMOS **3.423** (13/40).
+- Verdict: reverted. Every hand-crafted F0 rule lowered UTMOS and most hurt WER.
+- Next: do not guess more rule-based F0 contours before comparing directly against real TSP recordings.
+
+### 215. Low-OQ phrase-final creak, open-phase glottal damping, and stress press (reverted)
+
+- Hypothesis: three source-side levers for UTMOS 3.446 → 4.21 — (V1) `#190` phrase-final creak
+  with photographed fry OQ **0.14** and gentler second pulse; (V2) open-phase glottal port loss
+  (leaving closed F1 intact); (V3) PR #207-style speech tension contrast (+0.10 stressed / −0.12 schwa).
+- Change tried (isolated worktree, discarded; vs `e3185e6` 4.64% / 7.33% / UTMOS 3.446):
+  - V1 (creak peak 0.32, 140 ms, fry OQ 0.14): train **7.28%** (+8 errors), held 8.00%, UTMOS **3.469** (+0.024, 29/40; female 3.465 → **3.512**, male 3.426 flat).
+  - V1b (creak peak 0.25, 120 ms, OQ 0.14): train **7.28%**, held 7.67%, UTMOS **3.460** (+0.014, 26/40).
+  - V2 (open-phase loss ×1.8): train **4.64%**, held **7.00%**, UTMOS **3.451** (+0.006, 19/40; 1–4 kHz tilt −0.02 dB).
+  - V2b (open-phase loss ×3): train 4.97%, held 8.67%, UTMOS **3.430** (−0.016; 2–4 kHz −1.95 dB).
+  - V3 (stress/schwa tension press): train 6.95%, held 8.00%, UTMOS **3.301** (−0.144, 3/40 wins).
+- Verdict: reverted. No variant cleared both bars: creak still trades +0.024 UTMOS (female-only)
+  for +2.64 pp WER; open-phase loss barely moves tilt/UTMOS; syllable-level tension jumps sound harsh.
+- Next: build a quantitative synth-vs-real TSP diagnostic microscope before tuning more UTMOS levers.
