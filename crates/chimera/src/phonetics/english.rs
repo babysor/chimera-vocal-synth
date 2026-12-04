@@ -171,6 +171,12 @@ fn is_function_word(w: &str) -> bool {
     FUNCTION_WORDS.split(' ').any(|f| f == w)
 }
 
+/// No schwa weak form in Standard English (Gimson / Wells). Prepositions
+/// `on in by with` (and `up off out`, which are not function words above)
+/// keep the dictionary vowel; so do `then`, `nor`, and `their`. Forcing
+/// stress 0 on `on` both turns AA1 into ə and flaps a preceding /t d/.
+const STRONG_FORMS: &str = "on in by with up off out then nor their";
+
 /// Multi-word wh-questions take falling statement intonation (experiment 193); yes/no and
 /// lone echo questions ("Who?", "What?") keep rising.
 const WH_WORDS: &str = "what when where who whom whose why which how";
@@ -575,6 +581,12 @@ impl EnglishG2P {
             }
         }
         flush("", &mut words);
+        // A phrase pause is already a boundary. The hiatus stop belongs only
+        // inside a phrase: across a cut, the next phrase's breath lead phonates
+        // and the stop releases as a consonant ("river | eats" → beats).
+        for phrase in &mut phrases {
+            insert_vowel_hiatus(&mut phrase.segments);
+        }
         phrases
     }
 
@@ -585,7 +597,7 @@ impl EnglishG2P {
         let entry = homograph(clean).or_else(|| self.dict.as_ref().and_then(|d| d.get(clean)).map(String::as_str));
         if let Some(entry) = entry.filter(|e| !e.is_empty()) {
             let mut segs = arpabet_to_segments(entry);
-            if reduce && is_function_word(clean) {
+            if reduce && is_function_word(clean) && !listed(STRONG_FORMS, clean) {
                 let nv = segs.iter().filter(|s| is_vowel(&s.ipa)).count();
                 for s in segs.iter_mut() {
                     s.stress = Some(0);
@@ -736,7 +748,8 @@ pub fn arpabet_to_segments(phones: &str) -> Vec<Segment> {
 /// `0.035 × 0.88`: English reading runs at 0.88, so the stop comes out 35 ms (experiment 66).
 const VOWEL_HIATUS_GLOTTAL: f64 = 0.035 * 0.88;
 
-/// American English allophones: flapping, velarised coda /l/, and a glottal stop in a vowel hiatus.
+/// American English allophones: flapping and velarised coda /l/. The hiatus
+/// glottal stop is applied per phrase, after phrase cuts.
 fn apply_allophones(segs: &mut Vec<Segment>) {
     for i in 1..segs.len().saturating_sub(1) {
         let (prev, next) = (&segs[i - 1], &segs[i + 1]);
@@ -760,7 +773,11 @@ fn apply_allophones(segs: &mut Vec<Segment>) {
             segs[i].ipa = "ɫ".into();
         }
     }
-    // a stressed vowel starting a word after a vowel ("saw apples"): a short glottal stop.
+}
+
+/// A stressed vowel starting a word after a vowel in the same phrase ("saw apples"):
+/// a short glottal stop. Not used across a phrase cut.
+fn insert_vowel_hiatus(segs: &mut Vec<Segment>) {
     let mut at = Vec::new();
     for i in 1..segs.len() {
         let prev = &segs[i - 1];

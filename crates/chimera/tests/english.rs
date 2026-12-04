@@ -45,6 +45,22 @@ fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
 }
 
 #[test]
+fn a_phrase_pause_is_not_a_vowel_hiatus() {
+    let g = g2p();
+    // Heavy subject: the pause between the phrases is the boundary. A glottal
+    // stop there rides the next phrase's breath lead and is heard as a stop.
+    let cut = g.to_phrases("The small river eats the black chain.");
+    assert!(cut.len() >= 2, "{}", cut.iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | "));
+    assert_eq!(cut[0].words.last().map(String::as_str), Some("river"));
+    assert_eq!(cut[1].words.first().map(String::as_str), Some("eats"));
+    assert_ne!(cut[1].segments.first().map(|s| s.ipa.as_str()), Some("ʔ"));
+    // The same vowels inside one phrase still take the stop.
+    let one = g.to_phrases("River eats.");
+    assert_eq!(one.len(), 1);
+    assert!(one[0].segments.iter().any(|s| s.ipa == "ʔ"), "{}", ipa(&one[0].segments));
+}
+
+#[test]
 fn dictionary_words_with_stress_and_allophones() {
     let p = &g2p().to_phrases("Hello world")[0];
     assert_eq!(ipa(&p.segments), "hə\u{031F}loʊ\u{0320}wɝ\u{031F}ɫd");
@@ -107,6 +123,34 @@ fn a_second_break_before_a_preposition_or_a_conjunction() {
     assert_eq!(cut[0].intonation, Intonation::Flat);
     assert_eq!(cut[0].pause, 0.14);
     assert_eq!(cut[1].intonation, Intonation::Statement);
+}
+
+#[test]
+fn prepositions_without_a_weak_form_keep_their_vowel() {
+    let g = g2p();
+    let said = |w: &str| base_ipa(&g.word(w, true));
+    // Strong forms: full vowel, and `on` keeps AA1 so a preceding /d/ is not a flap.
+    assert_eq!(said("on"), "ɑn");
+    assert_eq!(g.word("on", true)[0].stress, Some(1));
+    assert_eq!(said("in"), "ɪn");
+    assert_eq!(said("by"), "baɪ");
+    assert_eq!(said("with"), "wɪð");
+    assert_eq!(said("then"), "ðɛn");
+    assert_eq!(said("their"), "ðɛɹ");
+    assert_eq!(said("nor"), "nɔɹ");
+    // Words that have schwa weak forms still reduce.
+    assert_eq!(said("of"), "əv");
+    assert_eq!(said("at"), "ət");
+    assert_eq!(said("and"), "ɐnd");
+    assert_eq!(said("for"), "fəɹ");
+    assert_eq!(said("from"), "fɹəm");
+    assert_eq!(said("was"), "wəz");
+    assert_eq!(said("than"), "ðən");
+    assert_eq!(said("them"), "ðəm");
+    let slid = &g.to_phrases("The birch canoe slid on the smooth planks.")[1];
+    let ipa = base_ipa(&slid.segments);
+    assert!(ipa.contains("dɑn"), "{ipa}");
+    assert!(!ipa.contains('ɾ'), "{ipa}");
 }
 
 #[test]
