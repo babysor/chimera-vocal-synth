@@ -3088,4 +3088,8 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
 - Tests: required suite + the new groove check.
 - Verdict: kept.
 - Listen: `out/hill/exp205-clusters/listen/`.
-- Next: stack 206+207 under `medium.en`; wait on canoe2.
+- Stacked 206+207 on `95a4d05` vs `87fc890` (`out/hill/exp206-207-stack/`): `medium.en`
+  training **11.92 → 9.27 % (BETTER)**, held-out **7.00 → 7.00 %** — same as 207 alone; male
+  *green chair* stays clear (206's target). Required tests green on the stack.
+- Commit: `95a4d05`.
+- Next: wait on canoe2 (*birch canoe* / *dark blue background*).
