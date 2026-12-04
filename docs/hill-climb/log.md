@@ -3405,3 +3405,97 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   `wet→red` ×2, `One tall…warm bell`); UTMOS microscope (`out/hill/microscope/utmos-decomposition.md`)
   points at large-range natural prosody + nonlinear source-tract dynamics for the remaining gap
   toward real TSP 4.21.
+
+### 220. Spoken English naturalness stack: 175/88 Hz register, prosody pacing, overlap, and clean source operating point (kept)
+
+- Hypothesis: Probe 1 (copy-synthesis inversion + decoupled TSP ablations) and a sliding-window
+  UTMOS22 X-ray on `dfb2ed0` (`3.511`) exposed five orthogonal naturalness levers on the spoken
+  English path: (1) speaking register `205/112 Hz` sat ~25–30 Hz above real TSP medians (~177/95
+  Hz) — sweeping down peaked cleanly at `175 Hz` female / `88 Hz` male (`+0.094` UTMOS alone);
+  (2) smoothing the spoken English F0 ramp to `90 ms` (inside Titze 1994's 60–110 ms cricothyroid
+  range), pairing `accent 0.22` with a `1.4×` nuclear multiplier (instead of `1.8×`), and capping
+  extreme double-lengthened phrase-final vowels at `310 ms` (trimming only *served*'s 345 ms `/ɝ/`
+  toward TSP's ~170 ms) smoothed phrase prosody; (3) widening vowel-to-vowel coarticulation overlap
+  to `1.25×` with `0.86` reading rate; (4) zeroing the residual white jitter/shimmer floor (`0.0021
+  / 0.02 → 0` when roughness is 0), lowering spoken breathiness `0.15 → 0.08`, raising the spoken
+  voicing-gate pole `25 → 45 Hz`, and easing `seal_rate` `5.0 → 4.0 cm²/s` removed micro-grit
+  without touching singing or other languages.
+- Change:
+  - `crates/chimera-cli/src/render.rs`: `text_f0` female `205 → 175 Hz`, male `112 → 88 Hz`
+    (instrument/singing `default_f0` unchanged); `READING_RATE` `0.88 → 0.86`; English speech
+    defaults `breathiness = 0.08`, `accent = 0.22`, `set_perturbation_floor(0.0, 0.0)`,
+    `set_voice_pole_hz(45.0)`, `airway.seal_rate = 4.0`.
+  - `crates/chimera/src/phonetics/planner.rs`: spoken English `SPOKEN_OVERLAP = 1.25`,
+    `SPOKEN_VOWEL_CAP = 0.31`, `SPOKEN_PITCH_RAMP = 0.09`, `nuclear_mult = 1.4`.
+  - `crates/chimera/src/sources/glottis.rs` & `crates/chimera/src/voice/human_voice.rs`: opt-in
+    `set_voice_pole_hz` and `set_perturbation_floor` (constructor defaults unchanged for singing).
+  - Regression test `phrase_final_served_r_is_capped_near_a_speaker` in `crates/chimera/tests/english.rs`.
+  - Leave-one-out ablation confirmed every lever contributes positively. Also evaluated
+    *Grand-Peak* (`vowelSpeed 0.75`, `accent 0.18`, `breathiness 0.05`, `seal_rate 5.0` → UTMOS
+    **3.679**, 39/40 wins, but train 4.64% / held 9.00%; preserved on worktree branch
+    `p1/w6-superstack` and listen clips in `out/hill/p1-wave7/listen/`).
+- Whisper `medium.en` (`beam=5`, CUDA) vs `dfb2ed0` / `exp218-stack` (`out/hill/exp220-grand-clean/`):
+  - Train **2.98 → 2.98 %** (9/302; male *wet→red* and *walks→rocks* fixed; Nonsense M **8.45 →
+    5.63 %**; Harvard F 0.00 → 1.25 % on *a well→the well*, Harvard M 2.50 → 3.75 %).
+  - Held-out **7.67 → 7.67 %** (23/300; Held Nonsense M **14.08 → 11.27 %**).
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.511 ± 0.158 → 3.668 ± 0.187 (+0.157, 38/40 wins;
+  male 3.511 → 3.695 [+0.184], female 3.510 → 3.641 [+0.131])**. `harvard-male-10` reaches
+  **4.171** (inside real TSP male 4.15 ± 0.18); top sentence gains +0.34 to +0.36.
+- Bench (`os=2`): **36.6% → 36.4%** of one core (0.97 ms / 128-sample block).
+- Tests (release): `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `consonant_artifacts` 3/3,
+  `english` 16/16, `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1,
+  `singer_alloc` 4/4, `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `chimera-cli` 31/31.
+- Listen: `out/hill/exp220-grand-clean/listen/` (A exp218 vs B exp220) and `out/hill/p1-wave7/listen/`
+  (A exp218 vs B Grand-Clean vs C Grand-Peak).
+- Verdict: kept.
+- Commit: `a496aa4`.
+
+### 221. Overnight physical explorations from Probe 1 (ruled out / deferred prototypes)
+
+Systematic isolated-worktree ablations conducted on `df54f94` / `dfb2ed0` alongside Exp 220;
+recorded here so future runs do not repeat exhausted leads:
+
+- **Ruled out (reverted)**:
+  1. **C¹ LF glottal return phase $T_a$ & pitch-synchronous voiced aspiration** (`p1/a-source`):
+     $T_a=0.45$ ms, edge 0.40 cut male `H1−A3` by 5.9 dB without hitting the 0.75 limiter, yet
+     UTMOS fell 3.443 → 3.436 and train WER rose 3.64 → 5.96%; any pitch-synchronous noise level
+     lowering `HNR_mid > 1 dB` crashed UTMOS −0.13 to −0.35 (heard as distortion).
+  2. **True lateral `/l/` side-pocket anti-resonance** (`p1/b-aero`): a 2.7 cm closed alveolar
+     pocket produced Stevens' 2.9–3.1 kHz zero (−10 to −29 dB) but hurt *well→whale* /
+     *river→lever* (train 4.97–6.95%, UTMOS −0.020).
+  3. **Rule-based Fujisaki F0 arcs & slower cricothyroid glide** (`p1/c-fujisaki`, `p1/h2-fujisaki`,
+     `p1/w5-register-stack`): matching TSP's phrase eighths hurt both UTMOS (3.511 → 3.39–3.44)
+     and WER (8.9–12.3%); slowing `score_f0` glide past 30 ms monotonically lowered UTMOS.
+  4. **45 ms ramp-wall truncation + stiffness scaling** (`p1/d-rampwall`): cutting `ramp ≥ dur`
+     from 74 → 31 did not recover real MFA timing (WER stayed 23.1%, UTMOS 3.195); the conversational
+     speed limit is the underlying 10–13 Hz articulator inertia + area slew, not gesture ramps.
+  5. **Wall damping (`B1 48→77 Hz`), $\sqrt{f}$ viscothermal shelf, & dynamic sublingual cavity**
+     (`p1/w2-damping`): raising wall loss lowered UTMOS monotonically (3.511 → 3.484 → 3.421 →
+     3.359); physical $\sqrt{f}$ shelf moved B3 only 137→139 Hz; sublingual pocket hurt consonants
+     (WER 8–11%, UTMOS −0.17 to −0.21).
+  6. **2× stress-timed English rhythm with ≥54 ms floor** (`p1/w2-rhythm`): ratio 1.31→2.13×
+     dropped UTMOS 3.511→3.455 and raised train WER 2.98→13.25% (lost weak function words).
+  7. **Further `-dV/dt` residual cuts (`S=0.10/0.05`, 30 Hz), `wall_rad`, & epilarynx narrowing**
+     (`p1/w3-tract-phys`): `wall_rad 0.25` is already −32 to −35 dB under open lip flow; lip load
+     is already exact Flanagan; spoken English already rests at `epilarynx = 0.80` (`0.66 cm²`,
+     mid-MRI range) and narrowing/lengthening further lowered UTMOS.
+  8. **Quieting `/v ð/` via 0.14 abduction, 1/f pitch flutter, AR(1) shimmer, sonorant-tail creak,
+     & unstressed vowel centralization** (`p1/w3-worst-phones`, `p1/w5-glottis-micro`,
+     `p1/w5-coart-hh`): all lowered UTMOS or traded >1.5 pp WER for <0.007 UTMOS.
+- **Preserved experimental prototypes (not merged; listen sets saved)**:
+  1. **Dental-only flat-slit aeroacoustics (`p1/h1-slit`, `out/hill/p1-harvest/h1-slit/`)**:
+     velocity-driven Strouhal top frequency gated strictly to dental `/θ ð/` (`labiodental == 0`,
+     `behind < 1.38`) raises `/θ/` 6–9 kHz **+6.90 dB** (`94.15 → 101.05 dB`, centroid +772 Hz,
+     approaching TSP 104.3 dB) with `/f/` & `/s/` at 0.00 dB change, train WER 2.98%, UTMOS 3.511;
+     held-out ticked 7.67 → 8.33% on one male sentence (*chooses the→choose as*). Worth ear check.
+  2. **Pitch-locked Steinecke–Herzel two-mass vocal folds (`p1/w2-twomass`,
+     `out/hill/p1-wave3/w3-twomass-v2/`)**: zero-alloc, deterministic, 16–192 kHz stable, <1% pitch
+     lock by cycle 3, natural oral-stop devoicing, `consonant_artifacts` 3/3, `the_voice_holds` 2/2,
+     `bench os=2` 37.8% vs 36.4% (`CHIMERA_TWO_MASS=1`). Fast-onset + mucosal-lag preset reached
+     UTMOS **3.405** (up from canonical 3.191), train WER 9.27%; kept on branch as foundation for
+     future aeroelastic source work.
+- Next: listen to `out/hill/exp220-grand-clean/listen/` (and compare Grand-Peak in
+  `out/hill/p1-wave7/listen/` and dental `/θ/` in `out/hill/p1-harvest/h1-slit/listen/`); for the
+  remaining UTMOS gap (3.668 → 4.21), Probe 1 + Waves 1–7 confirm the ceiling is now nonlinear
+  aeroelastic source-tract coupling and learned/real sentence-level prosody rather than static
+  parametric glottis or tract-damping knobs.

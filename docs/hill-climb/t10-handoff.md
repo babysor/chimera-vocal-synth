@@ -9,7 +9,7 @@
 
 ## 当前分支与基线状态
 
-- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `94c5c68`（已叠入实验 201–203 + 206–208 + 210–211 + 213 + 216 + 218–219）。
+- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `a496aa4`（已叠入实验 201–203 + 206–208 + 210–211 + 213 + 216 + 218–220）。
 - **已合入本分支的内容**：
   1. 丢失的 `t10/integrated`（至实验 199）保留下来的英语朗读改动（`1360a3f`）。
   2. **实验 200（已并入默认气道，开关已清理）**：声门上湍流按 `1/k³` 缩放（女声 ×1.37、儿童 ×2.47），
@@ -27,15 +27,20 @@
      （Harvard 女 **0.00%**、男 **2.50%**）。
   10. **实验 218（`94c5c68`）**：`AirwayNetwork` 按逐段向唇侧下游最小截面门控运动壁面单极子 `-dV/dt`（`mode 2, residual 0.25, 0.15..0.60 k²`），
       闭塞后方 100% 绝热压缩 bit-identical，开口消 F1 闷响（**UTMOS +0.058 破 3.51**，清女 *river beats→eats*）。
-- **当前基线成绩**（`out/hill/exp218-stack/`）：
-  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **2.98%**（9/302，历史首次跌破 3%！），留出 **7.67%**。
-    Harvard 女 **0.00%**（0/80）、Nonsense 女 **1.41%**（1/71，女声总计 **0.66%**！）；Harvard 男 **2.50%**、Nonsense 男 **8.45%**。
-  - **剩余 9 个训练错词**：男 *birch canoe→glue*（1）、男 *of a→of the*（1）、男 *walks→rocks*（1）、
-    男女 *wet→red*（2）、男 *One tall…warm bell→Runtol…worm bill*（4）。
+  11. **实验 220（`a496aa4`，Grand-Clean 自然度组合）**：英语朗读专用音域 `175/88 Hz`（唱歌不变）+ `accent 0.22` + 核重音 `1.4×`
+      + 90 ms 语调斜坡 + 310 ms 句末元音上限（治 *served* 345 ms）+ `overlap 1.25` + `rate 0.86` + 清零白噪 jitter/shimmer 底噪
+      + `breathiness 0.08` + 45 Hz 浊音门控 + `seal_rate 4.0`（留一法全员正贡献，**UTMOS +0.157 飙至 3.668，38/40 胜，零 WER 退化！**）。
+- **当前基线成绩**（`out/hill/exp220-grand-clean/`）：
+  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **2.98%**（9/302，持平最低纪录！），留出 **7.67%**（23/300）。
+    Harvard 女 **1.25%**、Nonsense 女 **1.41%**；Harvard 男 **3.75%**、Nonsense 男 **5.63%**（由 8.45% 降 2.82 pp）；
+    留出 Nonsense 男 **11.27%**（由 14.08% 降 2.81 pp）。
+  - **剩余 9 个训练错词**：男 *birch canoe→glue*（1）、男 *of a→and the*（2）、女 *of a→of the*（1）、
+    女 *wet→red*（1，男声已清）、男 *One tall…warm bell→Runtol…worm bill*（4）。
   - **`OW`/`AO`（实验 209，未并入默认）**：真短板已定位；WER 路径（OW60+女声 AO bback、无 creak）在
     `95a4d05` 上叠测 9.27→9.60，暂留 worktree；细节见 `log.md` §209。
-  - **UTMOS22**（40 句训练集，−23 dBFS）：`4cf20df` **3.453** → `94c5c68` **3.511 ± 0.158（+0.058）**；真人 TSP 参考 **4.21 ± 0.17**。
-  - **速度（`bench os=2`）**：`35.6% → 36.6%` 单核实时负载（+2.8%）。
+  - **UTMOS22**（40 句训练集，−23 dBFS）：`94c5c68` **3.511** → `a496aa4` **3.668 ± 0.187（+0.157，38/40 胜；男 3.695 / 女 3.641）**；
+    `harvard-male-10` 达 **4.171**（已进入真人 TSP 男声 4.15 ± 0.18 区间）；真人 TSP 整体参考 **4.21 ± 0.17**。
+  - **速度（`bench os=2`）**：`36.6% → 36.4%` 单核实时负载（0.97 ms / 128 样）。
 
 ## 已定与已收尾，不要重开
 
@@ -168,18 +173,20 @@
    - 声门在清擦音期张开至 `0.33 cm²`，其 `1.7 kHz` 气声源全速泄漏进 `/f/`（`1–2 kHz` 底噪高达 `−65.5 dB`，降声门噪后直降 **−5.3 dB**、`4–8 kHz` 对比度 `+9.0 → +14.3 dB` 并立即治好男 *fine→hand*）。
    - `/θ/` 在 23 通道反演下仍难补齐高频平坦嘶雾，印证 `network.rs` 圆管水力直径 + 固定 `2600 Hz` 低通不适用于唇齿/齿间扁缝擦音。
 
-### 并行验证路线（基于 `bdb51e9` / 3.64% WER / 3.443 UTMOS，4 条相互独立 worktree）
-1. **Track A（声源物理革命，`glottis.rs` / `human_voice.rs` / `network.rs`）**：① 真实 C¹ 平滑 LF 回返相 $T_a$（消除 `tension > 0.60` 拐点、平滑修复男声 1–4 kHz 塌陷而不顶 0.75 限幅器）；② 锁相声门气声调制（pitch-synchronous aspiration），把过纯的 `HNR_mid (22–26 dB)` 降回真人 `13–16 dB`。
-2. **Track B（扁缝气动声学 + 声门串扰门控，`human_airway.rs`）**：① 当存在紧口腔缩窄（`min_a < 0.35 k²`）时衰减声门 1.7 kHz 串扰（不伤 `/h/`）；② 对前部非齿擦扁缝（`/f v θ ð/`）引入扁缝水力直径 $d_h$ 与流速自适应 Strouhal 高频带宽。
-3. **Track C（连续生理语调 Fujisaki + 真实音域，`planner.rs` F0 路径）**：对照真实 TSP F0 统计特征（连续短语弧、宽幅平滑重音峰、去阶梯平台，区别于已否决的 §214 微扰规则），冲刺 `1E` 验证过的 `+0.10~0.15` UTMOS 空间。
-4. **Track D（打破 45 ms 斜坡墙，`planner.rs` 手势时长自适应）**：让辅音/元音 `ramp_in/out` 与提前量随音段时长自适应缩放并配匹配刚度，验证既能稳住/压低留出与训练 WER，又能消除真实语速与弱读音节吞噬。
+### 夜间全套并行验证结果与保留原型（实验 220–221，2026-12-05）
+- **已合入默认（Exp 220，`a496aa4`）**：Grand-Clean 自然度组合将 UTMOS 从 **3.511 → 3.668 (+0.157，38/40 胜)**，同时零损失守住 **2.98% 训练 WER / 7.67% 留出 WER**，试听见 `out/hill/exp220-grand-clean/listen/`。
+- **保留在独立分支供试听/后续演化的 3 个高价值原型**：
+  1. `p1/w6-superstack`（*Grand-Peak*，`out/hill/p1-wave7/listen/`）：叠加 `vowelSpeed 0.75 + accent 0.18 + breathiness 0.05`，UTMOS **3.679（39/40 胜）**，代价训练 4.64% / 留出 9.00%。
+  2. `p1/h1-slit`（*齿间扁缝 `/θ ð/`*，`out/hill/p1-harvest/h1-slit/listen/`）：仅齿间 `/θ ð/` 走流速 Strouhal 高频，`/θ/` 6–9 kHz **+6.90 dB**（逼近真人 104.3 dB），`/f s/` 0 dB 不动，训练 2.98%，留出多 1 句男声（7.67→8.33%）。
+  3. `p1/w2-twomass`（*锁频 Steinecke–Herzel 双质量自激声带*，`out/hill/p1-wave3/w3-twomass-v2/listen/`）：零分配、16–192 kHz 全稳、第 3 周期内 <1% 锁频、闭塞自动清化、`bench` 37.8%（`CHIMERA_TWO_MASS=1`），快起振版 UTMOS **3.405** / 训练 9.27%，作为未来自激声带跃迁的干净底座。
+- **已系统证伪、不要重开（详见 `log.md` §221）**：C¹ LF 回返相 $T_a$、锁相白噪气声、侧音 `/l/` 旁支、规则 Fujisaki 弧线、放慢环甲肌滑音、45 ms 斜坡截断、加大声道壁阻尼 / √f 边界层架 / 舌下腔、2× 重音计时节奏、继续压低 `-dV/dt` 残余、`wall_rad`、收窄喉上管（朗读已在 0.80 MRI 区间内）、0.14 外展压 `/v ð/`、1/f 微颤 / AR(1) shimmer / 响音尾 creak、弱读央化。
 
 ## 裁判、工具与工作流提醒
 
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
   在指定新裁判前，用多路客观信号交叉验证，**耳朵做最终裁决**：
   1. **Whisper（优先用 `medium.en` CUDA，`beam=5`，80 句仅 ~12 秒）**：
-     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp218-stack/wer-medium/wer.json`
+     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp220-grand-clean/wer-medium/wer.json`
      （不传 `--model` 时默认兼容旧的 `small.en` greedy CPU；`--against` 会检查模型/beam 一致性）。
   2. **双音素识别器与 GOP**：`tools/phone-compare/compare.py`。
      注意本机没有 `~/.cache/chimera-phone/`：HuBERT 走 `~/.cache/chimera-asr/.venv/bin/python`；
@@ -195,6 +202,6 @@
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **219**，新实验从 **220** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **221**，新实验从 **222** 起（写前仍 `grep '^### '` 确认）。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **探索协助**：有明确物理假设或想并行排查代码/方案时，可调用 `grok-4.7-high-fast` 子代理做探索。
