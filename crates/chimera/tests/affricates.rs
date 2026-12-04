@@ -102,3 +102,18 @@ fn a_voiced_affricate_closes_on_the_voice_and_releases_into_frication() {
         assert!(voiced > breathy + 3.0, "{name}: closing's share below 1 kHz {voiced:.1} dB, /tʃ/ {breathy:.1} dB");
     }
 }
+
+/// `TRAIL_SHARE` caps gestures that reach past `t1` into the following vowel. An affricate's glottal
+/// abduction already ends at `t1`, so it must not be pulled back inside the frication when the vowel
+/// is short, and a postalveolar affricate carries its tongue-body dome through the release.
+#[test]
+fn spoken_affricate_keeps_abduction_to_release_end_and_domes_tongue_body() {
+    let plan = plan_utterance(
+        &tokenize_ipa("ˈdʒus"),
+        &PlanOptions { body: "female".into(), t0: 0.05, rate: Some(0.88), english_speech: true, ..Default::default() },
+    );
+    let span = plan.segments.iter().find(|s| s.ipa == "dʒ").unwrap();
+    let folds = plan.gestures.iter().find(|g| g.label_str() == "voiced affricate").unwrap();
+    assert!((folds.end() - span.t1).abs() < 1e-6, "abduction ended at {:.4}s instead of t1={:.4}s", folds.end(), span.t1);
+    assert!(plan.gestures.iter().any(|g| g.label_str() == "postalv-dome"), "missing postalv-dome gesture on /dʒ/");
+}
