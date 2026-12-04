@@ -38,6 +38,61 @@ const TEETH_HIGHPASS_HZ: f64 = 1200.0;
 const ASPIRATION_HZ: f64 = 2500.0;
 /// The aspiration noise's band centre (Hz) at the male body scale.
 const MALE_ASPIRATION_HZ: f64 = 1700.0;
+/// Flat-slit jet Strouhal number, f·d_h/v with d_h = 2h (Crow and Champagne's preferred mode is
+/// about 0.3; a slit's height is the eddy scale). The band top, not a spectral peak.
+const SLIT_STROUHAL: f64 = 0.30;
+/// Dental and labiodental slits are about 2.2–2.6 body-cm wide (Stevens 1998).
+const SLIT_WIDTH_K: f64 = 2.4;
+/// Highpass of the dental slit band (Hz). The old constriction source highpasses at 350 Hz.
+const SLIT_HIGHPASS_HZ: f64 = 900.0;
+/// The old constriction lowpass. Sibilants, and anything outside the slit blend, stay here.
+const CONSTRICTION_LOWPASS_HZ: f64 = 2600.0;
+const CONSTRICTION_HIGHPASS_HZ: f64 = 350.0;
+/// Dental slit band top (Hz). The jet's Strouhal frequency is clamped here.
+const DENTAL_SLIT_HZ: f64 = 9500.0;
+
+/// Band of the constriction source `(lowpass Hz, highpass Hz, gain compensation)`.
+///
+/// Behind the teeth by less than ~1.4 body-cm a wide flat opening is not a circle:
+/// `d_h = 2A/w` is several times smaller than `2√(A/π)`, so the same jet's Strouhal frequency
+/// sits above the 2600 Hz lowpass the circular source was levelled on. `behind` ≥ 1.55 (the
+/// sibilants) returns that old band, gain and Reynolds number exactly.
+///
+/// Only a dental slit takes the new band. On running speech, male and female, `/θ ð/` sit
+/// 0.7–1.4 body-cm behind the incisors with `labiodental` 0. `/f v/` are the same flat opening
+/// at the teeth (`behind` about −0.24…+0.24) but `labiodental` ≈ 0.99, and they already match
+/// the speakers on the old lowpass. `/p b/` releases are in front of the teeth (`behind` < −0.1)
+/// with `labiodental` 0, so place alone would treat a lip as a dental. The dental weight is
+/// `(1 − smooth(0.15, 0.55, labiodental))` times a ramp that is off at `behind` ≤ −0.1 and on
+/// by `behind` ≥ 0.1.
+fn flat_slit_band(behind: f64, area: f64, u_abs: f64, k: f64, labiodental: f64) -> (f64, f64, f64) {
+    let w_place = 1.0 - smooth(1.38, 1.55, behind);
+    // A sealed stop is not a slit yet. /θ/ holds ~0.15 cm², above this ramp.
+    let w_open = smooth(0.02 * k * k, 0.06 * k * k, area);
+    let w_dental = (1.0 - smooth(0.15, 0.55, labiodental)) * smooth(-0.10, 0.10, behind);
+    let w = w_place * w_open * w_dental;
+    if !(w > 0.0) {
+        return (CONSTRICTION_LOWPASS_HZ, CONSTRICTION_HIGHPASS_HZ, 1.0);
+    }
+    let f_hi = DENTAL_SLIT_HZ;
+    let hp_target = SLIT_HIGHPASS_HZ;
+    let a_gap = js_max(area, 1e-6);
+    let h = a_gap / (SLIT_WIDTH_K * k);
+    let d_circle = 2.0 * sqrt(a_gap / PI);
+    let d_h = js_min(2.0 * h, d_circle);
+    let v_jet = u_abs / a_gap;
+    let f_raw = SLIT_STROUHAL * v_jet / js_max(d_h, 1e-4);
+    let f_slit = js_min(f_hi, js_max(CONSTRICTION_LOWPASS_HZ, f_raw));
+    let f_top = CONSTRICTION_LOWPASS_HZ + (f_slit - CONSTRICTION_LOWPASS_HZ) * w;
+    let hp = CONSTRICTION_HIGHPASS_HZ + (hp_target - CONSTRICTION_HIGHPASS_HZ) * w;
+    // Wider band, same total power: the Re² source was levelled on the 2600 Hz lowpass.
+    // The slit's smaller d_h would also lower Re, but at fricative speed both the slit and the
+    // circle sit in the saturated part of that law, and scaling Re by d_h/d_circle (about 0.25)
+    // ducked /f/ and /θ/ by 5–20 dB without moving the 4–9 kHz band. The diameter corrects the
+    // Strouhal cutoff; the level stays the one the gain was tuned on.
+    let comp = sqrt(CONSTRICTION_LOWPASS_HZ / f_top);
+    (f_top, hp, comp)
+}
 
 /// Where a smooth constriction sits inside the section that holds it, in sections from the centre.
 ///
@@ -372,13 +427,13 @@ impl HumanAirway {
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
         self.net.set_port_target(self.velum_port, f.velum_port);
-        self.update_noise(&f, a.lateral);
+        self.update_noise(&f, a.lateral, a.labiodental);
         self.frame = Some(f);
         self.frame.as_ref().unwrap()
     }
 
     /// Register turbulence sources: glottis, narrowest supraglottal constriction, teeth obstacle.
-    fn update_noise(&mut self, f: &HumanFrame, lateral: f64) {
+    fn update_noise(&mut self, f: &HumanFrame, lateral: f64, labiodental: f64) {
         let g = self.noise_gain;
         let mut list = core::mem::take(&mut self.noise_list);
         list.clear();
@@ -426,7 +481,6 @@ impl HumanAirway {
             if src >= 0 && fwd >= 0 && bwd >= 0 {
                 // A lateral keeps a side channel: it does not hiss down the midline (experiment 200).
                 let w_lat_c = 1.0 - smooth(0.65, 0.95, lateral);
-                list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c).band(2600.0, 350.0));
                 // obstacle source: a narrow anterior jet impinging on the incisors (sibilants).
                 // The section centre is where /s/ and a mid-section /ʃ/ were weighed. It is wrong
                 // only when the constriction sits on the section's edge and the centre has stepped
@@ -447,6 +501,8 @@ impl HumanAirway {
                     if b_c > b_p && w_p >= 0.9 && w_c < w_p { s_par } else { centre }
                 };
                 let behind = (f.teeth_s - s_min) / self.body.scale;
+                let (lp, hp, comp) = flat_slit_band(behind, min_a, self.net.u[src as usize].abs(), self.body.scale, labiodental);
+                list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c * comp).band(lp, hp));
                 // a jet that leaves its channel at the teeth doesn't strike them. /θ/ stays inside
                 // 1.4 body-cm of them, its release included (to 1.38); /s/ stays beyond 1.6 (the
                 // female's, the closer one). The old ramp from 1.0 caught /θ/'s release and gave it
@@ -482,5 +538,34 @@ impl HumanAirway {
         }
         self.net.set_noise_sources(&list);
         self.noise_list = list;
+    }
+}
+
+#[cfg(test)]
+mod slit_tests {
+    use super::*;
+
+    /// The old constriction band, exactly: lowpass, highpass, gain compensation.
+    const OLD: (f64, f64, f64) = (2600.0, 350.0, 1.0);
+
+    #[test]
+    fn dental_slit_opens_above_the_lips_and_the_sibilants() {
+        // Male /θ/ in the frication window: behind ~0.9, area ~0.15 cm², labiodental 0.
+        // h = 0.15/2.4, f = 0.30·v/d_h sits near 8 kHz, under the 9.5 kHz cap.
+        let (lp, hp, comp) = flat_slit_band(0.89, 0.15, 500.0, 1.0, 0.0);
+        assert!(lp > 7000.0 && lp < 9500.0, "dental lowpass {lp}");
+        assert!(hp > 800.0, "dental highpass {hp}");
+        assert!(comp < 1.0, "wider band keeps the levelled power, comp {comp}");
+
+        // /f v/: labiodental ≈ 1, whether the slit is just behind or just in front of the teeth.
+        assert_eq!(flat_slit_band(0.10, 0.14, 300.0, 1.0, 0.99), OLD);
+        assert_eq!(flat_slit_band(-0.20, 0.12, 250.0, 0.9, 0.99), OLD);
+        // /p b/ release in front of the teeth. labiodental stays 0, so only `behind` keeps it off.
+        assert_eq!(flat_slit_band(-0.40, 0.08, 200.0, 1.0, 0.0), OLD);
+        assert_eq!(flat_slit_band(-0.10, 0.08, 200.0, 1.0, 0.0), OLD);
+        // /s ʃ/: behind the teeth gate. The old band, gain 1.
+        assert_eq!(flat_slit_band(2.05, 0.09, 320.0, 1.0, 0.0), OLD);
+        // A seal is not a slit yet.
+        assert_eq!(flat_slit_band(0.90, 0.001, 10.0, 1.0, 0.0).0, OLD.0);
     }
 }
