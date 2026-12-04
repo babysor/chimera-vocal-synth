@@ -3009,3 +3009,83 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
     +5.09 → +5.17; UTMOS22 3.420 → 3.428 (female 3.436 → 3.454).
 - Change: reverted the `TRAIL_SHARE` skip and 20 ms closing in `planner.rs`, softened
   `POSTALV_DOME_STRENGTH` to `1.2`, and updated `tests/affricates.rs`.
+- Verdict: kept the gentle dome only; `medium.en` (`beam=5`) is now the speech WER default for
+  deciding. Artifacts in `out/hill/exp203-dome12/`.
+- Commit: 87fc890.
+- Next: re-explore residual `medium.en` errors (Exp 205 A–D) that earlier small.en-only lines
+  left cold: *green chair* / affricate closure, phrase-initial `/h/`, *fast*/*sweet stone*
+  clusters, and *canoe* again under medium.
+
+### 205. Phrase-initial /h/ narrower glottal opening (reverted)
+
+- Hypothesis: phrase-initial `/h/` (`hears` after the 200 ms subject break; *Her* at start) opens
+  the glottis to 0.33 cm² while lung pressure is still climbing. Above the 0.22 cm² voicing gate
+  the phone is pure aspiration near −40 dBFS (~20 dB under the vowel). Flow ~950 cm³/s, so the
+  airway is not starved. Medial `/h/` (`hogs`, `hard`, `heavy`, `hill`) is the same quiet plateau.
+- Change tried (isolated worktree `h-onset-31f3505f` on `87fc890`, then reverted): hold a
+  **0.14 cm²** opening through the phone (absolute; the voicing gate is not body-scaled). Both
+  voices reach −32 dBFS with voice fraction 0.58; pause before stays −44 dBFS. Medial `/h/`
+  unchanged. Ruled out earlier: breath full 60 ms earlier (modal buzz in the pause at −18 to
+  −22 dBFS); 0.18 cm² (male still −40 dBFS).
+- Whisper `medium.en` (`beam=5`): training 11.92 → 10.93 % (36 → 33 / 302), **NO CLEAR CHANGE**
+  (margin 1.5). Held-out 7.00 → 7.33 %. Male *hears* 3→0; female *hears* still 3; male *Her*
+  2→1; female *Her* **0→1** (regression).
+- Phoneme screens (40 wavs): Meta PER 0.1492 → 0.1523; HuBERT PER 0.1996 → 0.2038. HH Meta GOP
+  median / p10 5.303 / 3.15 → 5.832 / **−0.821**; HuBERT 6.583 / 4.047 → 5.732 / **−0.632**.
+  *hears* Meta GOP rose; *Her* went negative (male 3.51 → −3.83, female 5.52 → −1.46).
+- UTMOS22 (−23 dBFS): 3.428 → 3.404 (F 3.454 → 3.421, M 3.402 → 3.388).
+- Tests: required suite passed on the candidate; reverted with them. Nothing committed.
+- Verdict: reverted. Narrowing fixes male *hears* but hurts *Her* and the HH weak-tail GOP.
+- Artifacts: `out/hill/exp205-h-onset/` (`results.txt`, listen clips).
+- Next: leave phrase-initial `/h/` alone for now; keep Exp 206–207 and wait on canoe2.
+
+### 206. Shut the velum before /tʃ/ after a nasal, and finish a tip-stop slide before the affricate (kept)
+
+- Hypothesis: what separates /tʃ/ from /ʃ/ is a silent closure, not a longer frication
+  (lengthening it made *chair* → *shirt* worse). On `87fc890` the tongue already seals
+  (`POSTALV_STOP` held at contact, minimum area 0). Two timings still let noise through:
+  after /n/ the velum port was ~0.33 cm² for the first 20 ms of /tʃ/ (2–8 kHz −70 dB, against
+  −96 dB in *chicken*); after /d/ the tip was still sliding onto the postalveolar place
+  (male *chopped* −71 dB in that window).
+- Change: `planner.rs` lets the velum gesture go 60 ms before a nasal's end when the next
+  phone is a voiceless affricate (same 30 ms ramp; the nasal's middle stays ~0.4 cm²), and
+  ends a tip stop's strength-40 hold 40 ms early when the next phone is a tip affricate so
+  the slide finishes inside the voiced stop. Regression in `tests/affricates.rs`.
+  Ruled out: raising `POSTALV_STOP` (TtY 10.0 already seals; 9.6 does not), and zeroing
+  `release_hold` (it only keeps speed, and the affricate's own speed is already higher).
+- Acoustics, first 20 ms of the closure, 2–8 kHz: male *green chair* −70 → −86 dB, port
+  0.33 → 0; male *chopped* −71 → −97 dB. *chicken* and *chain* unchanged. No new pop
+  (`consonant_artifacts` 3/3).
+- Whisper `medium.en` (`beam=5`), isolated vs `87fc890`: training **11.92 → 11.59 %**, held-out
+  **7.00 → 7.00 %**. Male *green chair* **SHIRT → chair** (1 → 0). *chopped* stays correct.
+- Phoneme screens (40 training wavs): Meta PER **0.1492 → 0.1481**, CH GOP **−0.80 → −0.05**
+  (JH +3.66, SH +3.86 unchanged). HuBERT PER **0.1996 → 0.1954**, CH +1.69 → +1.63 but the
+  share below 0 falls 0.33 → 0.25, and male *green chair* goes `K EH` → `CH EH`.
+  UTMOS22 (−23 dBFS): **3.428 → 3.426** (female 3.454 → 3.452, male 3.402 → 3.400).
+- Tests: `affricates` (5/5), `aspiration` (9/9), `consonant_artifacts` (3/3), `sibilant_place`
+  (1/1), `sing_fast` (6/6).
+- Verdict: kept (target error fixed; phone screens up; WER within the no-clear-change band).
+- Listen: `out/hill/exp205-affclosure/listen/`.
+- Commit: (stacked with 207 below).
+
+### 207. Hand a voiceless /t/ onto the following /s/ groove 30 ms early (kept)
+
+- Hypothesis: a voiceless `/t/` was still climbing into its seal when the segment ended, so
+  contact landed on the following `/s/` and held that groove shut for the first ~40 ms
+  (~10 dB down in 3–8 kHz). Both voices lost *sweet stone* (7 of the training errors on
+  `medium.en`). Stevens 1998: a homorganic fricative is the opening the closure lets go into.
+- Change: `planner.rs` ends a spoken voiceless stop's oral hold 30 ms early when the next
+  phone is a same-place voiceless fricative, and starts that fricative's constriction /
+  voiceless abduction that early too (`HOMORGANIC_FRIC_LEAD`). Speech only. New test
+  `tests/homorganic_fricative.rs`. Ruled out: the same lead on voiced `/d z/` (turned *reads
+  a soft hill* → *soft tale* on both voices).
+- Whisper `medium.en` (`beam=5`), isolated vs `87fc890`: training **11.92 → 9.27 % (BETTER)**;
+  held-out **7.00 → 7.00 %**. Both voices *A fast window paints the sweet stone.* go to 0
+  errors; male *green chair* also cleared as a side effect. No new training errors.
+- Phoneme screens (40 wavs): Meta PER 0.1492 and HuBERT PER 0.1996 unchanged. Meta S/Z and
+  HuBERT S/Z GOP stayed healthy. UTMOS22 (−23 dBFS): **3.428 → 3.435** (F 3.454 → 3.460,
+  M 3.402 → 3.410).
+- Tests: required suite + the new groove check.
+- Verdict: kept.
+- Listen: `out/hill/exp205-clusters/listen/`.
+- Next: stack 206+207 under `medium.en`; wait on canoe2.

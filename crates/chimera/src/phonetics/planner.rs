@@ -818,10 +818,38 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let prev_seg = if i > 0 { Some(&segs[i - 1]) } else { None };
         let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(sides_close_lead);
         let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
+        // Release a stop into a homorganic fricative before the span ends, so the tip's
+        // seal — which otherwise arrives as the fricative starts — is not the fricative's target.
+        let fric_after = spoken && segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|n| homorganic_stop_fricative(def, n));
+        let stop_release = |closure_at: f64| {
+            let b = t1 - if fric_after { HOMORGANIC_FRIC_LEAD } else { 0.0 };
+            if b >= closure_at + 0.02 { b } else { t1 }
+        };
         match def.manner {
-            Manner::Stop if pre_placed_behind_closure(&segs, i) => add_oral(&def.targets, t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
-            Manner::Stop if closes_ahead_of_held_closure(&segs, i) => add_oral(&def.targets, t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
-            Manner::Stop => add_oral(&def.targets, t0 + js_min(stop_closure_delay(def.place, prev_seg), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
+            Manner::Stop if pre_placed_behind_closure(&segs, i) => {
+                let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
+                add_oral(&def.targets, c, stop_release(c), 1.55 * fast, def.ipa)
+            }
+            Manner::Stop if closes_ahead_of_held_closure(&segs, i) => {
+                let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
+                add_oral(&def.targets, c, stop_release(c), 1.55 * fast, def.ipa)
+            }
+            Manner::Stop => {
+                let c = t0 + js_min(stop_closure_delay(def.place, prev_seg), js_max(0.0, dur - 0.03));
+                // Tip stop into a tip affricate (*fed chopped*): the tip was still sliding onto
+                // the affricate's place as the closure started, so the first 20 ms hissed
+                // (male −71 dB at 2–8 kHz, against −96 dB in *chicken*). Let the stop go 40 ms
+                // early: the slide finishes inside the voiced stop and /tʃ/ starts sealed.
+                let into_tip_affricate = segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| {
+                    d.manner == Manner::Affricate && d.dominant.contains(&ArticKey::TtY) && def.dominant.contains(&ArticKey::TtY)
+                });
+                let end = if into_tip_affricate {
+                    js_max(c + 0.02, t1 - 0.040)
+                } else {
+                    stop_release(c)
+                };
+                add_oral(&def.targets, c, end, 1.55 * fast, def.ipa)
+            }
             Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
             Manner::Tap => {
                 // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
@@ -864,6 +892,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if spoken && def.ipa == "w" && prev_seg.is_some_and(|p| p.ipa == "s" && !p.word_end) {
                     a += o.w_after_s_late.unwrap_or(0.025);
                 }
+                // The groove is the stop's release target: be there as the closure lets go.
+                if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - HOMORGANIC_FRIC_LEAD);
+                }
                 add_oral(&def.targets, js_min(a, t1 - 0.02), t1, 1.3 * fast, def.ipa);
             }
             Manner::Glottal | Manner::Vowel => {}
@@ -879,8 +911,23 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         // speakers' murmur before /d b g/ falls 10-20 ms later than one sealed at 29 (hill-climb log,
         // experiments 25 and 26).
         if def.nasal == Some(true) {
-            let before_voiced_stop = segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiced);
-            let seal = if before_voiced_stop { t1 - 0.005 } else { t1 - 0.02 };
+            let next = segs.get(i + 1).and_then(|n| n.def.as_ref());
+            let before_voiced_stop = next.is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiced);
+            // Before a voiceless affricate the port has to be shut as the oral closure starts.
+            // The old seal (20 ms before the nasal's end, then a 30 ms ramp that stays fully
+            // open for its first half) left ~0.33 cm² of velum port through the first 20 ms of
+            // /tʃ/, so *green chair* hissed through a sealed tongue and read as *shirt*.
+            // Beddor 2007: the velum's offset is earlier before a voiceless obstruent than
+            // before a voiced one. 60 ms early, same 30 ms ramp, puts the port near closed
+            // at the affricate's start without a step.
+            let before_voiceless_affricate = next.is_some_and(|d| d.manner == Manner::Affricate && d.voicing == Voicing::Voiceless);
+            let seal = if before_voiced_stop {
+                t1 - 0.005
+            } else if before_voiceless_affricate {
+                t1 - NASAL_VOICELESS_AFFRICATE_SEAL
+            } else {
+                t1 - 0.02
+            };
             gestures.push(Gesture::new(t0 - 0.02, seal, 0.05, 0.03, 4.0, one(ArticKey::Velum, 0.45)).label("velum"));
         }
         // phonation
@@ -943,6 +990,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 gestures.push(g);
             } else {
                 let mut end = t1 + 0.005;
+                let mut from = t0 - 0.015;
+                if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
+                    from = js_max(times[i - 1].t0 + 0.01, from - HOMORGANIC_FRIC_LEAD);
+                }
                 if spoken && def.ipa == "s" && !s.word_end {
                     if let Some(n) = segs.get(i + 1) {
                         let key = base_of(n.ipa);
@@ -953,7 +1004,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         }
                     }
                 }
-                gestures.push(Gesture::new(t0 - 0.015, end, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
+                gestures.push(Gesture::new(from, end, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
             }
         } else if def.ipa == "ð" && def.manner == Manner::Stop {
             gestures.push(Gesture::new(t0 - 0.015, t1, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, DH_OPENING)).label("stop-like ð"));
@@ -1189,6 +1240,9 @@ const TRAIL_FLOOR: f64 = 0.4;
 /// The share of an affricate's span that is closure, the rest being frication (the TSP speakers'
 /// /tʃ/: about 55 ms of closure, 60-65 ms of frication and a fading tail; their /dʒ/: 45-55, about 45).
 const AFFRICATE_CLOSURE: f64 = 0.45;
+/// How early (s before the nasal's end) the velum gesture lets go before a voiceless affricate.
+/// With the 30 ms ramp, the port is near shut as that affricate's closure starts (experiment 206).
+const NASAL_VOICELESS_AFFRICATE_SEAL: f64 = 0.060;
 const POSTALV_DOME_TBX: f64 = 3.4;
 const POSTALV_DOME_TBY: f64 = 7.0;
 const POSTALV_DOME_STRENGTH: f64 = 1.2;
@@ -1261,6 +1315,24 @@ fn stop_closure_delay(place: &str, prev: Option<&Seg>) -> f64 {
         "velar" | "uvular" | "palatal" => dorsum,
         _ => tip,
     }
+}
+
+/// How early a spoken voiceless stop hands its constriction to a following homorganic
+/// voiceless fricative. The tip is still approaching the seal when the stop's span ends,
+/// so contact lands on the fricative and the groove stays shut for the first ~40 ms —
+/// the /s/ of "stone" after "sweet" is ~10 dB down in 3–8 kHz against an /s/ after a vowel.
+/// The release target is the fricative's aperture (Stevens 1998: a homorganic fricative is
+/// the opening the closure lets go into). Voiced /d z/ is left alone: its folds are adducted
+/// and an early groove made "reads a soft hill" into "soft tale".
+const HOMORGANIC_FRIC_LEAD: f64 = 0.030;
+
+fn homorganic_stop_fricative(stop: &PhonemeDef, fric: &PhonemeDef) -> bool {
+    stop.manner == Manner::Stop
+        && fric.manner == Manner::Fricative
+        && stop.voicing == Voicing::Voiceless
+        && fric.voicing == Voicing::Voiceless
+        && !stop.place.is_empty()
+        && stop.place == fric.place
 }
 
 /// How firmly a palatalized consonant's tongue body is held (the overlapping vowel has 1.0, the
