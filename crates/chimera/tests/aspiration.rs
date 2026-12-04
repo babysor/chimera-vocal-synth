@@ -191,3 +191,27 @@ fn w_round_carry_is_short_and_moderate() {
     assert!(wr.t1 - wr.t0 <= 0.025 + 1e-9, "w-round hold {:.4} s", wr.t1 - wr.t0);
     assert!((wr.strength - 4.0).abs() < 1e-9, "w-round strength {}", wr.strength);
 }
+
+/// Dark /ɫ/ before /ɹ/ ("small river") shuts the side channel 25 ms early, lets go of its
+/// strength-40 tongue body, and hands the body to /ɹ/ (experiment 213).
+#[test]
+fn dark_l_closes_sides_and_releases_body_before_rhotic() {
+    let opts = PlanOptions { body: BodyMix::MALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    let plan = plan_utterance(&tokenize_ipa("smˈɔɫ ɹˈɪvɚ"), &opts);
+    let lr = plan.segments.windows(2).find(|w| w[0].ipa == "ɫ" && w[1].ipa == "ɹ").expect("ɫ ɹ");
+    let sides = plan.gestures.iter().find(|g| g.label_str() == "sides").expect("sides close");
+    assert!(lr[1].t0 - sides.t0 >= 0.024, "sides lead {:.1} ms", 1000.0 * (lr[1].t0 - sides.t0));
+    let rb = plan.gestures.iter().find(|g| g.label_str() == "rhotic-body").expect("rhotic-body");
+    assert!(rb.t0 < lr[1].t0, "rhotic-body should start ahead of /ɹ/");
+}
+
+/// /s ʃ θ/ → /f/ ("makes fine"): /f/ lands its labiodental slit 25 ms early so the abducted
+/// airway does not open into an /h/ gap between the two fricatives (experiment 213).
+#[test]
+fn f_closes_early_after_voiceless_fricative() {
+    let opts = PlanOptions { body: BodyMix::MALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    let plan = plan_utterance(&tokenize_ipa("mˈeɪks fˈaɪn"), &opts);
+    let sf = plan.segments.windows(2).find(|w| w[0].ipa == "s" && w[1].ipa == "f").expect("s f");
+    let f_oral = plan.gestures.iter().find(|g| g.label_str() == "f" && g.t0 < sf[1].t0 && g.t1 >= sf[1].t0).expect("early /f/");
+    assert!(sf[1].t0 - f_oral.t0 >= 0.024, "/f/ lead {:.1} ms", 1000.0 * (sf[1].t0 - f_oral.t0));
+}

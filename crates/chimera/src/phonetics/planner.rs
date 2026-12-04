@@ -390,17 +390,23 @@ struct Seg<'a> {
 /// Lateral side-channel release before a tip closure (experiment 111).
 const SIDES_CLOSE_LEAD: f64 = 0.045;
 const SIDES_CLOSE_SPEED: f64 = 3.0;
+/// Before /ɹ/ the same seal is shorter. A 45 ms close turns the tail of dark /ɫ/
+/// into a stop; 25 ms shuts the side channel as the rhotic begins (experiment 213).
+const RHOTIC_SIDES_LEAD: f64 = 0.025;
 
 fn sides_open(d: &PhonemeDef) -> bool {
     d.targets.get(ArticKey::Lateral).is_some()
 }
 
-fn sides_close_lead(d: &PhonemeDef) -> Option<f64> {
+fn sides_close_lead(d: &PhonemeDef, rhotic: bool) -> Option<f64> {
     if sides_open(d) || !d.dominant.contains(&ArticKey::TtY) {
         return None;
     }
     match d.manner {
         Manner::Stop | Manner::Nasal | Manner::Affricate | Manner::Tap => Some(SIDES_CLOSE_LEAD),
+        // Spoken only (`rhotic`): dark /ɫ/ was leaving its side channel open into /ɹ/
+        // ("small river" → "small lever", experiment 213).
+        Manner::Approximant if rhotic && matches!(d.ipa, "ɹ" | "ɻ") => Some(RHOTIC_SIDES_LEAD),
         Manner::Fricative => Some(0.0),
         _ => None,
     }
@@ -819,7 +825,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let seg_first_gesture = gestures.len();
         let next_vowel = i < segs.len() - 1 && segs[i + 1].vowel.is_some();
         let prev_seg = if i > 0 { Some(&segs[i - 1]) } else { None };
-        let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(sides_close_lead);
+        let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(|d| sides_close_lead(d, spoken));
         let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
         // Where a stop's oral hold ends: through a same-organ stop (Exp 208), early onto a
         // tip affricate (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
@@ -876,6 +882,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 tg.values[ArticKey::Lateral.index()] = None;
                 add_oral(&tg, t0, t1, 1.3 * fast, def.ipa);
                 gestures.push(Gesture::new(t0 - 0.008, js_max(t0 + 0.01, t1 - closes_sides.unwrap_or(0.0)), 0.03, 0.018, 40.0, one(ArticKey::Lateral, open)).speed(1.3 * fast).label(def.ipa));
+                // Dark /ɫ/ holds TbX/TbY at strength 40. Let that posture go with the side
+                // channel, or /ɹ/ inherits a velarised lateral (experiment 213).
+                if spoken && segs.get(i + 1).is_some_and(|n| matches!(n.ipa, "ɹ" | "ɻ")) {
+                    split_keys_ending_early(gestures, seg_first_gesture, t1 - RHOTIC_SIDES_LEAD, &[ArticKey::TbX, ArticKey::TbY]);
+                }
             }
             Manner::Fricative | Manner::Approximant | Manner::Lateral => {
                 let mut a = t0;
@@ -886,13 +897,26 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
                     a = js_max(times[i - 1].t0 + 0.02, t0 - HOMORGANIC_FRIC_LEAD);
                 }
+                // /s ʃ θ/ → /f/: the glottis stays abducted while /s/ lets go before the
+                // labiodental slit is in place, and the open tract is an /h/ ("fine" → "hand").
+                // Land the slit 25 ms early so the jet changes place without an open gap.
+                if spoken && def.ipa == "f" && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(voiceless_fric_before_f) {
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - CROSS_FRIC_F_LEAD);
+                }
                 add_oral(&def.targets, js_min(a, t1 - 0.02), t1, 1.3 * fast, def.ipa);
             }
             Manner::Glottal | Manner::Vowel => {}
         }
         // After a lateral, a consonant made at the tip brings the tongue's sides up fast (experiment 111).
-        if let Some(lead) = sides_close_lead(def).filter(|_| prev_seg.and_then(|p| p.def.as_ref()).is_some_and(sides_open)) {
+        if let Some(lead) = sides_close_lead(def, spoken).filter(|_| prev_seg.and_then(|p| p.def.as_ref()).is_some_and(sides_open)) {
             gestures.push(Gesture::new(t0 - lead, t1, 0.018, 0.02, 40.0, one(ArticKey::Lateral, 0.0)).speed(SIDES_CLOSE_SPEED).label("sides"));
+        }
+        // /ɹ/ after dark /ɫ/: own the tongue body, or the lateral's strength-40 dorsum
+        // is still the posture when the rhotic starts (experiment 213).
+        if spoken && matches!(def.ipa, "ɹ" | "ɻ") && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| sides_open(p) && p.dominant.contains(&ArticKey::TbX)) {
+            if let (Some(x), Some(y)) = (def.targets.get(ArticKey::TbX), def.targets.get(ArticKey::TbY)) {
+                gestures.push(Gesture::new(t0 - 0.012, t1, 0.02, 0.025, 8.0, Targets::default().with(ArticKey::TbX, x).with(ArticKey::TbY, y)).label("rhotic-body"));
+            }
         }
         // nasality: the velum lowers in anticipation (into the preceding vowel, as in English). The
         // port opens about 37 ms before the span and seals about 29 ms after it, as its lag isn't
@@ -1315,6 +1339,50 @@ fn stop_closure_delay(place: &str, prev: Option<&Seg>) -> f64 {
 /// the opening the closure lets go into). Voiced /d z/ is left alone: its folds are adducted
 /// and an early groove made "reads a soft hill" into "soft tale".
 const HOMORGANIC_FRIC_LEAD: f64 = 0.030;
+/// How early a voiceless /f/ closes after /s ʃ θ/ (experiment 213). The two fricatives
+/// are not homorganic, so the alveolar groove used to open into a bare abducted tract
+/// ("fine punch" → "hand punch").
+const CROSS_FRIC_F_LEAD: f64 = 0.025;
+
+fn voiceless_fric_before_f(d: &PhonemeDef) -> bool {
+    d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless && matches!(d.ipa, "s" | "ʃ" | "θ")
+}
+
+/// Move `keys` off the strong gestures added for this segment onto a copy that ends at `t_end`,
+/// with no release hold, so they do not trail into the next phone.
+fn split_keys_ending_early(gestures: &mut Vec<Gesture>, from: usize, t_end: f64, keys: &[ArticKey]) {
+    let mut extra = Vec::new();
+    for g in &mut gestures[from..] {
+        if g.strength < 8.0 {
+            continue;
+        }
+        let mut kept = Targets::default();
+        let mut any = false;
+        for &k in keys {
+            if let Some(x) = g.targets.get(k) {
+                kept.set(k, x);
+                g.targets.remove(k);
+                any = true;
+            }
+        }
+        if !any {
+            continue;
+        }
+        let end = js_min(g.t1, t_end);
+        if end < g.t0 + 0.008 {
+            continue;
+        }
+        let mut ng = Gesture::new(g.t0, end, js_min(g.ramp_in, 0.02), 0.012, g.strength, kept);
+        if let Some(s) = g.speed {
+            ng = ng.speed(s);
+        }
+        if let Some(l) = g.label {
+            ng.label = Some(l);
+        }
+        extra.push(ng);
+    }
+    gestures.extend(extra);
+}
 
 fn homorganic_stop_fricative(stop: &PhonemeDef, fric: &PhonemeDef) -> bool {
     stop.manner == Manner::Stop
