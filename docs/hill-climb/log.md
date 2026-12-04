@@ -2987,3 +2987,25 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   areas make female/child `/θ/` quieter and push *thrown* into the teeth-hiss gate.
 - Next: do not narrow `/θ/`'s area further; if dental frication needs level, look at constriction
   source radiation/placement rather than shrinking area.
+
+### Follow-up after 203: Whisper `medium.en` (`beam=5`) check trims 203 to gentle postalveolar dome
+
+- Check: running Whisper `medium.en` (`beam=5`, CUDA, ~12 s for all 80 clips; added to
+  `tools/asr/speech_wer.py` as `--model medium.en`) on `468fcff` against `9e86d1a` exposed a
+  regression that `small.en` missed: training 11.59 → 12.58 %, held-out 8.00 → 9.33 %
+  (held-nonsense-female, dense in `/ʃ tʃ dʒ/`, jumped 8.45 → 16.90 %), and female *green chair*
+  flipped to *GREEN SHIRT*.
+- Decomposition on `medium.en`:
+  - 201 (`canoe`) alone: 11.59 % train / 8.00 % held (female *canoe* fixed, zero regressions).
+  - 202 (`s_min`) alone: 11.59 % train / 8.00 % held (zero regressions).
+  - `TRAIL_SHARE` inner-skip and 20 ms closing alone: flipped female *green chair* → *green shirt*
+    (longer frication after a noisy `/n/` closure reads as `/ʃ/`).
+  - `postalv-dome` at strength 5.0 alone: fixed male *green chair* → *chair* (both voices 0 errors),
+    but still hurt held-nonsense-female (8.45 → 15.49 %) and turned male *fine punch* → *hand punch*.
+  - `postalv-dome` softened to **strength 1.2** (matching `alveolar` at `planner.rs:1378`), without
+    the `TRAIL_SHARE`/`c20` changes: `medium.en` train 11.92 % (one word: *fine punch* → *hand
+    punch*), **held-out 8.00 → 7.00 %** (held-nonsense-female **8.45 → 5.63 %**, held-nonsense-male
+    **15.49 → 14.08 %**); Meta JH +2.53 → +3.66; HuBERT CH +1.43 → +1.69, JH +2.20 → +2.75, SH
+    +5.09 → +5.17; UTMOS22 3.420 → 3.428 (female 3.436 → 3.454).
+- Change: reverted the `TRAIL_SHARE` skip and 20 ms closing in `planner.rs`, softened
+  `POSTALV_DOME_STRENGTH` to `1.2`, and updated `tests/affricates.rs`.

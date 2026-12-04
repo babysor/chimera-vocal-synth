@@ -1011,9 +1011,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             );
         }
         // Coarticulation trail capped at TRAIL_SHARE of the following vowel (experiment 122).
-        // Speech only, and not for front-end explicit aspiration/VOT. Gestures that already end
-        // on or before `t1` (such as `affricate_folds` or `voiced-stop cavity`) do not trail into
-        // the vowel and are left untouched (experiment 203).
+        // Speech only, and not for front-end explicit aspiration/VOT.
         if spoken && next_vowel && s.aspirated.is_none() && s.vot.is_none() {
             let own = |g: &Gesture| !matches!(g.label_str(), "palatalized" | "breathy");
             let reach = |g: &Gesture| g.t1 + g.ramp_out + g.release_hold.unwrap_or(0.0) - t1;
@@ -1028,9 +1026,6 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             if trail > room {
                 let k = js_max(TRAIL_FLOOR, room / trail);
                 for g in gestures[seg_first_gesture..].iter_mut().filter(|g| own(g)) {
-                    if reach(g) <= 0.0 {
-                        continue;
-                    }
                     g.t1 = t1 + js_max(0.0, g.t1 - t1) * k + js_min(0.0, g.t1 - t1);
                     g.ramp_out *= k;
                     g.release_hold = g.release_hold.map(|h| h * k);
@@ -1194,16 +1189,15 @@ const TRAIL_FLOOR: f64 = 0.4;
 /// The share of an affricate's span that is closure, the rest being frication (the TSP speakers'
 /// /tʃ/: about 55 ms of closure, 60-65 ms of frication and a fading tail; their /dʒ/: 45-55, about 45).
 const AFFRICATE_CLOSURE: f64 = 0.45;
-const AFFRICATE_FOLD_CLOSE: f64 = 0.02;
 const POSTALV_DOME_TBX: f64 = 3.4;
 const POSTALV_DOME_TBY: f64 = 7.0;
-const POSTALV_DOME_STRENGTH: f64 = 5.0;
+const POSTALV_DOME_STRENGTH: f64 = 1.2;
 
 /// An affricate's folds: apart by `open` for the frication, and together again by `t1`, as it ends. A
-/// span too short for the 20 ms closing (a fast sung note) closes faster, so the breath doesn't spill
+/// span too short for the 30 ms closing (a fast sung note) closes faster, so the breath doesn't spill
 /// into the vowel.
 fn affricate_folds(open: f64, t1: f64) -> Gesture {
-    let (hold, closing) = if t1 - open > AFFRICATE_FOLD_CLOSE { (t1 - AFFRICATE_FOLD_CLOSE, AFFRICATE_FOLD_CLOSE) } else { (open, t1 - open) };
+    let (hold, closing) = if t1 - open > 0.03 { (t1 - 0.03, 0.03) } else { (open, t1 - open) };
     Gesture::new(open, hold, 0.035, closing, 6.0, one(ControlKey::ABDUCTION, 0.36))
 }
 

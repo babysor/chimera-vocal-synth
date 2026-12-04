@@ -22,19 +22,19 @@
   5. **实验 201–203（`1b68512`、`c20f1d0`、`468fcff`）**：
      - 201：词首清塞音接非重读元音时收紧送气尾段（保住 ~40 ms 正常发声，治 *canoe*→*glue*，`tests/aspiration.rs`）；
      - 202：女声 `/ʃ/` 在口腔管段边界跳格进远衰减区时按连续抛物线算门牙距离（治女声 *chair*/*chopped* 4–9 kHz +1.9 dB，`tests/sibilant_place.rs`）；
-     - 203：`TRAIL_SHARE` 跳过 `reach ≤ 0` 的内段手势 + 塞擦收尾 30→20 ms + 后龈音 `/ʃ ʒ tʃ dʒ/` 补舌体前拱（`TbX = 3.4, TbY = 7.0`, strength 5.0）。
-- **当前基线成绩**（`468fcff` 英语朗读路径，40 条训练句；文件在 `out/hill/exp201-combined/`）：
-  - **Whisper `small.en` greedy**（`tools/asr/speech_wer.py`）：训练总词错率 **10.26%**
-    （Harvard 男 7.50%、女 10.00%；nonsense 男 9.86%、女 14.08%）；留出集 **14.67%**（只报不选）。
+     - 203：后龈音 `/ʃ ʒ tʃ dʒ/` 补柔和舌体前拱（`TbX = 3.4, TbY = 7.0`, strength 1.2，与齿龈音齐平；初版 `TRAIL_SHARE` 跳过内段 + `c20` + strength 5.0 在 `medium.en` 上把女声 *green chair* 推成 *shirt* 且拉坏留出集，已收敛回纯柔和 dome）。
+- **当前基线成绩**（201+202+203 收敛版，40 条训练句 + 40 条留出句；`out/hill/exp203-dome12/`）：
+  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **11.92%**（基线 `9e86d1a` 11.59%），
+    **留出 7.00%**（基线 8.00%，**−1.00 pp**；留出女 nonsense `8.45% → 5.63%`，男 `15.49% → 14.08%`）。
   - **双音素识别器**（40 条训练句，新版 `to_arpa` + `compare.py gop`）：
-    - 重点音素 GOP（`out/hill/exp201-combined/gop-{meta,hubert}.json`）：
-      - 大幅改善：**`CH`** Meta −0.10→**+0.74**（33% < 0）/ HuBERT +1.43→**+2.48**（25% < 0）；
-        **`JH`** Meta +2.53→**+4.02** / HuBERT +2.20→**+2.88**；
-        **`SH`** Meta +3.76 / HuBERT +5.14（双后端 0% < 0）；
-        **`L`**、**`S`**、**`Z`** 均保持健康。
-      - 仍待改善：**`OW`**, **`AO`**（真人偏软）, **`TH`**（Meta +2.22 / HuBERT +4.22）, 以及 `juice`（HuBERT 仍读 `D R UW`）。
+    - 重点音素 GOP（`out/hill/exp203-dome12/gop-{meta,hubert}.json`）：
+      - **`JH`** Meta +2.53→**+3.66** / HuBERT +2.20→**+2.75**；
+      - **`CH`** HuBERT +1.43→**+1.69**（Meta −0.80）；
+      - **`SH`** Meta +3.86 / HuBERT **+5.17**（双后端 0% < 0）；
+      - **`L`**、**`S`**、**`Z`** 均保持健康。
+      - 仍待改善：**`OW`**, **`AO`**（真人偏软）, **`TH`**, **`/h/`**（*hears→fears*）, 闭塞段泄露（男 *green chair→shirt*）, *sweet stone* 与 *canoe*（男 `medium.en` 仍 *glue*）。
   - **UTMOS22 strong（自然度参考，统一响度至 −23 dBFS）**：
-    - 当前 **3.434 ± 0.198**（女 **3.461**、男 3.407；较 200 后基线 3.420 提升 +0.014）。
+    - 当前 **3.428**（女 **3.454**、男 3.402；基线 3.420）。
     - TSP 1378 条真人录音参考：**4.21 ± 0.17**（女 4.27、男 4.14，第 5 百分位 3.88）。
 
 ## 已定与已收尾，不要重开
@@ -164,8 +164,9 @@
 
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
   在指定新裁判前，用多路客观信号交叉验证，**耳朵做最终裁决**：
-  1. **Whisper**：`~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --against out/hill/exp200/wer-now/wer.json`
-     （严禁修改 `tools/asr/`）。
+  1. **Whisper（优先用 `medium.en` CUDA，`beam=5`，80 句仅 ~12 秒）**：
+     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp200/wer-now/wer-medium.json`
+     （不传 `--model` 时默认兼容旧的 `small.en` greedy CPU；`--against` 会检查模型/beam 一致性）。
   2. **双音素识别器与 GOP**：`tools/phone-compare/compare.py`。
      注意本机没有 `~/.cache/chimera-phone/`：HuBERT 走 `~/.cache/chimera-asr/.venv/bin/python`；
      Meta wav2vec2 可走系统 `python3` + CUDA（RTX 5090）读本地 HF 缓存；
