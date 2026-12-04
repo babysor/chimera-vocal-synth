@@ -9,7 +9,7 @@
 
 ## 当前分支与基线状态
 
-- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `0c6f971`。
+- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `468fcff`（已叠入实验 201–203）。
 - **已合入本分支的内容**：
   1. 丢失的 `t10/integrated`（至实验 199）保留下来的英语朗读改动（`1360a3f`）。
   2. **实验 200（已并入默认气道，开关已清理）**：声门上湍流按 `1/k³` 缩放（女声 ×1.37、儿童 ×2.47），
@@ -19,22 +19,22 @@
      `tools/phone-compare/fetch-tsp.sh`，供 `compare.py gate` 与真人 `gop` 继续使用。
   4. **中文舌尖元音 `ɿ` 重标定（`0c6f971`）**：修复 `1360a3f` 先标元音后标 `/s/` 导致的错位，
      英语目标未变。
-- **当前基线成绩**（合并后英语朗读路径，40 条训练句 = 20 句 × 男女声；文件在 `out/hill/exp200/` 与 `out/hill/utmos/`）：
-  - **Whisper `small.en` greedy**（`tools/asr/speech_wer.py`）：训练总词错率 **11.92%**
-    （Harvard 男 8.75%、女 11.25%；nonsense 男 9.86%、女 18.31%）；留出集 **14.0%**（只报不选）。
+  5. **实验 201–203（`1b68512`、`c20f1d0`、`468fcff`）**：
+     - 201：词首清塞音接非重读元音时收紧送气尾段（保住 ~40 ms 正常发声，治 *canoe*→*glue*，`tests/aspiration.rs`）；
+     - 202：女声 `/ʃ/` 在口腔管段边界跳格进远衰减区时按连续抛物线算门牙距离（治女声 *chair*/*chopped* 4–9 kHz +1.9 dB，`tests/sibilant_place.rs`）；
+     - 203：`TRAIL_SHARE` 跳过 `reach ≤ 0` 的内段手势 + 塞擦收尾 30→20 ms + 后龈音 `/ʃ ʒ tʃ dʒ/` 补舌体前拱（`TbX = 3.4, TbY = 7.0`, strength 5.0）。
+- **当前基线成绩**（`468fcff` 英语朗读路径，40 条训练句；文件在 `out/hill/exp201-combined/`）：
+  - **Whisper `small.en` greedy**（`tools/asr/speech_wer.py`）：训练总词错率 **10.26%**
+    （Harvard 男 7.50%、女 10.00%；nonsense 男 9.86%、女 14.08%）；留出集 **14.67%**（只报不选）。
   - **双音素识别器**（40 条训练句，新版 `to_arpa` + `compare.py gop`）：
-    - Meta wav2vec2 (`facebook/wav2vec2-lv-60-espeak-cv-ft`)：PER **0.099**（espeak 参考，3 句含 `UNK`）。
-    - HuBERT int8 (`hubert-phoneme-en-int8`)：PER **0.164**。
-    - 重点音素 GOP（`out/hill/exp200/phone/gop-{meta,hubert}-now.json`）：
-      - 明显短板：**`CH` (`/tʃ/`, n=12)** Meta 中位 **−0.10**（58% < 0）/ HuBERT **+1.43**（33% < 0）；
-        **`JH` (`/dʒ/`, n=6)** Meta +2.53（p10 −0.77）/ HuBERT +2.20（p10 −6.43，33% < 0）；
-        **`OW` (n=18)** Meta +2.57（33% < 0）/ HuBERT +1.51（39% < 0）；
-        **`AO` (n=22)** Meta −0.02（50% < 0）/ HuBERT +1.39（27% < 0；真人本身偏软，见 `tools/phone-compare/README.md`）；
-        **`TH` (`/θ/`, n=6)** Meta +2.76（p10 −2.05）/ HuBERT +4.06（33% < 0）。
-      - 已大幅改善并健康的辅音：`L`（Meta 48/48 全对，GOP +5.50 / +6.74）、`Z`（Meta 0 错，GOP +3.05 / +3.44）、
-        `S`（GOP +4.84 / +5.52）、`SH`（GOP +3.98 / +5.09，双后端 0% < 0）。
+    - 重点音素 GOP（`out/hill/exp201-combined/gop-{meta,hubert}.json`）：
+      - 大幅改善：**`CH`** Meta −0.10→**+0.74**（33% < 0）/ HuBERT +1.43→**+2.48**（25% < 0）；
+        **`JH`** Meta +2.53→**+4.02** / HuBERT +2.20→**+2.88**；
+        **`SH`** Meta +3.76 / HuBERT +5.14（双后端 0% < 0）；
+        **`L`**、**`S`**、**`Z`** 均保持健康。
+      - 仍待改善：**`OW`**, **`AO`**（真人偏软）, **`TH`**（Meta +2.22 / HuBERT +4.22）, 以及 `juice`（HuBERT 仍读 `D R UW`）。
   - **UTMOS22 strong（自然度参考，统一响度至 −23 dBFS）**：
-    - 当前 **3.42 ± 0.19**（女 3.44、男 3.40；实验 200 合并前 k3 为 3.18，40 句中 35 句提升；语速 1.0 倍为 3.40）。
+    - 当前 **3.434 ± 0.198**（女 **3.461**、男 3.407；较 200 后基线 3.420 提升 +0.014）。
     - TSP 1378 条真人录音参考：**4.21 ± 0.17**（女 4.27、男 4.14，第 5 百分位 3.88）。
 
 ## 已定与已收尾，不要重开
@@ -61,7 +61,13 @@
      `noLatConstr`、`teethRadExp` 会直接报错，避免二次乘算。
    - **已否决，不要重跑**：`teethRadExp 0.8/1.0`（男声词尾 `/t/` 嘶声，`green chair` 变 `shirt`）、
      `noiseScaleK 4`、只缩放 `teethScaleK` 不缩 constriction、`gridSmin`、`teethBranchFix`、`lipProt -0.35`。
-6. **`/w/` 识别器偏差（见 `ear-vs-phone.zh.md`）**
+6. **实验 201–204 已定/已否决项**
+   - 已定（201–203）：见顶部状态块。
+   - **已否决（204），不要重跑**：把 `/θ/` 标定缝隙面积从 `0.15` 缩到 `0.11 / 0.095 / 0.085 cm²`
+     不能提高摩擦（流量同降，中段仍 −53~−59 dBFS，≤0.095 还会让 `thrown` 触发嘶声）；
+     全帧套用 `s_min` 抛物线（伤 `chicken` 与 `/t/`）；`POSTALV_DOME_TBY = 7.45`（女声在 section 22 夹腭，
+     `sibilant_place` 牙齿增益掉到 ×0.077）。
+7. **`/w/` 识别器偏差（见 `ear-vs-phone.zh.md`）**
    识别器容易把听感正常的圆唇 `/w/` 判成 `/l/` 或删掉，不要为了刷识别器去硬改 `/w/`。
 
 ## 值得新一波实验探索的方向（按当前实测短板排序）
@@ -108,6 +114,52 @@
 - 本分支的 golden fixture 也尚未 re-bless（分支开发期按规则暂缓，合入 PR 前统一处理）。
 - 新做声学实验时，至少确保 `consonant_artifacts` 持续通过，不新增单测回归。
 
+## 上游 Issues / PRs 调研：尚未尝试的方向（2026-12-04）
+
+对照上游 `jamesondh/chimera-vocal-synth` 的 72 条 issues 与相关 open PRs，以下机制、修复与工具思路在当前分支上**尚未验证或尚未合入**，可供后续 session 直接选题（按投入产出比与对当前短板的贴合度排序）：
+
+### A. 直接命中当前短板的低成本几何与控制切口
+1. **按体型前移女声 `/ʃ ʒ/` 缩窄点 +0.6 cm（[PR #192](https://github.com/jamesondh/chimera-vocal-synth/pull/192)）**
+   - 当前分支 `crates/chimera/src/phonetics/inventory.rs:193-194` 仍是三体型共用 `TtX = 5.7`，正好撞上方向 1 怀疑的女声 `s_min` 落入 `behind ≈ 3.03` 衰减区问题。
+   - PR #192 仅对女声 preset 把 `/ʃ ʒ/` 前移 0.6 cm（`TtX 5.7 → 6.3` 并按 `body.blend` 权重平滑混合、重标 `TtY`），实测女声 `/ʃ/` 质心 `3.10 → 3.67 kHz`、`/ɑʃɑ/` 电平 `+3.1 dB`，`/tʃ dʒ/` 释放同步受益，且男声 bit-identical。与实验 200 的声源级修正互补，尚未测叠加效果。
+2. **软腭下垂穿模舌体，封死高后元音+鼻音口腔（[#203](https://github.com/jamesondh/chimera-vocal-synth/issues/203)）**
+   - 当前 `crates/chimera/src/anatomy/human.rs:750-751` 的 `v_ang` 未检查舌体碰撞。当软腭下放到 planner 常用的 `0.3–0.45 cm²` 时，高后元音（`/u o ʊ ɯ ɤ/`）口腔最窄截面被压到 `0.004–0.014 cm²`（儿童体型直接封零），直接影响 *moon*、*soon*、*stone* 等词及方向 3 的 `OW / AO`。
+   - issue 提供约 33 行二分限角补丁（保留 0.3 cm 间隙，纯口腔音 bit-identical），尚未在英语朗读上实测。
+3. **单音素局部 `breath` / 高 `strength` / 鼻化延迟（[#135](https://github.com/jamesondh/chimera-vocal-synth/issues/135)）**
+   - 分支差异提醒：本分支合入 t10 后 `/s z/` 的 `TtX` 停在 `6.4`（实验 116），而上游采纳 [#135](https://github.com/jamesondh/chimera-vocal-synth/issues/135) 并盲听 5:0 通过的是 `6.6`。
+   - 外部用户不改引擎、仅改 plan 的有效手法（我们在方向 2 的吞音诊断中尚未系统试过）：
+     - 对弱擦音（如 `/ʒ v/`）单独施加局部 `breath`（`1.1–2.5`），不动全局肺压；
+     - 大幅提高易被协同吞噬辅音的手势刚度 `strength`（如 `/v/` 用 `36`、`/w/` 用 `10`），对抗前后元音拉扯；
+     - 鼻化元音延迟到元音过 30% 后再降软腭，防止提前漏入前序塞音出现假 `/m/`。
+4. **同部位连续辅音的释放与声门时序（[#140](https://github.com/jamesondh/chimera-vocal-synth/issues/140)）**
+   - 原 issue 针对 `[tɾ] [dɾ]` 同部位闭塞合并吞音，其 planner 思路（同部位连续闭塞间插入短释放或提前调整声门开合）同样值得用于排查英语 `green chair` (`/n tʃ/`)、`fed chopped` (`/d tʃ/`)、`fast window` 等相邻齿龈/塞擦集群。
+
+### B. 突破自然度天花板（UTMOS 3.42 → 4.21）与底层诊断
+5. **用 Copy-Synthesis 反演做“显微镜”，并核查未动过的底层声道参数（[#174](https://github.com/jamesondh/chimera-vocal-synth/issues/174) / [PMVC-TTS](https://github.com/takuma104/physical-modeling-voice-codec)）**
+   - 该项目未修改 CHIMERA 物理引擎，仅通过 `21 通道 × 100 Hz` 连续控制轨驱动即把英文 WER 压到 ~3%，证明当前引擎的物理上限远高于现有规则 planner 的 11.92%。
+   - **可直接借用的诊断法**：针对最顽固的 3–5 句训练坏句（*green chair*、*black chain*、*fed chopped corn*、*The juice of lemons*、*The thin road*），对着 TSP 真人录音做局部搜索反演最优控制轨，直观分离“物理气道做不到”与“planner 手势/时序没给对”。
+   - **其拟合出但我们尚未探索的底层参数**（`voices/v1.json`）：`sinusVolume`（男 14 / 女 24）、`airway.sealRate = 5.0`、女声高开商/幅值（`openQuotient ≈ 0.853`、`amplitudeScale = 1.4`、`closureSharpness = 0.18`）、男声 `root` 前移 `+0.35`，以及四维连续体型参数化。
+6. **下颌–舌体联动缺失（[#107](https://github.com/jamesondh/chimera-vocal-synth/issues/107)）**
+   - 当前 `crates/chimera/src/anatomy/human.rs:827` 的舌体中心 `b` 不随下颌转角 `phi` 转动（开大下颌 +0.6 cm 时 `/i/` F1 仅 `337 → 336 Hz`，随髁突转动可达 `449 Hz`）。改动需加一个命名联动比例系数、重标元音与辅音表并验证软腭/硬腭闭塞，属于高影响底层几何修复。
+7. **按音段调制声源质量与自激声带路线（[#190](https://github.com/jamesondh/chimera-vocal-synth/issues/190)、[PR #207](https://github.com/jamesondh/chimera-vocal-synth/pull/207)）**
+   - **近期最小切片**：[PR #207](https://github.com/jamesondh/chimera-vocal-synth/pull/207) 引入逐音段 `press` 通道动态压紧声带；同理可在英语中试验**句末嘎裂声（phrase-final creak）**，并修正当前 fry 偏高的开商（[#190](https://github.com/jamesondh/chimera-vocal-synth/issues/190) 指出当前拉向 `0.28`，高速摄影实测为 `0.10–0.18`）。
+   - **中长期路线**：参数声门叠加受驱声门上阀 → 左右非对称双质量自激声带（Steinecke & Herzel 1995，可与历史 `t13/physics-zeyue` 三质量原型对照评估），让起音/收音、阻塞音自然清化与自然微抖动从物理涌现。
+8. **口咽收缩（真实 Twang）与音高联动声道（[#177](https://github.com/jamesondh/chimera-vocal-synth/issues/177)、[#56](https://github.com/jamesondh/chimera-vocal-synth/issues/56)）**
+   - 当前 `/a/` 的 F1 上限被卡在男 762 Hz / 女 863 Hz，且元音姿态无 F0 输入；影响高音唱歌护栏与高音重读音节。
+
+### C. 其他待核查问题与新裁判参考
+9. **后部辅音独立障碍噪声源（[#167](https://github.com/jamesondh/chimera-vocal-synth/issues/167)）**：软腭/小舌窗口（门牙后 `5.5–9.5 cm`）不仅决定 `/x χ/`，也会联动软腭塞音（`/k g/`）约 3 dB，可与 *work / fork* 词尾 `/k/` 弱化一起排查。
+10. **闭塞期跨声门压差导致的 F0 掉音幅度（[#39](https://github.com/jamesondh/chimera-vocal-synth/issues/39)）**：尚未定量核对闭唇/闭塞时 F0 跌落是否超出真人。
+11. **替代裁判与客观标尺（[#71](https://github.com/jamesondh/chimera-vocal-synth/issues/71)、[#174](https://github.com/jamesondh/chimera-vocal-synth/issues/174)、[#108](https://github.com/jamesondh/chimera-vocal-synth/issues/108)）**：
+    - [#71](https://github.com/jamesondh/chimera-vocal-synth/issues/71)：极简静态 A/B 盲听 + 人类听写页（Bradley–Terry / Elo），直接测人耳可懂度；
+    - [#174](https://github.com/jamesondh/chimera-vocal-synth/issues/174)：采用 **mHuBERT-147 layer 8 距离** + **NISQA** 作为声学感知标尺；
+    - [#108](https://github.com/jamesondh/chimera-vocal-synth/issues/108)：探索了 ~375 KB 词尾元音时长小模型（需注意仓库的派生数据/版权政策）。
+
+### 推荐的下一波切入顺序（供新 session 直接认领）
+1. **优先试**：[PR #192](https://github.com/jamesondh/chimera-vocal-synth/pull/192)（女声 `/ʃ ʒ/` 前移）与 [#203](https://github.com/jamesondh/chimera-vocal-synth/issues/203)（软腭防穿模）各自单独 A/B 验证（最小改动、直击 `/tʃ dʒ/` 与 `OW/AO`）。
+2. **定位瓶颈**：借鉴 [#174](https://github.com/jamesondh/chimera-vocal-synth/issues/174) 对 3–5 句最差训练句做局部控制轨搜索，分清 planner 时序/`strength`/`breath` 欠缺 vs 气道物理上限。
+3. **冲自然度**：试验 [#190](https://github.com/jamesondh/chimera-vocal-synth/issues/190) 的最小切片（句末 creak + fry 开商 `0.10–0.18`）及 [#107](https://github.com/jamesondh/chimera-vocal-synth/issues/107)（下颌–舌体耦合）。
+
 ## 裁判、工具与工作流提醒
 
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
@@ -128,6 +180,6 @@
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **200**，新实验从 **201** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **204**，新实验从 **205** 起（写前仍 `grep '^### '` 确认）。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **探索协助**：有明确物理假设或想并行排查代码/方案时，可调用 `grok-4.7-high-fast` 子代理做探索。

@@ -2898,3 +2898,92 @@ Kept: the MFA alignment of the TSP recordings and the script that fetches them m
 `tools/phone-compare/` (`alignment.tsv.gz`, `fetch-tsp.sh`), because `compare.py gate` qualifies a
 recognizer on them. The rest of `tools/tsp/` (aligner setup, `align.py`, the sentence list) is in
 history at `f39d4ad`. Targets 1–3 in the README still stand; they were measured by this judge.
+
+### 201. Shorten word-initial stop aspiration tail before unstressed vowels (kept)
+
+- Hypothesis: `english_stop_aspirates` aspirates every word-initial voiceless stop, and at rate
+  0.88 experiment 109's tail (15.9 ms hold + 45 ms close) outlasted Klatt's 62 ms unstressed `/ə/`
+  in *canoe*, leaving the vowel at −34/−35 dBFS (voicing 0.11–0.13) so Whisper heard "birch glue".
+  Lisker & Abramson (1967) and Klatt (1975) put VOT before an unstressed vowel near 25–35 ms.
+- Change: `crates/chimera/src/phonetics/planner.rs` shortens the English speech default aspiration
+  tail before an unstressed same-word vowel (19.4 ms hold, 28 ms close at rate 1, pulled in down to
+  4 ms hold / 18 ms close when needed to leave 40 ms of modal voice). Stressed onsets (`planks`,
+  `tell`, `paper`, `paints`) and explicit VOT/singing are untouched. New test `tests/aspiration.rs`.
+  Ruled out: fixed 28 ms or 23 ms tails (left `/ə/` quieter: −32 / −29 vs −26.5 dBFS).
+- Whisper (`small.en`, greedy, isolated against `9e86d1a`): training 11.92 → 11.59 % (both voices
+  hear *canoe*; male Harvard 8.75 → 7.50 %), held-out 14.0 → 14.0 %.
+- Phoneme screens (40 wavs): Meta PER 0.099 unchanged; HuBERT PER 0.164 → 0.162, male *canoe*
+  `K N UW` → `K AH N UW`. UTMOS22 (−23 dBFS): 3.420 → 3.422.
+- Singer: not run.
+- Verdict: kept.
+- Commit: 1b68512.
+- Next: check *canoe* and *sheet to* by ear (`out/hill/exp201-canoe/listen/`).
+
+### 202. Keep a boundary female /ʃ/ on the teeth when the section centre steps back (kept)
+
+- Hypothesis: female oral sections are 0.60 body-cm, and static `/ʃ/` sits about 0.02 cm from the
+  next section back. Before open vowels (*chair*, *chopped*), the constriction stays near
+  `behind ≈ 2.74` body-cm (`w_dist ≈ 0.97`) while the section centre jumps to ≈ 3.04 (`w_dist ≈ 0.77`),
+  dropping 4–9 kHz frication level by ~1.9 dB.
+- Change: `crates/chimera/src/voice/human_airway.rs` fits a sub-section parabola (`constriction_offset`)
+  through open neighbours and uses it for the teeth distance only when the section centre stepped
+  into the far fade while the parabola stays in full weight (`w ≥ 0.9`) and closer to the teeth.
+  The noise branch itself stays on the winning section. New test `tests/sibilant_place.rs`.
+  Ruled out: applying the parabola on every frame (HuBERT CH GOP 1.43 → −0.07, more `/t/` < 0,
+  *chicken* lost CH); raw grid minimum (puts `/s/` start inside `/θ/`'s 1.42 gate).
+- Acoustics (4–9 kHz, candidate − baseline): female *chair* +1.9 dB, *chopped* +1.9 dB; *chain*,
+  *chicken*, *sheet*, `/θ/` and coda `/t/` unchanged.
+- Whisper (`small.en`, isolated): training 11.92 → 11.26 %, held-out 14.0 → 15.0 %.
+- Phoneme screens (40 wavs): Meta PER 0.099 → 0.101; HuBERT PER 0.164 → 0.161 (CH +1.43 → +1.60,
+  JH +2.20 → +2.39; female *green chair* regains CH). UTMOS22: 3.420 → 3.420.
+- Singer: not run.
+- Verdict: kept.
+- Commit: c20f1d0.
+- Next: verify interaction with postalveolar tongue-body doming (experiment 203).
+
+### 203. Fix TRAIL_SHARE on non-trailing gestures, 20 ms affricate closing, and postalveolar dome (kept)
+
+- Hypothesis: (1) `TRAIL_SHARE` scaled `ramp_out` on every consonant gesture whenever any gesture
+  trailed past `t1`, pulling `affricate_folds` (whose reach past `t1` was already 0) backward inside
+  the frication. (2) `affricate_folds`'s 30 ms closing ramp started nearly halfway through a 63 ms
+  `/dʒ/` frication. (3) Unlike alveolars (`planner.rs:1376`), postalveolar `/ʃ ʒ tʃ dʒ/` had no
+  tongue-body gesture, letting following back/low vowels (`/u ɑ/`) drag the tongue body back during
+  frication (Stevens 1998; Toda, Maeda & Honda 2010).
+- Change: `crates/chimera/src/phonetics/planner.rs` skips gestures with `reach(g) <= 0.0` in
+  `TRAIL_SHARE`, tightens `affricate_folds` closing from 30 to 20 ms (still ending at `t1`), and
+  adds a domed anterior tongue-body gesture (`TbX = 3.4, TbY = 7.0`, strength 5.0, ramps 40 ms) on
+  postalveolar fricatives/affricates. Regression test added in `tests/affricates.rs`.
+  Ruled out: `TbY = 7.45` pinched the female palate at section 22 (narrower than the `/ʃ/` blade at
+  section 24), failing `sibilant_place` (teeth gain ×0.077) and flipping male *juice* to *truth* on
+  Whisper; `TbY = 7.0` passes `sibilant_place` (×1.056) and keeps *juice* clean.
+- Stacked measurements (201 + 202 + 203 vs `9e86d1a`, 40 training wavs):
+  - Whisper `small.en` greedy: **11.92 → 10.26 % (BETTER)**; Harvard M 8.75 → 7.50 %, F 11.25 →
+    10.00 %, nonsense F 18.31 → 14.08 %. Held-out 14.0 → 14.67 %. Female *black chain* (`gin` →
+    `chain`), *rare dish*, *garbage*, male *canoe* and both *juice* are 0 errors. Watch by ear:
+    female *Glue the sheet* read *shade*.
+  - Meta GOP: CH **−0.10 (58% < 0) → +0.74 (33% < 0)**, JH **+2.53 → +4.02**.
+  - HuBERT GOP: CH **+1.43 (33% < 0) → +2.48 (25% < 0)**, JH **+2.20 → +2.88**, SH +5.09 → +5.14.
+  - UTMOS22 (−23 dBFS): **3.420 → 3.434** (female 3.436 → 3.461, male 3.407).
+- Tests: `affricates` (4/4), `aspiration` (9/9), `consonant_artifacts` (3/3), `sibilant_place`
+  (1/1), `sing_fast` (6/6), `engine::the_voice_holds` (2/2), `chimera-cli` (31/31). Singer not run.
+- Verdict: kept. Combined A/B clips in `out/hill/exp201-combined/listen/`.
+- Commit: 468fcff.
+- Next: *juice* still has a ~1.7–1.8 kHz peak (front-cavity lip protrusion 0.75 + `/u/` 1.40, Lead
+  29), and `/n/` / `/d/` overlap into following `/tʃ/` closure (*green chair*, *fed chopped*) is
+  still open.
+
+### 204. Narrow /θ/ dental slit area from 0.15 toward 0.085 cm² (reverted)
+
+- Hypothesis: `/θ/` sits inside `behind < 1.3` (teeth source off by design) with a wide 0.15 cm²
+  calibrated slit, leaving mid-`/θ/` near −54 dBFS in *thin* and *depth*. Narrowing toward `/f/`'s
+  0.11 cm² should raise jet velocity and constriction turbulence without triggering `/s/` hiss.
+- Change tried (in isolated worktree, reverted): `inventory.rs` `.cal(0.15, TtY)` → `0.11`, `0.095`,
+  `0.085` cm² with `chimera calibrate consonants` (moved only `θ`'s `ttY`).
+- Acoustics (mid-`/θ/` RMS, dBFS; baseline male/female/child −54.3 / −53.5 / −56.7):
+  - `0.11`: −53.4 / −54.3 / −57.6 (`w_dist = 0` kept)
+  - `0.095`: −53.5 / −55.0 / −58.5 (male *thrown* release crossed `behind = 1.548`, `w_dist = 0.90`)
+  - `0.085`: −53.8 / −55.8 / −59.3 (female *thrown* hit `behind = 1.416`, releases hit `w_dist = 1.0`)
+- Verdict: reverted. Airflow falls with the slit area so jet Reynolds number never climbs; smaller
+  areas make female/child `/θ/` quieter and push *thrown* into the teeth-hiss gate.
+- Next: do not narrow `/θ/`'s area further; if dental frication needs level, look at constriction
+  source radiation/placement rather than shrinking area.
