@@ -10,7 +10,7 @@ use chimera::control::score::Gesture;
 use chimera::creatures::types::ParamRole;
 use chimera::creatures::voice::CreatureVoice;
 use chimera::creatures::{CREATURES, creature_by_id};
-use chimera::math::{js_max, js_min, js_round, log10};
+use chimera::math::{js_max, js_min, js_round, log10, pow};
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BEAT_SOUNDS, BeatStep, beat_ready, parse_beat};
 use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::ipa::{skipped_ipa, tokenize_ipa};
@@ -188,6 +188,34 @@ pub struct Spoken {
     pub shown: String,
 }
 
+/// Experiment 200's three levers, off unless `CHIMERA_SPEECH_STYLE` sets them.
+/// `noiseScaleK` is the body-scale exponent (3 → female turbulence × 1/k³, male unchanged).
+/// `noLatTeeth` and `noLatConstr`, when non-zero, stop a lateral from driving the teeth and
+/// the midline frication. `teethRadExp` 0.5 flattens the teeth source's radiated level in
+/// frequency. Unset, the voice is untouched.
+fn apply_exp200(voice: &mut HumanVoice) -> Result<(), String> {
+    let Ok(raw) = std::env::var("CHIMERA_SPEECH_STYLE") else { return Ok(()) };
+    let style: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("CHIMERA_SPEECH_STYLE: {e}"))?;
+    let Some(over) = style.as_object() else { return Err("CHIMERA_SPEECH_STYLE: not a JSON object".into()) };
+    let num = |k: &str| over.get(k).and_then(|x| x.as_f64());
+    let k = voice.airway.body.scale;
+    if let Some(p) = num("noiseScaleK") {
+        let m = 1.0 / pow(k, p);
+        voice.airway.noise_gain.constriction *= m;
+        voice.airway.noise_gain.teeth *= m;
+    }
+    if num("noLatTeeth").unwrap_or(0.0) != 0.0 {
+        voice.airway.trial_no_lat_teeth = true;
+    }
+    if num("noLatConstr").unwrap_or(0.0) != 0.0 {
+        voice.airway.trial_no_lat_constr = true;
+    }
+    if let Some(e) = num("teethRadExp") {
+        voice.airway.trial_teeth_rad_exp = e;
+    }
+    Ok(())
+}
+
 /// The f0 `render text` speaks at in each body.
 pub fn text_f0(body_name: &str) -> f64 {
     match body_name {
@@ -224,6 +252,7 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         .collect();
     let mut voice = HumanVoice::new(FS, b, 2);
     voice.set_source(&SourcePatch::f0(f0));
+    apply_exp200(&mut voice)?;
     let inputs: Vec<PhraseInput> = phrases
         .iter()
         .map(|p| PhraseInput {
