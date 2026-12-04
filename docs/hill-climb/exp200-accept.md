@@ -1,8 +1,10 @@
 # Experiment 200: kept
 
-The three levers are the human airway now. There is no `CHIMERA_SPEECH_STYLE`
-switch. Supraglottal noise scales as 1/k³, a lateral no longer drives the teeth
-or the midline hiss, and the teeth source's radiated level is flat in frequency
+The three levers are the human airway now. `CHIMERA_SPEECH_STYLE` still sets
+the plan and the other voice fields; `noiseScaleK`, `noLatTeeth`, `noLatConstr`
+and `teethRadExp` are refused, because those three are no longer a switch.
+Supraglottal noise scales as 1/k³, a lateral no longer drives the teeth or the
+midline hiss, and the teeth source's radiated level is flat in frequency
 (`teethRadExp` 0.5). The numbers below are what decided the keep, measured while
 the levers were still a switch. The log entry is experiment 200 in [log.md](log.md).
 

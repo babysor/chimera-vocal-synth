@@ -1153,8 +1153,9 @@ impl AirwayNetwork {
     }
 
     fn compute_noise(&mut self) {
-        // white noise power per Hz scales with fs: normalise to a 96 kHz reference
-        let scale = self.noise_scale * sqrt(96000.0 / self.fs);
+        // white noise power per Hz scales inversely with fs: amplitude grows as √(fs/96000) to hold
+        // the spectrum constant across sample rates (96 kHz is unchanged to the bit)
+        let scale = self.noise_scale * sqrt(self.fs / 96000.0);
         let sat = 12000.0 * 12000.0 - RE_CRIT * RE_CRIT;
         for i in 0..self.noise.len() {
             let s = &mut self.noise[i];

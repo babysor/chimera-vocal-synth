@@ -100,4 +100,11 @@ pub static VOWELS: &[VowelRef] = &[
     // Hillenbrand's American /ɑ/ ("hod") is much fronter (female F2=1552 Hz, +220 Hz too front).
     // Key is ɑ + U+0320 (retracted), leaving English /ɑ/ untouched.
     vref("ɑ̠", "Finnish a (open back)", [700.0, 1180.0, 2550.0], Some([790.0, 1340.0, 2700.0]), None, false, 1.0, 0.95),
+    // English-only running-speech monophthongs. The shared "ɑ" and "u" above stay Hillenbrand's,
+    // and Finnish owns ɑ̠ (U+0320), so English takes ɑ + U+0318 and u + U+031F (only english.rs emits them).
+    // F2 = median over the 23 adult TSP speakers (Kabal, McGill; Canadian English running speech,
+    // lists 02-03 excluded), stressed tokens, corrected by the tracker's error on held vowels
+    // (hill-climb log entries 95-96); F1 and F3 Hillenbrand et al. (1995); child F2 scaled by female ratio.
+    vref("ɑ\u{0318}", "English hod (Canadian /ɑ/)", [768.0, 1102.0, 2522.0], Some([936.0, 1203.0, 2815.0]), Some([1002.0, 1310.0, 2950.0]), false, 1.0, 0.85),
+    vref("u\u{031F}", "English who'd (Canadian /u/)", [378.0, 1436.0, 2343.0], Some([459.0, 1571.0, 2735.0]), Some([494.0, 1913.0, 2988.0]), true, 0.0, 1.0),
 ];

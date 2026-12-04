@@ -3,14 +3,14 @@
 use crate::js::{fixed, num, pad_end, pad_start};
 use crate::{Ctx, FS, arg, body, body_mix, peak, repo_path, wav_name};
 use chimera::analysis::lpc::{FormantOpts, estimate_formants};
-use chimera::anatomy::human::{ArticKey, BodyMix, N_ARTIC};
+use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, N_ARTIC};
 use chimera::analysis::pitch::{YinOpts, yin_pitch};
 use chimera::control::beat_player::BeatPlayer;
 use chimera::control::score::Gesture;
 use chimera::creatures::types::ParamRole;
 use chimera::creatures::voice::CreatureVoice;
 use chimera::creatures::{CREATURES, creature_by_id};
-use chimera::math::{js_max, js_min, js_round, log10};
+use chimera::math::{js_max, js_min, js_round, log10, pow};
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BEAT_SOUNDS, BeatStep, beat_ready, parse_beat};
 use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::ipa::{skipped_ipa, tokenize_ipa};
@@ -188,6 +188,85 @@ pub struct Spoken {
     pub shown: String,
 }
 
+/// Clear-speech rate for English reading (Picheny, Durlach and Braida 1986). Singing does not use
+/// `say`. A style that sets `rate` replaces it. Hill-climb experiment 63: 0.88 took the training
+/// word error rate from 28.81 % to 23.51 %.
+const READING_RATE: f64 = 0.88;
+
+/// Fields of `CHIMERA_SPEECH_STYLE` that go to the plan; the rest (`VOICE_STYLE`) to the voice.
+/// Experiment 200's three levers are the airway, so `noiseScaleK`, `noLatTeeth`, `noLatConstr`
+/// and `teethRadExp` are not fields: applying them again would scale the noise a second time.
+const PLAN_STYLE: [&str; 18] = ["rate", "accent", "vowelSpace", "overlap", "vot", "vowelBack", "durScale", "articSpeed", "phoneLen", "phoneShift", "phoneOverlap", "vowelFinal", "vowelUnstressed", "vowelCoda", "zOpenDelay", "vOpenDelay", "sSonorantHold", "wAfterSLate"];
+const VOICE_STYLE: [&str; 13] = ["f0Scale", "pressure", "tension", "breathiness", "brightness", "roughness", "noiseGlottis", "noiseConstriction", "noiseTeeth", "loss", "epilarynx", "teethScaleK", "glottisScaleK"];
+const AIRWAY_NOW: [&str; 4] = ["noiseScaleK", "noLatTeeth", "noLatConstr", "teethRadExp"];
+
+fn style_env() -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let Ok(style) = std::env::var("CHIMERA_SPEECH_STYLE") else { return Ok(Default::default()) };
+    let style: serde_json::Value = serde_json::from_str(&style).map_err(|e| format!("CHIMERA_SPEECH_STYLE: {e}"))?;
+    let Some(over) = style.as_object() else { return Err("CHIMERA_SPEECH_STYLE: not a JSON object".into()) };
+    if let Some(k) = over.keys().find(|k| AIRWAY_NOW.contains(&k.as_str())) {
+        return Err(format!("CHIMERA_SPEECH_STYLE: {k} is the airway now"));
+    }
+    if let Some(k) = over.keys().find(|k| !PLAN_STYLE.contains(&k.as_str()) && !VOICE_STYLE.contains(&k.as_str())) {
+        return Err(format!("CHIMERA_SPEECH_STYLE: unknown field {k}"));
+    }
+    for shift in over.get("phoneShift").and_then(|m| m.as_object()).into_iter().flat_map(|m| m.values()) {
+        if let Some(k) = shift.as_object().into_iter().flat_map(|s| s.keys()).find(|k| ArticKey::from_name(k).is_none()) {
+            return Err(format!("CHIMERA_SPEECH_STYLE: phoneShift: no articulator {k}"));
+        }
+    }
+    Ok(over.clone())
+}
+
+fn speech_style(o: PlanOptions) -> Result<PlanOptions, String> {
+    let over = style_env()?;
+    if over.is_empty() {
+        return Ok(o);
+    }
+    let mut v = serde_json::to_value(&o).map_err(|e| e.to_string())?;
+    let base = v.as_object_mut().ok_or("PlanOptions is not an object")?;
+    base.extend(over.into_iter().filter(|(k, _)| PLAN_STYLE.contains(&k.as_str())));
+    serde_json::from_value(v).map_err(|e| format!("CHIMERA_SPEECH_STYLE: {e}"))
+}
+
+/// The voice half of the style: source patch, turbulence gains, and English speech's resting
+/// epilarynx (0.8, experiment 127: PER 0.1739 → 0.1529).
+fn voice_style(voice: &mut HumanVoice, f0: f64, english_speech: bool) -> Result<f64, String> {
+    let over = style_env()?;
+    let num = |k: &str| over.get(k).and_then(|x| x.as_f64());
+    let f0 = f0 * num("f0Scale").unwrap_or(1.0);
+    voice.set_source(&SourcePatch {
+        f0: Some(f0),
+        pressure: num("pressure"),
+        tension: num("tension"),
+        breathiness: num("breathiness"),
+        brightness: num("brightness"),
+        roughness: num("roughness"),
+        ..Default::default()
+    });
+    voice.airway.noise_gain.glottis *= num("noiseGlottis").unwrap_or(1.0);
+    voice.airway.noise_gain.constriction *= num("noiseConstriction").unwrap_or(1.0);
+    voice.airway.noise_gain.teeth *= num("noiseTeeth").unwrap_or(1.0);
+    let k = voice.airway.body.scale;
+    if let Some(p) = num("teethScaleK") {
+        voice.airway.noise_gain.teeth *= 1.0 / pow(k, p);
+    }
+    if let Some(p) = num("glottisScaleK") {
+        voice.airway.noise_gain.glottis *= 1.0 / pow(k, p);
+    }
+    voice.airway.net.viscous_scale *= num("loss").unwrap_or(1.0);
+    if let Some(e) = num("epilarynx").or_else(|| english_speech.then_some(0.8)) {
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, e);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+    }
+    Ok(f0)
+}
+
 /// The f0 `render text` speaks at in each body.
 pub fn text_f0(body_name: &str) -> f64 {
     match body_name {
@@ -223,7 +302,7 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         })
         .collect();
     let mut voice = HumanVoice::new(FS, b, 2);
-    voice.set_source(&SourcePatch::f0(f0));
+    let f0 = voice_style(&mut voice, f0, english_speech)?;
     let inputs: Vec<PhraseInput> = phrases
         .iter()
         .map(|p| PhraseInput {
@@ -234,13 +313,14 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         .collect();
     let plan = plan_phrases(
         &inputs,
-        &PlanOptions {
+        &speech_style(PlanOptions {
             body: body_name.into(),
             t0: 0.05,
             f0: Some(f0),
+            rate: english_speech.then_some(READING_RATE),
             english_speech,
             ..Default::default()
-        },
+        })?,
     );
     voice.schedule(&plan.gestures);
     let total = js_round(FS * (plan.end + 0.3)) as usize;
@@ -249,7 +329,65 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
     Ok(Spoken { out, plan, shown: shown.join(" | ") })
 }
 
-/// English text through G2P and the phrase planner. `render text <out> ["Text."] [body]`
+/// A list of sentences in one process. `render texts <jobs.json> <outdir> [--phones] [--jobs n]`.
+/// The jobs are `[{"stem","text","body"}, …]`. `CHIMERA_SPEECH_STYLE` applies, as for `render text`.
+pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+    let jobs_path = arg(a, 0, "");
+    let out_dir = arg(a, 1, "out/texts");
+    if jobs_path.is_empty() {
+        return Err("usage: render texts <jobs.json> <outdir> [--phones] [--jobs n]".into());
+    }
+    let phones = a.iter().any(|s| s == "--phones");
+    let jobs_n = a.windows(2).find(|w| w[0] == "--jobs").and_then(|w| w[1].parse::<usize>().ok());
+    let raw = std::fs::read_to_string(jobs_path).map_err(|e| format!("{jobs_path}: {e}"))?;
+    let jobs: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(|e| format!("{jobs_path}: {e}"))?;
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
+    let g = std::sync::Arc::new(g2p()?);
+    let n = jobs.len();
+    let threads = jobs_n.unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |p| p.get())).clamp(1, n.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let errors = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        return;
+                    }
+                    let job = &jobs[i];
+                    let Some(text) = job.get("text").and_then(|v| v.as_str()) else { continue };
+                    let body_name = job.get("body").and_then(|v| v.as_str()).unwrap_or("male");
+                    let stem = job.get("stem").and_then(|v| v.as_str()).unwrap_or("out");
+                    match say(&g, text, body_name) {
+                        Ok(s) => {
+                            let file = format!("{out_dir}/{stem}.wav");
+                            if let Err(e) = ctx.write_wav(&file, &s.out) {
+                                errors.lock().unwrap().push(e);
+                                continue;
+                            }
+                            if phones {
+                                let phones: Vec<_> = s.plan.segments.iter().map(|p| serde_json::json!([p.ipa, p.stress, p.t0, p.t1])).collect();
+                                let path = format!("{out_dir}/{stem}.json");
+                                if let Err(e) = std::fs::write(&path, serde_json::to_string(&phones).unwrap()) {
+                                    errors.lock().unwrap().push(format!("{path}: {e}"));
+                                }
+                            }
+                        }
+                        Err(e) => errors.lock().unwrap().push(format!("{stem}: {e}")),
+                    }
+                }
+            });
+        }
+    });
+    let errors = errors.into_inner().unwrap();
+    if let Some(e) = errors.first() {
+        return Err(format!("{e} ({} failed)", errors.len()));
+    }
+    Ok(())
+}
+
+/// English text through G2P and the phrase planner. `render text <out> ["Text."] [body] [--phones]`
 pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let name = arg(a, 0, "out/text");
     let text = arg(a, 1, "Hello world.");
@@ -261,6 +399,11 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     println!("{}", s.shown);
     let file = wav_name(name);
     ctx.write_wav(&file, &s.out)?;
+    if a.get(3).is_some_and(|x| x == "--phones") {
+        let phones: Vec<_> = s.plan.segments.iter().map(|p| serde_json::json!([p.ipa, p.stress, p.t0, p.t1])).collect();
+        let path = format!("{}.json", file.trim_end_matches(".wav"));
+        std::fs::write(&path, serde_json::to_string(&phones).unwrap()).map_err(|e| format!("{path}: {e}"))?;
+    }
     println!(
         "wrote {file}  {} s, rendered in {} ms",
         fixed(s.out.len() as f64 / FS, 2),

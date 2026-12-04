@@ -4,11 +4,106 @@
 
 use super::syllables::WordSource;
 use super::{Intonation, Segment};
+use crate::anatomy::human::BodyMix;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// English running-speech vowels. Each row is `(variant, base)`. The base is the shared symbol
+/// other languages and IPA input use. `ɑ̘` (`U+0318`, avoiding Finnish's `ɑ̠` `U+0320`) and `u̟`
+/// have their own calibrated targets. The rest are that base's target plus a tongue-body shift
+/// ([`spoken_shift`]); they have no table entry of their own.
+pub const VARIANTS: &[(&str, &str)] = &[
+    ("ɑ\u{0318}", "ɑ"),
+    ("i\u{0320}", "i"),
+    ("ɪ\u{0320}", "ɪ"),
+    ("ɛ\u{0320}", "ɛ"),
+    ("æ\u{0320}", "æ"),
+    ("ɔ\u{0320}", "ɔ"),
+    ("ʌ\u{0320}", "ʌ"),
+    ("ʊ\u{031F}", "ʊ"),
+    ("u\u{031F}", "u"),
+    ("ə\u{031F}", "ə"),
+    ("ɝ\u{031F}", "ɝ"),
+    // diphthong offglides and ɚ's expansion
+    ("a\u{0320}", "a"),
+    ("e\u{0320}", "e"),
+    ("o\u{0320}", "o"),
+    // diphthongs and ɚ themselves
+    ("aɪ\u{0320}", "aɪ"),
+    ("aʊ\u{0318}", "aʊ"),
+    ("ɔɪ\u{0320}", "ɔɪ"),
+    ("eɪ\u{0320}", "eɪ"),
+    ("oʊ\u{0320}", "oʊ"),
+    ("ɚ\u{031F}", "ɚ"),
+    // The article "a" and a word-initial unstressed a- (apart, across).
+    ("ɐ\u{031E}", "ɐ"),
+];
+
+/// Tongue-body offsets (cm) added to an English running-speech vowel's TbX and TbY, per body:
+/// `(variant, female (tbX, tbY), male (tbX, tbY))`. Hill-climb experiment 88, kept in batch 10.
+const SPOKEN_SHIFT: &[(&str, [f64; 2], [f64; 2])] = &[
+    ("i\u{0320}", [-0.27, 0.29], [-0.38, 0.09]),
+    ("ɪ\u{0320}", [-0.03, -0.06], [-0.31, 0.05]),
+    ("ɛ\u{0320}", [-0.11, 0.16], [-0.22, 0.49]),
+    ("æ\u{0320}", [-0.46, -0.50], [-0.34, 0.31]),
+    ("ɔ\u{0320}", [-0.17, 0.19], [-0.40, -0.14]),
+    ("ʌ\u{0320}", [-0.10, -0.12], [-0.07, -0.05]),
+    ("ʊ\u{031F}", [0.10, 0.07], [-0.03, -0.30]),
+    ("u\u{031F}", [0.21, 0.14], [0.27, -0.08]),
+    ("ə\u{031F}", [0.18, 0.01], [0.30, -0.28]),
+    ("ɝ\u{031F}", [0.05, -0.33], [0.21, -0.22]),
+    ("a\u{0320}", [-0.50, 0.19], [-0.02, 0.11]),
+    ("e\u{0320}", [-0.10, 0.06], [-0.10, 0.08]),
+    ("o\u{0320}", [-0.22, -0.50], [0.16, -0.20]),
+];
+
+/// The shared symbol of a listed variant, or `ipa` when it is not one.
+pub fn base_of(ipa: &str) -> &str {
+    VARIANTS.iter().find(|(variant, _)| *variant == ipa).map(|(_, base)| *base).unwrap_or(ipa)
+}
+
+/// The variant English emits for a shared symbol, or that symbol when none is listed.
+fn variant_of(base: &'static str) -> &'static str {
+    VARIANTS.iter().find(|(_, b)| *b == base).map(|(variant, _)| *variant).unwrap_or(base)
+}
+
+/// Tongue-body offset (tbX, tbY) for a running-speech variant, blended by body weight.
+pub fn spoken_shift(ipa: &str, body: BodyMix) -> Option<(f64, f64)> {
+    let (_, female, male) = SPOKEN_SHIFT.iter().find(|(v, _, _)| *v == ipa)?;
+    let w = body.weights();
+    let (male_w, female_w) = (w[0].1, w[1].1);
+    Some((female_w * female[0] + male_w * male[0], female_w * female[1] + male_w * male[1]))
+}
+
+/// Extra articulator offsets kept from the wide phone-only search (experiment 175).
+pub fn kept_shift(ipa: &str) -> Option<&'static [(&'static str, f64)]> {
+    Some(match ipa {
+        "u\u{031F}" => &[
+            ("tbX", 0.055),
+            ("tbY", 0.135),
+            ("jaw", -0.4),
+            ("lipAp", -0.164),
+            ("lipProt", 0.047),
+            ("lipWidth", -0.278),
+            ("root", 0.029),
+            ("larynx", -0.294),
+            ("ttCurl", 0.152),
+        ],
+        _ => return None,
+    })
+}
+
+/// Duration multiple kept with [`kept_shift`] (experiments 175 and 192).
+pub fn kept_len(ipa: &str) -> Option<f64> {
+    match ipa {
+        "u\u{031F}" => Some(0.834),
+        "v" => Some(1.25),
+        _ => None,
+    }
+}
+
 fn arpa(base: &str) -> Option<&'static str> {
-    Some(match base {
+    let shared = match base {
         "AA" => "ɑ",
         "AE" => "æ",
         "AH" => "ʌ",
@@ -49,11 +144,12 @@ fn arpa(base: &str) -> Option<&'static str> {
         "Z" => "z",
         "ZH" => "ʒ",
         _ => return None,
-    })
+    };
+    Some(variant_of(shared))
 }
-const VOWELS: [&str; 17] = ["ɑ", "æ", "ʌ", "ə", "ɔ", "aʊ", "aɪ", "ɛ", "ɝ", "ɚ", "eɪ", "ɪ", "i", "oʊ", "ɔɪ", "ʊ", "u"];
+const VOWELS: [&str; 18] = ["ɑ", "æ", "ʌ", "ə", "ɔ", "aʊ", "aɪ", "ɛ", "ɝ", "ɚ", "eɪ", "ɪ", "i", "oʊ", "ɔɪ", "ʊ", "u", "ɐ"];
 fn is_vowel(ipa: &str) -> bool {
-    VOWELS.contains(&ipa)
+    VOWELS.contains(&base_of(ipa))
 }
 /// The dictionary keeps one pronunciation per word; for these homographs it kept the rarer one
 /// (the verb "wind", past-tense "read"). Telling them apart needs grammar; the common reading wins.
@@ -74,11 +170,288 @@ const FUNCTION_WORDS: &str = "a an the of to in on at by for from with as and or
 fn is_function_word(w: &str) -> bool {
     FUNCTION_WORDS.split(' ').any(|f| f == w)
 }
-fn reduce_vowel(ipa: &str) -> Option<&'static str> {
-    Some(match ipa {
-        "ʌ" | "æ" | "ɑ" | "ɛ" | "ɔ" | "u" | "ʊ" => "ə",
+
+/// Multi-word wh-questions take falling statement intonation (experiment 193); yes/no and
+/// lone echo questions ("Who?", "What?") keep rising.
+const WH_WORDS: &str = "what when where who whom whose why which how";
+
+fn is_wh_word(w: &str) -> bool {
+    listed(WH_WORDS, w.split('\'').next().unwrap_or(w))
+}
+
+fn is_wh_question(words: &[String]) -> bool {
+    if words.len() < 2 {
+        return false;
+    }
+    let first = words[0].as_str();
+    if is_wh_word(first) {
+        return true;
+    }
+    matches!(first, "at" | "in" | "on" | "for" | "to" | "from" | "with" | "by")
+        && words.get(1).is_some_and(|w| is_wh_word(w))
+}
+
+const SUBJECT_PAUSE: f64 = 0.14;
+const FINITE_AUX: &str = "is am are was were be been do does did has have had will would shall should must might could";
+const VERB_LEMMA: &str = "make lack sell face slide break come go drink hear push sing paint eat read fix help catch shake wash teach shove choose jump pull take give get know think look want use find tell ask seem feel try leave need become keep let begin believe hold bring happen write lose pay meet learn change lead understand speak spend grow open win remember love appear buy wait serve die send expect build stay reach kill remain suggest raise pass require decide move live include continue provide consider carry turn start put sit see kick glue like swim follow stop wonder";
+const VERB_AMBIG: &str = "walk judge swing can may will fire rose watch play run set call work point stand light sound mean fall cut show";
+const VERB_DET: &str = "a an the some this that these those my your his her our their its one no every each";
+const VERB_PRON: &str = "it i you he she we they me him us them";
+
+fn listed(list: &str, w: &str) -> bool {
+    list.split(' ').any(|x| x == w)
+}
+
+fn irreg_verb(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "slid" => "slide",
+        "broke" => "break",
+        "came" => "come",
+        "sold" => "sell",
+        "went" => "go",
+        "saw" => "see",
+        "took" => "take",
+        "gave" => "give",
+        "found" => "find",
+        "told" => "tell",
+        "knew" => "know",
+        "thought" => "think",
+        "became" => "become",
+        "began" => "begin",
+        "drank" => "drink",
+        "ate" => "eat",
+        "ran" => "run",
+        "sat" => "sit",
+        "stood" => "stand",
+        "spoke" => "speak",
+        "wrote" => "write",
+        "rode" => "ride",
+        "drove" => "drive",
+        "wore" => "wear",
+        "chose" => "choose",
+        "paid" => "pay",
+        "said" => "say",
+        "heard" => "hear",
+        "held" => "hold",
+        "kept" => "keep",
+        "felt" => "feel",
+        "meant" => "mean",
+        "built" => "build",
+        "spent" => "spend",
+        "sent" => "send",
+        "bought" => "buy",
+        "brought" => "bring",
+        "caught" => "catch",
+        "taught" => "teach",
+        "left" => "leave",
+        "lost" => "lose",
+        "got" => "get",
+        "made" => "make",
+        "bound" => "bind",
+        "bit" => "bite",
+        "hid" => "hide",
+        "led" => "lead",
+        "met" => "meet",
+        "woke" => "wake",
         _ => return None,
     })
+}
+
+fn verb_stems(w: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(l) = irreg_verb(w) {
+        out.push(l.to_string());
+    }
+    if w.len() > 4 && w.ends_with("ies") {
+        out.push(format!("{}y", &w[..w.len() - 3]));
+    }
+    if w.len() > 3 && w.ends_with("es") {
+        out.push(w[..w.len() - 2].to_string());
+        out.push(format!("{}e", &w[..w.len() - 2]));
+    }
+    if w.len() > 2 && w.ends_with('s') && !w.ends_with("ss") {
+        out.push(w[..w.len() - 1].to_string());
+    }
+    if w.len() > 3 && w.ends_with("ed") {
+        out.push(w[..w.len() - 2].to_string());
+        out.push(w[..w.len() - 1].to_string());
+        if w.len() > 4 {
+            let b = w.as_bytes();
+            let c = b[w.len() - 3];
+            if c == b[w.len() - 4] && !matches!(c, b'a' | b'e' | b'i' | b'o' | b'u') {
+                out.push(w[..w.len() - 3].to_string());
+            }
+        }
+        if w.ends_with("ied") {
+            out.push(format!("{}y", &w[..w.len() - 3]));
+        }
+    }
+    out.push(w.to_string());
+    out
+}
+
+fn verb_lemma(w: &str) -> Option<String> {
+    verb_stems(w).into_iter().find(|s| listed(VERB_LEMMA, s) || listed(VERB_AMBIG, s))
+}
+
+fn base_verb(w: &str) -> bool {
+    listed(VERB_LEMMA, w) && !listed(VERB_AMBIG, w)
+}
+
+fn is_finite_verb(words: &[String], i: usize) -> bool {
+    let w = words[i].as_str();
+    let prev = if i > 0 { words[i - 1].as_str() } else { "" };
+    let next = words.get(i + 1).map(String::as_str).unwrap_or("");
+    if prev == "to" {
+        return false;
+    }
+    if listed(FINITE_AUX, w) {
+        return true;
+    }
+    if matches!(w, "can" | "may" | "will") {
+        return base_verb(next);
+    }
+    let Some(lem) = verb_lemma(w) else { return false };
+    if w == lem {
+        return listed(VERB_LEMMA, &lem) && !listed(VERB_AMBIG, &lem);
+    }
+    if listed(VERB_AMBIG, &lem) {
+        return listed(VERB_DET, next) || listed(VERB_PRON, next) || next == "to" || next.is_empty();
+    }
+    true
+}
+
+fn first_finite(words: &[String]) -> Option<usize> {
+    for i in 0..words.len() {
+        if i > 0 && words[i - 1] == "to" {
+            continue;
+        }
+        if is_finite_verb(words, i) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+const PHRASE_PREP: &str = "on in at to for with from under over across through beside into onto";
+const PHRASE_CONJ: &str = "and but";
+const PHRASE_CLAUSE: &str = "when if because who that";
+const CLAUSE_PAUSE: f64 = 0.22;
+
+fn heavy_subject(words: &[String]) -> Option<usize> {
+    first_finite(words).filter(|&i| i >= 3 || words[..i].iter().any(|w| w == "of"))
+}
+
+fn phrase_cuts(words: &[String]) -> Vec<(usize, f64)> {
+    let subject = heavy_subject(words);
+    let mut cuts: Vec<(usize, f64)> = Vec::new();
+    if let Some(at) = subject {
+        cuts.push((at, SUBJECT_PAUSE));
+    }
+    if let Some(c) = choose_extra(words, subject, PHRASE_PREP, 1, 2, true, SUBJECT_PAUSE) {
+        cuts.push(c);
+    }
+    if let Some(c) = choose_extra(words, subject, PHRASE_CONJ, 3, 2, false, SUBJECT_PAUSE) {
+        cuts.push(c);
+    }
+    if let Some(c) = choose_extra(words, subject, PHRASE_CLAUSE, 2, 1, false, CLAUSE_PAUSE) {
+        cuts.push(c);
+    }
+    cuts.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.partial_cmp(&a.1).unwrap()));
+    cuts.dedup_by(|b, a| {
+        if a.0 == b.0 {
+            a.1 = a.1.max(b.1);
+            true
+        } else {
+            false
+        }
+    });
+    if cuts.len() > subject.iter().count() {
+        let mut points = vec![0usize];
+        points.extend(cuts.iter().map(|c| c.0));
+        points.push(words.len());
+        if points.windows(2).any(|w| w[1] - w[0] < 3) {
+            return subject.map(|at| vec![(at, SUBJECT_PAUSE)]).unwrap_or_default();
+        }
+    }
+    cuts
+}
+
+fn choose_extra(words: &[String], subject: Option<usize>, list: &str, min_before: usize, min_after: usize, after_verb: bool, pause: f64) -> Option<(usize, f64)> {
+    let verb = first_finite(words);
+    let spans: Vec<(usize, usize)> = match subject {
+        Some(at) => vec![(0, at), (at, words.len())],
+        None => vec![(0, words.len())],
+    };
+    for (lo, hi) in spans {
+        for j in lo..hi {
+            if !listed(list, &words[j]) {
+                continue;
+            }
+            if after_verb && !verb.is_some_and(|v| j > v) {
+                continue;
+            }
+            if j - lo >= min_before && hi >= j + 1 + min_after {
+                return Some((j, pause));
+            }
+        }
+    }
+    None
+}
+
+fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String], cuts: &[(usize, f64)], intonation: Intonation, pause: f64) -> bool {
+    if cuts.is_empty() {
+        return false;
+    }
+    let mut points = vec![0usize];
+    for &(at, _) in cuts {
+        if at <= *points.last().unwrap() || at >= said.len() {
+            return false;
+        }
+        points.push(at);
+    }
+    points.push(said.len());
+    let mut seg_at = vec![0usize];
+    for &(at, _) in cuts {
+        let Some(c) = word_cut(segs, at) else { return false };
+        if c <= *seg_at.last().unwrap() || c >= segs.len() {
+            return false;
+        }
+        seg_at.push(c);
+    }
+    seg_at.push(segs.len());
+    let n = points.len() - 1;
+    for i in 0..n {
+        let last = i + 1 == n;
+        phrases.push(Phrase {
+            segments: segs[seg_at[i]..seg_at[i + 1]].to_vec(),
+            intonation: if last { intonation } else { Intonation::Flat },
+            pause: if last { pause } else { cuts[i].1 },
+            words: said[points[i]..points[i + 1]].to_vec(),
+        });
+    }
+    true
+}
+
+fn word_cut(segs: &[Segment], n: usize) -> Option<usize> {
+    let mut seen = 0usize;
+    for (i, s) in segs.iter().enumerate() {
+        if s.word_end == Some(true) {
+            seen += 1;
+            if seen == n {
+                return Some(i + 1);
+            }
+        }
+    }
+    None
+}
+
+fn reduce_vowel(ipa: &str) -> Option<&'static str> {
+    let plain = match base_of(ipa) {
+        "ʌ" | "æ" | "ɑ" | "ɛ" | "ɔ" | "u" | "ʊ" => "ə",
+        _ => return None,
+    };
+    Some(variant_of(plain))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,12 +516,24 @@ impl EnglishG2P {
             // the words said: a token with no sound ("--", a lone apostrophe) is left out, so
             // the n-th word ends at the n-th word end
             let mut said: Vec<String> = Vec::new();
+            let mut spoken: Vec<Vec<Segment>> = Vec::new();
             for w in words.iter() {
                 let mut ws = self.word(w, true);
                 let Some(last) = ws.last_mut() else { continue };
                 last.word_end = Some(true);
-                segs.append(&mut ws);
+                spoken.push(ws);
                 said.push(w.clone());
+            }
+            // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel.
+            for k in 0..spoken.len() {
+                if said[k] == "to" && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa)) {
+                    for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
+                        s.ipa = variant_of("ə").to_string();
+                    }
+                }
+            }
+            for mut ws in spoken {
+                segs.append(&mut ws);
             }
             apply_allophones(&mut segs);
             let q = delim.contains('?');
@@ -160,8 +545,25 @@ impl EnglishG2P {
                 0.3
             };
             words.clear();
-            if !segs.is_empty() {
-                phrases.push(Phrase { segments: segs, intonation: if q { Intonation::Question } else { Intonation::Statement }, pause, words: said });
+            if segs.is_empty() {
+                return;
+            }
+            let intonation = if q && !is_wh_question(&said) {
+                Intonation::Question
+            } else {
+                Intonation::Statement
+            };
+            if push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said), intonation, pause) {
+                return;
+            }
+            if let Some(at) = heavy_subject(&said)
+                && let Some(cut) = word_cut(&segs, at)
+                && cut < segs.len()
+            {
+                phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Flat, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
+                phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
+            } else {
+                phrases.push(Phrase { segments: segs, intonation, pause, words: said });
             }
         };
         for part in &parts {
@@ -194,6 +596,15 @@ impl EnglishG2P {
                     {
                         s.ipa = r.to_string();
                     }
+                }
+            }
+            // Running speech says the article "a", and a word-initial unstressed a- (apart,
+            // across, about), as ɐ. Only the reduced AH0: singing keeps ə.
+            if reduce && clean.starts_with('a') && entry.split(js_is_space).next() == Some("AH0") {
+                if let Some(s) = segs.first_mut()
+                    && base_of(&s.ipa) == "ə"
+                {
+                    s.ipa = variant_of("ɐ").to_string();
                 }
             }
             return segs;
@@ -253,7 +664,7 @@ fn push_seg(segs: &mut Vec<Segment>, ipa: &str) {
 fn append_s(segs: &mut Vec<Segment>) {
     match segs.last().map(|s| s.ipa.as_str()) {
         Some(last) if is_sibilant(last) => {
-            push_seg(segs, "ɪ");
+            push_seg(segs, variant_of("ɪ"));
             push_seg(segs, "z");
         }
         Some("p" | "t" | "k" | "f" | "θ") => push_seg(segs, "s"),
@@ -311,18 +722,22 @@ pub fn arpabet_to_segments(phones: &str) -> Vec<Segment> {
         };
         let Some(mut ipa) = arpa(base) else { continue };
         if base == "AH" && stress == 0 {
-            ipa = "ə";
+            ipa = variant_of("ə");
         }
         if base == "ER" && stress == 0 {
-            ipa = "ɚ";
+            ipa = variant_of("ɚ");
         }
         out.push(Segment { ipa: ipa.to_string(), stress: Some(if is_vowel(ipa) { stress } else { 0 }), ..Default::default() });
     }
     out
 }
 
-/// American English allophones: flapping and velarised coda /l/ (in place).
-fn apply_allophones(segs: &mut [Segment]) {
+/// A glottal stop before a stressed vowel that starts a word after another vowel.
+/// `0.035 × 0.88`: English reading runs at 0.88, so the stop comes out 35 ms (experiment 66).
+const VOWEL_HIATUS_GLOTTAL: f64 = 0.035 * 0.88;
+
+/// American English allophones: flapping, velarised coda /l/, and a glottal stop in a vowel hiatus.
+fn apply_allophones(segs: &mut Vec<Segment>) {
     for i in 1..segs.len().saturating_sub(1) {
         let (prev, next) = (&segs[i - 1], &segs[i + 1]);
         let pv = is_vowel(&prev.ipa) || prev.ipa == "ɹ";
@@ -344,6 +759,18 @@ fn apply_allophones(segs: &mut [Segment]) {
         if !next_vowel || segs[i].word_end == Some(true) {
             segs[i].ipa = "ɫ".into();
         }
+    }
+    // a stressed vowel starting a word after a vowel ("saw apples"): a short glottal stop.
+    let mut at = Vec::new();
+    for i in 1..segs.len() {
+        let prev = &segs[i - 1];
+        let stressed = matches!(segs[i].stress, Some(1) | Some(2));
+        if prev.word_end == Some(true) && is_vowel(&prev.ipa) && is_vowel(&segs[i].ipa) && stressed {
+            at.push(i);
+        }
+    }
+    for i in at.into_iter().rev() {
+        segs.insert(i, Segment { ipa: "ʔ".into(), dur: Some(VOWEL_HIATUS_GLOTTAL), stress: Some(0), ..Default::default() });
     }
 }
 
@@ -479,7 +906,7 @@ pub fn letter_to_sound(word: &str) -> Vec<Segment> {
                 continue;
             }
             if !ph.is_empty() {
-                phones.extend(ph.split(' '));
+                phones.extend(ph.split(' ').map(variant_of));
             }
             i += g.len();
             done = true;

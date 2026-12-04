@@ -48,13 +48,29 @@ fn default_brightness() -> f64 {
 
 /// `pressure` 7.2 holds what the folds read in vowels, 7.1-7.2 cmH₂O, once the lungs' port stopped taking
 /// its 0.8 (hill-climb log, experiment 30).
-pub const DEFAULT_SOURCE: VoiceSource = VoiceSource { f0: 110.0, glide: 0.06, pressure: 7.2, breathiness: 0.15, tension: 0.5, fry: 0.0, roughness: 0.1, vibrato_depth: 0.0, vibrato_rate: 6.0, drift: 5.0, voiced: true, brightness: 0.25 };
+pub const DEFAULT_SOURCE: VoiceSource = VoiceSource { f0: 110.0, glide: 0.06, pressure: 7.2, breathiness: 0.15, tension: 0.5, fry: 0.0, roughness: 0.0, vibrato_depth: 0.0, vibrato_rate: 6.0, drift: 5.0, voiced: true, brightness: 0.25 };
 
 /// Vocal effort from the lung pressure (cmH₂O). The folds read 0.8 less than the lungs while the
 /// lungs' port took its share, so `(lungs − 3)/10` was this law on the same folds' pressure. The port's fix
 /// moves neither the folds' pressure nor their effort (hill-climb log, experiment 32).
 fn effort_at(pressure: f64) -> f64 {
     clamp((pressure.abs() - 2.2) / 10.0, 0.0, 1.0)
+}
+
+/// `effort_at` of the speaking pressure, 7.2 cmH₂O. Every effort law below is zero here, so speech
+/// at that pressure is the voice it was.
+const SPEAKING_EFFORT: f64 = 0.5;
+
+/// Closure and skew of the area pulse. The closure steepens only above the speaking effort:
+/// Gauffin and Sundberg 1989, as cited by Sundberg (STL-QPSR 2–3/1994), have the source partials
+/// near 3 kHz rising about half again as much as those near 500 Hz when the voice gets louder.
+fn glottal_shape(s: VoiceSource, effort: f64) -> (f64, f64) {
+    let bright = s.brightness - DEFAULT_SOURCE.brightness;
+    let by_tension = 0.4 * s.tension + 1.375 * js_max(0.0, s.tension - 0.6);
+    let over = js_max(0.0, effort - SPEAKING_EFFORT);
+    let sharp = clamp(by_tension + 0.8 * bright + 0.30 * over, 0.0, 1.0);
+    let skew = 0.56 + 0.16 * s.tension + 0.2 * bright;
+    (sharp, skew)
 }
 
 /// `Partial<VoiceSource>`.
@@ -402,14 +418,16 @@ impl HumanVoice {
         // 3-8 dB too much energy above 2 kHz. Pressing harder than that brings the abrupt closure
         // back, up to 0.95 at full tension, so a pressed voice still has its edge. Brightness moves
         // the closure from there, and shortens or lengthens the closing phase: 0 closes as softly as
-        // the model allows, 1 about as abruptly as a pressed voice.
-        let bright = s.brightness - DEFAULT_SOURCE.brightness;
-        let by_tension = 0.4 * s.tension + 1.375 * js_max(0.0, s.tension - 0.6);
-        g.closure_sharpness = clamp(by_tension + 0.8 * bright, 0.0, 1.0);
-        g.skew = 0.56 + 0.16 * s.tension + 0.2 * bright;
+        // the model allows, 1 about as abruptly as a pressed voice. Above the speaking effort the
+        // closure steepens further (`glottal_shape`); `control` applies the same law to the effort
+        // the breath actually has.
+        let eff = if self.score.size() == 0 { effort_at(s.pressure) } else { g.effort };
+        let (sharp, skew) = glottal_shape(s, eff);
+        g.closure_sharpness = sharp;
+        g.skew = skew;
         g.fry = s.fry;
-        // Jitter of a healthy, trained voice at the default roughness (0.1): about 0.45 %, well
-        // under the clinical threshold (MDVP: 1.04 %).
+        // The speaking default is the floor (experiment 153): jitter 0.21 % and shimmer 0.02.
+        // Roughness 0.1 was 0.45 % and 0.042, and taking it off raised UTMOS 3.135 → 3.187.
         g.jitter = 0.0021 + 0.0245 * s.roughness;
         g.shimmer = 0.02 + 0.22 * s.roughness;
         g.diplophonia = if s.roughness > 0.5 { (s.roughness - 0.5) * 1.4 } else { 0.0 };
@@ -593,6 +611,9 @@ impl HumanVoice {
         // vocal effort follows the pressure actually applied: a harder breath (a louder sung note)
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
         self.glottis.params.effort = effort_at(self.source.pressure * self.gate);
+        let (sharp, skew) = glottal_shape(self.source, self.glottis.params.effort);
+        self.glottis.params.closure_sharpness = sharp;
+        self.glottis.params.skew = skew;
         // pitch glide
         let g = js_max(0.002, if self.score_f0.is_some() { 0.03 } else { self.source.glide });
         self.f0 *= pow(f0_target * self.bend / self.f0, 1.0 - exp(-dt / g));

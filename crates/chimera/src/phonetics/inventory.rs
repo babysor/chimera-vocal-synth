@@ -187,8 +187,9 @@ fn base() -> Vec<PhonemeDef> {
         c("v", "voiced labiodental fricative", M::Fricative, Voiced, "labiodental", t(&[(Labiodental, 1.0), (LipAp, 0.06)]), &[Labiodental, LipAp], 0.08).cal(0.13, LipAp),
         c("θ", "voiceless dental fricative", M::Fricative, Voiceless, "dental", t(&[(TtX, 6.85), (TtY, 8.5)]), &TIP, 0.11).cal(0.15, TtY),
         c("ð", "voiced dental fricative", M::Fricative, Voiced, "dental", t(&[(TtX, 6.85), (TtY, 8.5)]), &TIP, 0.07).cal(0.17, TtY),
-        c("s", "voiceless alveolar fricative", M::Fricative, Voiceless, "alveolar", t(&[(TtX, 6.6), (TtY, 8.8), (Jaw, 0.3)]), &[TtX, TtY, Jaw], 0.12).cal(0.085, TtY),
-        c("z", "voiced alveolar fricative", M::Fricative, Voiced, "alveolar", t(&[(TtX, 6.6), (TtY, 8.8), (Jaw, 0.3)]), &[TtX, TtY, Jaw], 0.09).cal(0.1, TtY),
+        // TtX 6.3→6.4: the calibrated tip then sits ~0.1 lower; less /s/→ʃ and /z/→s (hill-climb log, experiment 116)
+        c("s", "voiceless alveolar fricative", M::Fricative, Voiceless, "alveolar", t(&[(TtX, 6.4), (TtY, 9.15), (Jaw, 0.3)]), &[TtX, TtY, Jaw], 0.12).cal(0.085, TtY),
+        c("z", "voiced alveolar fricative", M::Fricative, Voiced, "alveolar", t(&[(TtX, 6.4), (TtY, 9.15), (Jaw, 0.3)]), &[TtX, TtY, Jaw], 0.09).cal(0.1, TtY),
         c("ʃ", "voiceless postalveolar fricative", M::Fricative, Voiceless, "postalveolar", t(&[(TtX, 5.7), (TtY, 9.5), (Jaw, 0.35), (LipProt, 0.75), (LipWidth, 0.2)]), &[TtX, TtY, Jaw, LipProt, LipWidth], 0.12).cal(0.2, TtY),
         c("ʒ", "voiced postalveolar fricative", M::Fricative, Voiced, "postalveolar", t(&[(TtX, 5.7), (TtY, 9.5), (Jaw, 0.35), (LipProt, 0.75), (LipWidth, 0.2)]), &[TtX, TtY, Jaw, LipProt, LipWidth], 0.09).cal(0.22, TtY),
         c("ʂ", "voiceless retroflex fricative", M::Fricative, Voiceless, "retroflex", t(&[(TtX, 5.45), (TtY, 9.7), (TtCurl, 0.9)]), TIP_CURL, 0.12).cal(0.15, TtY),
@@ -221,19 +222,23 @@ fn base() -> Vec<PhonemeDef> {
         c("dʐ", "voiced retroflex affricate", M::Affricate, Voiced, "retroflex", t(RETRO_STOP), TIP_CURL, 0.12).rel("ʐ"),
         c("pf", "voiceless labiodental affricate", M::Affricate, Voiceless, "labiodental", t(BILABIAL), &LIPS, 0.14).rel("f"),
         // approximants, laterals, taps, trills
-        c("w", "labial-velar approximant", M::Approximant, Voiced, "labial-velar", t(&[(LipAp, 0.28), (LipProt, 1.0), (LipWidth, 0.05), (TbX, 2.45), (TbY, 7.45)]), &[LipAp, LipProt, LipWidth, TbX, TbY], 0.06),
+        // /w/ ≈ short /u/: batch 10 overshot (tbX 2.15, lipAp 0.18). Exp 140 KEEP: toward
+        // male /u/. Labial on-glide into the next vowel is planner `w-round` (exp. 142).
+        c("w", "labial-velar approximant", M::Approximant, Voiced, "labial-velar", t(&[(LipAp, 0.28), (LipProt, 1.40), (LipWidth, 0.05), (TbX, 2.30), (TbY, 7.45 - 0.10)]), &[LipAp, LipProt, LipWidth, TbX, TbY], 0.06),
         c("ʋ", "labiodental approximant", M::Approximant, Voiced, "labiodental", t(&[(Labiodental, 0.9), (LipAp, 0.25)]), &[Labiodental, LipAp], 0.06),
-        c("ɹ", "alveolar approximant", M::Approximant, Voiced, "postalveolar", t(&[(TtX, 5.35), (TtY, 9.35), (TtCurl, 0.85), (LipProt, 0.5), (LipWidth, 0.3), (Root, -0.6), (TbX, 2.3), (TbY, 7.1)]), &[TtX, TtY, TtCurl, LipProt, LipWidth, Root], 0.065),
+        // curl 1.0, root −0.75, lipProt 0.75: more rhotic (was 0.85 / −0.6 / 0.5); experiment 110
+        c("ɹ", "alveolar approximant", M::Approximant, Voiced, "postalveolar", t(&[(TtX, 5.35), (TtY, 9.35), (TtCurl, 1.0), (LipProt, 0.75), (LipWidth, 0.3), (Root, -0.75), (TbX, 2.3), (TbY, 7.1)]), &[TtX, TtY, TtCurl, LipProt, LipWidth, Root], 0.065),
         c("ɻ", "retroflex approximant", M::Approximant, Voiced, "retroflex", t(&[(TtX, 5.4), (TtY, 9.55), (TtCurl, 1.0)]), TIP_CURL, 0.065),
         c("j", "palatal approximant", M::Approximant, Voiced, "palatal", t(&[(TbX, 3.8), (TbY, 7.95), (Jaw, 0.25)]), &BODY, 0.055),
         c("ɥ", "labial-palatal approximant", M::Approximant, Voiced, "labial-palatal", t(&[(TbX, 3.8), (TbY, 7.95), (Jaw, 0.25), (LipAp, 0.28), (LipProt, 1.0), (LipWidth, 0.05)]), &[TbX, TbY, Jaw, LipAp, LipProt, LipWidth], 0.055),
         c("ɰ", "velar approximant", M::Approximant, Voiced, "velar", t(&[(TbX, 2.35), (TbY, 7.45)]), &BODY, 0.06),
-        c("l", "alveolar lateral approximant", M::Lateral, Voiced, "alveolar", tg(ALV_STOP, &[(Lateral, 1.0)]), &[TtX, TtY, Lateral], 0.065),
+        // tip 0.25 cm lower than ALV_STOP (9.68→9.43): less stop-like /l/ (hill-climb log, experiment 113)
+        c("l", "alveolar lateral approximant", M::Lateral, Voiced, "alveolar", tg(ALV_STOP, &[(Lateral, 1.0), (TtY, 9.43)]), &[TtX, TtY, Lateral], 0.065),
         // Clear lateral with soft secondary tongue-body anchor (Finnish /l/): midline alveolar
         // seal with smooth (strength 2.2) dorsum stabilization so u̠→l→i ("tuli", "tulli")
         // doesn't sweep through [j] and u̠→l→u̠ ("laulu") doesn't jerk at strength 40.
         c("l̪", "clear anchored lateral approximant", M::Lateral, Voiced, "dental", tg(ALV_STOP, &[(Lateral, 1.0), (TbX, 2.35), (TbY, 6.7)]), &[TtX, TtY, Lateral], 0.075),
-        c("ɫ", "velarised lateral", M::Lateral, Voiced, "alveolar", tg(ALV_STOP, &[(Lateral, 1.0), (TbX, 1.9), (TbY, 6.8)]), &[TtX, TtY, Lateral, TbX, TbY], 0.075),
+        c("ɫ", "velarised lateral", M::Lateral, Voiced, "alveolar", tg(ALV_STOP, &[(Lateral, 1.0), (TbX, 1.9), (TbY, 6.8), (TtY, 9.43)]), &[TtX, TtY, Lateral, TbX, TbY], 0.075),
         c("ɭ", "retroflex lateral", M::Lateral, Voiced, "retroflex", tg(RETRO_STOP, &[(Lateral, 1.0)]), &[TtX, TtY, TtCurl, Lateral], 0.065),
         c("ʎ", "palatal lateral", M::Lateral, Voiced, "palatal", tg(PAL_STOP, &[(Lateral, 1.0)]), &[TbX, TbY, Lateral], 0.07),
         c("ɾ", "alveolar tap", M::Tap, Voiced, "alveolar", t(ALV_STOP), &TIP, 0.025),

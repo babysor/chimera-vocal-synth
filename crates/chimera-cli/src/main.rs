@@ -108,6 +108,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             match *kind {
                 "speech" => render::speech(&ctx, rest),
                 "text" => render::text(&ctx, rest),
+                "texts" => render::texts(&ctx, rest),
                 "turkish" => render::turkish(&ctx, rest),
                 "finnish" => render::finnish(&ctx, rest),
                 "song" => render::song(&ctx, rest),
