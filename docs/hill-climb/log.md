@@ -3499,3 +3499,32 @@ recorded here so future runs do not repeat exhausted leads:
   remaining UTMOS gap (3.668 → 4.21), Probe 1 + Waves 1–7 confirm the ceiling is now nonlinear
   aeroelastic source-tract coupling and learned/real sentence-level prosody rather than static
   parametric glottis or tract-damping knobs.
+
+### 222. Dental-only flat-slit Strouhal bandwidth for /θ ð/ (kept)
+
+- Hypothesis: `HumanAirway::update_noise` applied a fixed 2600 Hz lowpass (`350–2600 Hz`) to all
+  non-teeth constrictions, treating wide flat dental slits (`/θ ð/`, width ~2.4 body-cm, height
+  `h = A / 2.4k`, eddy scale `d_h = 2h`) like circular pipes and cutting off `/θ/`'s 4–9 kHz flat
+  broadband hiss (Exp 204 showed shrinking area fails). Applying the flat-slit Strouhal top
+  frequency (`0.30 · v / d_h`, clamped to 9.5 kHz, highpass 900 Hz, power-matched `√(2600/f_top)`)
+  strictly to dental openings (`behind ∈ (-0.1, 1.55)` body-cm, `labiodental = 0`, past stop seal)
+  lifts `/θ/` toward TSP without brightening `/f v/` (already at TSP 103.6 vs 103.3 dB) or
+  touching `/p b/` or sibilants `/s z ʃ ʒ/`.
+- Change: `crates/chimera/src/voice/human_airway.rs` adds `flat_slit_band()` and passes
+  `a.labiodental` into `update_noise`, with unit test
+  `dental_slit_opens_above_the_lips_and_the_sibilants`. Ruled out: including `/f v/` at 5.5 or
+  3.8 kHz cap (brightened `/f/` +3.3 to +5.8 dB, flipped female *lack* → *like*); scaling Reynolds
+  number by `d_h/d_circle` (ducked `/f θ/` 5–12 dB in the saturated Re law).
+- Acoustics: `/θ/` 6–9 kHz **+6.90 dB** (`94.15 → 101.05 dB` vs real TSP `104.3 dB`, centroid
+  **+772 Hz**); `/f/` and `/s/` unchanged (`0.00 dB`).
+- Whisper `medium.en` (`beam=5`, CUDA) vs `a496aa4` (`out/hill/exp222-dental-slit/`): train
+  **2.98 → 2.98 %** (9/302), held-out **7.67 → 8.00 %** (24/300).
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.668 → 3.671 ± 0.189 (+0.003, 21/40; male 3.699 /
+  female 3.644)**.
+- Tests (release): `dental_slit` unit 1/1, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14,
+  `consonant_artifacts` 3/3, `english` 16/16, `homorganic_fricative` 1/1, `sibilant_place` 1/1,
+  `engine::the_voice_holds` 2/2. Bench (`os=2`): isolated 36.3% vs 36.6% (37.3% under parallel
+  load).
+- Listen: `out/hill/exp222-dental-slit/listen/` (owner ear-check approved).
+- Verdict: kept.
+- Commit: `99e71b9`.
