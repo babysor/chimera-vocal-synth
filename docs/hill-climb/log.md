@@ -3117,7 +3117,7 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   **11.92 → 7.95 % (BETTER)**, held-out **7.00 → 7.33 %**. Harvard female **8.75 → 3.75 %**;
   female *dark blue background* gone from the error list; male *canoe* still *glue*.
 
-### 208. English /oʊ/ back-u + 60% nucleus and female /ɔ/ raise-round; keep WER path, leave creak off (recorded; not merged on 95a4d05)
+### 209. English /oʊ/ back-u + 60% nucleus and female /ɔ/ raise-round; keep WER path, leave creak off (recorded; not merged on 95a4d05)
 
 - Hypothesis / diagnosis (`out/hill/ow_ao_diag/`): low OW/AO medians were mostly
   mislabeled refs (`on`/`soft` as AO, `four`/`doors` as OW). Among true tokens, *rope* fails

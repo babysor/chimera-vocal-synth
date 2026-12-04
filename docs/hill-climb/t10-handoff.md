@@ -32,7 +32,8 @@
       - **`CH`** HuBERT +1.43→**+1.69**（Meta −0.80）；
       - **`SH`** Meta +3.86 / HuBERT **+5.17**（双后端 0% < 0）；
       - **`L`**、**`S`**、**`Z`** 均保持健康。
-      - 仍待改善：**`OW`**, **`AO`**（真人偏软）, **`TH`**, **`/h/`**（*hears→fears*）, 闭塞段泄露（男 *green chair→shirt*）, *sweet stone* 与 *canoe*（男 `medium.en` 仍 *glue*）。
+      - 仍待改善：**`TH`**, **`/h/`**（*hears→fears*）, *green chair* 残留, *canoe*（男 `medium.en` 仍 *glue*）。
+        **`OW`/`AO`**：真短板已定位（见 log §209）；可懂度栈（OW60+女声 AO bback、无 creak）在 87fc890 上 medium.en 11.92→9.93，但叠到 206–207 后暂不默认合入。
   - **UTMOS22 strong（自然度参考，统一响度至 −23 dBFS）**：
     - 当前 **3.428**（女 **3.454**、男 3.402；基线 3.420）。
     - TSP 1378 条真人录音参考：**4.21 ± 0.17**（女 4.27、男 4.14，第 5 百分位 3.88）。
@@ -69,6 +70,11 @@
      `sibilant_place` 牙齿增益掉到 ×0.077）。
 7. **`/w/` 识别器偏差（见 `ear-vs-phone.zh.md`）**
    识别器容易把听感正常的圆唇 `/w/` 判成 `/l/` 或删掉，不要为了刷识别器去硬改 `/w/`。
+
+8. **实验 209（OW / 女声 AO / creak 联合）已定决策**
+   - **保 WER 路径**：英语 `oʊ` 用后圆唇 `u` + 主核 60%，女声 `/ɔ/` 用 bback 抬高圆唇；**不要**与句末 creak 叠用（creak 单独可抬 UTMOS，但联合会把 medium.en 训练 WER 从 ~9.9 拉回 ~11.3）。
+   - **暂不并入默认**：在已含 206–207 的 `95a4d05` 上再叠 OW+AO+#203 时 WER 9.27→9.60（NO CLEAR CHANGE），先停在 worktree / 记录里；细节与矩阵见 `log.md` §209 与 `out/hill/exp208/`。
+   - **已排除，不要重跑**：#39 压低闭塞期 F0；PMVC 静态 `sinusVol`/`openPhase`/`closureSharp`/`rootShift`；用 mHuBERT-147 L8 当 ladder 裁判（它不单调）。
 
 ## 值得新一波实验探索的方向（按当前实测短板排序）
 
@@ -181,6 +187,6 @@
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **204**，新实验从 **205** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **209**，新实验从 **210** 起（写前仍 `grep '^### '` 确认）。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **探索协助**：有明确物理假设或想并行排查代码/方案时，可调用 `grok-4.7-high-fast` 子代理做探索。
