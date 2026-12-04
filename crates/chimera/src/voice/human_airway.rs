@@ -39,6 +39,28 @@ const ASPIRATION_HZ: f64 = 2500.0;
 /// The aspiration noise's band centre (Hz) at the male body scale.
 const MALE_ASPIRATION_HZ: f64 = 1700.0;
 
+/// Where a smooth constriction sits inside the section that holds it, in sections from the centre.
+///
+/// The section centre is half a bin off whenever the narrowest point lies on a boundary, and it
+/// jumps a whole bin when that point crosses one. The female oral grid is 0.60 body-cm, and her
+/// /ʃ/ sits about 0.02 cm from the next section back, so before an open vowel the centre steps
+/// from behind ≈ 2.45 to ≈ 3.04 body-cm and the teeth weight falls into `1 − smooth(2.6, 4.0)`.
+/// A parabola through this section and its open neighbours stays on the constriction (the raw
+/// grid sample does not: at the start of /s/ it sits on the incisors and the /θ/ gate cuts the
+/// hiss). A sealed neighbour is a contact, not a lower point of the same channel. Clamped to the
+/// section, so the jet's branch stays the section that owns the minimum.
+fn constriction_offset(areas: &[f64], i: usize) -> f64 {
+    let y1 = areas[i];
+    let y0 = if i > 0 && areas[i - 1] > 0.0 { areas[i - 1] } else { y1 };
+    let y2 = if i + 1 < areas.len() && areas[i + 1] > 0.0 { areas[i + 1] } else { y1 };
+    let c = 0.5 * (y0 + y2) - y1;
+    if !(c > 1e-12) {
+        return 0.0;
+    }
+    let b = 0.5 * (y2 - y0);
+    js_min(0.5, js_max(-0.5, -b / (2.0 * c)))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseGains {
     pub glottis: f64,
@@ -388,8 +410,25 @@ impl HumanAirway {
                 // A lateral keeps a side channel: it does not hiss down the midline (experiment 200).
                 let w_lat_c = 1.0 - smooth(0.65, 0.95, lateral);
                 list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c).band(2600.0, 350.0));
-                // obstacle source: a narrow anterior jet impinging on the incisors (sibilants)
-                let s_min = if min_i < n_ph_i { (min_i as f64 + 0.5) * dx_ph } else { self.ph_len + ((min_i - n_ph_i) as f64 + 0.5) * dx_or };
+                // obstacle source: a narrow anterior jet impinging on the incisors (sibilants).
+                // The section centre is where /s/ and a mid-section /ʃ/ were weighed. It is wrong
+                // only when the constriction sits on the section's edge and the centre has stepped
+                // into the far fade (`behind` 2.6–4) while the constriction has not: the female
+                // /ʃ/ before an open vowel. A posterior narrowing (an affricate's closure) stays
+                // on the centre, and so does anything the sub-bin place would move toward the
+                // teeth gate.
+                let s_min = {
+                    let local = if min_i < n_ph_i { min_i as usize } else { (min_i - n_ph_i) as usize };
+                    let areas = if min_i < n_ph_i { self.ph_min.as_slice() } else { self.or_min.as_slice() };
+                    let centre = if min_i < n_ph_i { (min_i as f64 + 0.5) * dx_ph } else { self.ph_len + (local as f64 + 0.5) * dx_or };
+                    let s_par = centre + constriction_offset(areas, local) * dx;
+                    let scale = self.body.scale;
+                    let behind_of = |s: f64| (f.teeth_s - s) / scale;
+                    let weight = |b: f64| smooth(1.42, 1.58, b) * (1.0 - smooth(2.6, 4.0, b));
+                    let (b_c, b_p) = (behind_of(centre), behind_of(s_par));
+                    let (w_c, w_p) = (weight(b_c), weight(b_p));
+                    if b_c > b_p && w_p >= 0.9 && w_c < w_p { s_par } else { centre }
+                };
                 let behind = (f.teeth_s - s_min) / self.body.scale;
                 // a jet that leaves its channel at the teeth doesn't strike them. /θ/ stays inside
                 // 1.4 body-cm of them, its release included (to 1.38); /s/ stays beyond 1.6 (the
