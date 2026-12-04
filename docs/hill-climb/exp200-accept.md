@@ -8,7 +8,8 @@ listener decide, in that order (`docs/hill-climb/README.md`).
 The lost tree's phone-error table (Meta 0.1910 → 0.1838, HuBERT 0.2095 → 0.2021,
 TSP 0.757 → 0.647) was measured after experiment 199, on an engine this branch is
 not. Do not treat those numbers as this branch's target. This branch's bar is a
-fresh `zero` run of this binary.
+fresh `zero` run of this binary. The lost tree's record through experiment 199 is
+[t10-handoff.md](t10-handoff.md).
 
 `compare tsp` and `tools/asr/speech_wer.py` both speak through `render::say`, so
 the variable is read. `consonant_artifacts` builds its own voice and does not, so
