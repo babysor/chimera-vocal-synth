@@ -909,7 +909,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let aspirated = s.aspirated.unwrap_or_else(|| next_vowel && !prev_seg.is_some_and(|p| p.ipa == "s"));
                 // 30 ms accounted for by the 45 ms default ramp-out (used for explicit front-end VOT).
                 let ramp_vot = 0.03;
-                let past = match (aspirated, s.vot) {
+                let mut past = match (aspirated, s.vot) {
                     (true, None) => default_vot / rate * 0.4,
                     (true, Some(v)) => js_max(0.0, v - ramp_vot) / rate,
                     (false, _) => 0.012 * 0.4,
@@ -918,11 +918,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // (< 30 ms) also tightens the glottal closing ramp so the folds open early during
                 // closure (0.36, no [d] bleed) and snap shut on release without an English [tʰ]
                 // breathy tail.
-                let (open_frac, ramp_out) = match (aspirated, s.short_ramp == Some(true), s.vot) {
+                let (open_frac, mut ramp_out) = match (aspirated, s.short_ramp == Some(true), s.vot) {
                     (true, true, Some(v)) if v < ramp_vot => (0.10, js_max(0.010, 0.045 * (v / ramp_vot))),
                     (true, _, _) => (0.25, 0.045),
                     (false, _, _) => (0.25, 0.02),
                 };
+                // English default aspiration before an unstressed vowel only. Stressed onsets keep
+                // experiment 109. An explicit VOT or `short_ramp` (Mandarin, Korean, Finnish) is left
+                // alone, and so is singing.
+                if aspirated && s.vot.is_none() && s.short_ramp != Some(true) && o.english_speech && spoken && o.open_end != Some(true) {
+                    if let Some(vdur) = unstressed_nucleus_dur(&segs, &times, i) {
+                        let (p, r) = unstressed_aspiration_tail(vdur, rate);
+                        past = p;
+                        ramp_out = r;
+                    }
+                }
                 let abd = if aspirated {
                     if s.short_ramp == Some(true) { 0.36 } else { ASPIRATED_ABDUCTION }
                 } else {
@@ -1288,6 +1298,65 @@ const PLACED_CLOSURE_DELAY: f64 = 0.025;
 const DEFAULT_VOT: f64 = 0.035;
 const ASPIRATED_ABDUCTION: f64 = 0.28;
 const UNASPIRATED_ABDUCTION: f64 = 0.22;
+/// Where a cosine ramp of abduction 0.28 reaches modal adduction (below 0.08 cm²).
+/// activation = 0.5 + 0.5·cos(πu); u = arccos(2·0.08/0.28 − 1) / π. The voicing gate
+/// (0.22 cm²) is crossed earlier, near 0.31 of the ramp. A female body scales the
+/// gesture by scale², so she crosses sooner and keeps at least this much modal voice.
+const ASP_MODAL_FRAC: f64 = 0.641;
+/// Modal voice to leave in an unstressed nucleus after a word-initial voiceless stop (s).
+const UNSTRESSED_MODAL_LEFT: f64 = 0.040;
+
+/// Duration (s, on the timed grid) of the unstressed vowel this stop releases into, in the
+/// same word. None when the next nucleus is stressed, missing, or across a word boundary.
+fn unstressed_nucleus_dur(segs: &[Seg<'_>], times: &[Span], i: usize) -> Option<f64> {
+    let mut j = i + 1;
+    while j < segs.len() && segs[j].vowel.is_none() {
+        if segs[j - 1].word_end {
+            return None;
+        }
+        j += 1;
+    }
+    if j >= segs.len() || segs[j - 1].word_end || segs[j].vowel.is_none() {
+        return None;
+    }
+    if segs[j].stress.unwrap_or(0) != 0 {
+        return None;
+    }
+    let mut t1 = times[j].t1;
+    let mut k = j + 1;
+    while k < segs.len() && segs[k].glide_from {
+        t1 = times[k].t1;
+        k += 1;
+    }
+    Some(t1 - times[j].t0)
+}
+
+/// Post-release hold and stored closing ramp for an English aspirated stop before an
+/// unstressed vowel. Lisker & Abramson 1967 and Klatt 1975 put that voice onset near
+/// 25–35 ms, against the stressed-onset tail from [`DEFAULT_VOT`] (experiment 109).
+/// At rate 1 the hold is 19.4 ms and the close is 28 ms (voice onset ≈ 28 ms). When
+/// that tail would leave the nucleus under [`UNSTRESSED_MODAL_LEFT`] of modal voice,
+/// the hold shortens first, down to a 4 ms voiceless burst and an 18 ms close.
+/// The ramp is what `shorten_timing` divides when `rate > 1`; below rate 1 it plays as stored.
+fn unstressed_aspiration_tail(vowel_dur: f64, rate: f64) -> (f64, f64) {
+    let rate = if rate > 1e-6 { rate } else { 1.0 };
+    const PAST0: f64 = 0.0194;
+    const RAMP0: f64 = 0.028;
+    let mut past = PAST0 / rate;
+    let mut ramp_final = if rate > 1.0 { RAMP0 / rate } else { RAMP0 };
+    let modal_at = past + ASP_MODAL_FRAC * ramp_final;
+    let cap = vowel_dur - UNSTRESSED_MODAL_LEFT;
+    if modal_at > cap {
+        let min_ramp = if rate > 1.0 { 0.018 / rate } else { 0.018 };
+        past = cap - ASP_MODAL_FRAC * ramp_final;
+        if past < 0.004 {
+            past = 0.004;
+            ramp_final = js_max(min_ramp, (cap - past) / ASP_MODAL_FRAC);
+        }
+    }
+    let ramp_store = if rate > 1.0 { ramp_final * rate } else { ramp_final };
+    (js_max(0.0, past), ramp_store)
+}
 const TAP_CONTACT_DROP: f64 = 0.30;
 const TAP_SPEED: f64 = 4.0;
 

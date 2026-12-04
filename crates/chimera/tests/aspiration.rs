@@ -110,6 +110,38 @@ fn english_speech_timing_is_opt_in_and_excludes_sung_and_open_ended_plans() {
     }
 }
 
+/// Reading-rate "canoe": Klatt's unstressed /ə/ is shorter than experiment 109's stressed
+/// aspiration tail, so the folds were still open when the vowel ended. The unstressed tail
+/// closes with modal voice left in the nucleus. "planks" and "tell" keep that stressed tail.
+#[test]
+fn unstressed_word_initial_stop_closes_while_the_vowel_is_still_open() {
+    let opts = PlanOptions { body: BodyMix::MALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    let tail = |ipa: &str, stop: &str, vowel_stress: u8| -> (f64, f64, f64, f64) {
+        let plan = plan_utterance(&tokenize_ipa(ipa), &opts);
+        let stop_seg = plan.segments.iter().find(|s| s.ipa == stop).expect(stop);
+        let vowel = plan.segments.iter().find(|s| s.kind == "vowel" && s.stress == Some(vowel_stress) && s.t0 + 1e-9 >= stop_seg.t1).expect("vowel");
+        let g = plan.gestures.iter().find(|g| g.label_str() == "aspiration" && g.t0 >= stop_seg.t0 - 0.02 && g.t0 < stop_seg.t1 + 0.01).expect("aspiration");
+        let past = g.t1 - stop_seg.t1;
+        let abd = g.targets.get(ControlKey::ABDUCTION).unwrap();
+        // Male abduction 0.28 crosses 0.08 cm² about 0.641 of the way down the cosine ramp.
+        let left = vowel.t1 - (stop_seg.t1 + past + 0.641 * g.ramp_out);
+        (past, g.ramp_out, abd, left)
+    };
+    let (past, ramp, abd, left) = tail("kəˈnu", "k", 0);
+    assert!((abd - 0.28).abs() < 1e-9, "canoe's /k/ stays aspirated, abd {abd}");
+    assert!(left >= 0.035, "canoe /ə/ modal voice left {:.1} ms", 1000.0 * left);
+    assert!(ramp < 0.045 - 1e-9 && past < 0.015, "unstressed tail past {past} ramp {ramp}");
+
+    let stressed = 0.035 / 0.88 * 0.4;
+    for (ipa, stop) in [("tˈɛl", "t"), ("plˈæŋks", "p")] {
+        let (past, ramp, abd, left) = tail(ipa, stop, 1);
+        assert!((abd - 0.28).abs() < 1e-9, "{ipa} abd {abd}");
+        assert!((past - stressed).abs() < 1e-9, "{ipa} past {past} wanted {stressed}");
+        assert!((ramp - 0.045).abs() < 1e-9, "{ipa} ramp {ramp}");
+        assert!(left > 0.05, "{ipa} modal left {left}");
+    }
+}
+
 #[test]
 fn weak_vowel_floor_includes_affricates() {
     let segs = tokenize_ipa("ˈætʃʌˌdʒɔn");
