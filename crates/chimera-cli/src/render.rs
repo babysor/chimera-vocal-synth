@@ -335,9 +335,6 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
             f0: Some(f0),
             rate: english_speech.then_some(READING_RATE),
             english_speech,
-            // Stressed-syllable excursion on the 175/88 Hz register paired with the 1.4× nuclear
-            // multiplier (experiment 220). Other languages keep the planner's 0.14 default.
-            accent: english_speech.then_some(0.22),
             ..Default::default()
         })?,
     );

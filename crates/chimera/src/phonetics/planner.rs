@@ -1198,9 +1198,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     let f0 = o.f0.unwrap_or(110.0);
     // Spoken F0 gesture ramp (s). Sung notes (`has_f0 && sung`) use `pitch_ramp` and ignore this.
     let spoken_pitch_ramp = if o.english_speech { SPOKEN_PITCH_RAMP } else { 0.06 };
-    let accent = o.accent.unwrap_or(0.14);
-    // Nuclear accent multiplier on the 175/88 Hz spoken English register (experiment 220).
-    // Other languages keep 1.8. Sung notes carry written pitches and do not use this.
+    // Stressed-syllable excursion and nuclear multiplier for spoken English (experiment 220).
+    // Keeping both defaults in the planner ensures browser, plugin, and CLI stay aligned.
+    // Other languages keep 0.14 / 1.8. Sung notes carry written pitches and do not use this.
+    let accent = o.accent.unwrap_or(if o.english_speech { 0.22 } else { 0.14 });
     let nuclear_mult = if o.english_speech { 1.4 } else { 1.8 };
     let total = js_max(0.2, end - o.t0);
     // the nuclear accent: the phrase's last primary-stressed vowel, a bigger excursion that falls
