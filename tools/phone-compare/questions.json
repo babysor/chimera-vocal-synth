@@ -1,0 +1,77 @@
+{
+  "about": "Experiment 166, phase 1. Ear labels are the owner's, from docs/hill-climb/ear-vs-phone.zh.md (experiment 159), written before any model in this tool was run on these files. present = the ear clearly hears the phone in the synth clip; weak = the ear finds it marginal (reported, never counted); absent = the ear hears the phone missing (only work's /k/). occurrence counts that phone in the model's own greedy decode of the paired real recording, in word order. Files are out/hill/listen/judge156/, synth first in each pair when listened to.",
+  "pairs": [
+    {
+      "id": "01",
+      "synth": "01_will-once_FA_synth.wav",
+      "real": "01_will-once_FA_real.wav",
+      "text": "The rope will bind the seven books at once.",
+      "slots": [
+        {"word": "will", "phone": "w", "occurrence": 1, "ear": "weak"},
+        {"word": "once", "phone": "w", "occurrence": 2, "ear": "present"}
+      ]
+    },
+    {
+      "id": "02",
+      "synth": "02_wonders_MD_synth.wav",
+      "real": "02_wonders_MD_real.wav",
+      "text": "A fresh start will work such wonders.",
+      "slots": [
+        {"word": "will", "phone": "w", "occurrence": 1, "ear": "weak"},
+        {"word": "work", "phone": "w", "occurrence": 2, "ear": "present"},
+        {"word": "wonders", "phone": "w", "occurrence": 3, "ear": "present"}
+      ]
+    },
+    {
+      "id": "03",
+      "synth": "03_words-work_FK_synth.wav",
+      "real": "03_words-work_FK_real.wav",
+      "text": "Sweet words work better than fierce.",
+      "slots": [
+        {"word": "sweet", "phone": "w", "occurrence": 1, "ear": "present"},
+        {"word": "words", "phone": "w", "occurrence": 2, "ear": "present"},
+        {"word": "work", "phone": "w", "occurrence": 3, "ear": "present"},
+        {"word": "work", "phone": "k", "occurrence": 1, "ear": "absent"}
+      ]
+    },
+    {
+      "id": "04",
+      "synth": "04_waiting_FJ_synth.wav",
+      "real": "04_waiting_FJ_real.wav",
+      "text": "She was waiting at my front lawn.",
+      "slots": [
+        {"word": "was", "phone": "w", "occurrence": 1, "ear": "weak"},
+        {"word": "waiting", "phone": "w", "occurrence": 2, "ear": "present"}
+      ]
+    },
+    {
+      "id": "05",
+      "synth": "05_wide_FH_synth.wav",
+      "real": "05_wide_FH_real.wav",
+      "text": "The ramp led up to the wide highway.",
+      "slots": [
+        {"word": "wide", "phone": "w", "occurrence": 1, "ear": "present"},
+        {"word": "highway", "phone": "w", "occurrence": 2, "ear": "present"}
+      ]
+    },
+    {
+      "id": "06",
+      "synth": "06_winding_FA_synth.wav",
+      "real": "06_winding_FA_real.wav",
+      "text": "Take the winding path to reach the lake.",
+      "slots": [
+        {"word": "winding", "phone": "w", "occurrence": 1, "ear": "present"}
+      ]
+    },
+    {
+      "id": "07",
+      "synth": "07_words-were_FB_synth.wav",
+      "real": "07_words-were_FB_real.wav",
+      "text": "Those words were the cue for the actor to leave.",
+      "slots": [
+        {"word": "words", "phone": "w", "occurrence": 1, "ear": "present"},
+        {"word": "were", "phone": "w", "occurrence": 2, "ear": "present"}
+      ]
+    }
+  ]
+}

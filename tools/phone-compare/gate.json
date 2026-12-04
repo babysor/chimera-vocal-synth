@@ -1,0 +1,8 @@
+{
+  "written_before_run": "2026-12-02, before tools/phone-compare's hubert backend was scored",
+  "model": "ron-jo/hubert-base-phoneme-en-onnx (HuBERT-base, LibriSpeech-960 phoneme CTC, int8)",
+  "real_per_max": 0.092,
+  "real_recall_min": 0.97,
+  "synth_w_to_l_max": 125,
+  "why": "real_per_max is the current recogniser's full-TSP phone error 0.082 plus 0.01. real_recall_min is W and L recall against MFA on the same recordings. synth_w_to_l_max is the current recogniser's count of intended /w/ read as /l/ on the 1436-sentence bench (916 intended W). A fail stops the dual-recogniser plan at this stage."
+}
