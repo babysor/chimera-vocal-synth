@@ -3092,4 +3092,72 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   training **11.92 → 9.27 % (BETTER)**, held-out **7.00 → 7.00 %** — same as 207 alone; male
   *green chair* stays clear (206's target). Required tests green on the stack.
 - Commit: `95a4d05`.
-- Next: wait on canoe2 (*birch canoe* / *dark blue background*).
+- Next: canoe2 (*birch canoe* / *dark blue background*).
+
+### 208. Hold a same-place stop shut and close the next front stop while it is still held (kept)
+
+- Hypothesis: female *dark blue background* → *dark glue back around* because coda `/k/` +
+  `/b/` used the 25 ms delay meant for a back stop already in place (velar burst into an open
+  tract, lips late), and `/k/` + `/g/` in *background* opened the tongue then asked it to close
+  again (female `/g/` never sealed: −23 dB, Meta GOP −3.2).
+- Change: `planner.rs` (1) ends a spoken stop's oral hold at the *next* stop's `t1` when both
+  share a closing organ (`stop_hold_end`), and (2) starts a front stop that closes ahead of a
+  held back closure at the span start (no 25 ms delay). Regression in `tests/aspiration.rs`.
+  Ruled out for male *birch canoe* still *glue*: stretching the unstressed breathy tail
+  (~28 ms to the gate, 25 ms modal) turned *both* voices to *glue*; a 16 ms hold / 12 ms snap
+  left transcripts unchanged. HuBERT already has `K AH N UW` on the candidate.
+- Whisper `medium.en` (`beam=5`), isolated vs `87fc890`: training **11.92 → 10.6 %** (NO CLEAR
+  CHANGE, −1.3 pp under the 1.5 keep line). Held-out 7.00 → 7.33 %. Female *dark blue
+  background* **4/8 → 0/8**. Male *canoe*, *tell*, *paper* unchanged. No new training errors.
+- Phoneme screens: Meta PER 0.1492 → 0.1471; HuBERT 0.1996 → 0.1985. Female `/g/` Meta GOP
+  −3.2 → +4.6, HuBERT +0.6 → +5.5. UTMOS22 3.428 → 3.426.
+- Verdict: kept (target sentence clean; phone screens up; no regressions). Male *canoe* left open.
+- Listen: `out/hill/exp205-canoe2/listen/`.
+- Stacked 206+207+208 vs `87fc890` (`out/hill/exp206-208-stack/`): `medium.en` training
+  **11.92 → 7.95 % (BETTER)**, held-out **7.00 → 7.33 %**. Harvard female **8.75 → 3.75 %**;
+  female *dark blue background* gone from the error list; male *canoe* still *glue*.
+
+### 208. English /oʊ/ back-u + 60% nucleus and female /ɔ/ raise-round; keep WER path, leave creak off (recorded; not merged on 95a4d05)
+
+- Hypothesis / diagnosis (`out/hill/ow_ao_diag/`): low OW/AO medians were mostly
+  mislabeled refs (`on`/`soft` as AO, `four`/`doors` as OW). Among true tokens, *rope* fails
+  because spoken `oʊ` uses a 40/60 split onto fronted `u̟` (nucleus eaten by the 65% ramp;
+  Meta hears `ɹ uː p`), and female `/ɔ/` sits on LOT (F1 ~704 Hz, lipProt 0.27 → *walks→locks*).
+  Upstream #203 (velum through tongue body) was also open; #190 phrase-final creak raised UTMOS.
+- Isolated probes (worktrees on `88243d2` / `468fcff`, `small.en`):
+  - OW: `owBackU` + `owNucShare` 0.60 → train **10.26 → 9.93%**, held 14.67 → 13.67%; HuBERT
+    *bowls* UH→OW both voices; male *rope* Meta → `oʊ`. Blind:
+    `chimera-wt-ow-diphthong/out/hill/ow_diphthong/blind-ow-vs-468fcff.html`.
+  - Female AO "bback" (blend 0.20 toward [o] + tb/jaw/lip offsets) → train **10.26 → 9.27%**;
+    *walks→locks* fixed; male byte-identical. Stronger "mid" (581/953 Hz) was best GOP but
+    cost female UTMOS −0.04. Blind:
+    `chimera-wt-female-ao/out/hill/female_ao/blind-ao-vs-468fcff.html`.
+  - #203 velum rest: 146 closed postures → 0; NG GOP up; English WER flat. Commit on
+    `exp/velum-203`: `28aa9e8`.
+  - #190 creak 0.30 / 0.15 s: UTMOS **3.420 → 3.458** (31/40); WER flat alone. Blind:
+    `out/hill/eval_infra/blind-creak190-vs-exp200.html`.
+- Combined matrix on `87fc890` + #203 (medium.en beam=5 vs exp203-dome12 train 11.92 / held 7.00;
+  artifacts `out/hill/exp208/comb-*.log` and `chimera-wt-combined/out/hill/combined/`):
+
+  | stack | train | held | UTMOS |
+  |---|---:|---:|---:|
+  | OW60 + AO bback (**no creak**) | **9.93** | 8.00 | 3.419 |
+  | OW60 + AO mid (no creak) | **9.93** | 8.00 | 3.410 |
+  | same + creak 0.30 | 11.26 | 8.33 | **3.448–3.457** |
+
+  Creak recovers naturalness but gives back ~1.3 pp WER. Decision: **keep the WER path**
+  (OW + female AO, no creak); do not stack creak with this intelligibility stack.
+- Re-stack on current HEAD `95a4d05` (Exp 206–207 already at medium.en **9.27 / held 7.00**):
+  baked defaults (OW 60/40 + citation `u`; female AO bback; #203 velum) → train **9.60**,
+  held **8.00**, UTMOS 3.433 → 3.425. Verdict **NO CLEAR CHANGE** / slight WER up
+  (female *green chair* → *grincher*; 206–207 already fixed *sweet stone* / much of the
+  OW–AO WER). **Not merged** into `t3/exp200-sibilants` defaults.
+- Also recorded (closed leads from the same wave): #39 F0 dip is *not* excessive (oscillator
+  has no dp→F0 term; TSP stops fall 0.85–1.15 st, synth ~0.1 st) — do not lower F0 for #39.
+  PMVC static knobs (`sinusVol` / `openPhase` / `closureSharp` / `rootShift`) are noise or
+  harmful. mHuBERT-147 L8 does not rank `zero < k3 < now`; UTMOS does.
+- Worktrees left for reuse: `exp/ow-ao-wer` (baked candidate on 95a4d05), `exp/velum-203`,
+  `exp/ow-diphthong`, `exp/female-ao`, `exp/creak-190`, `exp/combined-wave2`.
+- Next: leave OW/AO bake-in parked until after *green chair* / residual CH work; if needed
+  later, re-A/B the style-only form on the then-current HEAD. Creak is a separate naturalness
+  track, not to be stacked with the WER stack without a new gate.

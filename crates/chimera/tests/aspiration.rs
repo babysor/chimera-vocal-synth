@@ -142,6 +142,21 @@ fn unstressed_word_initial_stop_closes_while_the_vowel_is_still_open() {
     }
 }
 
+/// "dark blue" / "background": a front stop closes while the velar is still shut,
+/// and a second velar does not ask the tongue to open and close again (experiment 208).
+#[test]
+fn stop_after_stop_keeps_the_back_closure_until_the_front_one_or_the_next_release() {
+    let opts = PlanOptions { body: BodyMix::FEMALE, english_speech: true, rate: Some(0.88), ..Default::default() };
+    let plan = plan_utterance(&tokenize_ipa("dɑɹkblu bækɡɹaʊnd"), &opts);
+    let segs = &plan.segments;
+    let kg = segs.windows(2).find(|w| w[0].ipa == "k" && w[1].ipa == "g").expect("k g");
+    let k_hold = plan.gestures.iter().filter(|g| g.label_str() == "k" && g.t0 < kg[0].t1 && g.t1 > kg[0].t0 - 0.04).map(|g| g.t1).fold(0.0_f64, f64::max);
+    assert!(k_hold > kg[1].t0 + 0.02, "velar let go at {:.3}, /g/ is {:.3}–{:.3}", k_hold, kg[1].t0, kg[1].t1);
+    let kb = segs.windows(2).find(|w| w[0].ipa == "k" && w[1].ipa == "b").expect("k b");
+    let b_start = plan.gestures.iter().filter(|g| g.label_str() == "b" && g.t1 > kb[1].t0 && g.t0 < kb[1].t1).map(|g| g.t0).fold(f64::MAX, f64::min);
+    assert!(b_start < kb[1].t0 - 0.01, "lips start at {:.3}, /b/ span {:.3}", b_start, kb[1].t0);
+}
+
 #[test]
 fn weak_vowel_floor_includes_affricates() {
     let segs = tokenize_ipa("ˈætʃʌˌdʒɔn");

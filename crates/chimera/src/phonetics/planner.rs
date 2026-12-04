@@ -818,37 +818,24 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let prev_seg = if i > 0 { Some(&segs[i - 1]) } else { None };
         let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(sides_close_lead);
         let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
-        // Release a stop into a homorganic fricative before the span ends, so the tip's
-        // seal — which otherwise arrives as the fricative starts — is not the fricative's target.
-        let fric_after = spoken && segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|n| homorganic_stop_fricative(def, n));
-        let stop_release = |closure_at: f64| {
-            let b = t1 - if fric_after { HOMORGANIC_FRIC_LEAD } else { 0.0 };
-            if b >= closure_at + 0.02 { b } else { t1 }
-        };
+        // Where a stop's oral hold ends: through a same-organ stop (Exp 208), early onto a
+        // tip affricate (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
+        let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, closure_at);
         match def.manner {
             Manner::Stop if pre_placed_behind_closure(&segs, i) => {
                 let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
-                add_oral(&def.targets, c, stop_release(c), 1.55 * fast, def.ipa)
+                add_oral(&def.targets, c, stop_end(c), 1.55 * fast, def.ipa)
             }
+            // The 25 ms delay is for a BACK stop that was already in place. A FRONT
+            // stop delayed that long lets the back one burst into an open tract
+            // ("dark blue" → "dark glue"). Aim the lips or the tip at the span
+            // start: their movement lead closes them while the back stop is still shut.
             Manner::Stop if closes_ahead_of_held_closure(&segs, i) => {
-                let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
-                add_oral(&def.targets, c, stop_release(c), 1.55 * fast, def.ipa)
+                add_oral(&def.targets, t0, stop_end(t0), 1.55 * fast, def.ipa)
             }
             Manner::Stop => {
                 let c = t0 + js_min(stop_closure_delay(def.place, prev_seg), js_max(0.0, dur - 0.03));
-                // Tip stop into a tip affricate (*fed chopped*): the tip was still sliding onto
-                // the affricate's place as the closure started, so the first 20 ms hissed
-                // (male −71 dB at 2–8 kHz, against −96 dB in *chicken*). Let the stop go 40 ms
-                // early: the slide finishes inside the voiced stop and /tʃ/ starts sealed.
-                let into_tip_affricate = segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| {
-                    d.manner == Manner::Affricate && d.dominant.contains(&ArticKey::TtY) && def.dominant.contains(&ArticKey::TtY)
-                });
-                let end = if into_tip_affricate {
-                    js_max(c + 0.02, t1 - 0.040)
-                } else {
-                    stop_release(c)
-                };
-                add_oral(&def.targets, c, end, 1.55 * fast, def.ipa)
+                add_oral(&def.targets, c, stop_end(c), 1.55 * fast, def.ipa)
             }
             Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
             Manner::Tap => {
@@ -1464,6 +1451,31 @@ fn pre_placed_behind_closure(segs: &[Seg], i: usize) -> bool {
     let rhotic = before.vowel.as_ref().filter(|v| v.get(ArticKey::TtCurl).unwrap_or(0.0) > 0.05);
     let Some(tg) = before.def.as_ref().map(|d| &d.targets).or(rhotic) else { return false };
     def.dominant.iter().all(|k| tg.get(*k).is_some())
+}
+
+/// Where a stop's oral hold ends. Speech may hold a same-organ seal through the next stop
+/// ("background"), hand a tip stop to a tip affricate 40 ms early ("fed chopped"), or hand a
+/// voiceless stop to a same-place fricative 30 ms early ("sweet stone"); singing still ends
+/// inside its own note.
+fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f64, spoken: bool, closure_at: f64) -> f64 {
+    let next = segs.get(i + 1).and_then(|n| n.def.as_ref());
+    if spoken && next.is_some_and(|n| n.manner == Manner::Stop && closing_organ(n.place) == closing_organ(def.place)) {
+        return times[i + 1].t1;
+    }
+    // Tip stop into a tip affricate (*fed chopped*): the tip was still sliding onto
+    // the affricate's place as the closure started, so the first 20 ms hissed
+    // (male −71 dB at 2–8 kHz, against −96 dB in *chicken*). Let the stop go 40 ms
+    // early: the slide finishes inside the voiced stop and /tʃ/ starts sealed.
+    if next.is_some_and(|d| {
+        d.manner == Manner::Affricate && d.dominant.contains(&ArticKey::TtY) && def.dominant.contains(&ArticKey::TtY)
+    }) {
+        return js_max(closure_at + 0.02, t1 - 0.040);
+    }
+    if spoken && next.is_some_and(|n| homorganic_stop_fricative(def, n)) {
+        let b = t1 - HOMORGANIC_FRIC_LEAD;
+        return if b >= closure_at + 0.02 { b } else { t1 };
+    }
+    t1
 }
 
 fn closing_organ(place: &str) -> u8 {
