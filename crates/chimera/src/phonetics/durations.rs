@@ -44,7 +44,10 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
         "ə" => (120.0, 60.0),
         "ɚ" => (180.0, 80.0),
         "ɝ" => (180.0, 80.0),
-        "aɪ" => (250.0, 150.0),
+        // aɪ was 250/150: at rate 0.88 the synth spans ~215 ms vs TSP ~120–150, with most of
+        // that a held [a]. 180/100 aims nearer the speakers; falling-share and glide ramps in the
+        // planner finish the continuous F2 (experiment 136).
+        "aɪ" => (180.0, 100.0),
         "aʊ" => (240.0, 100.0),
         "ɔɪ" => (280.0, 150.0),
         "ɨ" => (110.0, 40.0),
@@ -58,19 +61,24 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
         "ie" | "ʊɔ" | "yœ" | "ɑ̠i" | "ɑ̠u̝" | "oi" | "ou̝" | "æ̞i" | "œi" | "u̝i" | "yi" | "æ̞y" | "œy" | "eu̝" | "iu̝" | "ey" | "iy" => (230.0, 120.0),
         // consonants
         "p" => (85.0, 50.0),
-        "t" | "t̪" => (75.0, 50.0),
+        // ×1.25 on Klatt's (75, 50): with a shorter VOT the hold was reading short (experiment 109)
+        "t" => (93.75, 62.5),
+        "t̪" => (75.0, 50.0),
         "k" => (80.0, 60.0),
         "b" => (85.0, 60.0),
         "d" => (75.0, 50.0),
         "g" => (80.0, 60.0),
         "ʔ" => (40.0, 30.0),
         // not Klatt's 70/50 and 50/30, which can't hold a closure and its frication (his /t/ alone is 75):
-        // the TSP speakers' phones, /tʃ/ 125-140 ms and /dʒ/ 100-110, with Klatt's ratios of minimum to inherent
-        "tʃ" => (125.0, 88.0),
+        // the TSP speakers' phones, /tʃ/ 125-140 ms and /dʒ/ 100-110, with Klatt's ratios of minimum to inherent.
+        // The rules below shorten an inherent /tʃ/ of 125 to 120 / 110 ms where the speakers' is 140 / 130 (experiment 37).
+        "tʃ" => (145.0, 102.0),
         "dʒ" => (100.0, 60.0),
         "f" => (100.0, 80.0),
-        "v" => (60.0, 40.0),
-        "θ" => (90.0, 60.0),
+        // ×1.40 of Klatt's 60/40: spoken /v/ was short for the recogniser (hill-climb log, experiment 113)
+        "v" => (84.0, 56.0),
+        // ×1.35 of Klatt's 90/60: synth /θ/ was ~88 ms vs TSP path's ~150 (experiment 144)
+        "θ" => (121.5, 81.0),
         "ð" => (50.0, 30.0),
         "s" => (105.0, 60.0),
         "z" => (75.0, 40.0),
@@ -86,7 +94,8 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
         "ɹ" => (80.0, 30.0),
         "w" => (80.0, 60.0),
         "j" => (80.0, 40.0),
-        "ɾ" => (20.0, 20.0),
+        // ×0.70 on (20, 20): a shorter, lighter tap (planner TAP_CONTACT_DROP) reads less like /d/ (experiment 109)
+        "ɾ" => (14.0, 14.0),
         _ => return None,
     })
 }
@@ -95,8 +104,18 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
 const NUCLEUS_VOWEL_MIN: f64 = 0.04;
 
 /// Klatt's inherent and minimum duration (ms) of a phoneme, if the table has it.
+/// A phone with no row takes its base's (`english::base_of`), so an English variant lasts
+/// as long as the shared vowel. A phone that has its own row (Mandarin's u̠, Finnish's ɑ̠) keeps it.
 pub fn inherent_ms(ipa: &str) -> Option<(f64, f64)> {
-    table(ipa)
+    if let Some(d) = table(ipa) {
+        return Some(d);
+    }
+    let base = super::english::base_of(ipa);
+    // English's open schwa is a variant of ɐ standing in for ə, so it takes ə's length.
+    if base == "ɐ" && ipa != "ɐ" {
+        return table("ə");
+    }
+    if base != ipa { table(base) } else { None }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -112,12 +131,21 @@ pub struct SegInfo {
     pub dur: Option<f64>,
 }
 
-/// Durations (s) for one phrase of segments (explicit `dur` values are kept).
-pub fn klatt_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo) -> Vec<f64> {
-    speech_durations(segs, info, false)
+/// Replacements for three of Klatt's context factors. Unset keeps the factor written below
+/// (phrase-final 1.4, unstressed 0.7, a voiceless stop after a vowel 0.7).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KlattScale {
+    pub phrase_final: Option<f64>,
+    pub unstressed: Option<f64>,
+    pub voiceless_coda: Option<f64>,
 }
 
-pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool) -> Vec<f64> {
+/// Durations (s) for one phrase of segments (explicit `dur` values are kept).
+pub fn klatt_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo) -> Vec<f64> {
+    speech_durations(segs, info, false, KlattScale::default())
+}
+
+pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale) -> Vec<f64> {
     let n = segs.len();
     let inf: Vec<SegInfo> = segs.iter().map(info).collect();
     // words: index ranges split after wordEnd
@@ -150,7 +178,8 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 return d;
             }
             let fallback = inf[i].dur.unwrap_or(0.08);
-            let (inh0, min0) = table(&s.ipa).unwrap_or((1000.0 * fallback, 600.0 * fallback));
+            // inherent_ms, not table: a listed variant has no row of its own.
+            let (inh0, min0) = inherent_ms(&s.ipa).unwrap_or((1000.0 * fallback, 600.0 * fallback));
             let (inh, mut min, mut p) = (inh0, min0, 1.0f64);
             if inf[i].vowel {
                 let stress = s.stress.unwrap_or(0);
@@ -164,7 +193,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     k += 1;
                 }
                 if final_syl {
-                    p *= 1.4; // clause-final lengthening
+                    p *= scale.phrase_final.unwrap_or(1.4); // clause-final lengthening
                 } else {
                     p *= 0.6; // non-phrase-final shortening
                 }
@@ -176,7 +205,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 }
                 if stress == 0 {
                     min *= 0.5; // unstressed: minimum halved, shortened
-                    p *= 0.7;
+                    p *= scale.unstressed.unwrap_or(0.7);
                 }
                 // the following consonant (same word): voiced fricatives lengthen, voiceless stops shorten
                 let nx = if i + 1 < n && word[i + 1] == word[i] && !inf[i + 1].vowel { Some(inf[i + 1]) } else { None };
@@ -186,7 +215,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     if nx.manner == Some(Manner::Fricative) {
                         f = if voiced { 1.6 } else { 1.0 };
                     } else if nx.manner == Some(Manner::Stop) || nx.manner == Some(Manner::Affricate) {
-                        f = if voiced { 1.2 } else { 0.7 };
+                        f = if voiced { 1.2 } else { scale.voiceless_coda.unwrap_or(0.7) };
                     } else if nx.manner == Some(Manner::Nasal) {
                         f = 0.85;
                     }
@@ -229,6 +258,11 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 p *= 0.5;
             } else if prev_c || next_c {
                 p *= 0.7;
+            }
+            // stop after a fricative ("path to", "ask to"): speakers' hold ~60 ms; synth ~96 ms
+            // of near-silence ate the weak vowel (exp. 144).
+            if i > 0 && inf[i].manner == Some(Manner::Stop) && inf[i - 1].manner == Some(Manner::Fricative) {
+                p *= 0.65;
             }
             (min + (inh - min) * p) / 1000.0
         })

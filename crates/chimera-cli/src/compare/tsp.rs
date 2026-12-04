@@ -68,11 +68,9 @@ pub fn load_utts() -> Result<Vec<Utt>, String> {
             f[2].parse::<f64>().map_err(|e| format!("{al_path}: {e}"))?,
             f[3].parse::<f64>().map_err(|e| format!("{al_path}: {e}"))?,
         );
-        // "spn" (a word MFA's dictionary lacks) stays in as a phone no engine phone matches
-        let (ipa, stress) = match arpabet_to_segments(f[4]).pop() {
-            Some(s) => (s.ipa, s.stress.unwrap_or(0)),
-            None => (f[4].to_string(), 0),
-        };
+        // "spn" (a word MFA's dictionary lacks) stays in as a phone no engine phone matches.
+        // English emits a variant for a moved vowel; the score's lists name the base.
+        let (ipa, stress) = scored_phone(f[4]);
         phones.entry(f[0]).or_default().push(Phone { ipa, stress, t0, t1 });
     }
     let mut out = Vec::new();
@@ -140,12 +138,16 @@ fn say_all(utts: &[&Utt], jobs: usize) -> Result<BTreeMap<(String, bool), Said>,
 /// the G2P's table (`english.rs`), so MFA aligns exactly what the engine says.
 fn to_arpa(s: &Segment) -> Result<String, String> {
     let stress = s.stress.unwrap_or(0);
-    let (base, vowel) = match s.ipa.as_str() {
+    // A listed English variant is its base, so the dictionary still says AA for English /ɑ/.
+    let (base, vowel) = match chimera::phonetics::english::base_of(&s.ipa) {
         "ɑ" => ("AA", true),
         "æ" => ("AE", true),
         "ʌ" => ("AH", true),
-        "ə" => return Ok("AH0".into()),
+        // ə and English's open schwa (a variant of ɐ) are both the dictionary's reduced AH.
+        "ə" | "ɐ" => return Ok("AH0".into()),
         "ɔ" => ("AO", true),
+        // Coda /ɔɹ/ is one segment and two dictionary phones.
+        "ɔɹ" => return Ok(format!("AO{stress} R")),
         "aʊ" => ("AW", true),
         "aɪ" => ("AY", true),
         "ɛ" => ("EH", true),
@@ -185,6 +187,14 @@ fn to_arpa(s: &Segment) -> Result<String, String> {
         other => return Err(format!("no ARPAbet for {other:?}")),
     };
     Ok(if vowel { format!("{base}{stress}") } else { base.into() })
+}
+
+/// An alignment label as the symbol the score's vowel and monophthong lists name.
+fn scored_phone(label: &str) -> (String, u8) {
+    match arpabet_to_segments(label).pop() {
+        Some(s) => (chimera::phonetics::english::base_of(&s.ipa).to_string(), s.stress.unwrap_or(0)),
+        None => (label.to_string(), 0),
+    }
 }
 
 /// The words of a sentence as the G2P says them, hyphenated compounds split (the G2P says their
@@ -307,10 +317,7 @@ fn align_synth(
             if matches!(label, "" | "sil" | "sp" | "<eps>") {
                 continue;
             }
-            let (ipa, stress) = match arpabet_to_segments(label).pop() {
-                Some(s) => (s.ipa, s.stress.unwrap_or(0)),
-                None => (label.to_string(), 0),
-            };
+            let (ipa, stress) = scored_phone(label);
             phones.push(Phone { ipa, stress, t0, t1 });
         }
         out.insert((sid.clone(), *female), phones);
@@ -1559,16 +1566,21 @@ mod tests {
                 let s = Segment { ipa: ipa.to_string(), stress: Some(stress), ..Default::default() };
                 let arpa = to_arpa(&s).unwrap();
                 let back = arpabet_to_segments(&arpa).pop().unwrap();
-                // ARPAbet has one unstressed AH and ER: an unstressed ʌ or ɝ comes back reduced
+                // ARPAbet has one unstressed AH and ER: an unstressed ʌ or ɝ comes back reduced.
+                // A listed base comes back as the variant English emits.
+                let listed = |base: &str| chimera::phonetics::english::VARIANTS.iter().find(|(_, b)| *b == base).map(|(v, _)| *v).unwrap();
                 let want = match (*ipa, stress) {
-                    ("ʌ", 0) => "ə",
-                    ("ɝ", 0) => "ɚ",
-                    _ => ipa,
+                    ("ʌ", 0) => listed("ə"),
+                    ("ɝ", 0) => listed("ɚ"),
+                    _ => chimera::phonetics::english::VARIANTS.iter().find(|(_, b)| *b == *ipa).map(|(v, _)| *v).unwrap_or(ipa),
                 };
                 assert_eq!(back.ipa, want, "{ipa} {stress} → {arpa}");
-                if is_vowel(ipa) && !["ə", "ɚ"].contains(&want) {
+                if is_vowel(ipa) && !matches!(chimera::phonetics::english::base_of(want), "ə" | "ɚ") {
                     assert_eq!(back.stress, Some(stress), "{ipa} {stress} → {arpa}");
                 }
+                let (scored, _) = scored_phone(&arpa);
+                let scored_want = if *ipa == "ɝ" && stress == 0 { "ɚ" } else if *ipa == "ʌ" && stress == 0 { "ə" } else { chimera::phonetics::english::base_of(ipa) };
+                assert_eq!(scored, scored_want, "{ipa} {stress} → {arpa} scored {scored}");
             }
         }
         assert!(to_arpa(&Segment { ipa: "ɾ".into(), ..Default::default() }).is_err(), "allophones are resolved before the dictionary");

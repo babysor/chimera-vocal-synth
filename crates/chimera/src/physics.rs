@@ -25,7 +25,13 @@ pub struct WallParams {
     pub stiffness: f64,
 }
 
+/// Flanagan et al. 1975 synthesised with this mass and resistance; it is not one of the
+/// measured walls (Wakita & Fant, STL-QPSR 1/1978, p. 11). The creatures use it.
 pub const WALL_SOFT: WallParams = WallParams { mass: 1.5, resistance: 1600.0, stiffness: 3.0e5 };
+/// The human tract's walls: Ishizaka, French & Flanagan 1975's relaxed cheek (2.1 g/cm²,
+/// 800 dyn·s/cm³, as Wakita & Fant 1978 tabulate it; tensed cheek 1.5 / 1060, neck 2.4 / 2320).
+/// Stiffness is WALL_SOFT's.
+pub const WALL_CHEEK: WallParams = WallParams { mass: 2.1, resistance: 800.0, stiffness: 3.0e5 };
 /// Cartilaginous trachea: stiffer and lighter.
 pub const WALL_TRACHEA: WallParams = WallParams { mass: 0.6, resistance: 1000.0, stiffness: 1.0e6 };
 /// Nasal mucosa: lossy.

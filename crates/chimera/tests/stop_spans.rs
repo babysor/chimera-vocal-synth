@@ -92,20 +92,25 @@ fn a_stop_after_s_sounds_closed_about_when_its_span_starts() {
     }
 }
 
-/// As a voiced fricative it read −10 to −14 dB under the stressed vowels through its span, where the
-/// speakers' sits under −40 until about 20 ms before its end.
+/// As a voiced fricative it read −10 to −14 dB under the stressed vowels through its span. Sealed,
+/// its middle read −61 (female) and −50 dB (male) here after a pause, −43 and −37 after /d/, with no
+/// voice bar; in running speech the speakers' read −26 and −23 after a pause, −16 after /d/
+/// (experiment 123).
 #[test]
-fn dh_after_a_pause_is_a_silent_closure() {
+fn dh_after_a_pause_or_a_stop_is_a_dental_stop_with_a_voice_bar() {
     for name in ["male", "female"] {
-        let r = render("ðəˈmæn", name);
-        let db_in = |a: f64, b: f64| {
-            let v: Vec<f64> = r.blocks.iter().filter(|x| x.0 >= a && x.0 <= b).map(|x| x.1).collect();
-            10.0 * (v.iter().sum::<f64>() / v.len() as f64 + 1e-14).log10()
-        };
-        let (dh, vowel) = (&r.plan.segments[0], r.plan.segments.iter().find(|s| s.stress == Some(1)).unwrap());
-        assert_eq!(dh.ipa, "ð");
-        let closure = db_in(dh.t0, (dh.t0 + dh.t1) / 2.0) - db_in(vowel.t0, vowel.t1);
-        assert!(closure < -30.0, "{name}: {closure} dB re the vowel");
+        for ipa in ["ðəˈmæn", "ˈædðəˈmæn"] {
+            let r = render(ipa, name);
+            let db_in = |a: f64, b: f64| {
+                let v: Vec<f64> = r.blocks.iter().filter(|x| x.0 >= a && x.0 <= b).map(|x| x.1).collect();
+                10.0 * (v.iter().sum::<f64>() / v.len() as f64 + 1e-14).log10()
+            };
+            let i = r.plan.segments.iter().position(|s| s.ipa == "ð").unwrap();
+            let (dh, vowel) = (&r.plan.segments[i], r.plan.segments[i..].iter().find(|s| s.stress == Some(1)).unwrap());
+            let quarter = (dh.t1 - dh.t0) / 4.0;
+            let middle = db_in(dh.t0 + quarter, dh.t1 - quarter) - db_in(vowel.t0, vowel.t1);
+            assert!(middle > -33.0 && middle < -12.0, "{name} {ipa}: {middle} dB re the vowel");
+        }
     }
 }
 

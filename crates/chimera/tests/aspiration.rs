@@ -7,7 +7,7 @@ use chimera::phonetics::planner::{PlanOptions, plan_utterance};
 use chimera::phonetics::sing::{SongOptions, SungNote, plan_song};
 use chimera::phonetics::{Segment, Syllable};
 
-/// The abduction of the first "aspiration" gesture: 0.36 aspirated, 0.22 not.
+/// The abduction of the first "aspiration" gesture: 0.28 aspirated, 0.22 not.
 fn aspiration(gs: &[Gesture]) -> f64 {
     let g = gs.iter().find(|g| g.label.as_ref().is_some_and(|l| l.as_str() == "aspiration")).expect("an aspiration gesture");
     g.targets.get(ControlKey::ABDUCTION).unwrap()
@@ -26,18 +26,18 @@ fn ipa_marks_set_aspiration() {
 #[test]
 fn the_front_end_overrides_the_english_rule() {
     // English's rule: "pa" aspirated, "spa" not
-    assert_eq!(say(tokenize_ipa("pa")), 0.36);
+    assert_eq!(say(tokenize_ipa("pa")), 0.28);
     assert_eq!(say(tokenize_ipa("spa")), 0.22);
     // said explicitly, either way
     assert_eq!(say(tokenize_ipa("p˭a")), 0.22);
-    assert_eq!(say(tokenize_ipa("spʰa")), 0.36);
+    assert_eq!(say(tokenize_ipa("spʰa")), 0.28);
 }
 
 #[test]
 fn sung_onsets_keep_the_flag() {
     let syl = |aspirated| Syllable { text: "pa".into(), onset: vec![Segment { aspirated, ..Segment::new("p") }], nucleus: Segment::new("a"), coda: vec![], melisma: None, word_end: true, phrase_end: false, ..Default::default() };
     let sing = |aspirated| aspiration(&plan_song(&[SungNote { midi: 57.0, beats: 1.0, syl: syl(aspirated) }], &SongOptions { body: "male".into(), bpm: 90.0, t0: 0.5, vibrato: 0.0, ..Default::default() }).gestures);
-    assert_eq!(sing(None), 0.36);
+    assert_eq!(sing(None), 0.28);
     assert_eq!(sing(Some(false)), 0.22);
 }
 
@@ -50,19 +50,19 @@ fn aspir_abd_on(ipa: &str, stop_index: usize) -> f64 {
 #[test]
 fn english_skips_aspiration_before_unstressed_medial_vowel() {
     // word-initial onset still aspirates (even before an unmarked/unstressed vowel)
-    assert_eq!(aspir_abd_on("pa", 0), 0.36);
-    assert_eq!(aspir_abd_on("aɪ pa", 0), 0.36);
+    assert_eq!(aspir_abd_on("pa", 0), 0.28);
+    assert_eq!(aspir_abd_on("aɪ pa", 0), 0.28);
     // coda / medial stop before unstressed ʌ: unaspirated (abd 0.22)
     assert_eq!(aspir_abd_on("ˈætʌˌtʰɔn", 0), 0.22);
     // explicit ʰ on the stressed onset still aspirates
-    assert_eq!(aspir_abd_on("ˈætʌˌtʰɔn", 1), 0.36);
-    assert_eq!(aspir_abd_on("ˈætʰʌˌtɔn", 0), 0.36);
+    assert_eq!(aspir_abd_on("ˈætʌˌtʰɔn", 1), 0.28);
+    assert_eq!(aspir_abd_on("ˈætʰʌˌtɔn", 0), 0.28);
     // before a stressed vowel, English aspirates
-    assert_eq!(aspir_abd_on("ˈætˈʌ", 0), 0.36);
+    assert_eq!(aspir_abd_on("ˈætˈʌ", 0), 0.28);
     // A marked VOT keeps the front end on the original aspiration path.
     let mut segs = tokenize_ipa("ˈætʌ");
     segs[1].vot = Some(0.08);
-    assert_eq!(say(segs), 0.36);
+    assert_eq!(say(segs), 0.28);
 }
 
 /// The planned nucleus leaves time after the first stop's aspiration ramp and before the
@@ -86,8 +86,8 @@ fn unstressed_vowel_between_stops_keeps_a_nucleus() {
 #[test]
 fn english_onsets_respect_s_clusters_and_boundaries() {
     assert_eq!(aspir_abd_on("aˈskɹæ", 0), 0.22);
-    assert_eq!(aspir_abd_on("qa", 0), 0.36); // a single IPA stop needs no cluster lookup
-    assert_eq!(aspir_abd_on("s pɹa", 0), 0.36);
+    assert_eq!(aspir_abd_on("qa", 0), 0.28); // a single IPA stop needs no cluster lookup
+    assert_eq!(aspir_abd_on("s pɹa", 0), 0.28);
     assert_eq!(aspir_abd_on("ˈæt ˈʌ", 0), 0.22);
     assert_eq!(aspir_abd_on("ˈæt,ˈʌ", 0), 0.22);
     assert_eq!(aspir_abd_on("ˈætɫˈʌ", 0), 0.22); // /tl/ is not an English onset
@@ -106,7 +106,7 @@ fn english_speech_timing_is_opt_in_and_excludes_sung_and_open_ended_plans() {
         let v = &plan.segments[2];
         let dur = v.t1 - v.t0;
         assert!((dur - 0.058_588_56).abs() < 1e-9, "ʌ duration {:.4} ms", 1000.0 * dur);
-        assert_eq!(aspiration(&plan.gestures), 0.36);
+        assert_eq!(aspiration(&plan.gestures), 0.28);
     }
 }
 

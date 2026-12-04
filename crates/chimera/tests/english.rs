@@ -1,6 +1,6 @@
 //! Port of tests/english.test.ts.
 use chimera::phonetics::Intonation;
-use chimera::phonetics::english::{EnglishG2P, letter_to_sound};
+use chimera::phonetics::english::{EnglishG2P, base_of, letter_to_sound};
 use chimera::phonetics::Segment;
 use std::io::Read;
 use std::sync::OnceLock;
@@ -21,14 +21,107 @@ fn g2p() -> &'static EnglishG2P {
 fn ipa(s: &[Segment]) -> String {
     s.iter().map(|x| x.ipa.as_str()).collect()
 }
+fn base_ipa(s: &[Segment]) -> String {
+    s.iter().map(|x| base_of(&x.ipa)).collect()
+}
+
+#[test]
+fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
+    let mut g = EnglishG2P::new();
+    g.load_dict("she\tSH IY1\nsaw\tS AO1\napples\tAE1 P AH0 L Z\ntake\tT EY1 K\na\tAH0\ncat\tK AE1 T\n");
+    let say = |text: &str| g.to_phrases(text).iter().flat_map(|p| p.segments.iter().map(|s| s.ipa.as_str())).collect::<String>();
+    assert_eq!(say("She saw apples."), "ʃi\u{0320}sɔ\u{0320}ʔæ\u{0320}pə\u{031F}ɫz");
+    assert_eq!(say("Take apples."), "teɪ\u{0320}kæ\u{0320}pə\u{031F}ɫz");
+    assert_eq!(say("She saw a."), "ʃi\u{0320}sɔ\u{0320}ɐ\u{031E}");
+    let phrases: Vec<chimera::phonetics::planner::PhraseInput> = g
+        .to_phrases("She saw apples.")
+        .into_iter()
+        .map(|p| chimera::phonetics::planner::PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = chimera::phonetics::planner::plan_phrases(&phrases, &chimera::phonetics::planner::PlanOptions { rate: Some(0.88), ..Default::default() });
+    let stop = plan.segments.iter().find(|s| s.ipa == "ʔ").expect("glottal stop");
+    let dur = stop.t1 - stop.t0;
+    assert!((dur - 0.035).abs() < 0.008, "glottal stop {dur} s, wanted about 0.035");
+}
 
 #[test]
 fn dictionary_words_with_stress_and_allophones() {
     let p = &g2p().to_phrases("Hello world")[0];
-    assert_eq!(ipa(&p.segments), "həloʊwɝɫd");
-    assert_eq!(p.segments.iter().find(|s| s.ipa == "oʊ").unwrap().stress, Some(1));
+    assert_eq!(ipa(&p.segments), "hə\u{031F}loʊ\u{0320}wɝ\u{031F}ɫd");
+    assert_eq!(p.segments.iter().find(|s| s.ipa == "oʊ\u{0320}").unwrap().stress, Some(1));
     let w = &g2p().to_phrases("water")[0];
-    assert_eq!(ipa(&w.segments), "wɔɾɚ");
+    assert_eq!(ipa(&w.segments), "wɔ\u{0320}ɾɚ\u{031F}");
+}
+
+#[test]
+fn wh_questions_fall_while_yes_no_and_echo_questions_rise() {
+    let g = g2p();
+    let end_intone = |text: &str| g.to_phrases(text).last().unwrap().intonation;
+    for s in [
+        "What time is it?",
+        "What's the time?",
+        "Where did you put the keys?",
+        "At what time does it start?",
+        "How many people came to the party?",
+    ] {
+        assert_eq!(end_intone(s), Intonation::Statement, "{s}");
+    }
+    for s in ["Is it on?", "Did you lock the door?", "Who?", "What?", "Is that what you meant?"] {
+        assert_eq!(end_intone(s), Intonation::Question, "{s}");
+    }
+}
+
+#[test]
+fn a_subject_breaks_before_its_finite_verb() {
+    let g = g2p();
+    let words = |text: &str| g.to_phrases(text).iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | ");
+    assert_eq!(words("The birch canoe slid on the smooth planks."), "the birch canoe | slid on the smooth planks");
+    assert_eq!(words("The hogs were fed chopped corn and garbage."), "the hogs were fed chopped corn and garbage");
+    assert_eq!(words("Four hours of steady work faced us."), "four hours of steady work | faced us");
+    assert_eq!(words("The cheap ship judges the pale shell."), "the cheap ship | judges the pale shell");
+    assert_eq!(words("The tall judge washes a purple cherry."), "the tall judge | washes a purple cherry");
+    assert_eq!(words("Smoky fires lack flame and heat."), "smoky fires lack flame and heat");
+    let cut = &g.to_phrases("The juice of lemons makes fine punch.");
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[0].intonation, Intonation::Flat);
+    assert_eq!(cut[0].pause, 0.14);
+    assert_eq!(cut[1].intonation, Intonation::Statement);
+    assert_eq!(words("Rice is often served in round bowls."), "rice is often served | in round bowls");
+    assert_eq!(words("Glue the sheet to the dark blue background."), "glue the sheet | to the dark blue background");
+    assert_eq!(words("Kick the ball straight and follow through."), "kick the ball straight | and follow through");
+    assert_eq!(words("A cold paper walks under the sharp tree."), "a cold paper walks under the sharp tree");
+    assert_eq!(words("It's easy to tell the depth of a well."), "it's easy to tell the depth of a well");
+    assert_eq!(g.to_phrases("Is it on?").len(), 1);
+    assert_eq!(g.to_phrases("Is it on?")[0].intonation, Intonation::Question);
+}
+
+#[test]
+fn a_second_break_before_a_preposition_or_a_conjunction() {
+    let g = g2p();
+    let words = |text: &str| g.to_phrases(text).iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | ");
+    assert_eq!(words("The boy was there when the sun rose."), "the boy was there | when the sun rose");
+    assert_eq!(g.to_phrases("The boy was there when the sun rose.")[0].pause, 0.22);
+    assert_eq!(words("A pot of tea helps to pass the evening."), "a pot of tea | helps to pass the evening");
+    let cut = &g.to_phrases("The birch canoe slid on the smooth planks.");
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[0].intonation, Intonation::Flat);
+    assert_eq!(cut[0].pause, 0.14);
+    assert_eq!(cut[1].intonation, Intonation::Statement);
+}
+
+#[test]
+fn an_unstressed_to_is_tə_before_a_consonant_or_a_pause_and_tu_before_a_vowel() {
+    let mut g = EnglishG2P::new();
+    g.load_dict("to\tT UW1\ntoo\tT UW1\ntwo\tT UW1\ngo\tG OW1\neat\tIY1 T\nwent\tW EH1 N T\nwhat\tW AH1 T\n");
+    let say = |text: &str| g.to_phrases(text).iter().flat_map(|p| p.segments.iter().map(|s| s.ipa.clone())).collect::<String>();
+    assert!(say("went to go").contains("tə\u{031F}"), "{}", say("went to go"));
+    assert!(say("went to eat").contains("tu\u{031F}"), "{}", say("went to eat"));
+    assert!(say("what to.").contains("tə\u{031F}"), "{}", say("what to."));
+    assert!(say("go to, eat").contains("tə\u{031F}"), "{}", say("go to, eat"));
+    for word in ["too", "two"] {
+        let said = say(&format!("go {word} go"));
+        assert!(!said.contains("tə"), "{word}: {said}");
+    }
 }
 
 #[test]
@@ -74,17 +167,17 @@ fn speech_aspiration_follows_english_word_and_syllable_onsets() {
     use chimera::phonetics::planner::{PlanOptions, plan_utterance};
 
     for (text, expected) in [
-        ("apply", &[0.36][..]),
-        ("betray", &[0.36][..]),
-        ("play", &[0.36][..]),
-        ("up-to-go", &[0.22, 0.36][..]),
-        ("up to go", &[0.22, 0.36][..]),
+        ("apply", &[0.28][..]),
+        ("betray", &[0.28][..]),
+        ("play", &[0.28][..]),
+        ("up-to-go", &[0.22, 0.28][..]),
+        ("up to go", &[0.22, 0.28][..]),
         ("actor", &[0.22, 0.22][..]),
         ("doctor", &[0.22, 0.22][..]),
         ("after", &[0.22][..]),
         ("happy", &[0.22][..]),
-        ("upon", &[0.36][..]),
-        ("attack", &[0.36, 0.22][..]),
+        ("upon", &[0.28][..]),
+        ("attack", &[0.28, 0.22][..]),
     ] {
         let phrases = g2p().to_phrases(text);
         let p = &phrases[0];
@@ -106,32 +199,32 @@ fn possessive_dictionary_stems_do_not_fall_back_to_rules() {
     let g = g2p();
     // Possessives missing from CMUdict previously fell through to letter_to_sound
     // ("silicon's" → saɪlaɪkɑns, "memory's" → mɛmɔɹaɪs, "womens'" → woʊmɛns).
-    assert_eq!(ipa(&g.word("silicon's", false)), "sɪləkənz");
-    assert_eq!(ipa(&g.word("memory's", false)), "mɛmɚiz");
+    assert_eq!(base_ipa(&g.word("silicon's", false)), "sɪləkənz");
+    assert_eq!(base_ipa(&g.word("memory's", false)), "mɛmɚiz");
 
     // All three 's / s' voicing allomorphs (/ɪz/, /s/, /z/)
-    assert_eq!(ipa(&g.word("quartz's", false)), "kwɔɹtsɪz");
-    assert_eq!(ipa(&g.word("cobalt's", false)), "koʊbɔlts");
-    assert_eq!(ipa(&g.word("womens'", false)), "wɪmənz");
-    assert_eq!(ipa(&g.word("silicons'", false)), "sɪləkənz");
+    assert_eq!(base_ipa(&g.word("quartz's", false)), "kwɔɹtsɪz");
+    assert_eq!(base_ipa(&g.word("cobalt's", false)), "koʊbɔlts");
+    assert_eq!(base_ipa(&g.word("womens'", false)), "wɪmənz");
+    assert_eq!(base_ipa(&g.word("silicons'", false)), "sɪləkənz");
 
     // Hyphenated compounds split first so exact dictionary parts (`grandmother's`, `safes`)
     // win, while OOV possessive parts still recover their stem (`born-silicon's`, `sub-womens'`).
-    assert_eq!(ipa(&g.word("great-grandmother's", false)), "gɹeɪtgɹændmʌðɚz");
-    assert_eq!(ipa(&g.word("fail-safes", false)), "feɪlseɪfs");
-    assert_eq!(ipa(&g.word("born-silicon's", false)), "bɔɹnsɪləkənz");
-    assert_eq!(ipa(&g.word("sub-womens'", false)), "sʌbwɪmənz");
+    assert_eq!(base_ipa(&g.word("great-grandmother's", false)), "gɹeɪtgɹændmʌðɚz");
+    assert_eq!(base_ipa(&g.word("fail-safes", false)), "feɪlseɪfs");
+    assert_eq!(base_ipa(&g.word("born-silicon's", false)), "bɔɹnsɪləkənz");
+    assert_eq!(base_ipa(&g.word("sub-womens'", false)), "sʌbwɪmənz");
 
     // Non-possessive words stay on `main`'s dictionary/rule behavior (regressions from broader
     // `-s`/`-ed` stripping reviews).
-    assert_eq!(ipa(&g.word("hayseed", false)), "heɪsid");
-    assert_eq!(ipa(&g.word("bargees", false)), "bɑɹdʒiz");
-    assert_eq!(ipa(&g.word("'bargees'", false)), "bɑɹdʒiz");
-    assert_eq!(ipa(&g.word("prised", false)), "pɹaɪsd");
-    assert_eq!(ipa(&g.word("seined", false)), "seɪnd");
-    assert_eq!(ipa(&g.word("teared", false)), "tiɹd");
-    assert_eq!(ipa(&g.word("consorts", false)), "kɑnsɔɹts");
+    assert_eq!(base_ipa(&g.word("hayseed", false)), "heɪsid");
+    assert_eq!(base_ipa(&g.word("bargees", false)), "bɑɹdʒiz");
+    assert_eq!(base_ipa(&g.word("'bargees'", false)), "bɑɹdʒiz");
+    assert_eq!(base_ipa(&g.word("prised", false)), "pɹaɪsd");
+    assert_eq!(base_ipa(&g.word("seined", false)), "seɪnd");
+    assert_eq!(base_ipa(&g.word("teared", false)), "tiɹd");
+    assert_eq!(base_ipa(&g.word("consorts", false)), "kɑnsɔɹts");
 
     // Without a loaded dictionary, rule fallback stays unchanged
-    assert_eq!(ipa(&EnglishG2P::new().word("silicon's", false)), "saɪlaɪkɑns");
+    assert_eq!(base_ipa(&EnglishG2P::new().word("silicon's", false)), "saɪlaɪkɑns");
 }
