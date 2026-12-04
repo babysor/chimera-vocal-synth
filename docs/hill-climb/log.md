@@ -3161,3 +3161,80 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   `exp/ow-diphthong`, `exp/female-ao`, `exp/creak-190`, `exp/combined-wave2`.
 - Next: *green chair* is fixed on `9cfeefd`; if revisiting OW/AO, re-A/B the style-only form on
   that HEAD (not `95a4d05`). Creak stays a separate naturalness track.
+
+### 210. Anticipate any following vowel's posture through /h ɦ/ (kept)
+
+- Hypothesis: spoken `/h/` is the following vowel whispered. Experiment 147 started the vowel
+  posture at `/h/`'s onset for six open vowels (`ɑ æ ʌ ɔ a ɒ`) only, leaving non-open nuclei
+  (`/i/` in *hears*, `/ɝ/` in *Her*, `/ɪ/` in *hill*) in a neutral tract during `/h/`. Also
+  checked whether the fixed glottal aspiration lowpass (1700 Hz male / 2500 Hz female) was
+  starving `/h/` of F2/F3 color.
+- Change: `crates/chimera/src/phonetics/planner.rs` extends the early vowel posture during
+  `/h ɦ/` to every non-offglide vowel (`!segs[i].glide_from`), keeping abduction and the
+  aspiration filter unchanged. Regression test `spoken_h_anticipates_non_open_vowels` in
+  `crates/chimera/tests/aspiration.rs`.
+  Ruled out: raising the glottal aspiration lowpass alone (2600/3300 Hz → train 7.95%, UTMOS
+  3.383; 3000/3600 Hz → train 8.28%, UTMOS 3.363) did not fix *hears* or *Her* and made all
+  aspiration too bright; combining 2600/3300 Hz with early posture stayed at 5.30% train while
+  dropping UTMOS to 3.381 and adding a male *birch* regression.
+- Whisper `medium.en` (`beam=5`, CUDA), isolated vs `9cfeefd`: training **7.95 → 5.30 %**
+  (24 → 16 / 302, **BETTER**, −2.65 pp), held-out **7.33 → 7.33 %**. Both *hears a loud*
+  (3→0 each) and male *Her…sings* (2→0) clear with zero training regressions.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.432 → 3.431** (flat).
+- Tests (release): `affricates` 5/5, `aspiration` 12/12, `consonant_artifacts` 3/3,
+  `homorganic_fricative` 1/1, `sibilant_place` 1/1. Singer not run.
+- Verdict: kept (stacked with 211 in `e3185e6`).
+- Next: leave glottal lowpass at 1700/2500 Hz; *fine punch* → *hand punch* is a separate `/s f/`
+  boundary issue.
+
+### 211. Soften post-/w/ lip-rounding carry (w-round) to strength 4 and ≤25 ms (kept)
+
+- Hypothesis: experiment 142's `w-round` overlay pinned `LipProt 1.4, LipWidth 0.05, LipAp 0.35`
+  at strength 12 for up to 50 ms (45% of the vowel) over a strength-1 vowel, pulling F3 down and
+  dragging F2 transitions into following vowels (*walks*, *wet*, *well*). `/w/`'s own phoneme
+  target in `inventory.rs` was left untouched (`ear-vs-phone.zh.md`).
+- Change: `crates/chimera/src/phonetics/planner.rs` lowers `w-round` to strength **4.0**, hold
+  **≤25 ms** (`0.25 * dur`), and `ramp_out` **20 ms**, keeping `/w/`'s lip targets. Regression
+  test `w_round_carry_is_short_and_moderate` in `crates/chimera/tests/aspiration.rs`.
+  Ruled out: strength 2 / ≤20 ms (7.62%, regresses male *walks*→*rocks*), softer lip targets
+  `LipProt 1.05, LipAp 0.50` (7.62%, same male *walks* regression), and removing `w-round`
+  (8.28% train, 8.67% held-out, drops `/w/` on *wet*, *One*, *warm*).
+- Whisper `medium.en` (`beam=5`, CUDA), isolated vs `9cfeefd`: training **7.95 → 7.28 %**
+  (24 → 22 / 302; female *walks*→*walks*, female *well* `the`→`a`), held-out **7.33 → 7.33 %**.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.432 → 3.446 (+0.014)**.
+- Stacked 210 + 211 vs `9cfeefd` (`out/hill/exp210-stack/`):
+  - Whisper `medium.en` (`beam=5`, CUDA): training **7.95 → 4.64 %** (24 → 14 / 302, **−3.31 pp
+    BETTER**), held-out **7.33 → 7.33 %** (held-nonsense-male 15.49 → 14.08 %). Harvard F
+    3.75 → 2.50 %, nonsense M 16.90 → 9.86 %, nonsense F 8.45 → 2.82 %. Zero training regressions.
+  - UTMOS22 (−23 dBFS, 40 training wavs): **3.432 → 3.446 (+0.014)**.
+  - Tests (release): `affricates` 5/5, `aspiration` 12/12, `consonant_artifacts` 3/3, `english`
+    12/12, `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1,
+    `singer_alloc` 4/4, `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `chimera-cli` 19/19.
+  - Listen: `out/hill/exp210-stack/listen/`.
+- Verdict: kept.
+- Commit: `e3185e6`.
+- Next: *One*→*Runtol*, *wet*→*red*, and *warm*→*worm* did not move across strength 12/4/2 (and
+  *warm*'s `/ɔ/` is already 141 ms, so the 40 ms coda-`/ɹ/` floor never binds); look elsewhere
+  for that cluster.
+
+### 212. Upstream PR #192 female-only /ʃ ʒ/ forward shift to TtX 6.3 (reverted / not merged)
+
+- Hypothesis: `/ʃ ʒ/` share `TtX = 5.7` across bodies (`inventory.rs:193-194`). Exp 202 fixed
+  the teeth-gate section-boundary drop without shortening the female front cavity; shifting only
+  female `/ʃ ʒ/` forward +0.6 cm (`TtX 5.7 → 6.3`, blended via `body.blend`, recalibrating `TtY`
+  to 9.014 / 8.996) should raise her postalveolar spectral peak while leaving male bit-identical.
+- Change tried (isolated worktree, discarded):
+  - C1: female `/ʃ ʒ/` `TtX = 6.3`, `POSTALV_STOP` left at `5.75` → train **7.95 → 8.61 %**
+    (female *green chair* → *grincher*), held-out **7.33 → 10.33 %** (female held 5.33 → 11.33 %),
+    UTMOS 3.433.
+  - C2: female `/ʃ ʒ/` `TtX = 6.3` + female `POSTALV_STOP` `6.15` → train **7.95 %** (flat),
+    held-out **7.33 → 9.00 %** (female held **5.33 → 8.67 %**), UTMOS **3.432** (flat). Male
+    `harvard-male-01.wav` bit-identical. Female postalveolar peaks rose +0.7 to +1.0 kHz (4–9 kHz
+    +1.3 to +4.2 dB), but `sibilant_place` failed because the groove stopped crossing the section
+    boundary the probe asserts on.
+  - C3: female `/ʃ ʒ/` `TtX = 6.1` + `POSTALV_STOP` `6.15` → train **8.28 %** (*green chair*
+    broken again), held-out **9.00 %**, UTMOS 3.432.
+- Verdict: reverted / not merged. On top of Exp 200 + 202 + 203, shifting female `/ʃ ʒ/` forward
+  adds brightness with flat training WER/UTMOS and a clear held-out female regression (+3.3 pp).
+- Next: close PR #192 on this branch; focus on remaining 14 training errors or UTMOS naturalness
+  (prosody contour, dynamic voice quality, open-phase damping, low-OQ creak).

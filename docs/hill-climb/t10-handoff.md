@@ -9,7 +9,7 @@
 
 ## 当前分支与基线状态
 
-- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `9cfeefd`（已叠入实验 201–203 + 206–208）。
+- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `e3185e6`（已叠入实验 201–203 + 206–208 + 210–211）。
 - **已合入本分支的内容**：
   1. 丢失的 `t10/integrated`（至实验 199）保留下来的英语朗读改动（`1360a3f`）。
   2. **实验 200（已并入默认气道，开关已清理）**：声门上湍流按 `1/k³` 缩放（女声 ×1.37、儿童 ×2.47），
@@ -19,14 +19,18 @@
   5. **实验 201–203（`1b68512`、`c20f1d0`、`87fc890`）**：非重读送气尾、女声 `/ʃ/` `s_min` 抛物线、柔和后龈 dome（strength 1.2）。
   6. **实验 206–208（`95a4d05`、`9cfeefd`）**：`/n d/→tʃ` 闭塞静音、清 `/t s/` 沟槽交接、同器官塞音连发保持闭塞
      （治 *green chair* / *sweet stone* / 女 *dark blue background*）。
-- **当前基线成绩**（206–208 叠在 203 上；`out/hill/exp206-208-stack/`）：
-  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **7.95%**（相对 `87fc890` 的 11.92%，**−3.97 pp BETTER**），
-    留出 **7.33%**。Harvard 女 **8.75 → 3.75%**。
-  - **仍待改善**：男 *birch canoe→glue*；*hears→fears* / *Her*；*fine punch→hand punch*；*wet bird*；
-    *black chain* 偶发；*One tall cloud…*；`/θ/`。
+  7. **实验 210–211（`e3185e6`）**：`/h ɦ/` 后所有非 offglide 元音提前摆位（清掉男女 *hears a loud* 与男 *Her…sings*）；
+     柔化 `/w/` 后 `w-round` 叠加手势至 `strength 4 / ≤25 ms / ramp_out 20 ms`（修女 *walks* 与女 *well*，UTMOS +0.014）。
+- **当前基线成绩**（210–211 叠在 206–208 上；`out/hill/exp210-stack/`）：
+  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **4.64%**（14/302，相对 `9cfeefd` 的 7.95% 再降 **−3.31 pp BETTER**），
+    留出 **7.33%**（held-nonsense-male 15.49 → 14.08%）。Harvard 女 **2.50%**、男 **3.75%**；
+    Nonsense 女 **2.82%**、男 **9.86%**。
+  - **剩余 14 个训练错词**：男 *birch canoe→glue*、女 *slid on→slides onto*、男 *of a→of the*、
+    男 *fine punch→hand punch*、男女 *wet→red*、男 *river eats→lever, it's*、女 *eats→beats*、
+    男 *One tall…warm bell→Runtol…worm bill*（4 词）。
   - **`OW`/`AO`（实验 209，未并入默认）**：真短板已定位；WER 路径（OW60+女声 AO bback、无 creak）在
     `95a4d05` 上叠测 9.27→9.60，暂留 worktree；细节见 `log.md` §209。
-  - **UTMOS22**：叠测前各线约 **3.42–3.44**；真人 TSP 参考 **4.21 ± 0.17**。
+  - **UTMOS22**（40 句训练集，−23 dBFS）：`9cfeefd` **3.432** → `e3185e6` **3.446**；真人 TSP 参考 **4.21 ± 0.17**。
 
 ## 已定与已收尾，不要重开
 
@@ -138,16 +142,17 @@
     - [#108](https://github.com/jamesondh/chimera-vocal-synth/issues/108)：探索了 ~375 KB 词尾元音时长小模型（需注意仓库的派生数据/版权政策）。
 
 ### 推荐的下一波切入顺序（供新 session 直接认领）
-1. **优先试**：[PR #192](https://github.com/jamesondh/chimera-vocal-synth/pull/192)（女声 `/ʃ ʒ/` 前移）与 [#203](https://github.com/jamesondh/chimera-vocal-synth/issues/203)（软腭防穿模）各自单独 A/B 验证（最小改动、直击 `/tʃ dʒ/` 与 `OW/AO`）。
-2. **定位瓶颈**：借鉴 [#174](https://github.com/jamesondh/chimera-vocal-synth/issues/174) 对 3–5 句最差训练句做局部控制轨搜索，分清 planner 时序/`strength`/`breath` 欠缺 vs 气道物理上限。
-3. **冲自然度**：试验 [#190](https://github.com/jamesondh/chimera-vocal-synth/issues/190) 的最小切片（句末 creak + fry 开商 `0.10–0.18`）及 [#107](https://github.com/jamesondh/chimera-vocal-synth/issues/107)（下颌–舌体耦合）。
+> 注：[PR #192](https://github.com/jamesondh/chimera-vocal-synth/pull/192)（实验 212，留出女声 5.33→8.67% 退化）与提高声门气音低通（实验 210 旁路，UTMOS −0.05）均已在本分支结案否决；[#203](https://github.com/jamesondh/chimera-vocal-synth/issues/203) 实测修掉了 `geometry_continuity` 但对英语 WER 持平（见 `log.md` §209）。
+1. **冲自然度（UTMOS 3.446 → 4.21，当前最大蓝海）**：① 英语朗读韵律轮廓（替换三阶梯帽子：自然下倾、核后连续降调、非末短语延续边界调）+ ~1 st 音段微 F0（固有元音音高、清辅音后抬升、浊闭塞 ~1 st 跌落）；② 开相声门阻尼（扩平均 F1 带宽至 ~80–110 Hz）或动态重读/弱读 `press`（[PR #207](https://github.com/jamesondh/chimera-vocal-synth/pull/207) 思路）；③ 按 [#190](https://github.com/jamesondh/chimera-vocal-synth/issues/190) 把 fry 开商从 `0.28` 改到 `0.12–0.16` 后单独在 `e3185e6` 上重测句末 creak。
+2. **补齐音素级诊断显微镜**：给 `render text` 补 F0/能量轨迹导出，联结 `render texts --phones` 与 `tools/phone-compare/alignment.tsv.gz`（1374 句真人 TSP 对齐）出逐音素时长比 / F0 / 频带报表（不当硬门禁），定位与真人的主要差距。
+3. **残余 14 个训练错词（WER 4.64% → ~2–3%）**：[#167](https://github.com/jamesondh/chimera-vocal-synth/issues/167) 后部障碍噪声源 + `/tʃ/→/k/` 唇圆度隔离（*birch canoe→glue*）；`sides_close_lead` 补 `/ɹ/`（*small river→lever*）；`/s f/` 与 `/v/` 衔接（*fine punch*、*eats→beats*、*of a*）；以及查清 *One tall…warm bell* 与 *wet→red* 的非 `w-round` 根因。
 
 ## 裁判、工具与工作流提醒
 
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
   在指定新裁判前，用多路客观信号交叉验证，**耳朵做最终裁决**：
   1. **Whisper（优先用 `medium.en` CUDA，`beam=5`，80 句仅 ~12 秒）**：
-     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp206-208-stack/wer-medium/wer.json`
+     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp210-stack/wer-medium/wer.json`
      （不传 `--model` 时默认兼容旧的 `small.en` greedy CPU；`--against` 会检查模型/beam 一致性）。
   2. **双音素识别器与 GOP**：`tools/phone-compare/compare.py`。
      注意本机没有 `~/.cache/chimera-phone/`：HuBERT 走 `~/.cache/chimera-asr/.venv/bin/python`；
@@ -163,6 +168,6 @@
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **209**，新实验从 **210** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **212**，新实验从 **213** 起（写前仍 `grep '^### '` 确认）。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **探索协助**：有明确物理假设或想并行排查代码/方案时，可调用 `grok-4.7-high-fast` 子代理做探索。
