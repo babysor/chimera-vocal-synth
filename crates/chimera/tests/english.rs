@@ -293,3 +293,24 @@ fn possessive_dictionary_stems_do_not_fall_back_to_rules() {
     // Without a loaded dictionary, rule fallback stays unchanged
     assert_eq!(base_ipa(&EnglishG2P::new().word("silicon's", false)), "saɪlaɪkɑns");
 }
+
+#[test]
+fn phrase_final_served_r_is_capped_near_a_speaker() {
+    // Klatt's phrase-final 1.4 × voiced-fricative 1.6, then the reading rate, held /ɝ/ of
+    // "served" for ~345 ms against TSP's ~170 ms. The 310 ms cap trims only that outlier.
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let phrases: Vec<PhraseInput> = g2p()
+        .to_phrases("Rice is often served in round bowls.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(175.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    let er = plan.segments.iter().find(|s| s.ipa.contains('ɝ')).unwrap();
+    let dur = er.t1 - er.t0;
+    assert!((dur - 0.31).abs() < 0.002, "served /ɝ/ {dur:.3} s");
+    let next = plan.segments.iter().find(|s| s.t0 > er.t1 + 0.05).unwrap();
+    assert!(next.t1 - next.t0 < 0.12, "the vowel after the break stays short");
+}

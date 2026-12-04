@@ -188,10 +188,11 @@ pub struct Spoken {
     pub shown: String,
 }
 
-/// Clear-speech rate for English reading (Picheny, Durlach and Braida 1986). Singing does not use
-/// `say`. A style that sets `rate` replaces it. Hill-climb experiment 63: 0.88 took the training
-/// word error rate from 28.81 % to 23.51 %.
-const READING_RATE: f64 = 0.88;
+/// English reading rate. Experiment 63's 0.88 was the clear-speech rate (Picheny, Durlach and
+/// Braida 1986). On the 175/88 Hz spoken register with breathiness 0.08, seal rate 4.0, and a
+/// 1.4× nuclear accent (experiment 220), 0.86 raises UTMOS +0.019 while holding training WER at
+/// 2.98 % and held-out at 7.67 %. Singing does not use `say`. A style that sets `rate` replaces it.
+const READING_RATE: f64 = 0.86;
 
 /// Fields of `CHIMERA_SPEECH_STYLE` that go to the plan; the rest (`VOICE_STYLE`) to the voice.
 /// Experiment 200's three levers are the airway, so `noiseScaleK`, `noLatTeeth`, `noLatConstr`
@@ -239,7 +240,10 @@ fn voice_style(voice: &mut HumanVoice, f0: f64, english_speech: bool) -> Result<
         f0: Some(f0),
         pressure: num("pressure"),
         tension: num("tension"),
-        breathiness: num("breathiness"),
+        // English reading at 175/88 Hz. The source default is 0.15; 0.08 pairs with the
+        // deeper register to lift UTMOS without pushing held-out WER past 7.67 % (experiment 220).
+        // A style can still override it. Singing never comes through here.
+        breathiness: num("breathiness").or(english_speech.then_some(0.08)),
         brightness: num("brightness"),
         roughness: num("roughness"),
         ..Default::default()
@@ -268,11 +272,15 @@ fn voice_style(voice: &mut HumanVoice, f0: f64, english_speech: bool) -> Result<
 }
 
 /// The f0 `render text` speaks at in each body.
+///
+/// Speaking register, separate from [`chimera::engine::default_f0`] (male 110 Hz, female 205 Hz),
+/// which singing and the instrument still use. The training-set UTMOS curve peaks at 175 Hz
+/// female and 88 Hz male (real TSP medians are about 177 Hz and 95 Hz; experiment 220).
 pub fn text_f0(body_name: &str) -> f64 {
     match body_name {
-        "female" => 205.0,
+        "female" => 175.0,
         "child" => 250.0,
-        _ => 112.0,
+        _ => 88.0,
     }
 }
 
@@ -302,6 +310,14 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         })
         .collect();
     let mut voice = HumanVoice::new(FS, b, 2);
+    if english_speech {
+        // Spoken English naturalness profile (experiment 220): no white jitter/shimmer floor
+        // (roughness still adds both), crisper 45 Hz voicing gate, and softer 4.0 cm²/s seal slew.
+        // Singing and the instrument keep the constructor defaults.
+        voice.set_perturbation_floor(0.0, 0.0);
+        voice.glottis.set_voice_pole_hz(45.0);
+        voice.airway.seal_rate = 4.0;
+    }
     let f0 = voice_style(&mut voice, f0, english_speech)?;
     let inputs: Vec<PhraseInput> = phrases
         .iter()
@@ -319,6 +335,9 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
             f0: Some(f0),
             rate: english_speech.then_some(READING_RATE),
             english_speech,
+            // Stressed-syllable excursion on the 175/88 Hz register paired with the 1.4× nuclear
+            // multiplier (experiment 220). Other languages keep the planner's 0.14 default.
+            accent: english_speech.then_some(0.22),
             ..Default::default()
         })?,
     );

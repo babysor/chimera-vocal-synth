@@ -51,6 +51,13 @@ const Z_OPENING: f64 = 0.09;
 const DH_OPENING: f64 = 0.035;
 /// Tip height for a stop-like /ð/: 8.5, a slit short of contact so its voice bar sounds through (experiment 123).
 const DH_SLIT_TT_Y: f64 = 8.5;
+/// How far a spoken English vowel reaches into its neighbours, relative to the historical lead of 1 (experiment 220).
+const SPOKEN_OVERLAP: f64 = 1.25;
+/// Phrase-final lengthening cap for a spoken English vowel (s, experiment 220).
+const SPOKEN_VOWEL_CAP: f64 = 0.31;
+/// Spoken English F0 gesture ramp (s), inside the cricothyroid range (Titze 1994, 60–110 ms; experiment 220).
+/// Sung notes use [`pitch_ramp`] and ignore this. Other languages keep 60 ms.
+const SPOKEN_PITCH_RAMP: f64 = 0.09;
 
 const VOWEL_KEYS: [ArticKey; 9] = [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw, ArticKey::LipAp, ArticKey::LipProt, ArticKey::LipWidth, ArticKey::Root, ArticKey::Larynx, ArticKey::TtCurl];
 /// what `PlanOptions::vowel_space` moves: tongue, jaw and lips, not larynx or rhotic curl
@@ -732,11 +739,17 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         if s.vowel.is_none() {
             d *= dur_scale;
         }
+        // Heard cap. Phrase-final ×1.4 and a voiced fricative's ×1.6, then the reading rate,
+        // stretched "served"'s /ɝ/ to ~345 ms against TSP's ~170 ms. 310 ms trims only that
+        // extreme outlier without clipping the next tier ("chair" ~303 ms, "planks" ~294 ms).
+        if o.english_speech && spoken && s.vowel.is_some() && d > SPOKEN_VOWEL_CAP {
+            d = SPOKEN_VOWEL_CAP;
+        }
         times.push(Span { t0: t, t1: t + d });
         t += d;
     }
     let end = t;
-    let overlap = o.overlap.filter(|_| spoken).unwrap_or(1.0);
+    let overlap = o.overlap.filter(|_| spoken).unwrap_or(if o.english_speech && spoken { SPOKEN_OVERLAP } else { 1.0 });
     let default_vot = o.vot.filter(|_| spoken).unwrap_or(DEFAULT_VOT);
     // ---- vowel gestures: overlap neighbours so the tongue travels vowel-to-vowel
     let v_idx: SmallVec<[usize; INLINE_SEGMENTS]> = segs.iter().enumerate().filter(|(_, s)| s.vowel.is_some()).map(|(i, _)| i).collect();
@@ -1183,7 +1196,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     }
     // ---- intonation: pitch targets on vowels
     let f0 = o.f0.unwrap_or(110.0);
+    // Spoken F0 gesture ramp (s). Sung notes (`has_f0 && sung`) use `pitch_ramp` and ignore this.
+    let spoken_pitch_ramp = if o.english_speech { SPOKEN_PITCH_RAMP } else { 0.06 };
     let accent = o.accent.unwrap_or(0.14);
+    // Nuclear accent multiplier on the 175/88 Hz spoken English register (experiment 220).
+    // Other languages keep 1.8. Sung notes carry written pitches and do not use this.
+    let nuclear_mult = if o.english_speech { 1.4 } else { 1.8 };
     let total = js_max(0.2, end - o.t0);
     // the nuclear accent: the phrase's last primary-stressed vowel, a bigger excursion that falls
     // (statements) into the final low; earlier accents are smaller (a "hat" pattern)
@@ -1207,7 +1225,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let decl = 1.0 - 0.1 * prog;
             let is_nuclear = i as isize == nuclear;
             let acc = if s.stress == Some(1) {
-                1.0 + (if is_nuclear { accent * 1.8 } else { accent })
+                1.0 + (if is_nuclear { accent * nuclear_mult } else { accent })
             } else if s.stress == Some(2) {
                 1.0 + accent * 0.5
             } else {
@@ -1222,13 +1240,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if is_nuclear && t1 - t0 > 0.08 {
                     // accent peak early in the vowel, then the fall within it
                     gestures.push(Gesture::new(t0, t0 + 0.35 * (t1 - t0), 0.05, 0.05, 1.0, one(ControlKey::F0, target)).label("pitch"));
-                    gestures.push(Gesture::new(t0 + 0.55 * (t1 - t0), t1, 0.06, 0.06, 1.0, one(ControlKey::F0, f0 * 0.82)).label("pitch"));
+                    gestures.push(Gesture::new(t0 + 0.55 * (t1 - t0), t1, spoken_pitch_ramp, spoken_pitch_ramp, 1.0, one(ControlKey::F0, f0 * 0.82)).label("pitch"));
                     continue;
                 }
                 target = f0 * 0.82;
             }
         }
-        let r = if has_f0 && sung { pitch_ramp(t1 - t0) } else { 0.06 };
+        let r = if has_f0 && sung { pitch_ramp(t1 - t0) } else { spoken_pitch_ramp };
         gestures.push(Gesture::new(t0, if has_f0 { t1 } else { hold }, r, r, if has_f0 { 6.0 } else { 1.0 }, one(ControlKey::F0, target)).label("pitch"));
     }
     // sung: a consonant given its note's pitch holds it, so the pitch moves during an onset

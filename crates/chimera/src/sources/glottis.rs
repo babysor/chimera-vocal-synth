@@ -145,6 +145,11 @@ impl ParametricGlottis {
         self.dp_sm = 0.0;
     }
 
+    /// One-pole rate of the voicing gate (Hz). The constructor uses 25.
+    pub fn set_voice_pole_hz(&mut self, hz: f64) {
+        self.voice_coef = 1.0 - exp(-TAU * hz / self.fs);
+    }
+
     /// Advance one sample. `dp` is the instantaneous transglottal pressure (p_sub − p_supra).
     /// Returns the glottal area (cm²).
     #[inline]

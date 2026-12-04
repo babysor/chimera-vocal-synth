@@ -270,6 +270,9 @@ pub struct HumanVoice {
     pub max_penetration: f64,
     /// pitch bend (ratio), on top of whatever sets the pitch
     pub bend: f64,
+    /// White jitter/shimmer floor. Experiment 153 left 0.0021 and 0.02; speech can zero both.
+    jitter_floor: f64,
+    shimmer_floor: f64,
 }
 
 /// How many times the airway is oversampled at this output rate: the smallest factor that puts
@@ -335,6 +338,8 @@ impl HumanVoice {
             lim_release: exp(-1.0 / (0.2 * fs_out)),
             max_penetration: 0.1,
             bend: 1.0,
+            jitter_floor: 0.0021,
+            shimmer_floor: 0.02,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -369,6 +374,12 @@ impl HumanVoice {
     pub fn set_source(&mut self, values: &SourcePatch) {
         values.apply(&mut self.source);
         self.apply_source();
+    }
+
+    /// Speaking can drop the white jitter/shimmer floor. Roughness still adds both.
+    pub fn set_perturbation_floor(&mut self, jitter: f64, shimmer: f64) {
+        self.jitter_floor = jitter;
+        self.shimmer_floor = shimmer;
     }
 
     /// Add gestures (times on the voice clock).
@@ -426,10 +437,11 @@ impl HumanVoice {
         g.closure_sharpness = sharp;
         g.skew = skew;
         g.fry = s.fry;
-        // The speaking default is the floor (experiment 153): jitter 0.21 % and shimmer 0.02.
-        // Roughness 0.1 was 0.45 % and 0.042, and taking it off raised UTMOS 3.135 → 3.187.
-        g.jitter = 0.0021 + 0.0245 * s.roughness;
-        g.shimmer = 0.02 + 0.22 * s.roughness;
+        // Experiment 153's white floor is 0.21 % jitter and shimmer 0.02. Spoken English zeroes
+        // both (`set_perturbation_floor`, experiment 220); singing keeps the floor. Roughness
+        // still adds both.
+        g.jitter = self.jitter_floor + 0.0245 * s.roughness;
+        g.shimmer = self.shimmer_floor + 0.22 * s.roughness;
         g.diplophonia = if s.roughness > 0.5 { (s.roughness - 0.5) * 1.4 } else { 0.0 };
         g.vibrato_rate = s.vibrato_rate;
         g.drift = s.drift;
