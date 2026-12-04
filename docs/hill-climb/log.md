@@ -3348,3 +3348,60 @@ history at `f39d4ad`. Targets 1–3 in the README still stand; they were measure
   **689 → 1425 Hz**, but gating on `lip` area weakened sealed-cavity pressure behind tongue seals
   (`/tʃ/` in *green chair*, `/ð/` voice bar). Next test: gate `-dV/dt` on **oral tract openness**
   (`min_oral_area`), not lip area.
+
+### 218. Gate moving-wall monopole (-dV/dt) by downstream open path to the lips (kept)
+
+- Hypothesis: diagnosing male *birch canoe* (`k` +16 ms centroid 689 Hz vs female 2006 Hz despite
+  identical 24 ms VOT, 8.0 cmH₂O oral pressure, and Re > 7600) showed that in an open vocal tract,
+  fast articulator sweeps drive the moving-wall volume source `-(v - vol[k])/dt` (`network.rs`)
+  into artificial low-frequency F1 thumps. Gating `-dV/dt` on lip area alone lifted UTMOS +0.056
+  but weakened adiabatic compression behind tongue seals (`/tʃ/`, `/ð/`). Gating each section by
+  the minimum area from itself downstream to the lips keeps 100% adiabatic compression behind
+  every seal while suppressing open-tract wall thumps.
+- Change: `crates/chimera/src/airway/network.rs` adds a zero-alloc per-section downstream openness
+  gate (`set_volume_gate` / `refresh_volume_gate`, mode 2, residual `0.25`, `smoothstep(0.15 k²,
+  0.60 k²)`), enabled on `pharynx..oral` in `crates/chimera/src/voice/human_airway.rs`. Sealed
+  cavities with no gate stay bit-identical. Regression test
+  `open_tract_volume_gate_keeps_adiabatic_compression_behind_a_seal` in
+  `crates/chimera/tests/airway.rs`.
+  Ruled out: gating on lip area alone (broke *green chair* and `/ð/` voice bar at 0.25), global
+  min-oral gate (`s=0.5` UTMOS 3.497, train 3.64%), zeroing open `-dV/dt` (held-out rose to 8.33%),
+  and higher threshold `0.25..0.80` (lower UTMOS 3.504, same WER).
+- Whisper `medium.en` (`beam=5`, CUDA), isolated vs `4cf20df`: train **3.31 %** (10/302; female
+  *river beats*→*eats* fixed, male *walks*→*rocks*), held-out **7.33 → 7.67 %**.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.453 → 3.511 ± 0.158 (+0.058, 32/40 wins; male
+  3.434→3.511, female 3.471→3.511)**.
+- Bench (`os=2`): **35.6% → 36.6%** of one core (+2.8%, well inside 10% guard).
+- Verdict: kept (stacked with 219 in `94c5c68`).
+
+### 219. Unstressed strong-form prepositions and reduced-vowel cross-word flapping (kept)
+
+- Hypothesis: Exp 216 kept full vowel quality and primary stress on `STRONG_FORMS` (`on in by
+  with…`), fixing female *slides onto* → *slid on* (Harvard F 0.00%) but giving `on` a 205 ms
+  primary-stressed `AA1` + pitch accent (male *on* → *down*, vs real TSP 70–90 ms). In Standard
+  English (Gimson / Klatt), non-reducing prepositions are prosodically unstressed (`stress = 0`)
+  while keeping their full vowel quality, and cross-word `/t d/` flapping requires a reduced
+  following vowel (`ə ɐ ɪ ɚ`, e.g. *got it*, *at a*, *put it*) rather than full `ɑ` (*slid on*).
+- Change: `crates/chimera/src/phonetics/english.rs` sets `stress = Some(0)` on `STRONG_FORMS`
+  vowels without reducing vowel quality (`slid on`: 81 ms `/d/`, 143 ms unstressed `/ɑ/`), and
+  requires `licenses_cross_word_flap` (`ə ɐ ɪ ɚ`) for word-final `/t d/` flapping. Regression
+  test `a_cross_word_flap_needs_a_reduced_following_vowel` in `crates/chimera/tests/english.rs`.
+  Ruled out: keeping cross-word flap at stress 0 (16 ms `ɾ`, regressed female *canoe*→*glue*),
+  and `stress = Some(2)` (still 205 ms, male still *down*).
+- Whisper `medium.en` (`beam=5`, CUDA), isolated vs `4cf20df`: train **3.31 → 2.98 %** (9/302;
+  male *down*→*on*, Harvard F stays **0.00 %**), held-out **7.33 %**, UTMOS **3.452**.
+- Stacked 218 + 219 (`94c5c68`, `out/hill/exp218-stack/`):
+  - Whisper `medium.en` (`beam=5`, CUDA): train **3.31 → 2.98 %** (9/302; **Harvard F 0.00 %**,
+    **Nonsense F 1.41 %** — female overall **0.66 %**, 1/151; Harvard M **2.50 %**, Nonsense M
+    **8.45 %**), held-out **7.67 %**.
+  - UTMOS22 (−23 dBFS, 40 training wavs): **3.453 → 3.511 ± 0.158 (+0.058)**.
+  - Tests (release): `airway` 4/4, `affricates` 5/5, `aspiration` 14/14, `consonant_artifacts` 3/3,
+    `english` 15/15, `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1,
+    `singer_alloc` 4/4, `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `chimera-cli` 19/19.
+  - Listen: `out/hill/exp218-stack/listen/`.
+- Verdict: kept.
+- Commit: `94c5c68`.
+- Next: remaining 9 training errors are mostly male (`birch glue`, `of the well`, `walks→rocks`,
+  `wet→red` ×2, `One tall…warm bell`); UTMOS microscope (`out/hill/microscope/utmos-decomposition.md`)
+  points at large-range natural prosody + nonlinear source-tract dynamics for the remaining gap
+  toward real TSP 4.21.

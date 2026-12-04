@@ -9,7 +9,7 @@
 
 ## 当前分支与基线状态
 
-- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `4cf20df`（已叠入实验 201–203 + 206–208 + 210–211 + 213 + 216）。
+- **分支与 HEAD**：`t3/exp200-sibilants`，基线 commit `94c5c68`（已叠入实验 201–203 + 206–208 + 210–211 + 213 + 216 + 218–219）。
 - **已合入本分支的内容**：
   1. 丢失的 `t10/integrated`（至实验 199）保留下来的英语朗读改动（`1360a3f`）。
   2. **实验 200（已并入默认气道，开关已清理）**：声门上湍流按 `1/k³` 缩放（女声 ×1.37、儿童 ×2.47），
@@ -23,16 +23,19 @@
      柔化 `/w/` 后 `w-round` 叠加手势至 `strength 4 / ≤25 ms / ramp_out 20 ms`（修女 *walks* 与女 *well*，UTMOS +0.014）。
   8. **实验 213（`bdb51e9`）**：`/ɹ/` 前 25 ms 关边音并释放暗 `/ɫ/` 舌体（治男 *small river eats*）；
      `/s ʃ θ/` 后 `/f/` 提前 25 ms 闭合唇齿（治男 *fine punch*）。
-  9. **实验 216（`4cf20df`）**：短语内 hiatus `ʔ`（不跨停顿插入）+ 强式介词（`on in by with…`）保留原元音不弱读
-     （Harvard 女声清零 **0.00%**，UTMOS +0.010）。
-- **当前基线成绩**（`out/hill/exp216-h3/`）：
-  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **3.31%**（10/302），留出 **7.33%**。
-    Harvard 女 **0.00%**（0/80）、男 **3.75%**；Nonsense 女 **2.82%**、男 **7.04%**。
-  - **剩余 10 个训练错词**：男 *birch canoe slid on→birch glue slid down*（2）、男 *of a→of the*（1）、
-    男女 *wet→red*（2）、女 *eats→beats*（1）、男 *One tall…warm bell→Runtol…worm bill*（4）。
+  9. **实验 216 + 219（`4cf20df`、`94c5c68`）**：短语内 hiatus `ʔ` + 强式介词保留原元音且 `stress=0`、词间闪音仅限弱读元音 `ə ɐ ɪ ɚ`
+     （Harvard 女 **0.00%**、男 **2.50%**）。
+  10. **实验 218（`94c5c68`）**：`AirwayNetwork` 按逐段向唇侧下游最小截面门控运动壁面单极子 `-dV/dt`（`mode 2, residual 0.25, 0.15..0.60 k²`），
+      闭塞后方 100% 绝热压缩 bit-identical，开口消 F1 闷响（**UTMOS +0.058 破 3.51**，清女 *river beats→eats*）。
+- **当前基线成绩**（`out/hill/exp218-stack/`）：
+  - **Whisper `medium.en` (`beam=5`, CUDA)**：训练 **2.98%**（9/302，历史首次跌破 3%！），留出 **7.67%**。
+    Harvard 女 **0.00%**（0/80）、Nonsense 女 **1.41%**（1/71，女声总计 **0.66%**！）；Harvard 男 **2.50%**、Nonsense 男 **8.45%**。
+  - **剩余 9 个训练错词**：男 *birch canoe→glue*（1）、男 *of a→of the*（1）、男 *walks→rocks*（1）、
+    男女 *wet→red*（2）、男 *One tall…warm bell→Runtol…worm bill*（4）。
   - **`OW`/`AO`（实验 209，未并入默认）**：真短板已定位；WER 路径（OW60+女声 AO bback、无 creak）在
     `95a4d05` 上叠测 9.27→9.60，暂留 worktree；细节见 `log.md` §209。
-  - **UTMOS22**（40 句训练集，−23 dBFS）：`bdb51e9` **3.443** → `4cf20df` **3.453**；真人 TSP 参考 **4.21 ± 0.17**。
+  - **UTMOS22**（40 句训练集，−23 dBFS）：`4cf20df` **3.453** → `94c5c68` **3.511 ± 0.158（+0.058）**；真人 TSP 参考 **4.21 ± 0.17**。
+  - **速度（`bench os=2`）**：`35.6% → 36.6%` 单核实时负载（+2.8%）。
 
 ## 已定与已收尾，不要重开
 
@@ -176,7 +179,7 @@
 - **裁判现状**：`compare tsp` 已删，`docs/hill-climb/README.md` 标明 batch 3 暂无新的硬性保留裁判。
   在指定新裁判前，用多路客观信号交叉验证，**耳朵做最终裁决**：
   1. **Whisper（优先用 `medium.en` CUDA，`beam=5`，80 句仅 ~12 秒）**：
-     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp216-h3/wer-medium/wer.json`
+     `~/.cache/chimera-asr/.venv/bin/python tools/asr/speech_wer.py <outdir> --model medium.en --against out/hill/exp218-stack/wer-medium/wer.json`
      （不传 `--model` 时默认兼容旧的 `small.en` greedy CPU；`--against` 会检查模型/beam 一致性）。
   2. **双音素识别器与 GOP**：`tools/phone-compare/compare.py`。
      注意本机没有 `~/.cache/chimera-phone/`：HuBERT 走 `~/.cache/chimera-asr/.venv/bin/python`；
@@ -192,6 +195,6 @@
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **217**，新实验从 **218** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **219**，新实验从 **220** 起（写前仍 `grep '^### '` 确认）。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **探索协助**：有明确物理假设或想并行排查代码/方案时，可调用 `grok-4.7-high-fast` 子代理做探索。
