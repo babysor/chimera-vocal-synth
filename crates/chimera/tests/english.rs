@@ -129,15 +129,20 @@ fn a_second_break_before_a_preposition_or_a_conjunction() {
 fn prepositions_without_a_weak_form_keep_their_vowel() {
     let g = g2p();
     let said = |w: &str| base_ipa(&g.word(w, true));
-    // Strong forms: full vowel, and `on` keeps AA1 so a preceding /d/ is not a flap.
+    // Strong forms: full vowel, unstressed (no pitch accent). `on` is not AA1.
     assert_eq!(said("on"), "ɑn");
-    assert_eq!(g.word("on", true)[0].stress, Some(1));
+    assert_eq!(g.word("on", true)[0].stress, Some(0));
     assert_eq!(said("in"), "ɪn");
+    assert_eq!(g.word("in", true)[0].stress, Some(0));
     assert_eq!(said("by"), "baɪ");
+    assert_eq!(g.word("by", true)[1].stress, Some(0));
     assert_eq!(said("with"), "wɪð");
     assert_eq!(said("then"), "ðɛn");
     assert_eq!(said("their"), "ðɛɹ");
     assert_eq!(said("nor"), "nɔɹ");
+    assert_eq!(said("up"), "ʌp");
+    assert_eq!(said("off"), "ɔf");
+    assert_eq!(said("out"), "aʊt");
     // Words that have schwa weak forms still reduce.
     assert_eq!(said("of"), "əv");
     assert_eq!(said("at"), "ət");
@@ -151,6 +156,22 @@ fn prepositions_without_a_weak_form_keep_their_vowel() {
     let ipa = base_ipa(&slid.segments);
     assert!(ipa.contains("dɑn"), "{ipa}");
     assert!(!ipa.contains('ɾ'), "{ipa}");
+}
+
+#[test]
+fn a_cross_word_flap_needs_a_reduced_following_vowel() {
+    let g = g2p();
+    let said = |text: &str| base_ipa(&g.to_phrases(text).into_iter().flat_map(|p| p.segments).collect::<Vec<_>>());
+    // Reduced following vowel: still a tap, inside a word and across one.
+    assert!(said("city").contains('ɾ'), "{}", said("city"));
+    assert!(said("water").contains('ɾ'), "{}", said("water"));
+    assert!(said("got it").contains('ɾ'), "{}", said("got it"));
+    assert!(said("at a").contains('ɾ'), "{}", said("at a"));
+    assert!(said("put it").contains('ɾ'), "{}", said("put it"));
+    // Full vowel across the boundary keeps the stop ("slid on", "get out").
+    assert!(said("get out").contains("taʊ"), "{}", said("get out"));
+    assert!(!said("get out").contains('ɾ'), "{}", said("get out"));
+    assert!(said("sit up").contains("tʌ"), "{}", said("sit up"));
 }
 
 #[test]

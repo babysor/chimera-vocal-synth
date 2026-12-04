@@ -106,3 +106,69 @@ fn fdtd_stays_stable_with_a_non_uniform_tube_and_tiny_constriction() {
     }
     assert!(tail < peak * 0.01, "tail {tail:e} vs peak {peak:e}");
 }
+
+/// Mean pressure in a closed tube after a 5% volume shrink. `gate` 0 leaves −dV/dt whole.
+/// `seal_lips` holds the last section shut, the cavity behind a lip or tongue seal.
+fn pressure_after_shrink(gate: u8, seal_lips: bool) -> f64 {
+    let fs = 48000.0;
+    let mut net = AirwayNetwork::new(fs);
+    let n = 10;
+    let t = net.add_tube(TubeSpec::new("cav", n, 4.0, Area::Uniform(2.0)));
+    net.finalize();
+    if seal_lips {
+        let mut a = vec![2.0; n];
+        a[n - 1] = 0.0;
+        net.set_tube_targets(t, &a, None, None);
+        net.snap_to_targets();
+    }
+    if gate != 0 {
+        // s = 0: an open path contributes no wall monopole. A seal (area 0) must keep scale = 1.
+        net.set_volume_gate(0, n, 0, n, 0.12, 0.50, 0.0, gate);
+    }
+    let steps = fs * 0.02;
+    let mut i = 0.0;
+    while i < steps {
+        if (i as usize) % 64 == 0 {
+            let f = ((i + 64.0) / steps).min(1.0);
+            let mut areas = vec![2.0 * (1.0 - 0.05 * f); n];
+            if seal_lips {
+                areas[n - 1] = 0.0;
+            }
+            net.set_tube_targets(t, &areas, None, None);
+            net.begin_block(64);
+        }
+        net.step();
+        i += 1.0;
+    }
+    let mut i = 0.0;
+    while i < fs * 0.02 {
+        if (i as usize) % 64 == 0 {
+            net.begin_block(64);
+        }
+        net.step();
+        i += 1.0;
+    }
+    let count = if seal_lips { n - 1 } else { n };
+    let mut mean = 0.0;
+    for k in 0..count {
+        mean += net.p[t.node(k)];
+    }
+    mean / count as f64
+}
+
+#[test]
+fn open_tract_volume_gate_keeps_adiabatic_compression_behind_a_seal() {
+    let open = pressure_after_shrink(0, false);
+    let sealed = pressure_after_shrink(0, true);
+    // No lips configured above: the gate is off and the shrink still compresses the cavity.
+    assert!(open > 1000.0, "ungated open cavity {open}");
+    assert!(sealed > 1000.0, "ungated sealed cavity {sealed}");
+    // Whole tract wide open, residual 0: the wall monopole is gone.
+    let gated_open = pressure_after_shrink(1, false);
+    assert!(gated_open.abs() < 1.0, "open-tract monopole {gated_open} (ungated {open})");
+    // A lip seal (and a global min that sees it) restores the full source, bit for bit.
+    for mode in [1u8, 2] {
+        let got = pressure_after_shrink(mode, true);
+        assert_eq!(got, sealed, "mode {mode}: {got} vs ungated {sealed}");
+    }
+}

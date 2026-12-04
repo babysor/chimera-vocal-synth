@@ -173,8 +173,9 @@ fn is_function_word(w: &str) -> bool {
 
 /// No schwa weak form in Standard English (Gimson / Wells). Prepositions
 /// `on in by with` (and `up off out`, which are not function words above)
-/// keep the dictionary vowel; so do `then`, `nor`, and `their`. Forcing
-/// stress 0 on `on` both turns AA1 into ə and flaps a preceding /t d/.
+/// keep the dictionary vowel; so do `then`, `nor`, and `their`. They are
+/// still unstressed in running speech: full quality, no pitch accent.
+/// (`in` is already IH0 in CMUdict; the others are stressed there.)
 const STRONG_FORMS: &str = "on in by with up off out then nor their";
 
 /// Multi-word wh-questions take falling statement intonation (experiment 193); yes/no and
@@ -610,6 +611,16 @@ impl EnglishG2P {
                     }
                 }
             }
+            // Strong forms stay unreduced (ɑ, ɪ, aɪ, …) but unstressed: Klatt's
+            // unstressed duration and no pitch accent. A coda /t d/ flaps across
+            // the word boundary only before a reduced vowel, so `on` keeps /d/.
+            if reduce && listed(STRONG_FORMS, clean) {
+                for s in segs.iter_mut() {
+                    if is_vowel(&s.ipa) {
+                        s.stress = Some(0);
+                    }
+                }
+            }
             // Running speech says the article "a", and a word-initial unstressed a- (apart,
             // across, about), as ɐ. Only the reduced AH0: singing keeps ə.
             if reduce && clean.starts_with('a') && entry.split(js_is_space).next() == Some("AH0") {
@@ -748,6 +759,13 @@ pub fn arpabet_to_segments(phones: &str) -> Vec<Segment> {
 /// `0.035 × 0.88`: English reading runs at 0.88, so the stop comes out 35 ms (experiment 66).
 const VOWEL_HIATUS_GLOTTAL: f64 = 0.035 * 0.88;
 
+/// A following vowel lax enough to license a flap across a word boundary.
+/// Reduced schwa, the article's ɐ, KIT ɪ ("get it", "put it") and ɚ.
+/// A full vowel (ɑ of "on", aʊ of "out") keeps the stop in read speech.
+fn licenses_cross_word_flap(ipa: &str) -> bool {
+    matches!(base_of(ipa), "ə" | "ɐ" | "ɪ" | "ɚ")
+}
+
 /// American English allophones: flapping and velarised coda /l/. The hiatus
 /// glottal stop is applied per phrase, after phrase cuts.
 fn apply_allophones(segs: &mut Vec<Segment>) {
@@ -755,11 +773,15 @@ fn apply_allophones(segs: &mut Vec<Segment>) {
         let (prev, next) = (&segs[i - 1], &segs[i + 1]);
         let pv = is_vowel(&prev.ipa) || prev.ipa == "ɹ";
         let nv = is_vowel(&next.ipa);
-        let (next_stressed, prev_word_end) = (next.stress.is_some_and(|s| s != 0), prev.word_end == Some(true));
+        let next_stressed = next.stress.is_some_and(|s| s != 0);
+        let prev_word_end = prev.word_end == Some(true);
+        // Word-medial, any unstressed vowel ("water", "city"). Across a word, only a
+        // reduced vowel ("got it", "at a", "put it"): a full vowel keeps /t d/
+        // ("slid on"). Word-initial stops stay stops ("were disputing").
+        let next_reduced = licenses_cross_word_flap(&next.ipa);
         let s = &mut segs[i];
-        // /t d/ between a vowel and an unstressed vowel → tap ("water", "ladder", "got it"), but not
-        // at the start of a word ("were disputing" keeps its /d/)
-        if (s.ipa == "t" || s.ipa == "d") && pv && nv && !next_stressed && !prev_word_end && !s.component_start {
+        let cross_word_full = s.word_end == Some(true) && !next_reduced;
+        if (s.ipa == "t" || s.ipa == "d") && pv && nv && !next_stressed && !prev_word_end && !s.component_start && !cross_word_full {
             s.ipa = "ɾ".into();
         }
     }

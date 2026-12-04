@@ -132,6 +132,17 @@ pub struct HumanAirway {
     scratch_frame: HumanFrame,
 }
 
+/// Experiment 218A. −dV/dt is adiabatic compression behind a seal and a negligible monopole in an
+/// open tube; a discrete articulator sweep of an open tract rings F1. Mode 1 scales every pharynx
+/// and oral section by one factor of the minimum oral area. Mode 2 scales each section by how open
+/// the path from it to the lips is, so a tongue or lip seal keeps the cavity behind it whole.
+/// `S` is the residual fraction once the path is wider than `HI` (both edges are × k², cm²).
+/// Kept: per-section downstream gate, residual 0.25, open from 0.15 to 0.60 × k².
+const VOL_GATE_MODE: u8 = 2;
+const VOL_GATE_S: f64 = 0.25;
+const VOL_GATE_LO: f64 = 0.15;
+const VOL_GATE_HI: f64 = 0.60;
+
 impl HumanAirway {
     /// `fs`: internal sample rate (Hz).
     pub fn new(fs: f64, body: HumanBody) -> Self {
@@ -192,6 +203,12 @@ impl HumanAirway {
         let rad_lips = net.add_radiation(oral.last_node());
         let rad_nose = net.add_radiation(nasal.last_node());
         net.finalize();
+        // Pharynx then oral are contiguous and ordered glottis → lips, so a backward scan is the
+        // downstream minimum. Thresholds are body-scaled cm². Mode 0 would leave the source whole.
+        if VOL_GATE_MODE != 0 {
+            let k2 = k * k;
+            net.set_volume_gate(pharynx.first_node(), oral.last_node() + 1, oral.first_node(), oral.last_node() + 1, VOL_GATE_LO * k2, VOL_GATE_HI * k2, VOL_GATE_S, VOL_GATE_MODE);
+        }
         HumanAirway {
             net,
             tract,

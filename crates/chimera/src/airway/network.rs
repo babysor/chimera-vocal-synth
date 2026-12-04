@@ -16,7 +16,7 @@
 //!
 //! Real time: `step()` and the control-rate setters allocate nothing.
 
-use crate::math::{PI, Rng, cbrt, exp, js_max, js_min, sqrt};
+use crate::math::{PI, Rng, cbrt, exp, js_max, js_min, smoothstep, sqrt};
 use crate::physics::{C_SOUND, MU, NU, RE_CRIT, RHO, RHO_C2, WallParams};
 
 /// Initial cross-sectional area(s) of a tube.
@@ -174,6 +174,21 @@ pub fn is_denormal(x: f64) -> bool {
     x != 0.0 && x.abs() < f64::MIN_POSITIVE
 }
 
+/// Passage area (cm²) a node will have this sample, the narrower of the section and its
+/// sub-section minimum. A seal is a near-zero passage; the section average alone can hide one.
+#[inline]
+fn passage_area(area: &[f64], amin: &[f64], area_step: &[f64], amin_step: &[f64], k: usize) -> f64 {
+    let mut a = area[k] + area_step[k];
+    if a < 0.0 {
+        a = 0.0;
+    }
+    let mut am = amin[k] + amin_step[k];
+    if am < 0.0 {
+        am = 0.0;
+    }
+    if am < a { am } else { a }
+}
+
 /// A turbulence noise source request (control rate).
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseSpec {
@@ -258,6 +273,21 @@ pub struct AirwayNetwork {
     pub squeeze_area: f64,
     /// model switches (diagnostics / ablation)
     pub enable_volume_source: bool,
+    /// Open-tract wall-monopole gate. 0 = off, every scale stays 1 (a sealed cavity with no lips
+    /// is bit-identical). 1 = one scale from the minimum oral area, applied to every node on the
+    /// path to the lips. 2 = each node on that path uses the minimum area from itself to the lips,
+    /// so a tongue or lip seal keeps full −dV/dt in the cavity behind it.
+    vol_gate_mode: u8,
+    vol_path_lo: usize,
+    vol_path_hi: usize,
+    vol_oral_lo: usize,
+    vol_oral_hi: usize,
+    vol_open_lo: f64,
+    vol_open_hi: f64,
+    /// Residual fraction of −dV/dt once the downstream path is wider than `vol_open_hi`.
+    vol_open_floor: f64,
+    /// Per-node multiplier on the moving-wall source. Allocated in `finalize`; 1 outside the path.
+    vol_scale: Vec<f64>,
     pub enable_junction_floor: bool,
     pub energy_safe: bool,
     /// diagnostics: use the larger kinetic coefficient for both flow directions
@@ -374,6 +404,15 @@ impl AirwayNetwork {
             volume_source_hz: 60.0,
             squeeze_area: 0.12,
             enable_volume_source: true,
+            vol_gate_mode: 0,
+            vol_path_lo: 0,
+            vol_path_hi: 0,
+            vol_oral_lo: 0,
+            vol_oral_hi: 0,
+            vol_open_lo: 0.12,
+            vol_open_hi: 0.50,
+            vol_open_floor: 1.0,
+            vol_scale: Vec::new(),
             enable_junction_floor: true,
             energy_safe: true,
             symmetric_kinetic: false,
@@ -591,6 +630,7 @@ impl AirwayNetwork {
         self.spill = zf(n);
         self.vol_src1 = zf(n);
         self.vol_src2 = zf(n);
+        self.vol_scale = vec![1.0; n];
         self.vol_lp_coef = 1.0 - exp((-2.0 * PI * self.volume_source_hz) / self.fs);
         self.psrc = zf(b);
         self.port_area = zf(b);
@@ -642,6 +682,69 @@ impl AirwayNetwork {
     }
 
     // ---------------------------------------------------------------- control-rate API
+
+    /// Gate the moving-wall monopole by how open the path to the lips is.
+    ///
+    /// `path_lo..path_hi` is contiguous and ordered from the glottis toward the lips (pharynx then
+    /// oral). `oral_lo..oral_hi` is the oral sub-range, used by mode 1. Edges and the residual
+    /// `open_scale` are in cm² and a fraction: `scale = 1 - (1 - open_scale) * smoothstep(lo, hi, A)`.
+    /// Mode 0 leaves every scale at 1. A network that never calls this (no lips) stays bit-identical.
+    pub fn set_volume_gate(&mut self, path_lo: usize, path_hi: usize, oral_lo: usize, oral_hi: usize, lo: f64, hi: f64, open_scale: f64, mode: u8) {
+        assert!(self.finalized, "network not finalized");
+        assert!(path_lo <= oral_lo && oral_hi <= path_hi && path_hi <= self.n_nodes, "volume gate range");
+        assert!(hi > lo, "volume gate edges");
+        self.vol_path_lo = path_lo;
+        self.vol_path_hi = path_hi;
+        self.vol_oral_lo = oral_lo;
+        self.vol_oral_hi = oral_hi;
+        self.vol_open_lo = lo;
+        self.vol_open_hi = hi;
+        self.vol_open_floor = open_scale;
+        self.vol_gate_mode = mode;
+    }
+
+    /// Per-sample scales from the areas this sample is about to take. No allocation.
+    fn refresh_volume_gate(&mut self) {
+        let mode = self.vol_gate_mode;
+        let lo = self.vol_open_lo;
+        let hi = self.vol_open_hi;
+        let floor = self.vol_open_floor;
+        let path_lo = self.vol_path_lo;
+        let path_hi = self.vol_path_hi;
+        let oral_lo = self.vol_oral_lo;
+        let oral_hi = self.vol_oral_hi;
+        let scale_of = |a: f64| -> f64 {
+            let open = smoothstep(lo, hi, a);
+            1.0 - (1.0 - floor) * open
+        };
+        let area = &self.area;
+        let amin = &self.amin;
+        let area_step = &self.area_step;
+        let amin_step = &self.amin_step;
+        if mode == 1 {
+            let mut m = f64::INFINITY;
+            for k in oral_lo..oral_hi {
+                let p = passage_area(area, amin, area_step, amin_step, k);
+                if p < m {
+                    m = p;
+                }
+            }
+            let sc = if m.is_finite() { scale_of(m) } else { 1.0 };
+            for k in path_lo..path_hi {
+                self.vol_scale[k] = sc;
+            }
+        } else {
+            let vol_scale = &mut self.vol_scale;
+            let mut m = f64::INFINITY;
+            for k in (path_lo..path_hi).rev() {
+                let p = passage_area(area, amin, area_step, amin_step, k);
+                if p < m {
+                    m = p;
+                }
+                vol_scale[k] = scale_of(m);
+            }
+        }
+    }
 
     /// Set target areas (and optionally total length) of a tube, reached at the end of the next block.
     pub fn set_tube_targets(&mut self, t: Tube, areas: &[f64], length: Option<f64>, min_areas: Option<&[f64]>) {
@@ -841,6 +944,9 @@ impl AirwayNetwork {
         let vol_on = self.enable_volume_source;
         if vol_on {
             self.spill.fill(0.0);
+            if self.vol_gate_mode != 0 {
+                self.refresh_volume_gate();
+            }
         }
         {
             let area = &mut self.area;
@@ -870,7 +976,14 @@ impl AirwayNetwork {
                 self.half_r[k] = self.wall_perim[k] * d * sa * ia * ia * self.visc_f[k];
                 let v = (if a > min_a { a } else { min_a }) * d;
                 if vol_on {
-                    let raw = -(v - self.vol[k]) * inv_t;
+                    let mut raw = -(v - self.vol[k]) * inv_t;
+                    // An open path to the lips does not trap the air a moving wall displaces, and a
+                    // discrete articulator sweep then rings F1. Behind a seal the same term is the
+                    // cavity's adiabatic compression and stays whole (scale == 1, not applied).
+                    let g = self.vol_scale[k];
+                    if g != 1.0 {
+                        raw *= g;
+                    }
                     let ae = if amin[k] < a { amin[k] } else { a }; // a node sealed at its minimum cannot hold air either
                     if raw != 0.0 && ae < sq {
                         let tt = ae / sq;
