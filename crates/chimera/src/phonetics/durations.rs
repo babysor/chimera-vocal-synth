@@ -14,6 +14,28 @@ use std::collections::BTreeMap;
 /// Floor (ms) for an English unstressed vowel between a voiceless stop or affricate and
 /// the next stop or affricate. The release and early closure both cut into the nucleus.
 const BETWEEN_STOPS_MIN_MS: f64 = 100.0;
+/// Spoken-English unstressed vowels (experiment 233). Klatt's `min × 0.5` and `p × 0.7`
+/// left the mean at 79 ms against TSP's 50 ms; below the voiceless-stop floor these
+/// factors pull schwa toward ~45 ms pre-rate without touching the 100 ms between-stop nucleus.
+const EN_UNSTRESSED_MIN: f64 = 0.46;
+const EN_UNSTRESSED_P: f64 = 0.64;
+/// Extra factor on a word whose vowels are all unstressed (function words: "on", "the", "is").
+/// Kept near 1: crushing function words below ~50 ms is what Whisper deletes.
+const EN_FUNCTION_P: f64 = 0.90;
+/// Phrase-final lengthening when the coda contains a voiceless obstruent. Klatt's 1.4×
+/// on top of rate 0.86 made "planks" /æ/ ~300 ms; open and voiced codas keep 1.4.
+const EN_FORTIS_PHRASE: f64 = 1.22;
+/// Pre-fortis clipping a nasal or liquid had hidden ("planks", "belts").
+const EN_SONORANT_FORTIS: f64 = 0.72;
+/// Slight nuclear / focus lengthening, for stress-timed nPVI. Fortis phrase-finals are capped after.
+const EN_NUCLEAR: f64 = 1.04;
+/// Cap (ms, before rate) on a phrase-final vowel closed by a voiceless obstruent.
+/// 170 ms still halves the 300 ms monsters without turning "chalk" into a reduced vowel.
+const EN_FORTIS_CAP_MS: f64 = 170.0;
+/// Unstressed tense /i/ ("every") stays audible; lax /ɪ/ and schwa do not use this.
+const EN_TENSE_I_FLOOR_MS: f64 = 66.0;
+/// Anti-swallow floor (ms, before rate) for an unstressed vowel that is not between stops.
+const EN_UNSTRESSED_FLOOR_MS: f64 = 50.0;
 
 /// Klatt's inherent / minimum durations (ms).
 fn table(ipa: &str) -> Option<(f64, f64)> {
@@ -152,6 +174,22 @@ pub fn klatt_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo) -> 
     speech_durations(segs, info, false, KlattScale::default())
 }
 
+/// Same-word coda contains a voiceless stop, affricate, or fricative ("planks", "truck", "dish").
+fn coda_has_voiceless_obstruent(i: usize, n: usize, word: &[usize], inf: &[SegInfo]) -> bool {
+    let mut k = i + 1;
+    let mut fortis = false;
+    let mut any = false;
+    while k < n && word[k] == word[i] && !inf[k].vowel {
+        any = true;
+        let obs = matches!(inf[k].manner, Some(Manner::Stop | Manner::Affricate | Manner::Fricative));
+        if obs && inf[k].voiced == Some(false) {
+            fortis = true;
+        }
+        k += 1;
+    }
+    any && fortis
+}
+
 pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale) -> Vec<f64> {
     let n = segs.len();
     let inf: Vec<SegInfo> = segs.iter().map(info).collect();
@@ -171,9 +209,17 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
         }
     }
     let mut last_vowel: isize = -1;
+    let mut last_primary: isize = -1;
+    let mut word_has_stress = vec![false; word_start.len()];
     for i in 0..n {
         if inf[i].vowel {
             last_vowel = i as isize;
+            if segs[i].stress.unwrap_or(0) > 0 {
+                word_has_stress[word[i]] = true;
+            }
+            if segs[i].stress == Some(1) {
+                last_primary = i as isize;
+            }
         }
     }
 
@@ -214,8 +260,21 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     }
                     k += 1;
                 }
+                // Connected-speech English rhythm rules (experiment 233) apply to multi-word
+                // phrases, leaving isolated single-word citation forms ("ˈhɛloʊ", "clear", "boy")
+                // on Klatt's base durations.
+                let connected_en = english_speech && word_start.len() > 1;
+                // Same predicate as the between-stops floor below: a voiceless stop/affricate
+                // before the vowel and any stop/affricate after it. Those nuclei keep Klatt's
+                // unstressed factors so the 100 ms floor stays exact.
+                let between_vl = english_speech
+                    && stress == 0
+                    && (i > 0 && matches!(inf[i - 1].manner, Some(Manner::Stop | Manner::Affricate)) && inf[i - 1].voiced != Some(true))
+                    && inf.get(i + 1).is_some_and(|nx| matches!(nx.manner, Some(Manner::Stop | Manner::Affricate)));
+                let fortis_closed = connected_en && coda_has_voiceless_obstruent(i, n, &word, &inf);
                 if final_syl {
-                    p *= scale.phrase_final.unwrap_or(1.4); // clause-final lengthening
+                    let default_pf = if fortis_closed { EN_FORTIS_PHRASE } else { 1.4 };
+                    p *= scale.phrase_final.unwrap_or(default_pf); // clause-final lengthening
                 } else {
                     p *= 0.6; // non-phrase-final shortening
                 }
@@ -226,8 +285,16 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     p *= 0.8; // polysyllabic shortening
                 }
                 if stress == 0 {
-                    min *= 0.5; // unstressed: minimum halved, shortened
-                    p *= scale.unstressed.unwrap_or(0.7);
+                    if connected_en && !between_vl {
+                        min *= EN_UNSTRESSED_MIN;
+                        p *= scale.unstressed.unwrap_or(EN_UNSTRESSED_P);
+                        if !word_has_stress[word[i]] {
+                            p *= EN_FUNCTION_P;
+                        }
+                    } else {
+                        min *= 0.5; // unstressed: minimum halved, shortened
+                        p *= scale.unstressed.unwrap_or(0.7);
+                    }
                 }
                 // the following consonant (same word): voiced fricatives lengthen, voiceless stops shorten.
                 // In spoken English, post-vocalic coda conditioning looks through a same-word coda /ɹ/
@@ -255,6 +322,14 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                         f = 0.85;
                     }
                     p *= if final_syl { f } else { 0.7 + 0.3 * f };
+                    // A nasal or liquid before a voiceless obstruent ("planks") never saw Klatt's
+                    // pre-fortis factor, so the vowel kept nearly its full inherent length.
+                    if fortis_closed
+                        && final_syl
+                        && !matches!(nx.manner, Some(Manner::Stop | Manner::Affricate | Manner::Fricative))
+                    {
+                        p *= EN_SONORANT_FORTIS;
+                    }
                 }
                 // vowel next to vowel
                 if i + 1 < n && inf[i + 1].vowel {
@@ -269,13 +344,21 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 if stress > 0 && pv.is_some_and(|pv| pv.manner == Some(Manner::Stop) && pv.voiced != Some(true)) {
                     d += 20.0;
                 }
+                if connected_en && stress > 0 && (s.pitch_role == 1 || i as isize == last_primary) {
+                    d *= EN_NUCLEAR;
+                }
+                if connected_en && final_syl && fortis_closed {
+                    d = d.min(EN_FORTIS_CAP_MS);
+                }
                 // Leave a short English nucleus room to voice between the preceding release
                 // and the early closure of the next stop.
-                if english_speech && stress == 0
-                    && pv.is_some_and(|pv| matches!(pv.manner, Some(Manner::Stop | Manner::Affricate)) && pv.voiced != Some(true))
-                    && inf.get(i + 1).is_some_and(|nx| matches!(nx.manner, Some(Manner::Stop | Manner::Affricate)))
-                {
+                if between_vl {
                     d = d.max(BETWEEN_STOPS_MIN_MS);
+                } else if connected_en && stress == 0 {
+                    d = d.max(EN_UNSTRESSED_FLOOR_MS);
+                    if s.ipa.starts_with('i') {
+                        d = d.max(EN_TENSE_I_FLOOR_MS);
+                    }
                 }
                 return d / 1000.0;
             }

@@ -71,14 +71,19 @@ const REST_PRESSURE_CM: f64 = 7.2;
 /// supplies only the difference, and singing never sets one.
 const BUILTIN_OQ_PER_EFFORT: f64 = -0.18;
 
-/// Phrase breath on 7.2 cmH₂O spans about −1.3 to +0.9 cmH₂O, and a stressed vowel adds ~0.9.
-/// A breath cutoff (gate → 0) is not that prosodic range. Clamp the coupling so the last voiced
-/// cycles cannot be dragged by a full 7 cmH₂O.
+/// Phrase breath on 7.2 cmH₂O spans about −2.7 to +1.3 cmH₂O on a statement (experiment 233)
+/// and about −1.3 to +0.9 on a question or continuation. A breath cutoff (gate → 0) is not that
+/// prosodic range. Clamp the coupling so the last voiced cycles cannot be dragged by a full 7 cmH₂O.
 const F0_COUPLING_CLAMP_CM: f64 = 2.4;
 
 /// Spoken-English symmetric effort law and passive subglottal-pressure → F0 coupling (experiment 226).
 const SPOKEN_EFFORT_SHAPE: (f64, f64) = (0.40, -0.25);
 const SPOKEN_F0_PER_CM: f64 = 0.45;
+/// Glide while a pitch gesture is active. Singing and other languages keep 30 ms.
+const SCORED_F0_GLIDE: f64 = 0.03;
+/// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
+/// F0 pulse shorter than itself. `source.glide` (60 ms) is not this path.
+const SPOKEN_SCORED_F0_GLIDE: f64 = 0.022;
 
 /// Closure and skew of the area pulse. The closure steepens only above the speaking effort:
 /// Gauffin and Sundberg 1989, as cited by Sundberg (STL-QPSR 2–3/1994), have the source partials
@@ -303,6 +308,8 @@ pub struct HumanVoice {
     /// Passive dF0/dP_sub in semitones per cmH₂O relative to [`REST_PRESSURE_CM`]. 0 leaves pitch
     /// independent of breath (singing and default speech).
     f0_per_cm: f64,
+    /// Time constant (s) while a scored F0 gesture is active. Spoken English sets a shorter one.
+    scored_f0_glide: f64,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -378,6 +385,7 @@ impl HumanVoice {
             open_quotient_offset: 0.0,
             speech_effort: None,
             f0_per_cm: 0.0,
+            scored_f0_glide: SCORED_F0_GLIDE,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -471,6 +479,11 @@ impl HumanVoice {
         self.f0_per_cm
     }
 
+    /// Glide time constant (s) while a scored F0 gesture is active.
+    pub fn scored_f0_glide(&self) -> f64 {
+        self.scored_f0_glide
+    }
+
     fn modal_open_quotient(&self) -> f64 {
         let s = self.source;
         let body = self.airway.body;
@@ -479,15 +492,19 @@ impl HumanVoice {
 
     /// Spoken-English voice profile (experiments 220, 223, 225 and 226), or the constructor defaults.
     ///
-    /// On: jitter and shimmer floor 0 (roughness still adds both), voicing gate 45 Hz, seal rate
-    /// 4 cm²/s, chink scale 0, open-quotient offset +0.08, constriction and teeth noise at 2× and
-    /// 1.1× the constructor gains (from `body.scale`, so a second call does not stack), breathiness
-    /// 0.08, resting epilarynx 0.8, symmetric effort `(0.40, −0.25)` and passive pressure→F0
-    /// coupling `0.45 st/cmH₂O`. Glottal aspiration noise stays at the constructor gain.
+    /// On: jitter and shimmer floor 0 (roughness still adds both; a 0.5% jitter floor moved
+    /// female HNR toward TSP but erased the male phrase-final HNR drop, experiment 233),
+    /// voicing gate 45 Hz, seal rate 4 cm²/s, chink scale 0 (a posterior gap of 0.002–0.017 cm²
+    /// raised Praat harmonicity instead of lowering it), open-quotient offset +0.08,
+    /// constriction and teeth noise at 2× and 1.1× the constructor gains (from `body.scale`,
+    /// so a second call does not stack), breathiness 0.08, resting epilarynx 0.8, symmetric
+    /// effort `(0.40, −0.25)`, passive pressure→F0 coupling `0.45 st/cmH₂O`, and a 22 ms
+    /// scored-F0 glide. Glottal aspiration noise stays at the constructor gain. The performer's
+    /// source glide is untouched.
     ///
     /// Off restores seal rate 5, chink scale 1, open-quotient offset 0, the jitter/shimmer floor,
     /// the constructor voicing-gate pole, breathiness 0.15, the 1/k³ noise gains, one-sided
-    /// effort closure, and zero pressure→F0 coupling. Epilarynx belongs to the next articulation:
+    /// effort closure, zero pressure→F0 coupling, and the 30 ms scored-F0 glide. Epilarynx belongs to the next articulation:
     /// turning the profile off leaves it.
     pub fn set_spoken_english(&mut self, on: bool) {
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
@@ -501,12 +518,19 @@ impl HumanVoice {
         self.airway.noise_gain = gain;
         self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };
         self.f0_per_cm = if on { SPOKEN_F0_PER_CM } else { 0.0 };
+        // Scored pitch only. The performer's `source.glide` still applies when no F0 gesture
+        // is active, and singing never takes this branch.
+        self.scored_f0_glide = if on { SPOKEN_SCORED_F0_GLIDE } else { SCORED_F0_GLIDE };
         // Experiment 227: slightly overdamped articulators (ζ = 1.15) and 1.5× Flanagan lip
         // radiation aperture on the sealed-chink spoken English tract. Singing keeps ζ = 1.0
         // and geometric lip radiation (1.0).
         self.artic.set_zeta_all(if on { 1.15 } else { 1.0 });
         let rl = self.airway.rad_lips;
         self.airway.net.set_lip_radiation(rl, if on { 1.5 } else { 1.0 });
+        // Experiment 225 sealed the closed phase. A posterior gap (experiment 233 probes at
+        // scale 0.20 and 1.60) raised Praat harmonicity, and 2.4× glottal-jet gain barely moved
+        // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08
+        // (Holmberg, Hillman & Perkell 1988, exp 223).
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         self.set_open_quotient_offset(if on { 0.08 } else { 0.0 });
         self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
@@ -557,9 +581,9 @@ impl HumanVoice {
         self.base_closure = 0.0;
         // Most voices, women's and trained singers' included, leave a small posterior gap between
         // the arytenoids through the closed phase (Södersten & Lindestad 1990). It leaks a little
-        // air and damps the tract, which lifts H1 and the band below 500 Hz. Spoken English seals
-        // the closed phase (`chink_scale = 0`) and pairs it with a slightly wider modal open
-        // quotient (`open_quotient_offset = +0.08`; Holmberg, Hillman & Perkell 1988, exp 223).
+        // air and damps the tract, which lifts H1 and the band below 500 Hz. Spoken English
+        // keeps the closed phase sealed (`chink_scale = 0`): opening it raised Praat harmonicity
+        // (experiment 233). Open quotient offset stays +0.08 (Holmberg, Hillman & Perkell 1988).
         g.chink = self.chink_scale * (0.008 + 0.03 * s.breathiness) * k2;
         g.open_quotient = clamp(0.78 - 0.36 * s.tension + body.open_phase + self.open_quotient_offset, 0.25, 0.95);
         // Zhang 2016 (JASA 139, 1493, table II): closed quotient −0.0247 per degree of resting angle, in a 3D
@@ -780,8 +804,9 @@ impl HumanVoice {
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
-        // pitch glide
-        let g = js_max(0.002, if self.score_f0.is_some() { 0.03 } else { self.source.glide });
+        // pitch glide. A scored target uses `scored_f0_glide` (30 ms, or the spoken-English
+        // shorter constant). With no score, the performer's glide stands.
+        let g = js_max(0.002, if self.score_f0.is_some() { self.scored_f0_glide } else { self.source.glide });
         self.f0 *= pow(f0_target * self.bend / self.f0, 1.0 - exp(-dt / g));
         let mut f0_out = self.f0;
         if self.f0_per_cm != 0.0 {

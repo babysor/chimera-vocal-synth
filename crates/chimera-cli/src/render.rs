@@ -188,10 +188,11 @@ pub struct Spoken {
     pub shown: String,
 }
 
-/// English reading rate. Experiment 63's 0.88 was the clear-speech rate (Picheny, Durlach and
-/// Braida 1986). On the 175/88 Hz spoken register with breathiness 0.08, seal rate 4.0, and a
-/// 1.4× nuclear accent (experiment 220), 0.86 raises UTMOS +0.019 while holding training WER at
-/// 2.98 % and held-out at 7.67 %. Singing does not use `say`. A style that sets `rate` replaces it.
+/// English reading rate. Experiment 220 settled on 0.86. Experiment 233 track 3 tried
+/// 0.88 once short phones scale their ramps; on the stacked contour 0.86 holds subset_a
+/// UTMOS at 3.884 and train/held word error at 3.97% / 4.33%, while 0.88 drops UTMOS to
+/// 3.870 and raises held word error to 6.00%. Singing does not use `say`. A style that
+/// sets `rate` replaces it.
 const READING_RATE: f64 = 0.86;
 
 /// Fields of `CHIMERA_SPEECH_STYLE` that go to the plan; the rest (`VOICE_STYLE`) to the voice.

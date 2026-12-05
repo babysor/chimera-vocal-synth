@@ -1,6 +1,6 @@
-//! Spoken-English phrase-final breathy taper (experiment 226) and the experiment 228 contour:
-//! prominence-tiered stress breath, a yes/no L* H-H%, declination 0.11, and a stressed F0
-//! gesture that ends on the vowel when an unstressed vowel follows.
+//! Spoken-English phrase-final breathy taper (experiment 226) and the experiment 233 contour:
+//! prominence-tiered stress breath, a yes/no L* H-H%, statement declination 0.24, and a stressed
+//! F0 gesture that ends on the vowel when an unstressed vowel follows.
 use chimera::anatomy::human::BodyMix;
 use chimera::control::score::ControlKey;
 use chimera::phonetics::ipa::tokenize_ipa;
@@ -84,7 +84,7 @@ fn stress_breath_follows_focus_and_the_nuclear_accent() {
         &tokenize_ipa("ˈwɛl"),
         &PlanOptions { f0: Some(100.0), t0: 0.05, intonation: Some(Intonation::Statement), ..english },
     ));
-    assert!(statement.iter().any(|p| (*p - 80.5).abs() < 0.05), "statements still land at 0.805×f0, got {statement:?}");
+    assert!(statement.iter().any(|p| (*p - 79.0).abs() < 0.05), "statements still land at 0.79×f0, got {statement:?}");
 }
 
 fn chain() -> Vec<Segment> {
@@ -107,14 +107,19 @@ fn spoken() -> PlanOptions {
 fn stressed_pitch_releases_before_an_unstressed_vowel() {
     let plan = plan_utterance(&chain(), &spoken());
     let vowel = |ipa: &str| plan.segments.iter().find(|s| s.ipa == ipa).unwrap().clone();
-    let pitch_at = |t: f64| plan.gestures.iter().find(|g| g.label_str() == "pitch" && (g.t0 - t).abs() < 1e-9).unwrap();
     let a = vowel("ɑ");
     let schwa = vowel("ə");
-    let stressed = pitch_at(a.t0);
-    assert!((stressed.t1 - a.t1).abs() < 1e-9, "stressed hold ends on the vowel");
+    let stressed_gs: Vec<_> = plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= a.t0 - 1e-9 && g.t0 < a.t1 - 1e-9).collect();
+    assert!(stressed_gs.len() >= 2, "the stressed vowel rises and falls, got {}", stressed_gs.len());
+    let stressed = stressed_gs.last().unwrap();
+    assert!((stressed.t1 - a.t1).abs() < 1e-9, "the fall ends on the vowel, not through the consonant");
     assert!(stressed.t1 + stressed.ramp_out < schwa.t0 + 0.025, "the ramp no longer fills the weak vowel");
-    let weak = pitch_at(schwa.t0);
+    let weak = plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= schwa.t0 - 1e-9 && g.t0 < schwa.t1).max_by(|x, y| x.t1.partial_cmp(&y.t1).unwrap()).unwrap();
     assert!(weak.t1 > schwa.t1 + 0.01, "the weak vowel still bridges toward the next accent");
+    let prog = (schwa.t0 - 0.05) / (plan.end - 0.05).max(0.2);
+    let line = 100.0 * (1.0 - 0.24 * prog);
+    let weak_hz = weak.targets.get(ControlKey::F0).unwrap();
+    assert!(weak_hz < line * 0.97, "unstressed between accents sits under the line: {weak_hz} vs {line}");
 
     let other = plan_utterance(&chain(), &PlanOptions { english_speech: false, ..spoken() });
     let a2 = other.segments.iter().find(|s| s.ipa == "ɑ").unwrap();
@@ -122,7 +127,38 @@ fn stressed_pitch_releases_before_an_unstressed_vowel() {
     assert!(g2.t1 > a2.t1 + 0.01, "other languages keep the hold through the consonant");
 }
 
-/// Declination is 0.11 of the phrase, not the old 0.10, and only on spoken English.
+fn breath_vals(plan: &Plan) -> Vec<f64> {
+    plan.gestures.iter().filter(|g| g.label_str() == "breath").filter_map(|g| g.targets.get(ControlKey::BREATH)).collect()
+}
+
+/// A statement holds the onset and lands the last quarter on the phrase-final breath.
+/// A continuation keeps the linear support line so the boundary does not die out.
+#[test]
+fn statement_breath_falls_at_the_end_and_a_continuation_keeps_support() {
+    let long = vec![
+        Segment { ipa: "ɑ".into(), stress: Some(0), dur: Some(0.25), ..Default::default() },
+        Segment { ipa: "ə".into(), stress: Some(0), dur: Some(0.25), ..Default::default() },
+        Segment { ipa: "i".into(), stress: Some(0), dur: Some(0.25), ..Default::default() },
+        Segment { ipa: "u".into(), stress: Some(0), dur: Some(0.25), ..Default::default() },
+    ];
+    let statement = breath_vals(&plan_utterance(&long, &spoken()));
+    assert_eq!(statement.len(), 4, "four plateaus, got {statement:?}");
+    assert!(statement[0] > 1.10, "onset stays full, got {}", statement[0]);
+    assert!(statement[3] < 0.70, "last quarter is the fade, got {}", statement[3]);
+    assert!(statement[0] - statement[2] < statement[2] - statement[3], "the drop is convex, got {statement:?}");
+
+    let cont = breath_vals(&plan_utterance(
+        &long,
+        &PlanOptions { intonation: Some(Intonation::Continuation), ..spoken() },
+    ));
+    assert!(cont[3] > 0.84 && cont[3] < 0.88, "continuation keeps the support line, got {cont:?}");
+    assert!((cont[0] - 1.0825).abs() < 1e-9, "continuation onset is the linear plateau, got {}", cont[0]);
+
+    let sung = breath_vals(&plan_utterance(&long, &PlanOptions { sung: Some(true), ..spoken() }));
+    assert_eq!(sung, vec![1.0], "singing stays on the flat breath");
+}
+
+/// Statement declination is 0.24 of the phrase. Other languages stay at 0.10.
 #[test]
 fn spoken_declination_is_a_little_steeper() {
     let long = vec![
@@ -134,7 +170,7 @@ fn spoken_declination_is_a_little_steeper() {
     let seg = plan.segments.iter().find(|s| s.ipa == "ə").unwrap();
     let hz = plan.gestures.iter().find(|g| g.label_str() == "pitch" && (g.t0 - seg.t0).abs() < 1e-9).unwrap().targets.get(ControlKey::F0).unwrap();
     let prog = (seg.t0 - 0.05) / (plan.end - 0.05).max(0.2);
-    let expect = 100.0 * (1.0 - 0.11 * prog);
+    let expect = 100.0 * (1.0 - 0.24 * prog);
     assert!((hz - expect).abs() < 1e-6, "spoken declination {hz} vs {expect} at prog {prog}");
     let legacy = plan_utterance(&long, &PlanOptions { english_speech: false, ..spoken() });
     let seg_l = legacy.segments.iter().find(|s| s.ipa == "ə").unwrap();
@@ -142,4 +178,33 @@ fn spoken_declination_is_a_little_steeper() {
     let expect_l = 100.0 * (1.0 - 0.10 * prog);
     assert!((hz_l - expect_l).abs() < 1e-6, "other languages stay at 0.10: {hz_l} vs {expect_l}");
     assert!(hz < hz_l, "the spoken line has fallen further");
+}
+
+/// Consonant F0 (experiment 233): a voiceless stop lifts the next vowel's onset above the
+/// accent, a voiced stop starts it below the accent, and a bare vowel opens on the accent.
+#[test]
+fn consonant_f0_perturbs_only_the_vowel_onset() {
+    fn pair(onset: Option<&str>) -> Plan {
+        let mut segs = Vec::new();
+        if let Some(ipa) = onset {
+            segs.push(Segment { ipa: ipa.into(), dur: Some(0.05), ..Default::default() });
+        }
+        segs.push(Segment { ipa: "ɑ".into(), stress: Some(1), dur: Some(0.16), word_end: Some(true), ..Default::default() });
+        segs.push(Segment { ipa: "i".into(), stress: Some(1), dur: Some(0.16), word_end: Some(true), ..Default::default() });
+        plan_utterance(&segs, &spoken())
+    }
+    let ratio = |plan: &Plan| {
+        let v = plan.segments.iter().find(|s| s.ipa == "ɑ").unwrap();
+        let gs: Vec<_> = plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= v.t0 - 1e-6 && g.t0 < v.t1).collect();
+        let onset = gs.iter().min_by(|a, b| a.t0.partial_cmp(&b.t0).unwrap()).unwrap();
+        let onset_hz = onset.targets.get(ControlKey::F0).unwrap();
+        let peak = gs.iter().filter(|g| g.t0 > onset.t0 + 0.01).filter_map(|g| g.targets.get(ControlKey::F0)).fold(0.0_f64, f64::max);
+        onset_hz / (peak / chimera::phonetics::planner::SPOKEN_ACCENT_PEAK)
+    };
+    let bare = ratio(&pair(None));
+    let voiceless = ratio(&pair(Some("t")));
+    let voiced = ratio(&pair(Some("d")));
+    assert!((bare - 1.0).abs() < 0.04, "a bare vowel opens on the accent, got {bare}");
+    assert!(voiceless > 1.05, "a voiceless stop lifts the onset, got {voiceless}");
+    assert!(voiced < bare - 0.01, "a voiced stop dips the onset, got {voiced} vs {bare}");
 }

@@ -99,7 +99,7 @@ fn a_subject_breaks_before_its_finite_verb() {
     assert_eq!(words("Smoky fires lack flame and heat."), "smoky fires lack flame and heat");
     let cut = &g.to_phrases("The juice of lemons makes fine punch.");
     assert_eq!(cut.len(), 2);
-    assert_eq!(cut[0].intonation, Intonation::Continuation);
+    assert_eq!(cut[0].intonation, Intonation::Flat);
     assert_eq!(cut[0].pause, 0.14);
     assert_eq!(cut[1].intonation, Intonation::Statement);
     assert_eq!(words("Rice is often served in round bowls."), "rice is often served | in round bowls");
@@ -120,7 +120,7 @@ fn a_second_break_before_a_preposition_or_a_conjunction() {
     assert_eq!(words("A pot of tea helps to pass the evening."), "a pot of tea | helps to pass the evening");
     let cut = &g.to_phrases("The birch canoe slid on the smooth planks.");
     assert_eq!(cut.len(), 2);
-    assert_eq!(cut[0].intonation, Intonation::Continuation);
+    assert_eq!(cut[0].intonation, Intonation::Flat);
     assert_eq!(cut[0].pause, 0.14);
     assert_eq!(cut[1].intonation, Intonation::Statement);
 }
@@ -622,7 +622,7 @@ fn finite_verbs_and_adjacent_modifiers_keep_a_full_accent() {
 }
 
 #[test]
-fn three_prenuclear_primaries_step_down_three_percent() {
+fn three_prenuclear_primaries_step_down() {
     use chimera::control::score::ControlKey;
     use chimera::phonetics::planner::{PlanOptions, plan_utterance};
     let vowel = |ipa: &str| chimera::phonetics::Segment { ipa: ipa.into(), stress: Some(1), dur: Some(0.16), word_end: Some(true), ..Default::default() };
@@ -635,15 +635,23 @@ fn three_prenuclear_primaries_step_down_three_percent() {
     };
     let total = (plan.end - 0.0).max(0.2);
     let tier = |t0: f64, hz: f64| {
-        let decl = 1.0 - 0.11 * (t0 / total);
+        let decl = 1.0 - 0.24 * (t0 / total);
         (hz / (100.0 * decl) - 1.0) / 0.22
     };
-    let tiers: Vec<f64> = vowels.iter().map(|s| tier(s.t0, peak_at(s.t0, s.t1))).collect();
-    // Onset stays ×1.05. The next two ordinary pre-nuclear primaries step 3% and 6%.
-    assert!((tiers[0] - 1.05).abs() < 0.03, "onset {tiers:?}");
-    assert!((tiers[1] - 0.97).abs() < 0.03, "first step {tiers:?}");
-    assert!((tiers[2] - 0.94).abs() < 0.03, "second step {tiers:?}");
-    assert!(tiers[3] > 1.2, "nuclear accent stays wide {tiers:?}");
+    let tiers: Vec<f64> = vowels.iter().enumerate().map(|(n, s)| {
+        let mut hz = peak_at(s.t0, s.t1);
+        // Non-final accents peak above the statement tier (experiment 233 track 2). The last
+        // vowel is the nuclear boundary and keeps the unboosted target.
+        if n + 1 != vowels.len() {
+            hz /= chimera::phonetics::planner::SPOKEN_ACCENT_PEAK;
+        }
+        tier(s.t0, hz)
+    }).collect();
+    // Statement: onset ×1.58, then 18% down each later primary, nuclear capped at ×0.80.
+    assert!((tiers[0] - 1.58).abs() < 0.03, "onset {tiers:?}");
+    assert!((tiers[1] - 1.2956).abs() < 0.03, "first step {tiers:?}");
+    assert!((tiers[2] - 1.0624).abs() < 0.03, "second step {tiers:?}");
+    assert!((tiers[3] - 0.80).abs() < 0.03, "nuclear sits on the downstep {tiers:?}");
 }
 
 #[test]
@@ -670,7 +678,7 @@ fn spoken_contour_marks_boundaries_exclamations_and_focus() {
         plan.gestures.iter().filter_map(|g| g.targets.get(ControlKey::F0)).collect::<Vec<_>>()
     };
     let statement = pitches(Intonation::Statement);
-    assert!(statement.iter().any(|p| (*p - 80.5).abs() < 0.05), "statement fall {statement:?}");
+    assert!(statement.iter().any(|p| (*p - 79.0).abs() < 0.05), "statement fall {statement:?}");
     let cont = pitches(Intonation::Continuation);
     assert!(cont.iter().all(|p| *p > 90.0), "continuation fell {cont:?}");
     assert!(cont.iter().any(|p| *p > 100.0), "continuation did not lift {cont:?}");
@@ -1146,12 +1154,13 @@ fn spoken_english_lax_ih_and_postalv_high_front_dome() {
     );
     assert!((ih_dur(&hill_sung) - ih_dur(&hill_plain)).abs() < 1e-6, "sung /ɪ/ must stay untouched");
 
-    // 2. Unstressed /ɪ/ ("is"), pre-coda-/ɹ/ /ɪ/ ("clear"), and /ɔɪ/ ("boy") keep their durations.
+    // 2. Unstressed function-word /ɪ/ ("is") compresses in running speech; isolated
+    // pre-coda-/ɹ/ /ɪ/ ("clear") and /ɔɪ/ ("boy") keep their durations untouched.
     let is_en = plan_of("Rice is warm.", true, None);
     let is_plain = plan_of("Rice is warm.", false, None);
     assert!(
-        (ih_dur(&is_en) - ih_dur(&is_plain)).abs() < 1e-6,
-        "unstressed /ɪ/ in 'is' must not shorten ({:.3} vs {:.3})",
+        ih_dur(&is_plain) - ih_dur(&is_en) > 0.008,
+        "unstressed /ɪ/ in 'is' should compress ({:.3} vs plain {:.3})",
         ih_dur(&is_en),
         ih_dur(&is_plain)
     );
@@ -1283,9 +1292,59 @@ fn spoken_english_pre_fortis_aa_caps_medial_shop_not_final_chalk() {
     assert!(aa_dur(&shop_en) <= 0.195, "shop /ɑ̘/ should be capped <= 195 ms, got {:.3} s", aa_dur(&shop_en));
     assert!(aa_dur(&shop_plain) > 0.240, "non-english_speech shop /ɑ̘/ stays unchanged: {:.3} s", aa_dur(&shop_plain));
 
-    // Utterance-final Statement ("The fresh chalk.") keeps true sentence-final lengthening.
+    // Utterance-final Statement ("The fresh chalk.") keeps some lengthening, but a
+    // voiceless coda no longer takes Klatt's full 1.4× (that made 250–310 ms vowels).
     let chalk_en = plan_of("The fresh chalk.", true);
-    assert!(aa_dur(&chalk_en) > 0.220, "utterance-final chalk /ɑ̘/ should keep sentence-final length: {:.3} s", aa_dur(&chalk_en));
+    let chalk = aa_dur(&chalk_en);
+    assert!(
+        chalk > 0.140 && chalk < 0.230,
+        "utterance-final chalk /ɑ̘/ should be a moderated voiceless-coda length, got {chalk:.3} s"
+    );
+}
+
+#[test]
+fn spoken_english_short_phones_are_not_swallowed_by_the_ramp() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    // "planks" /æ/ was ~301 ms (phrase-final ×1.4 through a nasal, then rate 0.86).
+    let planks = plan_of("The planks.");
+    let ae = planks.segments.iter().find(|s| s.ipa.starts_with('æ')).expect("planks æ");
+    let ae_dur = ae.t1 - ae.t0;
+    assert!(ae_dur < 0.230 && ae_dur > 0.100, "planks /æ/ {ae_dur:.3} s");
+    // A short unstressed vowel's articulatory ramps must leave a hold, not meet in the middle.
+    let on = plan_of("Sit on it.");
+    if let Some(vowel) = on.segments.iter().find(|s| s.kind == "vowel" && s.stress == Some(0) && (s.t1 - s.t0) < 0.080) {
+        let dur = vowel.t1 - vowel.t0;
+        let gest = on
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == vowel.ipa && g.strength <= 1.5 && (g.t0 - vowel.t0).abs() < 0.03)
+            .expect("vowel gesture");
+        assert!(gest.ramp_in + gest.ramp_out <= dur + 0.004, "ramps {:.3}+{:.3} swallow {:.3} s {}", gest.ramp_in, gest.ramp_out, dur, vowel.ipa);
+        assert!(gest.ramp_in >= 0.012 && gest.ramp_out >= 0.012, "ramp floor");
+    }
+    // Singing and non-English plans are not on this path.
+    let plain = plan_phrases(
+        &g2p()
+            .to_phrases("The planks.")
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect::<Vec<_>>(),
+        &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: false, ..Default::default() },
+    );
+    let plain_ae = plain.segments.iter().find(|s| s.ipa.starts_with('æ')).expect("plain æ");
+    assert!(plain_ae.t1 - plain_ae.t0 > ae_dur + 0.040, "non-english planks stays long");
 }
 
 #[test]

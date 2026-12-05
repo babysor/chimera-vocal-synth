@@ -345,6 +345,24 @@ fn is_wh_question(words: &[String]) -> bool {
 }
 
 const SUBJECT_PAUSE: f64 = 0.14;
+/// Unpunctuated clauses of at most this many words take a soft juncture (flat pitch, one
+/// shared declination) instead of a continuation rise, unless they contain a clause
+/// subordinator (experiment 233). Longer clauses keep the continuation break. Explicit commas
+/// are already their own phrases before [`phrase_cuts`] runs.
+const SHORT_CLAUSE_MAX: usize = 8;
+/// Silence at a soft juncture. Same length as the old subject break, so the next word
+/// stays separable, but the pitch line does not rise and reset.
+const JUNCTURE_PAUSE: f64 = 0.14;
+
+fn has_clause_subordinator(words: &[String], tags: &[Pos]) -> bool {
+    words.iter().zip(tags.iter()).any(|(w, tag)| word_in_cut_list(PHRASE_CLAUSE, w, *tag))
+}
+
+/// A short unpunctuated clause keeps its cut as a soft juncture. A subordinator still
+/// takes the continuation break.
+fn suppress_internal_cuts(words: &[String], tags: &[Pos]) -> bool {
+    words.len() <= SHORT_CLAUSE_MAX && !has_clause_subordinator(words, tags)
+}
 const FINITE_AUX: &str = "is am are was were be been do does did has have had will would shall should must might could";
 const VERB_LEMMA: &str = "make lack sell face slide break come go drink hear push sing paint eat read fix help catch shake wash teach shove choose jump pull take give get know think look want use find tell ask seem feel try leave need become keep let begin believe hold bring happen write lose pay meet learn change lead understand speak spend grow open win remember love appear buy wait serve die send expect build stay reach kill remain suggest raise pass require decide move live include continue provide consider carry turn start put sit see kick glue like swim follow stop wonder";
 const VERB_AMBIG: &str = "walk judge swing can may will fire rose watch play run set call work point stand light sound mean fall cut show";
@@ -704,7 +722,7 @@ fn apply_compounds(spoken: &mut [Vec<Segment>], said: &[String], tags: &[Pos]) {
     }
 }
 
-fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String], cuts: &[(usize, f64)], intonation: Intonation, pause: f64) -> bool {
+fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String], cuts: &[(usize, f64)], intonation: Intonation, pause: f64, soft: bool) -> bool {
     if cuts.is_empty() {
         return false;
     }
@@ -730,7 +748,13 @@ fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String]
         let last = i + 1 == n;
         phrases.push(Phrase {
             segments: segs[seg_at[i]..seg_at[i + 1]].to_vec(),
-            intonation: if last { intonation } else { Intonation::Continuation },
+            intonation: if last {
+                intonation
+            } else if soft {
+                Intonation::Flat
+            } else {
+                Intonation::Continuation
+            },
             pause: if last { pause } else { cuts[i].1 },
             words: said[points[i]..points[i + 1]].to_vec(),
         });
@@ -1077,15 +1101,27 @@ impl EnglishG2P {
             } else {
                 Intonation::Statement
             };
-            // Phrase cuts stay as settled in t10. Track 3 only retags pitch_role inside them.
+            // Short unpunctuated clauses take a soft juncture: a short silence, flat medial
+            // pitch, and one declination shared with the next phrase (experiment 233). Longer
+            // clauses, subordinators, and commas keep a continuation break.
             let n0 = phrases.len();
             let verb_at = phrasing_verb(&said, &tags);
-            if !push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said, &tags), intonation, pause) {
+            let soft = suppress_internal_cuts(&said, &tags);
+            let mut cuts = phrase_cuts(&said, &tags);
+            if soft {
+                let j = JUNCTURE_PAUSE;
+                for c in &mut cuts {
+                    c.1 = j;
+                }
+            }
+            if !push_cut_phrases(&mut phrases, &segs, &said, &cuts, intonation, pause, soft) {
                 if let Some(at) = heavy_subject(&said, verb_at)
                     && let Some(cut) = word_cut(&segs, at)
                     && cut < segs.len()
                 {
-                    phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Continuation, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
+                    let boundary = if soft { Intonation::Flat } else { Intonation::Continuation };
+                    let bpause = if soft { JUNCTURE_PAUSE } else { SUBJECT_PAUSE };
+                    phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: boundary, pause: bpause, words: said[..at].to_vec() });
                     phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
                 } else {
                     phrases.push(Phrase { segments: segs, intonation, pause, words: said });

@@ -81,6 +81,8 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.artic.x.epilarynx, 0.8);
         assert_eq!(v.speech_effort_shape(), Some((0.40, -0.25)));
         assert_eq!(v.pressure_f0_coupling(), 0.45);
+        assert!((v.scored_f0_glide() - 0.022).abs() < 1e-12);
+        assert!((v.source.glide - 0.06).abs() < 1e-12, "the performer's glide stays 60 ms");
 
         v.set_spoken_english(false);
         assert_eq!(v.airway.seal_rate, 5.0);
@@ -94,6 +96,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.glottis.params.shimmer, 0.02);
         assert_eq!(v.speech_effort_shape(), None);
         assert_eq!(v.pressure_f0_coupling(), 0.0);
+        assert!((v.scored_f0_glide() - 0.03).abs() < 1e-12);
         // epilarynx belongs to the next articulation, not to this switch
         assert_eq!(v.artic.x.epilarynx, 0.8);
     }
