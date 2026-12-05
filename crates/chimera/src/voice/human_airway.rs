@@ -50,6 +50,10 @@ const CONSTRICTION_LOWPASS_HZ: f64 = 2600.0;
 const CONSTRICTION_HIGHPASS_HZ: f64 = 350.0;
 /// Dental slit band top (Hz). The jet's Strouhal frequency is clamped here.
 const DENTAL_SLIT_HZ: f64 = 9500.0;
+/// Fraction of pharyngeal and oral wall volume velocity heard as skin sound. The
+/// yielding wall was audible at 0.25 and duller below it. 0.40 is as high as the /f/
+/// onset stays under the click test; 0.45 crossed it (exp 224).
+const TRACT_WALL_RADIATION: f64 = 0.40;
 
 /// Band of the constriction source `(lowpass Hz, highpass Hz, gain compensation)`.
 ///
@@ -211,10 +215,14 @@ impl HumanAirway {
         let n_ph = (8.0f64).max((ph_min_len / dx_min).floor()) as usize;
         let n_or = (8.0f64).max((or_min_len / dx_min).floor()) as usize;
 
-        let tr_len = 12.0 * k;
-        let trachea = net.add_tube(TubeSpec::new("trachea", js_max(6.0, (tr_len / js_max(dx_min, 0.9 * k)).floor()) as usize, tr_len, Area::Uniform(2.5 * k * k)).wall(Some(WALL_TRACHEA)));
-        let pharynx = net.add_tube(TubeSpec::new("pharynx", n_ph, 8.8 * k, Area::Uniform(3.0 * k * k)).wall(Some(WALL_CHEEK)).radiating(0.25).perimeter(1.25));
-        let oral = net.add_tube(TubeSpec::new("oral", n_or, 8.3 * k, Area::Uniform(3.0 * k * k)).wall(Some(WALL_CHEEK)).radiating(0.25).perimeter(1.5));
+        // Adult subglottal acoustic tract: trachea + main bronchi (~17 cm male, scaled with k;
+        // Ishizaka, Matsudaira & Kaneko 1976; Cranen & Boves 1987; Lulich 2010). Moves Sg1 down
+        // from ~750 Hz (12 cm trachea-only) into the physiological 550–620 Hz band (exp 223).
+        let tr_len = 17.0 * k;
+        let tr_a = 2.5 * k * k;
+        let trachea = net.add_tube(TubeSpec::new("trachea", js_max(6.0, (tr_len / js_max(dx_min, 0.9 * k)).floor()) as usize, tr_len, Area::Uniform(tr_a)).wall(Some(WALL_TRACHEA)));
+        let pharynx = net.add_tube(TubeSpec::new("pharynx", n_ph, 8.8 * k, Area::Uniform(3.0 * k * k)).wall(Some(WALL_CHEEK)).radiating(TRACT_WALL_RADIATION).perimeter(1.25));
+        let oral = net.add_tube(TubeSpec::new("oral", n_or, 8.3 * k, Area::Uniform(3.0 * k * k)).wall(Some(WALL_CHEEK)).radiating(TRACT_WALL_RADIATION).perimeter(1.5));
         let na_len = 11.4 * k;
         let n_na = js_max(8.0, (na_len / js_max(dx_min, 0.5 * k)).floor()) as usize;
         let na_areas: Vec<f64> = (0..n_na)
@@ -239,7 +247,6 @@ impl HumanAirway {
         let fossa = net.add_tube(TubeSpec::new("piriform", n_fo, 2.0 * k, Area::Uniform(0.9 * k * k)).wall(Some(WALL_CHEEK)).perimeter(1.3));
 
         let lungs = net.add_pressure_node("lungs");
-        let tr_a = 2.5 * k * k;
         // half the trachea's characteristic impedance terminates its sound. That's a value for waves,
         // not for the steady flow: at /ʃ/'s 0.5 L/s it took 4 of the lungs' 8 cmH₂O
         let r_ac = (0.5 * RHO * C_SOUND) / tr_a;
@@ -567,5 +574,13 @@ mod slit_tests {
         assert_eq!(flat_slit_band(2.05, 0.09, 320.0, 1.0, 0.0), OLD);
         // A seal is not a slit yet.
         assert_eq!(flat_slit_band(0.90, 0.001, 10.0, 1.0, 0.0).0, OLD.0);
+    }
+
+    #[test]
+    fn subglottal_trachea_has_adult_bronchial_length() {
+        use crate::anatomy::human::BODY_MALE;
+        let aw = HumanAirway::new(96000.0, BODY_MALE);
+        assert!(aw.trachea.n >= 16, "17 cm male trachea should span >=16 sections at 96 kHz, got {}", aw.trachea.n);
+        assert!(aw.lung_port_excess > 0.0, "acoustic termination exceeds DC lower-airway R");
     }
 }

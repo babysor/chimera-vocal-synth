@@ -273,6 +273,10 @@ pub struct HumanVoice {
     /// White jitter/shimmer floor. Experiment 153 left 0.0021 and 0.02; speech can zero both.
     jitter_floor: f64,
     shimmer_floor: f64,
+    /// Scale on the posterior glottal chink (1 = default; 0 = sealed closed phase for spoken English, exp 223).
+    chink_scale: f64,
+    /// Offset on modal open quotient (0 = default; +0.08 pairs with sealed closed phase in spoken English, exp 223).
+    open_quotient_offset: f64,
 }
 
 /// How many times the airway is oversampled at this output rate: the smallest factor that puts
@@ -340,6 +344,8 @@ impl HumanVoice {
             bend: 1.0,
             jitter_floor: 0.0021,
             shimmer_floor: 0.02,
+            chink_scale: 1.0,
+            open_quotient_offset: 0.0,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -382,6 +388,20 @@ impl HumanVoice {
         self.shimmer_floor = shimmer;
     }
 
+    /// Scale the posterior glottal chink (1 = constructor default; 0 = sealed closed phase for
+    /// spoken English, experiment 223). Re-applies the source so the glottis sees it immediately.
+    pub fn set_chink_scale(&mut self, scale: f64) {
+        self.chink_scale = js_max(0.0, scale);
+        self.apply_source();
+    }
+
+    /// Offset the modal open quotient (0 = constructor default; +0.08 pairs with a sealed closed
+    /// phase in spoken English, experiment 223). Re-applies the source immediately.
+    pub fn set_open_quotient_offset(&mut self, offset: f64) {
+        self.open_quotient_offset = offset;
+        self.apply_source();
+    }
+
     /// Add gestures (times on the voice clock).
     pub fn schedule(&mut self, gestures: &[Gesture]) {
         self.score.add_all(gestures);
@@ -418,9 +438,11 @@ impl HumanVoice {
         self.base_closure = 0.0;
         // Most voices, women's and trained singers' included, leave a small posterior gap between
         // the arytenoids through the closed phase (Södersten & Lindestad 1990). It leaks a little
-        // air and damps the tract, which lifts H1 and the band below 500 Hz.
-        g.chink = (0.008 + 0.03 * s.breathiness) * k2;
-        g.open_quotient = 0.78 - 0.36 * s.tension + body.open_phase;
+        // air and damps the tract, which lifts H1 and the band below 500 Hz. Spoken English seals
+        // the closed phase (`chink_scale = 0`) and pairs it with a slightly wider modal open
+        // quotient (`open_quotient_offset = +0.08`; Holmberg, Hillman & Perkell 1988, exp 223).
+        g.chink = self.chink_scale * (0.008 + 0.03 * s.breathiness) * k2;
+        g.open_quotient = clamp(0.78 - 0.36 * s.tension + body.open_phase + self.open_quotient_offset, 0.25, 0.95);
         // Zhang 2016 (JASA 139, 1493, table II): closed quotient −0.0247 per degree of resting angle, in a 3D
         // model whose 0-4° open 0-10.1 mm². It's secondary there to the folds' thickness (hill-climb log, experiment 32)
         g.open_with_abduction = 0.98;

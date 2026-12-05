@@ -1216,10 +1216,20 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     let let_go = sung && sonorant && !open_end && room >= LET_GO_ROOM;
     let breath_end = if let_go { end + LET_GO_BREATH } else { end };
     let breath_a = o.t0 + breath_at;
-    gestures.push(Gesture::new(breath_a, breath_end, 0.04, if open_end { 0.07 } else { 0.05 }, 1.0, one(ControlKey::BREATH, 1.0)).label("breath"));
+    // Experiment 225: spoken English declines subglottal effort across the phrase, +0.12 at the
+    // onset to −0.18 at the end. A steeper slope scored a little higher and failed held-out
+    // Whisper; singing, live notes and other languages keep the flat breath of 1.
+    let phrase_breath = o.english_speech && spoken && !open_end;
+    if phrase_breath {
+        push_breath_declination(gestures, breath_a, breath_end, open_end, PHRASE_BREATH_0, PHRASE_BREATH_1);
+    } else {
+        gestures.push(Gesture::new(breath_a, breath_end, 0.04, if open_end { 0.07 } else { 0.05 }, 1.0, one(ControlKey::BREATH, 1.0)).label("breath"));
+    }
     // Experiment 199: stressed spoken vowels carry slightly higher lung pressure (+0.86 cmH₂O on
     // primary stress, half on secondary; Liljencrants ICSLP 2000). Spoken only; singing and live
-    // notes stay at flat 1.0. Clamped strictly inside [breath_a, breath_end].
+    // notes stay at flat 1.0. Clamped strictly inside [breath_a, breath_end]. On a declined
+    // phrase the stress gesture is aimed at the local plateau, so the blend is still 1 + delta
+    // plus that plateau.
     const STRESS_BREATH: f64 = 0.12;
     if spoken && !open_end && breath_end - breath_a > 0.05 {
         for &i in &v_idx {
@@ -1249,7 +1259,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             if st1 >= st0 {
                 let sr_in = js_min(0.035, st0 - breath_a);
                 let sr_out = js_min(0.035, breath_end - st1);
-                gestures.push(Gesture::new(st0, st1, sr_in, sr_out, 1.0, one(ControlKey::BREATH, 1.0 + 2.0 * db)).label("stress-breath"));
+                let target = if phrase_breath {
+                    breath_step(0.5 * (st0 + st1), breath_a, breath_end, PHRASE_BREATH_0, PHRASE_BREATH_1) + 2.0 * db
+                } else {
+                    1.0 + 2.0 * db
+                };
+                gestures.push(Gesture::new(st0, st1, sr_in, sr_out, 1.0, one(ControlKey::BREATH, target)).label("stress-breath"));
             }
         }
     }
@@ -1338,6 +1353,47 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     }
     let last = times.last().map_or((end, end), |x| (x.t0, x.t1));
     Timing { end, last }
+}
+
+/// Spoken-English phrase breath, as a multiplier delta on the flat gesture of 1 (experiment 225).
+/// Onset +0.12 falls to phrase-final −0.18. On 7.2 cmH₂O that is about +0.9 to −1.3 cmH₂O.
+const PHRASE_BREATH_0: f64 = 0.12;
+const PHRASE_BREATH_1: f64 = -0.18;
+
+/// Four breath plateaus from `1 + d0` at the phrase start to `1 + d1` at the end. Outer ramps
+/// match the flat breath gesture; neighbours crossfade over 50 ms.
+fn push_breath_declination(gestures: &mut Vec<Gesture>, breath_a: f64, breath_end: f64, open_end: bool, d0: f64, d1: f64) {
+    let span = js_max(1e-4, breath_end - breath_a);
+    let n = 4.0;
+    let xf = 0.05;
+    let mut k = 0.0;
+    while k < n {
+        let u0 = k / n;
+        let u1 = (k + 1.0) / n;
+        let val = 1.0 + d0 + (d1 - d0) * (0.5 * (u0 + u1));
+        let t0 = breath_a + u0 * span;
+        let t1 = breath_a + u1 * span;
+        let rin = if k == 0.0 { 0.04 } else { xf };
+        let rout = if k + 1.0 == n {
+            if open_end { 0.07 } else { 0.05 }
+        } else {
+            xf
+        };
+        gestures.push(Gesture::new(t0, t1, rin, rout, 1.0, one(ControlKey::BREATH, val)).label("breath"));
+        k += 1.0;
+    }
+}
+
+/// Breath multiplier of the declination plateau that covers time `t`.
+fn breath_step(t: f64, breath_a: f64, breath_end: f64, d0: f64, d1: f64) -> f64 {
+    let span = breath_end - breath_a;
+    if !(span > 1e-6) {
+        return 1.0 + d0;
+    }
+    let u = js_min(0.999, js_max(0.0, (t - breath_a) / span));
+    let k = if u >= 0.75 { 3.0 } else if u >= 0.50 { 2.0 } else if u >= 0.25 { 1.0 } else { 0.0 };
+    let um = (k + 0.5) / 4.0;
+    1.0 + d0 + (d1 - d0) * um
 }
 
 /// How far a consonant's gestures may reach into the vowel after it (experiment 122).

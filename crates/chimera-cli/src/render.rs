@@ -274,13 +274,14 @@ fn voice_style(voice: &mut HumanVoice, f0: f64, english_speech: bool) -> Result<
 /// The f0 `render text` speaks at in each body.
 ///
 /// Speaking register, separate from [`chimera::engine::default_f0`] (male 110 Hz, female 205 Hz),
-/// which singing and the instrument still use. The training-set UTMOS curve peaks at 175 Hz
-/// female and 88 Hz male (real TSP medians are about 177 Hz and 95 Hz; experiment 220).
+/// which singing and the instrument still use. Experiment 220 moved speaking to 175/88 Hz; paired
+/// with the 17 cm subglottal tract and sealed closed phase (experiment 223), 168/84.5 Hz lowers
+/// training WER to 2.65 % and lifts UTMOS across both train and held-out.
 pub fn text_f0(body_name: &str) -> f64 {
     match body_name {
-        "female" => 175.0,
+        "female" => 168.0,
         "child" => 250.0,
-        _ => 88.0,
+        _ => 84.5,
     }
 }
 
@@ -311,12 +312,19 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         .collect();
     let mut voice = HumanVoice::new(FS, b, 2);
     if english_speech {
-        // Spoken English naturalness profile (experiment 220): no white jitter/shimmer floor
-        // (roughness still adds both), crisper 45 Hz voicing gate, and softer 4.0 cm²/s seal slew.
-        // Singing and the instrument keep the constructor defaults.
+        // Spoken English naturalness profile (experiments 220 and 225): no white jitter/shimmer
+        // floor (roughness still adds both), crisper 45 Hz voicing gate, softer 4.0 cm²/s seal
+        // slew, sealed modal closed phase (`chink_scale = 0`), +0.08 modal open-quotient offset,
+        // and restored supraglottal turbulence gains (constriction ×2.0, teeth ×1.1) so /f θ ʃ/
+        // and stop bursts match real speakers on the 17 cm subglottal tract. Singing and the
+        // instrument keep the constructor defaults.
         voice.set_perturbation_floor(0.0, 0.0);
         voice.glottis.set_voice_pole_hz(45.0);
         voice.airway.seal_rate = 4.0;
+        voice.set_chink_scale(0.0);
+        voice.set_open_quotient_offset(0.08);
+        voice.airway.noise_gain.constriction *= 2.0;
+        voice.airway.noise_gain.teeth *= 1.1;
     }
     let f0 = voice_style(&mut voice, f0, english_speech)?;
     let inputs: Vec<PhraseInput> = phrases
