@@ -6,7 +6,7 @@ use super::syllables::WordSource;
 use super::{Intonation, Segment};
 use crate::anatomy::human::BodyMix;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// English running-speech vowels. Each row is `(variant, base)`. The base is the shared symbol
 /// other languages and IPA input use. `ɑ̘` (`U+0318`, avoiding Finnish's `ɑ̠` `U+0320`) and `u̟`
@@ -554,6 +554,128 @@ fn is_light_word(w: &str) -> bool {
     )
 }
 
+/// Non-contrastive temporal, locative or discourse tails. "there" is intentionally absent
+/// (experiment 223).
+fn is_vague_adverb(w: &str) -> bool {
+    matches!(w, "today" | "tonight" | "yesterday" | "tomorrow" | "now" | "again" | "too" | "either" | "though" | "anyway" | "already" | "yet" | "here")
+}
+
+fn is_content_word(w: &str) -> bool {
+    !is_function_word(w)
+}
+
+fn content_stem(w: &str) -> String {
+    let w = w.strip_suffix("'s").unwrap_or(w);
+    if w.len() > 4 && w.ends_with("ies") {
+        return format!("{}y", &w[..w.len() - 3]);
+    }
+    if w.len() > 4 && w.ends_with("es") && !w.ends_with("ss") {
+        return w[..w.len() - 2].to_string();
+    }
+    if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") {
+        return w[..w.len() - 1].to_string();
+    }
+    w.to_string()
+}
+
+fn ends_sentence(delim: &str) -> bool {
+    delim.is_empty() || delim.chars().any(|c| matches!(c, '.' | '!' | '?'))
+}
+
+struct WordProsody {
+    primary: Option<usize>,
+}
+
+fn word_ranges(segs: &[Segment]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    for (i, s) in segs.iter().enumerate() {
+        if s.word_end == Some(true) {
+            ranges.push((start, i + 1));
+            start = i + 1;
+        }
+    }
+    ranges
+}
+
+fn set_role(seg: &mut Segment, role: u8) {
+    if seg.pitch_role == 1 {
+        return;
+    }
+    match role {
+        3 if seg.pitch_role == 0 => seg.pitch_role = 3,
+        4 => seg.pitch_role = 4,
+        _ => {}
+    }
+}
+
+/// A lexical head that can license a post-nuclear tail: a primary-stressed content word that is
+/// not itself a verb, a light modifier, or one of the vague tails. "Come here" has no such head,
+/// so "here" stays the focus.
+fn is_semantic_head(words: &[String], j: usize, has_primary: bool) -> bool {
+    if !has_primary {
+        return false;
+    }
+    let w = words[j].as_str();
+    w != "there" && !is_function_word(w) && !is_vague_adverb(w) && !is_light_word(w) && !is_finite_verb(words, j)
+}
+
+/// Repeated content words and trailing vague adverbials (experiment 228 track 3). A repeat that
+/// is not the only accent in the phrase drops to the light tier, and a repeat or vague tail that
+/// would otherwise take the nuclear accent yields it to the fresher word before it. "there" is
+/// never retagged. The memory resets at `.` `!` `?`, not at a comma.
+fn apply_track3(phrases: &mut [Phrase], seen: &mut HashSet<String>) {
+    for phrase in phrases {
+        let ranges = word_ranges(&phrase.segments);
+        if ranges.len() != phrase.words.len() || ranges.is_empty() {
+            continue;
+        }
+        let info: Vec<WordProsody> = ranges
+            .iter()
+            .map(|(lo, hi)| WordProsody {
+                primary: (*lo..*hi).find(|&i| is_vowel(&phrase.segments[i].ipa) && phrase.segments[i].stress == Some(1)),
+            })
+            .collect();
+        let last_primary = info.iter().rposition(|w| w.primary.is_some());
+        let mut fresh = false;
+        for (wi, word) in phrase.words.iter().enumerate() {
+            let content = is_content_word(word);
+            let stem = content_stem(word);
+            let given = content && seen.contains(&stem);
+            if given && word != "there" {
+                if let Some(pi) = info[wi].primary {
+                    let is_last = Some(wi) == last_primary;
+                    if is_last && fresh {
+                        set_role(&mut phrase.segments[pi], 4);
+                    } else if !is_last {
+                        set_role(&mut phrase.segments[pi], 3);
+                    }
+                }
+            }
+            if content && info[wi].primary.is_some() && !given {
+                fresh = true;
+            }
+            if content {
+                seen.insert(stem);
+            }
+        }
+        if phrase.intonation != Intonation::Question {
+            let mut v = phrase.words.len();
+            while v > 0 && is_vague_adverb(&phrase.words[v - 1]) {
+                v -= 1;
+            }
+            let head = v > 0 && v < phrase.words.len() && (0..v).any(|j| is_semantic_head(&phrase.words, j, info[j].primary.is_some()));
+            if head {
+                for j in v..phrase.words.len() {
+                    if let Some(pi) = info[j].primary {
+                        set_role(&mut phrase.segments[pi], 4);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl EnglishG2P {
     pub fn new() -> EnglishG2P {
         EnglishG2P::default()
@@ -583,6 +705,9 @@ impl EnglishG2P {
         // split on phrase punctuation, keeping the delimiter
         let parts = split_keeping(&normalized, is_phrase_punct);
         let mut words: Vec<(String, bool)> = Vec::new();
+        // Content-word stems already said in this sentence. Reset on . ! ? so a new sentence
+        // can accent the same word again. Commas are not a reset (experiment 228 track 3).
+        let mut seen: HashSet<String> = HashSet::new();
         let mut flush = |delim: &str, words: &mut Vec<(String, bool)>| {
             if words.is_empty() {
                 return;
@@ -643,6 +768,9 @@ impl EnglishG2P {
             };
             words.clear();
             if segs.is_empty() {
+                if ends_sentence(delim) {
+                    seen.clear();
+                }
                 return;
             }
             let comma = delim.contains(',') && !delim.contains(['.', '!', '?', ';', ':']);
@@ -655,17 +783,22 @@ impl EnglishG2P {
             } else {
                 Intonation::Statement
             };
-            if push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said), intonation, pause) {
-                return;
+            // Phrase cuts stay as settled in t10. Track 3 only retags pitch_role inside them.
+            let n0 = phrases.len();
+            if !push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said), intonation, pause) {
+                if let Some(at) = heavy_subject(&said)
+                    && let Some(cut) = word_cut(&segs, at)
+                    && cut < segs.len()
+                {
+                    phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Continuation, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
+                    phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
+                } else {
+                    phrases.push(Phrase { segments: segs, intonation, pause, words: said });
+                }
             }
-            if let Some(at) = heavy_subject(&said)
-                && let Some(cut) = word_cut(&segs, at)
-                && cut < segs.len()
-            {
-                phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Continuation, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
-                phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
-            } else {
-                phrases.push(Phrase { segments: segs, intonation, pause, words: said });
+            apply_track3(&mut phrases[n0..], &mut seen);
+            if ends_sentence(delim) {
+                seen.clear();
             }
         };
         for part in &parts {

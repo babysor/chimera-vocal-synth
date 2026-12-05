@@ -58,6 +58,11 @@ const SPOKEN_VOWEL_CAP: f64 = 0.31;
 /// Spoken English F0 gesture ramp (s), inside the cricothyroid range (Titze 1994, 60–110 ms; experiment 220).
 /// Sung notes use [`pitch_ramp`] and ignore this. Other languages keep 60 ms.
 const SPOKEN_PITCH_RAMP: f64 = 0.09;
+/// Declination across a spoken-English phrase (experiment 228). 0.10 left the line flat;
+/// 0.12 lifted UTMOS further but training word error went 2.98% → 4.30%. Stacked with the
+/// forward release, 0.11 keeps training word error at 1.66% when an ordinary primary's
+/// stress breath is +0.10.
+const SPOKEN_DECL: f64 = 0.11;
 
 const VOWEL_KEYS: [ArticKey; 9] = [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw, ArticKey::LipAp, ArticKey::LipProt, ArticKey::LipWidth, ArticKey::Root, ArticKey::Larynx, ArticKey::TtCurl];
 /// what `PlanOptions::vowel_space` moves: tongue, jaw and lips, not larynx or rhotic curl
@@ -1508,13 +1513,20 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // phrase the stress gesture is aimed at the local plateau, so the blend is still 1 + delta
     // plus that plateau. An exclamation uses a slightly larger primary delta.
     let stress_breath = if exclaim_breath { 0.16 } else { 0.12 };
+    // Hierarchical stress breath is spoken English only. Focus and the nuclear accent carry more
+    // lung pressure than an ordinary primary; a light word carries less; anything after the focus
+    // word, after the nuclear accent, or marked `pitch_role` 4 carries none. The same
+    // [`spoken_prominence`] chooses the nucleus for the contour below.
+    let prom = if phrase_breath { Some(spoken_prominence(&segs, &v_idx)) } else { None };
     if spoken && !open_end && breath_end - breath_a > 0.05 {
         for &i in &v_idx {
             let s = &segs[i];
             if s.glide_from {
                 continue;
             }
-            let db = if s.stress == Some(1) {
+            let db = if let Some(p) = prom.as_ref() {
+                tier_breath(s, i, p, exclaim_breath, PRIMARY_BREATH)
+            } else if s.stress == Some(1) {
                 stress_breath
             } else if s.stress == Some(2) {
                 0.5 * stress_breath
@@ -1674,31 +1686,33 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     Timing { end, last }
 }
 
-/// Spoken-English contour (experiment 226): onset / medial / nuclear tiers, light verbs (0.58),
-/// secondary stress (0.40), explicit `*focus*` (1.75 / 1.90) with post-focus deaccenting,
-/// continuation boundary (+5.5% above declination while keeping the accent), and exclamation
-/// register (+3.5% lift, deeper fall to 0.78×f0).
-fn push_spoken_contour(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[Span], v_idx: &[usize], o: &PlanOptions, contour: SpokenContour, f0: f64, accent: f64, total: f64, sung: bool) {
-    const LIGHT: f64 = 0.58;
-    const SECONDARY: f64 = 0.40;
-    let tone = o.intonation.unwrap_or(Intonation::Statement);
-    let exclaim = tone == Intonation::Exclamation;
-    let cont = tone == Intonation::Continuation;
-    let ramp = contour.ramp;
-    let reg = if exclaim { 1.035 } else { 1.0 };
-    let fall_hz = f0 * if exclaim { 0.78 } else { 0.805 };
+/// Where the spoken-English nuclear accent sits. Stress-breath and [`push_spoken_contour`] both
+/// call [`spoken_prominence`], so a `pitch_role` of 4 cannot be nuclear in one and accented in the other.
+struct SpokenProminence {
+    nuclear_i: usize,
+    post_from: usize,
+    primaries: SmallVec<[usize; INLINE_SEGMENTS]>,
+}
+
+/// Focus vowel wins; otherwise the last primary that is not a deaccented tail (`pitch_role` 4).
+/// `post_from` is the first segment after an explicit `*focus*` word.
+fn spoken_prominence(segs: &[Seg<'_>], v_idx: &[usize]) -> SpokenProminence {
     let mut focus: isize = -1;
     let mut primaries: SmallVec<[usize; INLINE_SEGMENTS]> = SmallVec::new();
     for &i in v_idx {
         if segs[i].pitch_role == 1 && !segs[i].glide_from {
             focus = i as isize;
         }
-        if segs[i].stress == Some(1) && !segs[i].glide_from {
+        // Role 4 is a post-nuclear tail: it must not steal the nuclear accent.
+        if segs[i].stress == Some(1) && !segs[i].glide_from && segs[i].pitch_role != 4 {
             primaries.push(i);
         }
     }
-    let onset_i = primaries.first().copied();
-    let nuclear_i = if focus >= 0 { focus as usize } else { primaries.last().copied().unwrap_or(usize::MAX) };
+    let nuclear_i = if focus >= 0 {
+        focus as usize
+    } else {
+        primaries.last().copied().unwrap_or(usize::MAX)
+    };
     let mut post_from = usize::MAX;
     if focus >= 0 {
         let mut j = focus as usize;
@@ -1707,39 +1721,185 @@ fn push_spoken_contour(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[S
         }
         post_from = j + 1;
     }
-    let push = |gestures: &mut Vec<Gesture>, t0: f64, t1: f64, rin: f64, rout: f64, strength: f64, hz: f64| {
+    SpokenProminence {
+        nuclear_i,
+        post_from,
+        primaries,
+    }
+}
+
+/// Stress-breath delta for one vowel. An exclamation keeps experiment 226's extra +0.04 on any
+/// vowel that still carries stress breath. A vowel after the focus word, after the nuclear accent,
+/// or tagged `pitch_role` 4 adds nothing.
+fn tier_breath(s: &Seg<'_>, i: usize, prom: &SpokenProminence, exclaim: bool, primary: f64) -> f64 {
+    let is_nuclear = prom.nuclear_i != usize::MAX && i == prom.nuclear_i;
+    let post = i >= prom.post_from;
+    let after_nuclear = prom.nuclear_i != usize::MAX && i > prom.nuclear_i;
+    let mut db = if s.pitch_role == 4 || post || (after_nuclear && s.pitch_role != 1) {
+        0.0
+    } else if s.pitch_role == 1 {
+        FOCUS_BREATH
+    } else if is_nuclear {
+        NUCLEAR_BREATH
+    } else if s.pitch_role == 3 {
+        LIGHT_BREATH
+    } else if s.stress == Some(1) {
+        primary
+    } else if s.stress == Some(2) {
+        0.5 * primary
+    } else {
+        0.0
+    };
+    if exclaim && db > 0.0 {
+        db += 0.04;
+    }
+    db
+}
+
+/// End of this vowel, through the offglide halves that belong to it. A stressed vowel stops
+/// there instead of bridging into a following unstressed vowel.
+fn cover_through(segs: &[Seg<'_>], times: &[Span], v_idx: &[usize], n: usize) -> f64 {
+    let mut end_t = times[v_idx[n]].t1;
+    let mut k = n + 1;
+    while k < v_idx.len() && segs[v_idx[k]].glide_from {
+        end_t = times[v_idx[k]].t1;
+        k += 1;
+    }
+    if k < v_idx.len() {
+        let release =
+            segs[v_idx[n]].stress.unwrap_or(0) >= 1 && segs[v_idx[k]].stress.unwrap_or(0) == 0;
+        if !release {
+            end_t = js_max(end_t, times[v_idx[k]].t0 - 0.03);
+        }
+    }
+    end_t
+}
+
+/// Spoken-English contour (experiment 226, stack of 228): onset / medial / nuclear tiers,
+/// light and given words (0.58), deaccented tails (`pitch_role` 4, not a nuclear candidate),
+/// a downstep across three or more ordinary pre-nuclear primaries, secondary stress (0.40),
+/// explicit `*focus*` (1.75 / 1.90) with post-focus deaccenting, continuation boundary
+/// (+5.5% above declination while keeping the accent), exclamation register (+3.5% lift,
+/// deeper fall to 0.78×f0), and a yes/no L* H-H%. A stressed F0 gesture can end on the vowel
+/// when an unstressed vowel follows, so its ramp no longer fills the trough.
+fn push_spoken_contour(
+    gestures: &mut Vec<Gesture>,
+    segs: &[Seg<'_>],
+    times: &[Span],
+    v_idx: &[usize],
+    o: &PlanOptions,
+    contour: SpokenContour,
+    f0: f64,
+    accent: f64,
+    total: f64,
+    sung: bool,
+) {
+    const LIGHT: f64 = 0.58;
+    const SECONDARY: f64 = 0.40;
+    let tone = o.intonation.unwrap_or(Intonation::Statement);
+    let exclaim = tone == Intonation::Exclamation;
+    let cont = tone == Intonation::Continuation;
+    let ramp = contour.ramp;
+    let reg = if exclaim { 1.035 } else { 1.0 };
+    let fall_hz = f0 * if exclaim { 0.78 } else { 0.805 };
+    let prom = spoken_prominence(segs, v_idx);
+    let onset_i = prom.primaries.first().copied();
+    let nuclear_i = prom.nuclear_i;
+    let post_from = prom.post_from;
+    let q_mode = tone == Intonation::Question;
+    let mut q_posts: SmallVec<[usize; INLINE_SEGMENTS]> = SmallVec::new();
+    let mut nuclear_decl = 1.0;
+    if q_mode && nuclear_i != usize::MAX {
+        for &i in v_idx {
+            if i > nuclear_i && !segs[i].glide_from {
+                q_posts.push(i);
+            }
+        }
+        let prog = (times[nuclear_i].t0 - o.t0) / total;
+        nuclear_decl = 1.0 - SPOKEN_DECL * prog;
+    }
+    // Gentle downstep across 3+ ordinary pre-nuclear primaries (experiment 228). Given and
+    // light words are already lowered and do not step again. Exp 194's 0.90 step is not this.
+    let mut plain_pre: SmallVec<[usize; INLINE_SEGMENTS]> = SmallVec::new();
+    for &i in &prom.primaries {
+        if i != nuclear_i && segs[i].pitch_role == 0 {
+            plain_pre.push(i);
+        }
+    }
+    let do_step = plain_pre.len() >= 3;
+    let push = |gestures: &mut Vec<Gesture>,
+                t0: f64,
+                t1: f64,
+                rin: f64,
+                rout: f64,
+                strength: f64,
+                hz: f64| {
         if t1 > t0 {
-            gestures.push(Gesture::new(t0, t1, rin, rout, strength, one(ControlKey::F0, hz)).label("pitch"));
+            gestures.push(
+                Gesture::new(t0, t1, rin, rout, strength, one(ControlKey::F0, hz)).label("pitch"),
+            );
         }
     };
     for (n, &i) in v_idx.iter().enumerate() {
         let s = &segs[i];
         let Span { t0, t1 } = times[i];
-        let hold = if n + 1 < v_idx.len() { js_max(t1, times[v_idx[n + 1]].t0 - 0.03) } else { t1 };
+        // A stressed gesture used to run to 30 ms before the next vowel, and its ramp then
+        // covered a 60–80 ms unstressed vowel, so pitch never reached the trough. End that
+        // gesture on the stressed vowel. A weak vowel still holds toward the next accent.
+        // Diphthong halves share a stress and stay joined.
+        let mut hold = if n + 1 < v_idx.len() {
+            let j = v_idx[n + 1];
+            let full = js_max(t1, times[j].t0 - 0.03);
+            if !segs[j].glide_from && segs[j].stress.unwrap_or(0) == 0 && s.stress.unwrap_or(0) >= 1
+            {
+                t1
+            } else {
+                full
+            }
+        } else {
+            t1
+        };
         let dur = t1 - t0;
         if truthy(s.f0) {
             let r = if sung { pitch_ramp(dur) } else { ramp };
             push(gestures, t0, t1, r, r, 6.0, s.f0.unwrap());
             continue;
         }
+        if q_mode && s.glide_from {
+            continue;
+        }
+        if q_mode {
+            hold = cover_through(segs, times, v_idx, n);
+        }
         let prog = (t0 - o.t0) / total;
-        let decl = 1.0 - 0.1 * prog;
+        let decl = 1.0 - SPOKEN_DECL * prog;
         let is_nuclear = i == nuclear_i;
         let post = i >= post_from;
         let light = s.pitch_role == 3 && !is_nuclear;
         let after_nuclear = nuclear_i != usize::MAX && i > nuclear_i;
-        let tier = if post || (after_nuclear && s.pitch_role != 1) {
+        let tier = if s.pitch_role == 4 || post || (after_nuclear && s.pitch_role != 1) {
             0.0
         } else if s.pitch_role == 1 {
             if exclaim { 1.90 } else { 1.75 }
         } else if is_nuclear {
-            if exclaim { contour.nuclear * 1.12 } else { contour.nuclear }
-        } else if s.stress == Some(1) && Some(i) == onset_i && primaries.len() > 1 {
+            if exclaim {
+                contour.nuclear * 1.12
+            } else {
+                contour.nuclear
+            }
+        } else if s.stress == Some(1) && Some(i) == onset_i && prom.primaries.len() > 1 {
             contour.onset
         } else if s.stress == Some(1) && light {
             LIGHT
         } else if s.stress == Some(1) {
-            contour.medial
+            let mut medial = contour.medial;
+            if do_step && let Some(k) = plain_pre.iter().position(|&j| j == i) {
+                let scale = 1.0 - DOWNSTEP * (k as f64);
+                if scale > 0.0 {
+                    medial *= scale;
+                }
+            }
+            medial
         } else if s.stress == Some(2) {
             SECONDARY
         } else {
@@ -1753,27 +1913,72 @@ fn push_spoken_contour(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[S
             target *= 1.020;
         }
         let last = n + 1 == v_idx.len();
-        if last && tone == Intonation::Question {
-            let rise = f0 * 1.35 * reg;
-            if dur > 0.07 {
-                push(gestures, t0, t0 + 0.40 * dur, 0.055, 0.040, 1.0, f0 * decl * 1.04 * reg);
-                push(gestures, t0 + 0.52 * dur, t1, 0.055, 0.055, 1.2, rise);
-            } else {
-                push(gestures, t0, hold, ramp, ramp, 1.0, rise);
+        if q_mode {
+            // L* on the nuclear vowel, then a smooth rise across every following vowel
+            // (or across the second half of a phrase-final nuclear vowel) to H-H%.
+            let low_hz = QUESTION_LSTAR * f0 * nuclear_decl * reg;
+            let high_hz = QUESTION_HIGH * f0 * reg;
+            let span = hold - t0;
+            let last_content = (n + 1..v_idx.len()).all(|k| segs[v_idx[k]].glide_from);
+            if (is_nuclear && q_posts.is_empty()) || (nuclear_i == usize::MAX && last_content) {
+                let low = if nuclear_i == usize::MAX {
+                    QUESTION_LSTAR * f0 * decl * reg
+                } else {
+                    low_hz
+                };
+                if span > 0.07 {
+                    push(gestures, t0, t0 + 0.42 * span, 0.050, 0.040, 1.0, low);
+                    push(gestures, t0 + 0.55 * span, hold, 0.050, 0.050, 1.2, high_hz);
+                } else {
+                    push(gestures, t0, hold, ramp, ramp, 1.0, high_hz);
+                }
+                continue;
             }
-            continue;
+            if is_nuclear {
+                push(gestures, t0, hold, ramp, ramp, 1.0, low_hz);
+                continue;
+            }
+            if let Some(k) = q_posts.iter().position(|&x| x == i) {
+                let npost = q_posts.len() as f64;
+                let u = (k as f64 + 1.0) / npost;
+                let hz = low_hz + (high_hz - low_hz) * u;
+                if k + 1 == q_posts.len() && span > 0.08 {
+                    let start = low_hz + (high_hz - low_hz) * (k as f64 / npost);
+                    push(gestures, t0, t0 + 0.40 * span, 0.050, 0.040, 1.0, start);
+                    push(gestures, t0 + 0.52 * span, hold, 0.045, 0.050, 1.2, high_hz);
+                } else {
+                    push(gestures, t0, hold, ramp, ramp, 1.0, hz);
+                }
+                continue;
+            }
         }
         if last && cont {
             let line = f0 * decl * reg;
-            // +5.5% above the declination line, not above the accent. A stressed vowel keeps
-            // its accent through the first half so the word stays intelligible.
+            // Above the declination line, not above the accent. A stressed vowel keeps
+            // its accent through the first half so the word stays intelligible (H* L-H%).
             let hi = line * 1.055;
             if dur > 0.08 && (s.stress == Some(1) || s.pitch_role == 1) {
                 push(gestures, t0, t0 + 0.46 * dur, 0.050, 0.040, 1.15, target);
-                push(gestures, t0 + 0.55 * dur, t0 + 0.72 * dur, 0.040, 0.035, 1.0, line * 0.98);
+                push(
+                    gestures,
+                    t0 + 0.55 * dur,
+                    t0 + 0.72 * dur,
+                    0.040,
+                    0.035,
+                    1.0,
+                    line * 0.98,
+                );
                 push(gestures, t0 + 0.78 * dur, t1, 0.040, 0.050, 1.1, hi);
             } else if dur > 0.07 {
-                push(gestures, t0, t0 + 0.42 * dur, 0.050, 0.040, 1.0, line * 0.97);
+                push(
+                    gestures,
+                    t0,
+                    t0 + 0.42 * dur,
+                    0.050,
+                    0.040,
+                    1.0,
+                    line * 0.97,
+                );
                 push(gestures, t0 + 0.55 * dur, t1, 0.050, 0.050, 1.15, hi);
             } else {
                 push(gestures, t0, hold, ramp, ramp, 1.0, hi);
@@ -1791,6 +1996,22 @@ fn push_spoken_contour(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[S
         push(gestures, t0, hold, ramp, ramp, 1.0, target);
     }
 }
+
+/// Stress-breath deltas on the phrase plateau (experiment 228). Focus and the nuclear accent sit
+/// above an ordinary primary; a light word sits below; a vowel after the focus word, after the
+/// nuclear accent, or tagged `pitch_role` 4 adds nothing. An exclamation adds +0.04 on top of
+/// any positive delta.
+const FOCUS_BREATH: f64 = 0.20;
+const NUCLEAR_BREATH: f64 = 0.155;
+/// 0.09 with declination 0.11 and the forward release raised training word error to 3.97%.
+/// 0.10 keeps that release and lands training at 1.66% with held-out still 7.67%.
+const PRIMARY_BREATH: f64 = 0.10;
+const LIGHT_BREATH: f64 = 0.04;
+/// Yes/no question: L* on the nuclear vowel, then H-H% (experiment 228).
+const QUESTION_LSTAR: f64 = 0.90;
+const QUESTION_HIGH: f64 = 1.38;
+/// Downstep per ordinary pre-nuclear primary once a phrase has three or more of them.
+const DOWNSTEP: f64 = 0.03;
 
 /// Spoken-English phrase breath, as a multiplier delta on the flat gesture of 1 (experiment 225).
 /// Onset +0.12 falls to phrase-final −0.18. On 7.2 cmH₂O that is about +0.9 to −1.3 cmH₂O.

@@ -76,7 +76,8 @@ pub struct Segment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
     /// Spoken-English pitch role: 0 ordinary, 1 the vowel of an explicit `*focus*`,
-    /// 3 a light verb or modifier. Ignored outside spoken-English contours.
+    /// 3 a light or given word, 4 a deaccented post-nuclear tail (excluded from the
+    /// nuclear accent). Ignored outside spoken-English contours.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub pitch_role: u8,
 }

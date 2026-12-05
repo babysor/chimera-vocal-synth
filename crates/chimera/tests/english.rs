@@ -486,6 +486,93 @@ fn uncovered_english_phonemes_map_to_expected_ipa() {
     }
 }
 
+fn word_pitch_roles(text: &str) -> Vec<(String, u8)> {
+    let mut out = Vec::new();
+    for p in g2p().to_phrases(text) {
+        let mut wi = 0usize;
+        let mut role = 0u8;
+        for s in &p.segments {
+            if s.stress == Some(1) {
+                role = s.pitch_role;
+            }
+            if s.word_end == Some(true) {
+                out.push((p.words.get(wi).cloned().unwrap_or_default(), role));
+                wi += 1;
+                role = 0;
+            }
+        }
+    }
+    out
+}
+
+fn role_of(text: &str, word: &str, nth: usize) -> u8 {
+    word_pitch_roles(text).into_iter().filter(|(w, _)| w == word).nth(nth).map(|(_, r)| r).unwrap_or_else(|| panic!("no {word:?} #{nth} in {text:?}"))
+}
+
+#[test]
+fn a_repeated_content_word_yields_its_accent() {
+    let given = "The dark blue car hit the blue truck.";
+    assert_eq!(role_of(given, "blue", 0), 0, "first blue is new");
+    assert_eq!(role_of(given, "blue", 1), 3, "repeated blue is given");
+    assert_eq!(role_of(given, "truck", 0), 0, "new final noun keeps the accent");
+    assert_eq!(role_of("I said red wine, not white wine.", "wine", 0), 0);
+    assert_eq!(role_of("I said red wine, not white wine.", "wine", 1), 4, "repeated final wine yields to white");
+    assert_eq!(role_of("I said red wine, not white wine.", "white", 0), 0);
+    // A full stop resets the memory, so the next sentence may accent the word again.
+    assert_eq!(role_of("The blue car stopped. The blue truck left.", "blue", 0), 0);
+    assert_eq!(role_of("The blue car stopped. The blue truck left.", "blue", 1), 0);
+    assert_eq!(role_of("Rice is often served in round bowls.", "often", 0), 3, "light words stay light");
+    assert!(g2p().to_phrases("I didn't say *she* stole the money.").iter().flat_map(|p| p.segments.iter()).any(|s| s.pitch_role == 1));
+}
+
+#[test]
+fn a_vague_final_adverbial_shifts_the_nuclear_accent() {
+    let vague = "I think she left the keys here today.";
+    assert_eq!(role_of(vague, "keys", 0), 0, "lexical head keeps the accent");
+    assert_eq!(role_of(vague, "here", 0), 4);
+    assert_eq!(role_of(vague, "today", 0), 4);
+    assert_ne!(role_of("Come here.", "here", 0), 4, "here is the focus of a short command");
+    assert_ne!(role_of("Today.", "today", 0), 4, "a lone adverb is the focus");
+    assert_ne!(role_of("Put it over there.", "there", 0), 4, "there stays untouched");
+    assert_eq!(role_of("Put it over there.", "there", 0), 0);
+}
+
+#[test]
+fn finite_verbs_and_adjacent_modifiers_keep_a_full_accent() {
+    // A mid verb tier (0.75–0.85) improved train WER and UTMOS but raised held-out WER
+    // (7.67% → 8.00–8.33%). Softening stress clashes at 0.85 dropped UTMOS and the ≥4.0 count.
+    assert_eq!(role_of("The young baker sold fresh bread in the morning.", "sold", 0), 0);
+    assert_eq!(role_of("The young baker sold fresh bread in the morning.", "baker", 0), 0);
+    assert_eq!(role_of("The birch canoe slid on the smooth planks.", "smooth", 0), 0);
+    assert_eq!(role_of("The birch canoe slid on the smooth planks.", "planks", 0), 0);
+    assert_eq!(role_of("The old oak tree gave us shade.", "old", 0), 0);
+}
+
+#[test]
+fn three_prenuclear_primaries_step_down_three_percent() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    let vowel = |ipa: &str| chimera::phonetics::Segment { ipa: ipa.into(), stress: Some(1), dur: Some(0.16), word_end: Some(true), ..Default::default() };
+    let segs = vec![vowel("i"), vowel("ɛ"), vowel("ɑ"), vowel("u")];
+    let plan = plan_utterance(&segs, &PlanOptions { t0: 0.0, f0: Some(100.0), english_speech: true, ..Default::default() });
+    let vowels: Vec<_> = plan.segments.iter().filter(|s| s.kind == "vowel").collect();
+    assert_eq!(vowels.len(), 4, "four nuclei");
+    let peak_at = |t0: f64, t1: f64| {
+        plan.gestures.iter().filter(|g| g.targets.get(ControlKey::F0).is_some() && g.t0 >= t0 - 1e-4 && g.t0 < t1).filter_map(|g| g.targets.get(ControlKey::F0)).fold(0.0_f64, f64::max)
+    };
+    let total = (plan.end - 0.0).max(0.2);
+    let tier = |t0: f64, hz: f64| {
+        let decl = 1.0 - 0.11 * (t0 / total);
+        (hz / (100.0 * decl) - 1.0) / 0.22
+    };
+    let tiers: Vec<f64> = vowels.iter().map(|s| tier(s.t0, peak_at(s.t0, s.t1))).collect();
+    // Onset stays ×1.05. The next two ordinary pre-nuclear primaries step 3% and 6%.
+    assert!((tiers[0] - 1.05).abs() < 0.03, "onset {tiers:?}");
+    assert!((tiers[1] - 0.97).abs() < 0.03, "first step {tiers:?}");
+    assert!((tiers[2] - 0.94).abs() < 0.03, "second step {tiers:?}");
+    assert!(tiers[3] > 1.2, "nuclear accent stays wide {tiers:?}");
+}
+
 #[test]
 fn spoken_contour_marks_boundaries_exclamations_and_focus() {
     use chimera::control::score::ControlKey;
@@ -518,6 +605,64 @@ fn spoken_contour_marks_boundaries_exclamations_and_focus() {
     let peak = shout.iter().copied().fold(0.0_f64, f64::max);
     let base_peak = statement.iter().copied().fold(0.0_f64, f64::max);
     assert!(peak > base_peak, "exclamation peak {peak} vs {base_peak}");
+    let question = pitches(Intonation::Question);
+    assert!(question.iter().any(|p| *p < 94.0), "yes/no L* {question:?}");
+    assert!(question.iter().any(|p| *p > 136.0), "yes/no H-H% {question:?}");
+}
+
+#[test]
+fn a_vague_tail_shares_the_nuclear_choice_of_breath_and_the_yes_no_rise() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance};
+    // Breath and the contour both refuse pitch_role 4 as the nucleus: the head keeps the accent
+    // and the stress-breath, and the tail is a low plateau with no stress-breath.
+    let head = chimera::phonetics::Segment { ipa: "i".into(), stress: Some(1), dur: Some(0.16), word_end: Some(true), ..Default::default() };
+    let tail = chimera::phonetics::Segment { ipa: "u".into(), stress: Some(1), dur: Some(0.16), pitch_role: 4, word_end: Some(true), ..Default::default() };
+    let opts = PlanOptions { t0: 0.0, f0: Some(100.0), english_speech: true, intonation: Some(Intonation::Statement), ..Default::default() };
+    let plan = plan_utterance(&vec![head, tail], &opts);
+    let vowels: Vec<_> = plan.segments.iter().filter(|s| s.kind == "vowel").collect();
+    assert_eq!(vowels.len(), 2);
+    let peak = |t0: f64, t1: f64| {
+        plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= t0 - 1e-4 && g.t0 < t1).filter_map(|g| g.targets.get(ControlKey::F0)).fold(0.0_f64, f64::max)
+    };
+    let breath_on = |t0: f64, t1: f64| plan.gestures.iter().any(|g| g.label_str() == "stress-breath" && g.t0 >= t0 - 1e-3 && g.t0 < t1);
+    assert!(peak(vowels[0].t0, vowels[0].t1) > peak(vowels[1].t0, vowels[1].t1) + 15.0, "the head stays nuclear");
+    assert!(breath_on(vowels[0].t0, vowels[0].t1), "nuclear stress-breath");
+    assert!(!breath_on(vowels[1].t0, vowels[1].t1), "pitch_role 4 breath delta is 0");
+    assert_eq!(plan.gestures.iter().filter(|g| g.label_str() == "stress-breath").count(), 1);
+
+    // Yes/no question "Are you coming tomorrow?": trailing temporal adverbials stay focused in
+    // questions (not deaccented as statement background), so "tomorrow" takes the L* H-H% nucleus.
+    let text = "Are you coming tomorrow?";
+    assert_eq!(role_of(text, "tomorrow", 0), 0);
+    assert_eq!(role_of(text, "coming", 0), 0);
+    let phrases = g2p().to_phrases(text);
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    assert!(inputs.iter().any(|p| p.intonation == Some(Intonation::Question)));
+    let q = plan_phrases(&inputs, &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(100.0), english_speech: true, ..Default::default() });
+    let stressed: Vec<_> = q.segments.iter().filter(|s| s.kind == "vowel" && s.stress == Some(1)).collect();
+    assert!(stressed.len() >= 2, "coming and tomorrow are both primary, got {}", stressed.len());
+    let f0_in = |t0: f64, t1: f64| {
+        q.gestures
+            .iter()
+            .filter(|g| g.label_str() == "pitch" && g.t0 >= t0 - 1e-4 && g.t0 < t1 + 1e-4)
+            .filter_map(|g| g.targets.get(ControlKey::F0))
+            .fold((f64::MAX, 0.0_f64), |acc, hz| (acc.0.min(hz), acc.1.max(hz)))
+    };
+    let tomorrow = f0_in(stressed[stressed.len() - 1].t0, stressed[stressed.len() - 1].t1);
+    let tail_hi = q
+        .gestures
+        .iter()
+        .filter(|g| g.label_str() == "pitch" && g.t0 >= stressed[stressed.len() - 1].t1 - 1e-4)
+        .filter_map(|g| g.targets.get(ControlKey::F0))
+        .fold(0.0_f64, f64::max);
+    assert!(tomorrow.0 < 94.0, "L* on tomorrow's stressed syllable, got {tomorrow:?}");
+    assert!(tail_hi > 136.0, "H-H% on tomorrow's final syllable, got {tail_hi}");
+    let q_breath = |t0: f64, t1: f64| q.gestures.iter().any(|g| g.label_str() == "stress-breath" && g.t0 >= t0 - 1e-3 && g.t0 < t1);
+    assert!(q_breath(stressed[stressed.len() - 1].t0, stressed[stressed.len() - 1].t1), "tomorrow keeps the nuclear breath");
 }
 
 #[test]
