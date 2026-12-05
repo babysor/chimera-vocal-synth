@@ -3995,3 +3995,59 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp228-prosody/stack/listen/` (17 A/B pairs; owner ear-check approved).
 - Verdict: kept.
 - Commit: `c7d64fe`.
+
+### 231. Spoken English residual sweep T5: `every` ER+V nucleus, `pale` /eɪɫ/, `pitcher` dome, and `paints` /nts/ (kept)
+
+- Hypothesis: After Exp 230 (`c7d64fe` / `5120836`), four clean contextual segmental bugs remained
+  in spoken English outside the other parallel Exp 231 tracks:
+  (1) `every` (and *memory / battery / delivery / mystery / around*) already had `EH V ɝ ɹ i` in
+  the plan, but `durations.rs`'s rhotic split crushed unstressed `ɚ` before prevocalic `/ɹ/` down
+  to `NUCLEUS_VOWEL_MIN` (~46 ms) while `/ɹ/` held ~84 ms — collapsing to syllabic ER (*ever*) by
+  ear and in HuBERT;
+  (2) `/eɪ/` before dark `/ɫ/` (*pale*) used the 40/60 split with a full `/i/` offglide, pulling
+  *pale* to *peel*;
+  (3) `postalv-dome` active through `/tʃ/`'s closure after high-front `/ɪ/` (*pitcher*) formed a
+  velar secondary seal heard as `/k/` (*picture*);
+  (4) `/n t s/` (*paints*) pulled `/s/` 30 ms into `/t/` (`HOMORGANIC_FRIC_LEAD`), turning `/t s/`
+  into an affricate (*pinches*).
+- Change (all gated on spoken English `english_speech`; singing, live notes, and other languages
+  unchanged):
+  - `crates/chimera/src/phonetics/durations.rs`: on prevocalic unstressed `ɚ + ɹ + V` (`!coda &&
+    ipa.starts_with('ɚ')`), raise the nucleus floor to `PREVOCALIC_ER_MIN = 0.075 s` and cap the
+    onset `/ɹ/` hold at `PREVOCALIC_R_MAX = 0.058 s` (leaving stressed `ɝ` in *hurry* untouched).
+  - `crates/chimera/src/phonetics/planner.rs`:
+    (1) release prevocalic `/ɹ/` after `ɝ/ɚ` 32 ms early and uncurl (`TtCurl = 0.0`) / de-protrude
+    (`LipProt × 0.3`) the following vowel so F3 recovers into plain `/i/`;
+    (2) rebalance spoken `/eɪ/` before dark `/ɫ/` to 55/45 with an `/ɪ/` offglide target and 45%
+    crossfade;
+    (3) delay `postalv-dome` until `/tʃ/` frication after high-front `/i ɪ/` and add `+18 ms` to
+    stressed `/ɪ/` before same-word `/tʃ/`;
+    (4) shorten `/n t s/` homorganic lead from 30 ms to 12 ms in `stop_hold_end` and the fricative
+    place/abduction leads so `/t/` still bursts cleanly.
+  - Added 2 regression tests in `crates/chimera/tests/english.rs`
+    (`every_keeps_audible_rhotic_nucleus_before_prevocalic_r`, `pale_before_dark_l_keeps_mid_nucleus`).
+  - Ruled out / left untouched: `oy` Meta 57.5% (`OY→R`, HuB 0.0% / Whi 1.6% already — Meta-only);
+    female *Kick→Take* (`k-back` before `/ɪ/` flipped HuBERT to `T EY K`, reverted); *hears a loud*.
+- **Subset-A (80 utts) & Disjoint TSP-B (80 utts, lists 03–06) vs Exp 230 (`5120836`)**:
+  - **UTMOS22 (−23 dBFS)**: Subset-A **3.960 → 3.960 ± 0.185** (train **4.016 → 4.018** [F **4.036**,
+    M **4.000**], held **3.903 → 3.901**; 38/80 ≥ 4.00, max 4.317); TSP-B **3.853 → 3.852**;
+    all-160 **3.906 → 3.906**.
+  - **Whisper `medium.en` (`beam=5`, CUDA)**:
+    - **Held 40**: **3.33% → 2.67% (−0.66 pp, 8/300 — new all-time best; BOTH `held-nonsense-female`
+      and `held-nonsense-male` hit 0.00% [0/142 words])**.
+    - **Train 40**: **3.31% → 2.98%** (9/302; fixed *paints→pinches*).
+    - **Subset-A 80 combined**: **3.32% → 2.82% (−0.50 pp, 17/602 — new all-time best)**.
+    - **Unseen TSP-B 80**: **6.72% → 6.56%** (40/610); **All-160**: **5.03% → 4.70%** (57/1212).
+  - **Dual-recogniser PER**: Subset-A HuBERT **9.81 → 9.71%**, Meta **6.07 → 5.97%** (first < 6.0%);
+    TSP-B Meta **10.14 → 9.99%** (All-160 Meta **8.11 → 7.98%**).
+  - **Word fixes**: *pale* ✓, *pitcher* ✓, *paints* ✓; *every/memory/battery/delivery/mystery/around*
+    preserve distinct `ɝ + ɹ + i` timing and uncurled `/i/`.
+- Tests (release): `english` 46/46, `prosody_vq` 5/5, `voice_source` 6/6, `consonant_artifacts` 3/3,
+  `sung_release` 9/9, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `stop_spans` 6/6,
+  `homorganic_fricative` 1/1, `sibilant_place` 1/1, `singer_alloc` 4/4, `labiodental_coda` 2/2,
+  `frication_junction` 1/1, `engine::the_voice_holds` 2/2, `output_does_not_depend_on_the_host_block_size`
+  1/1, `chimera-cli` 12/12 (1 ignored), `wasm32` check clean, `bun run typecheck` clean.
+- Bench (`os=2`): **38.6%** (`1.03 ms` / 128-sample block, vs `38.3%` / `1.02 ms` Exp 230).
+- Listen: `out/hill/exp231-t5/listen/` (8 wavs M/F for *every / pale / pitcher / paints*).
+- Verdict: kept.
+- Commit: `d13d2c5`.
