@@ -4177,3 +4177,59 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp233-prosody/listen.html` (owner ear-check approved: "明显更好了").
 - Verdict: kept.
 - Commit: `30a0b96`.
+
+### Experiment 234 (2026-12-05) — Exp 231 T3 + T2-clean (`/d#h/`, female coda `/f/` & `/ʒ/`, final fortis diphthong cap, pre-tonic stop+`/ə/` floor) + T1 NO-GO
+
+- Hypothesis: Close the remaining spoken-English obstruent/coarticulation residuals surfaced by the
+  160-utterance (`SubsetA-80` + unseen `TSPB-80`) + 100-utterance `en_gaps` audit without giving up
+  UTMOS or breaking Exp 233's prosody stack.
+- Changes (all gated to spoken English `english_speech`; singing, live notes, other languages untouched):
+  - **`/d # h/` release-aligned abduction (`planner.rs`, T3)**: after spoken `/b d g/` (`t1 - t0 > 0.045`),
+    start `/h/`'s 30 ms abduction ramp at stop release (`gt0 = t0 + 0.030`, `strength = 3.0`) instead
+    of 40 ms early during the stop closure, preventing voiced bursts from aspirating to `/tʰ/`
+    (*and hung → and tongue*, *and hailed → and tailed*).
+  - **Female word-final `/f/` (`planner.rs`, T3)**: ease only female word-final `LipAp` tuck
+    `0.02 → 0.010 cm` (male, onsets, and other languages keep `0.02 cm`).
+  - **Medial & utterance-final `/ʒ/` (`planner.rs`, T3)**: raise medial spoken `/ʒ/` abduction
+    `0.075 → 0.090`; word-final `/ʒ/` stays at default `0.06` and starts `EXHALE` at the segment
+    boundary (`exh_ramp_in = 0.018`, `at = end + 0.018`).
+  - **Phrase-final fortis diphthong cap (`durations.rs`, T2-clean)**: cap phrase-final spoken-English
+    diphthongs before a voiceless stop/affricate at `140 ms` pre-rate (*coat*, *lake*) without touching
+    medial codas.
+  - **Pre-tonic aspirated stop + `/ə/` floor (`durations.rs`, T2-clean)**: floor `/ə/` at `80 ms`
+    pre-rate only after a word-initial voiceless stop before a later stressed syllable in the same
+    word (*canoe*, *today*, *police*) so ~35 ms of VOT does not leave only ~2 male pitch cycles
+    (*birch canoe → birch glue*). Post-tonic reductions (*chicken*, *gentle*, *purple*) and
+    monosyllabic function words (*to*) are untouched.
+- **Ruled out (do not repeat)**:
+  - **Exp 231 T1 — Sublingual cavity side-branch for `/ɹ/` (NO-GO)**: 92 Helmholtz cavities
+    (`2–8 cm³`, `1.4–3.0 kHz`, 4 taps) + 18 quarter-wave closed tubes (`3.2–5.0 cm`) on this oral
+    area function showed lowering male coda `/ɹ/` F3 by ≥80 Hz pulls F2 down ≥235 Hz (into
+    `1.1–1.3 kHz`), so no cavity narrowed F3–F2 ≥30 Hz. Even strictly gated to rhotics, both probed
+    cavities regressed `r_coda`: Strong (`3 cm³`) HuB `59.7 → 66.1%`, Meta `21.0 → 32.3%`; Mild
+    (`2 cm³`) HuB `59.7 → 71.0%`, Meta `21.0 → 40.3%`.
+  - **Exp 231 T2 raw broad unstressed floor + `long_gap` F0 valley override**: dropped All-160 UTMOS
+    by `−0.0255` (`3.9063 → 3.8808`; *jump over* `−0.230`, *chicken* `−0.174`, *Hop over* `−0.155`,
+    *Sickness* `−0.127`, *purple* `−0.109`), regressed `oy` Meta `+12.5%` and held *help → helped*.
+  - **Exp 231 T2 `+100 ms` `wide road` bonus**: dropped `tspb-05_04` UTMOS by `−0.202` (M) / `−0.116` (F).
+  - **Exp 231 T2 female `/st+o/` `alveolar-lips` gesture**: helpful pre-Exp-233 (`sweet/square stone`),
+    but Exp 233 already solved both (`0` errors) and adding it on Exp 233 regressed *sweet stone → sweet tone*.
+- **Results on Exp 233 (`30a0b96 → 36b0711`)**:
+  - **All-160 (`SubsetA-80` + unseen `TSPB-80`)**: UTMOS **`3.8366 → 3.8365`** (flat; Subset-A
+    **`3.8844 → 3.8866` [+0.0022]**), Whisper **`5.94% (72/1212) → 5.53% (67/1212)`** (−5 errors;
+    Train **`3.97% → 3.31%`**, Subset-A **`4.15% → 3.99%`**, unseen TSPB **`7.70% → 7.05%`**),
+    HuBERT `11.85% → 11.87%`, Meta **`8.04% → 7.96%`**. Word wins: *birch canoe* (M `+0.054` / F
+    `+0.062` UTMOS), *and hung* (M & F), *frost air passed through the coat* (F `2→0`).
+  - **`en_gaps` (100 wavs)**: `zh` Meta **`15.8% → 7.9%` (−7.9 pp)**, `ay_w` HuB/Meta **`1.9/1.9% → 0.0/0.0%`**,
+    `oy`/`ch`/`r_coda`/`f_final`/`y_glide` exact `0/0/0` regression.
+  - **Pre-Exp-233 ablation (vs Exp 232 `a76c428`, for reference)**: All-160 UTMOS `3.9073 → 3.9060`,
+    Whisper `4.37% (53) → 3.38% (41)` (−12 errors, 9 improved / 0 regressed), HuB `10.63% → 10.32%`,
+    Meta `7.70% → 7.52%`.
+- Tests (release): `english` 51/51, `prosody_vq` 7/7, `aspiration` 14/14, `stop_spans` 6/6,
+  `consonant_artifacts` 3/3, `labiodental_coda` 2/2, `sibilant_place` 1/1, `homorganic_fricative` 1/1,
+  `sung_release` 9/9, `affricates` 5/5, `frication_junction` 1/1, `voice_source` 6/6, `airway` 4/4,
+  `fast_speech` 1/1, `skipped_ipa` 12/12, `singer_alloc` 4/4, `engine::the_voice_holds` 2/2,
+  `chimera-cli` 19/19 unit + 12/12 integration (1 ignored), `wasm32` check clean, `bun run typecheck` clean.
+- Bench: `os=2` **38.5%** (`1.03 ms` / 128-sample block), `os=1` **17.4%** (`0.46 ms`).
+- Verdict: kept.
+- Commit: `36b0711`.
