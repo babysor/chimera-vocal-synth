@@ -3528,3 +3528,53 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp222-dental-slit/listen/` (owner ear-check approved).
 - Verdict: kept.
 - Commit: `99e71b9`.
+
+### 223. Contextual "there", pre-rhotic /ɛ/ raising, coda /ɹ/ larynx, and uncurled /ð θ/ (kept)
+
+- Hypothesis: Four stacked causes degraded spoken English "there" (and collapsed isolated female
+  "there" to "The" in Whisper `medium.en`):
+  1. `there` sat in `FUNCTION_WORDS` outside `STRONG_FORMS`, so citation and locative "there"
+     ("Put it over there.", "There the flood mark...", "The boy was there...") reduced to
+     unstressed `/ð ə ɹ/` with a 46.5 ms schwa floor against 104 ms `/ɹ/` (ratio 0.31 vs TSP
+     21-token median 0.45–0.50, all `EH1+R`). Locative/citation/phrase-final "there" should keep
+     stressed `/ð ˈɛ ɹ/` like "here"/"where", while existential "there" ("there is/are/was/...",
+     inverted non-final "is there a...") destresses (`stress = 0`) without schwa reduction
+     (Gimson / Wells).
+  2. Across 578 TSP tokens (23 speakers, Praat Burg), `EH1` before coda `R` is raised by −113 Hz
+     F1 (female 580 vs 693 Hz) and −79 Hz F1 (male 491 vs 571 Hz) toward `[e̞ɹ]` (Labov et al.
+     2006). Blending spoken `/ɛ̠/` before same-word coda `/ɹ/` 65% toward calibrated `/e/` on
+     height keys (`TbY`, `Jaw`, `LipAp`) lowers F1 without over-fronting F2 or lifting Larynx.
+  3. `/ɹ/` lacked larynx lowering (coasting from `/ɛ/`'s +0.45/+0.80 toward 0, stalling F3 at
+     ~2000–2070 Hz M / ~2360–2430 Hz F vs TSP 1750–1850 / 2010–2055 Hz). Lowering spoken coda
+     `/ɹ/` `Larynx = -0.8` (secondary, strength 2.2) and `Root = -0.9` matches calibrated `/ɝ/`
+     (Alwan et al. 1997; Espy-Wilson et al. 2000) without touching onset `/ɹ/` or singing.
+  4. `/ð θ/` never cleared `TtCurl`, so preceding `/ɝ/` in "Put it over there." left curl ~0.95
+     through `/ð/` (−3.3/−4.5 dB vs vowel). Setting `TtCurl = 0.0` dominant in spoken `/ð θ/`
+     restores the calibrated flat dental slit.
+- Change: `crates/chimera/src/phonetics/english.rs` removes `there` from `FUNCTION_WORDS` and
+  adds `is_existential_there` in `to_phrases`; `crates/chimera/src/phonetics/planner.rs` adds
+  spoken-English `/ð θ/` `TtCurl = 0.0`, pre-rhotic `/ɛ̠/` height blend (0.65 toward `/e/`), and
+  coda `/ɹ/` `Larynx = -0.8` (secondary) / `Root = -0.9`; `crates/chimera/tests/english.rs` adds
+  `locative_there_keeps_stressed_eh_while_existential_there_destresses`. Ruled out in 10-way
+  ablation: full `SPACE_KEYS` blend (over-fronted F2 +150–300 Hz), dominant strength-40 Larynx
+  on coda `/ɹ/` (broke female *hears* in nonsense-13 and hurt *fair*/*air*/UTMOS), and extra
+  8–15 ms coda `/ɹ/` lead (lowered UTMOS and broke *fair*).
+- Acoustics (`w_there` / `Put it over there.`, Praat Burg): vowel F1 **497 / 630 Hz** (vs unraised
+  `ɛ̠` 526 / 728 and TSP 476–491 / 544–580); `/ɹ/` F3 **1844 / 2094 Hz** (vs 1983 / 2411 and TSP
+  1747–1852 / 2012–2055); `over there` `ð/V` **−3.3/−4.5 → −8.2/−7.8 dB** and female `/ɹ/` F3
+  **2314 → 2016 Hz**.
+- `"there"`/`ɛɹ` probe (38 wavs): 20 sentences **16/20 → 20/20** (zero dropped "there"); isolated
+  words **5/18 → 9/18** (female "there" *The→There.*, *bear* M/F fixed, male *air* fixed);
+  20-sentence UTMOS22 (−23 dBFS) **3.480 → 3.512 (+0.032)** (*Put it over there.* F **2.773 →
+  3.056**, M **3.054 → 3.155**).
+- Whisper `medium.en` (`beam=5`, CUDA) vs `out/hill/exp222-dental-slit/wer-medium/wer.json`:
+  train **2.98 → 1.99 %** (9/302 → 6/302; nonsense male **5.63 → 1.41 %**, fixed *One tall cloud
+  fixes the warm...*); held-out **8.00 → 8.33 %**.
+- UTMOS22 (−23 dBFS, 40 training wavs): **3.671 → 3.665** (male 3.699 → 3.696 / female 3.644 →
+  3.635).
+- Tests: `english` 17/17, `consonant_artifacts` 3/3, `stop_spans` 6/6, `engine::the_voice_holds`
+  2/2, `chimera-cli` 31/31, `wasm32-unknown-unknown` check, `bun run typecheck`. Bench (`os=2`):
+  37.1% (vs 36.3–36.4% baseline).
+- Listen: `out/hill/exp-there-fix/listen/` (owner approved).
+- Verdict: kept.
+- Commit: `6fb24dc`.
