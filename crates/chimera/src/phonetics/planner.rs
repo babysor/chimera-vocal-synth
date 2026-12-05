@@ -712,6 +712,53 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // Kept dual-recogniser consonant fits (experiments 195 and 196), spoken only.
     if spoken {
         let n = segs.len();
+        // Spoken English rhotic & dental coarticulation:
+        // 1. Dental fricatives /ð θ/ require a flat, uncurled tip at the incisors; without
+        //    TtCurl = 0, a preceding /ɝ ɹ/ ("over there", "for the") leaves the blade curled
+        //    through the dental span and spoils the calibrated 0.17 cm² slit.
+        // 2. General American /ɛ/ before same-word coda /ɹ/ ("there", "their", "where", "chair",
+        //    "bear") raises toward [e̞] (Labov et al. 2006; TSP 578 tokens: F1 −113 Hz F / −79 Hz M
+        //    vs non-R /ɛ/). Blend height (TbY, Jaw, LipAp) toward calibrated /e/ without fronting
+        //    TbX or lifting Larynx.
+        // 3. Coda /ɹ/ lowers the larynx (−0.8, secondary for smooth transition) and retracts the
+        //    root (−0.9) like calibrated /ɝ/ (Alwan et al. 1997; Espy-Wilson et al. 2000), pulling
+        //    F3 down ~90–160 Hz toward the human 1.7–2.1 kHz rhotic band without touching singing
+        //    or onset /ɹ/.
+        if o.english_speech {
+            const DH_CURL_DOM: &[ArticKey] = &[ArticKey::TtX, ArticKey::TtY, ArticKey::TtCurl];
+            const PRE_R_EH_HEIGHT_BLEND: f64 = 0.65;
+            const PRE_R_HEIGHT_KEYS: [ArticKey; 3] = [ArticKey::TbY, ArticKey::Jaw, ArticKey::LipAp];
+            for s in segs.iter_mut() {
+                if matches!(s.ipa, "ð" | "θ") {
+                    if let Some(d) = s.def.as_mut() {
+                        d.targets.set(ArticKey::TtCurl, 0.0);
+                        d.dominant = DH_CURL_DOM;
+                    }
+                }
+            }
+            let e_v = vowel_artic("e", body);
+            for i in 0..n.saturating_sub(1) {
+                let same_word_coda_r = segs[i].vowel.is_some()
+                    && !segs[i].word_end
+                    && segs[i + 1].ipa == "ɹ"
+                    && (segs[i + 1].word_end || segs.get(i + 2).is_none_or(|nx| nx.vowel.is_none()));
+                if same_word_coda_r {
+                    if segs[i].ipa == "ɛ\u{0320}" {
+                        if let (Some(v), Some(e_v)) = (segs[i].vowel.as_mut(), e_v.as_ref()) {
+                            for k in PRE_R_HEIGHT_KEYS {
+                                if let (Some(x), Some(t)) = (v.get(k), e_v.get(k)) {
+                                    v.set(k, x + PRE_R_EH_HEIGHT_BLEND * (t - x));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(d) = segs[i + 1].def.as_mut() {
+                        d.targets.set(ArticKey::Larynx, -0.8);
+                        d.targets.set(ArticKey::Root, -0.9);
+                    }
+                }
+            }
+        }
         for i in 0..n {
             let before_front = segs[i].ipa == "l" && following_vowel(&segs, i).is_some_and(|v| is_front_vowel(v.ipa));
             if before_front {

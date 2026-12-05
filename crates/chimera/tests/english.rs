@@ -314,3 +314,59 @@ fn phrase_final_served_r_is_capped_near_a_speaker() {
     let next = plan.segments.iter().find(|s| s.t0 > er.t1 + 0.05).unwrap();
     assert!(next.t1 - next.t0 < 0.12, "the vowel after the break stays short");
 }
+
+#[test]
+fn locative_there_keeps_stressed_eh_while_existential_there_destresses() {
+    let g = g2p();
+    // Standalone / citation "there" keeps full stressed /ɛ/ (not reduced schwa /ðəɹ/).
+    let lone = g.word("there", true);
+    assert_eq!(base_ipa(&lone), "ðɛɹ");
+    assert_eq!(lone[1].stress, Some(1));
+
+    let there_vowel = |text: &str| -> (String, Option<u8>) {
+        let phrases = g.to_phrases(text);
+        let mut word_idx = 0usize;
+        for p in &phrases {
+            let mut cur = Vec::new();
+            for s in &p.segments {
+                cur.push(s);
+                if s.word_end == Some(true) {
+                    if p.words.get(word_idx).map(String::as_str) == Some("there") {
+                        let v = cur.iter().find(|x| matches!(base_of(&x.ipa), "ɛ" | "ə")).expect("there vowel");
+                        return (base_of(&v.ipa).to_string(), v.stress);
+                    }
+                    cur.clear();
+                    word_idx += 1;
+                }
+            }
+            word_idx = 0;
+        }
+        panic!("no 'there' in {text:?}");
+    };
+
+    // Locative / adverbial / phrase-final "there": full /ɛ/, stress 1.
+    for s in [
+        "there",
+        "Put it over there.",
+        "Sit right there.",
+        "The boy was there when the sun rose.",
+        "He wrote his last novel there at the inn.",
+        "There the flood mark is ten inches.",
+        "Where is there?",
+        "Is there?",
+    ] {
+        assert_eq!(there_vowel(s), ("ɛ".into(), Some(1)), "{s}");
+    }
+
+    // Existential "there": full /ɛ/, unstressed (stress 0).
+    for s in [
+        "There is a house.",
+        "There are many ways to do these things.",
+        "There was a sound of dry leaves outside.",
+        "What joy there is in living.",
+        "Is there a dog?",
+        "Why is there a dog?",
+    ] {
+        assert_eq!(there_vowel(s), ("ɛ".into(), Some(0)), "{s}");
+    }
+}

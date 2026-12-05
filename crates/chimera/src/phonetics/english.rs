@@ -166,9 +166,25 @@ fn homograph(w: &str) -> Option<&'static str> {
 }
 
 /// monosyllabic function words are unstressed in running speech (and reduce)
-const FUNCTION_WORDS: &str = "a an the of to in on at by for from with as and or but nor so if is am are was were be been do does did has have had will would can could should shall may might must it its i you he she we they me him her us them my your his our their this that than then there not no";
+const FUNCTION_WORDS: &str = "a an the of to in on at by for from with as and or but nor so if is am are was were be been do does did has have had will would can could should shall may might must it its i you he she we they me him her us them my your his our their this that than then not no";
 fn is_function_word(w: &str) -> bool {
     FUNCTION_WORDS.split(' ').any(|f| f == w)
+}
+
+/// Existential "there" ("there is", "is there a...") is unstressed; locative/adverbial and
+/// phrase-final "there" ("over there", "The boy was there", "Is there?") keeps primary stress
+/// like "here" and "where" (Gimson / Wells).
+const EXISTENTIAL_FOLLOW: &str = "is am are was were will would shall should must might may can could has have had seems seem appears appear exists exist comes come remains remain used isn't aren't wasn't weren't won't wouldn't can't couldn't shouldn't mustn't hasn't haven't hadn't doesn't don't didn't";
+const EXISTENTIAL_INV_AUX: &str = "is are was were will would shall should must might may can could has have had isn't aren't wasn't weren't won't wouldn't can't couldn't shouldn't mustn't hasn't haven't hadn't";
+
+fn is_existential_there(said: &[String], k: usize) -> bool {
+    if said.get(k + 1).is_some_and(|next| listed(EXISTENTIAL_FOLLOW, next)) {
+        return true;
+    }
+    k + 1 < said.len()
+        && k > 0
+        && listed(EXISTENTIAL_INV_AUX, &said[k - 1])
+        && (k == 1 || (k == 2 && is_wh_word(&said[0])))
 }
 
 /// No schwa weak form in Standard English (Gimson / Wells). Prepositions
@@ -532,10 +548,16 @@ impl EnglishG2P {
                 said.push(w.clone());
             }
             // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel.
+            // Existential "there" loses stress while keeping /ɛ/ (matching TSP EH1 + R and "their");
+            // locative/adverbial and phrase-final "there" keeps primary stress like "here"/"where".
             for k in 0..spoken.len() {
                 if said[k] == "to" && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa)) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.ipa = variant_of("ə").to_string();
+                    }
+                } else if said[k] == "there" && is_existential_there(&said, k) {
+                    for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
+                        s.stress = Some(0);
                     }
                 }
             }
