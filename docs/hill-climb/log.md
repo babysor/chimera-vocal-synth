@@ -3644,3 +3644,57 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp224-er-prevoc/listen/` (60 A/B wavs covering `every`/ER+V and `clear`/`near`/`beer`).
 - Verdict: kept.
 - Commit: `d669ef0`.
+
+### 225. Subglottal 17 cm trachea, skin radiation 0.40, sealed modal chink, restored turbulence, and phrase breath declination (kept)
+
+- Hypothesis: Frequency-band UTMOS X-ray (`lp 4 kHz` keeps 100% of the +0.535 gap; `lp 1.5 kHz` has +0.743),
+  200-utterance phone forensics (`/f/` `r=-0.416`, −4.9 dB too quiet; `/ʃ/` −4.1 dB too quiet), and
+  systematic airway/wall/source sweeps identified five orthogonal physical levers on spoken English:
+  1. `HumanAirway::new` modelled only a 12 cm trachea without main bronchi (placing Sg1 near ~750 Hz in
+     the F1 band); extending to `17.0·k` (Ishizaka, Matsudaira & Kaneko 1976; Cranen & Boves 1987;
+     Lulich 2010) moves Sg1 to 550–620 Hz.
+  2. Raising pharynx and oral `wall_radiation` from `0.25 → 0.40` (skin radiation on yielding Ishizaka
+     relaxed-cheek walls) recovers natural low-mid body warmth (`+0.025` across 195/200 utterances,
+     `t=+22.9`; zeroing skin radiation loses `−0.083`).
+  3. Spoken English carried a `0.0104·k²` permanent closed-phase posterior chink that leaked DC flow and
+     damped F1/F2 into the trachea; sealing modal closed phase (`chink_scale = 0`) paired with `+0.08`
+     modal open quotient offset (Holmberg, Hillman & Perkell 1988) adds `+0.034` UTMOS while lowering WER.
+  4. Restoring spoken-English supraglottal turbulence (`constriction × 2.0`, `teeth × 1.1`, reversing
+     Exp 32's ×0.62 cut) closes `/f/` (`−25.8 → −21.4 dB` vs real `−20.9 dB`) and `/ʃ/` (`−11.3 → −7.9 dB`
+     vs real `−7.1 dB`), paired with `168 / 84.5 Hz` speaking register (singing `205 / 110 Hz` intact).
+  5. Spoken-English phrase-level lung-pressure declination (`+0.12` onset → `−0.18` end across 4 smooth
+     plateaus, on top of Exp 199 `STRESS_BREATH`) adds `+0.023` train / `+0.024` held.
+- Change:
+  - `crates/chimera/src/voice/human_airway.rs`: `tr_len = 17.0 * k`, pharynx & oral `.radiating(0.40)`,
+    unit test `subglottal_trachea_has_adult_bronchial_length`.
+  - `crates/chimera/src/voice/human_voice.rs`: opt-in `set_chink_scale(f64)` and `set_open_quotient_offset(f64)`
+    (constructor defaults unchanged for singing and other languages).
+  - `crates/chimera-cli/src/render.rs`: `text_f0` female `175 → 168 Hz`, male `88 → 84.5 Hz`; under
+    `english_speech`, `set_chink_scale(0.0)`, `set_open_quotient_offset(0.08)`, `constriction *= 2.0`,
+    `teeth *= 1.1`.
+  - `crates/chimera/src/phonetics/planner.rs`: `push_breath_declination` (`+0.12 → −0.18`) for spoken
+    English only.
+  - Ruled out in parallel subagent sweeps: (a) oracle real TSP F0 alone on Exp 222 (18 variants: `+0.00`
+    to `+0.025` ceiling; Exp 220 already captured the register shift); (b) `WALL_TRACHEA` stiffness /
+    mass / resistance / rigid / body-scaling (all within `±0.006`), Ishizaka neck wall (`−0.008`),
+    stiffer cheek walls (`−0.012` to `−0.024`); (c) softer wall `k=1.5e5` + `rad >= 0.45` (reached
+    `3.815` train / `3.698` held on Exp 223 base, but tripped male `/ɑfɑ/` click at `+6.1 dB > 6.0`
+    and raised held WER to `9.0%`); (d) dynamic `SourceKey` `Press` (`−0.009` to `−0.043`), `Chink`
+    (`−0.02` to `−0.03`), and `Fry` (`#190` OQ `0.14` matched `0.28`, `+0.006` max at `+0.67 pp` WER);
+    (e) two-mass v3 prototype (`exp/twomass-v3`: Pelorson convergent `p2` + body-scaled abduction unload
+    + `adduct_gain=0` + soft contact lifted two-mass `3.599 → 3.667`, 21/40 wins vs Exp 222 parametric
+    and beat parametric on female `3.655 vs 3.644`, but WER remained `6.3–11.3%`).
+- **UTMOS22** (−23 dBFS, 200 utterances) vs Exp 224 (`d669ef0`) / Exp 220–222:
+  - **All 200**: **3.684 → 3.791 ± 0.181 (+0.107 vs Exp 224; +0.182 vs Exp 220/222, 191/200 wins, t=+23.3; M=3.791, F=3.791)**.
+  - **Train 40**: **3.723 → 3.834 ± 0.152 (+0.111; F 3.820, M 3.848)**; **Held 40**: **3.668 → 3.769 ± 0.203 (+0.101)**; **Unseen TSP-B 120**: **3.676 → 3.784 ± 0.180 (+0.108, 117/120 wins vs Exp 220/222)**.
+  - Utterances `≥ 3.90`: **52/200**; `≥ 4.00`: **25/200**; `≥ 4.10`: **9/200**; max **4.240**.
+- **Whisper `medium.en` (`beam=5`, CUDA)**: train **3.97% (Exp 224) / 2.98% (Exp 222) → 2.65%** (8/302;
+  Harvard F **0.00%**, Nonsense M **1.41%**, Harvard M **2.50%**); held **9.00%** (`NO CLEAR CHANGE` vs Exp 222).
+- Tests (release): `slit_tests` 2/2, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14,
+  `consonant_artifacts` 3/3, `english` 20/20, `frication_junction` 1/1, `homorganic_fricative` 1/1,
+  `sibilant_place` 1/1, `singer_alloc` 4/4, `stop_spans` 6/6, `engine::the_voice_holds` 2/2,
+  `engine::output_does_not_depend_on_the_host_block_size`, `chimera-cli` 31/31, `wasm32` check,
+  `bun run typecheck`. Bench (`os=2`): **38.1%** (`1.02 ms` / 128-sample block, vs `37.6%` on Exp 224).
+- Listen: `out/hill/exp225-subglottal-rad-breath/listen/` (28 A/B wavs vs Exp 222).
+- Verdict: kept.
+- Commit: `ee326de`.
