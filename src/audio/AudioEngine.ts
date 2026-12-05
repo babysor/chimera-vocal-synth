@@ -470,24 +470,38 @@ export class AudioEngine {
     this.scheduleFlush();
   }
 
+  /**
+   * Spoken-English voice profile (CLI `say_phrases`). Off restores the constructor voice.
+   * Queued artic/source land first, so a start-up `sendState` cannot overwrite breathiness or epilarynx.
+   */
+  setSpokenEnglish(on: boolean): void {
+    this.flushPending();
+    this.send({ type: "spokenEnglish", on });
+  }
+
+  /** Send coalesced artic, source and creature params now (the frame flush does this too). */
+  private flushPending(): void {
+    if (this.pendingArtic || this.pendingTipFree !== undefined) {
+      this.send({ type: "artic", values: this.pendingArtic ?? {}, tipFree: this.pendingTipFree });
+      this.pendingArtic = null;
+      this.pendingTipFree = undefined;
+    }
+    if (this.pendingSource) {
+      this.send({ type: "source", values: this.pendingSource });
+      this.pendingSource = null;
+    }
+    if (this.pendingCParams) {
+      this.send({ type: "cparams", values: this.pendingCParams });
+      this.pendingCParams = null;
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.flushScheduled) return;
     this.flushScheduled = true;
     const flush = () => {
       this.flushScheduled = false;
-      if (this.pendingArtic || this.pendingTipFree !== undefined) {
-        this.send({ type: "artic", values: this.pendingArtic ?? {}, tipFree: this.pendingTipFree });
-        this.pendingArtic = null;
-        this.pendingTipFree = undefined;
-      }
-      if (this.pendingSource) {
-        this.send({ type: "source", values: this.pendingSource });
-        this.pendingSource = null;
-      }
-      if (this.pendingCParams) {
-        this.send({ type: "cparams", values: this.pendingCParams });
-        this.pendingCParams = null;
-      }
+      this.flushPending();
     };
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
     else setTimeout(flush, 16);

@@ -401,7 +401,10 @@ describe("settings that belong to one tab stay in it", () => {
     st().setSource({ voiced: false });
     st().setMode("speak");
     expect(st().source.voiced).toBe(true);
-    expect(sent.source.at(-1)).toEqual({ voiced: true });
+    const { speakingF0 } = await import("../src/ui/body.ts");
+    expect(sent.source.at(-2)).toEqual({ voiced: true });
+    expect(sent.source.at(-1)).toEqual({ f0: speakingF0(MALE) });
+    expect(st().source.f0).toBe(speakingF0(MALE));
     st().setMode("sing");
     expect(st().source.voiced).toBe(true);
     st().setMode("play");

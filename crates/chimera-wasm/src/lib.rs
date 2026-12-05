@@ -260,6 +260,16 @@ pub unsafe extern "C" fn engine_set_source(h: *mut Handle) {
     h.engine.set_source(&p);
 }
 
+/// Spoken-English profile on the live human voice (`HumanVoice::set_spoken_english`).
+/// `on`: 0 off (constructor defaults), anything else on. Not a gesture-record change.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_spoken_english(h: *mut Handle, on: u32) {
+    handle!(h).engine.set_spoken_english(on != 0);
+}
+
 /// # Safety
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]

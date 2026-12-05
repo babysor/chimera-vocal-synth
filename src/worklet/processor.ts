@@ -126,6 +126,9 @@ class ChimeraProcessor extends AudioWorkletProcessor {
         x.engine_set_source(h);
         break;
       }
+      case "spokenEnglish":
+        x.engine_set_spoken_english(h, m.on ? 1 : 0);
+        break;
       case "gate":
         x.engine_set_gate(h, m.level);
         break;

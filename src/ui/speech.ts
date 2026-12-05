@@ -13,6 +13,9 @@ import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
 import { wordSpans, type WordSpan } from "./words.ts";
 
+/** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
+export const READING_RATE = 0.86;
+
 export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
 export const zh = new MandarinLexicon();
@@ -32,7 +35,7 @@ interface SpeechState {
 export const useSpeech = create<SpeechState>((set) => ({
   text: "Hello. Can you hear me?",
   ipa: false,
-  rate: 1,
+  rate: READING_RATE,
   lines: [],
   cursor: 0,
   edit: (e) => {
@@ -83,7 +86,8 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
   return phrases.map((p) => p.segments.map((s) => (s.stress === 1 ? "ˈ" : s.stress === 2 ? "ˌ" : "") + s.ipa + (s.wordEnd ? " " : "")).join("").trim() + (p.intonation === "question" ? "?" : "")).join(" | ");
 }
 
-export function speakPhrases(phrases: { segments: Segment[]; intonation?: "statement" | "question" | "flat"; pause?: number; words?: string[] }[], o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean }): SpokenPlan {
+export function speakPhrases(phrases: { segments: Segment[]; intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation"; pause?: number; words?: string[] }[], o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean }): SpokenPlan {
+  engine.setSpokenEnglish(o.englishSpeech === true);
   const plan = planPhrases(phrases, { ...o, t0: 0 });
   const id = engine.schedule({ gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })), segments: plan.segments, end: plan.end });
   current = { plan, offset: null, id, transcription: transcribe(phrases), words: wordSpans(phrases, plan) };
@@ -111,6 +115,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: Lang; bo
 }
 
 export function stopSpeaking(): void {
+  engine.setSpokenEnglish(false);
   engine.stopSpeech();
   if (current) cutId = current.id;
 }

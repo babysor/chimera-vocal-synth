@@ -53,6 +53,9 @@ export function blendLog(b: BodyMix, of: Record<BodyName, number>): number {
 /** Default pitch: the presets' (as the engine's `default_f0`), blended geometrically in between. */
 export const defaultF0 = (b: BodyMix) => blendLog(b, { male: 110, female: 205, child: 260 });
 
+/** Speaking register (`text_f0` in the CLI). Singing and Play stay on `defaultF0`. */
+export const speakingF0 = (b: BodyMix) => blendLog(b, { male: 84.5, female: 168, child: 250 });
+
 /** "Adult female", or the blend's shares: "Male 40 · Female 30 · Child 30 %". */
 export function bodyLabel(b: BodyMix): string {
   const p = presetOf(b);

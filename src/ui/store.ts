@@ -3,7 +3,7 @@ import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import { DEFAULT_SOURCE, type VoiceSource } from "../wasm/engine.ts";
 import { NEUTRAL, restTip, type HumanArtic } from "../wasm/engine.ts";
-import { defaultF0, PRESETS, sameBody, type BodyMix } from "./body.ts";
+import { defaultF0, speakingF0, PRESETS, sameBody, type BodyMix } from "./body.ts";
 import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
@@ -219,6 +219,12 @@ export const useStore = create<State>((set, get) => ({
       get().setArtic(beatReady(get().body));
       engine.setMic(get().mic);
     }
+    // Entering Speak uses the speaking register; leaving Speak restores defaultF0(body).
+    if (m === "speak") get().setSource({ f0: speakingF0(get().body) });
+    else if (prev === "speak") {
+      engine.setSpokenEnglish(false);
+      get().setSource({ f0: defaultF0(get().body) });
+    }
     updateGate(get());
   },
   creature: "songbird",
@@ -325,11 +331,14 @@ export const useStore = create<State>((set, get) => ({
     session++;
     // the new voice starts without the old one's score: a sung note would hang
     if (get().mode === "sing") stopSinging();
-    const f0 = defaultF0(b);
+    const speak = get().mode === "speak";
+    const f0 = speak ? speakingF0(b) : defaultF0(b);
     // nor does speech carry over (and the new voice's clock starts again from zero)
-    if (get().mode === "speak") stopSpeaking();
+    if (speak) stopSpeaking();
     set((s) => ({ body: b, source: { ...s.source, f0 } }));
     engine.setBody(b);
+    // the new airway's pitch is default_f0; Speak keeps the speaking register
+    if (speak) engine.setSource({ f0 });
   },
   previewBody: (b) => set({ body: b }),
   setSource: (v) => {

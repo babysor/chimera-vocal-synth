@@ -10,7 +10,7 @@ import { initEngine } from "./harness.ts";
 await initEngine();
 // Stub playback so the speech entry points can run without the worklet bundler.
 let clock = 0;
-mock.module("../src/audio/AudioEngine.ts", () => ({ engine: { onPlanned: () => () => undefined, voiceClock: () => clock, schedule: () => 1 } }));
+mock.module("../src/audio/AudioEngine.ts", () => ({ engine: { onPlanned: () => () => undefined, voiceClock: () => clock, schedule: () => 1, setSpokenEnglish: () => undefined } }));
 const { EnglishG2P, planPhrases } = await import("../src/wasm/engine.ts");
 const { followSpoken, spokenWordNow, currentPlan, speakText } = await import("../src/ui/speech.ts");
 const { wordSpans } = await import("../src/ui/words.ts");

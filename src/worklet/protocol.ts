@@ -8,7 +8,7 @@ import type { BeatStep, BodyMix } from "../wasm/types.ts";
 
 export interface PhraseMsg {
   segments: Segment[];
-  intonation?: "statement" | "question" | "flat";
+  intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation";
   pause?: number;
 }
 
@@ -18,6 +18,8 @@ export type ToWorklet =
   | { type: "body"; body: BodyMix }
   | { type: "artic"; values: Partial<HumanArtic>; tipFree?: boolean }
   | { type: "source"; values: Partial<VoiceSource> }
+  /** spoken-English voice profile (CLI `say_phrases`); off restores the constructor voice */
+  | { type: "spokenEnglish"; on: boolean }
   | { type: "gate"; level: number }
   | { type: "telemetry"; enabled: boolean }
   /** gestures planned on the main thread with times relative to "now" (the worklet adds its clock) */
