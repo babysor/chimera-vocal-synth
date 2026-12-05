@@ -84,3 +84,21 @@ Landed 195+196 voice (`out/hill/dof/verify-stack2/`, 658 training renders vs
 ≥ 0.50 on both backends, with JH on the edge (0.513 / 0.487); IY, V, Z, SH
 and EY all sit under 0.50 with positive medians. The full tables are in
 `out/hill/gop/REPORT.md`.
+
+## Uncovered-phoneme & weak-context probe (`probe_gaps.py`)
+
+`probes/en_gaps.tsv` holds 50 original sentences (100% disjoint from
+`tools/asr/sentences.tsv` and TSP-B) across 8 groups targeting phonemes with zero
+or narrow coverage in the training sentences (`oy`, `ch`, `uh`, `zh`, `ay_w`,
+`r_coda`, `f_final`, `y_glide`). Run all groups or a single group during parallel
+experiments, and compare against a saved baseline:
+
+```sh
+python3 tools/phone-compare/probe_gaps.py out/hill/gaps-baseline
+python3 tools/phone-compare/probe_gaps.py out/hill/try-oy --group oy \
+    --against out/hill/gaps-baseline/report.json
+```
+
+`probe_gaps.py` renders via `chimera render texts --phones`, scores target-phone
+error rates and confusions on both HuBERT and Meta wav2vec2, and runs Whisper
+`medium.en` (`beam=5`). It is a diagnostic probe, never a hill-climb judge.

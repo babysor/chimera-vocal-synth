@@ -1,0 +1,56 @@
+# English uncovered-phoneme & weak-context diagnostic probe (not a hill-climb judge).
+# Columns: group<TAB>id<TAB>target_phone<TAB>text
+# 100% disjoint from tools/asr/sentences.tsv (train & held) and TSP-B.
+# Covers phonemes/contexts with 0 or narrow coverage in tools/asr/sentences.tsv (train):
+#   oy (0/20), zh (0/20), y_glide (0/20), uh (1/20), ay_w (5/20, 0 w+AY),
+#   ch (6/20, post-voiced & sh-adjacent), r_coda (AO+R/EH+R/AA+R/IH+R), f_final (/i:f/, /If/).
+oy	oy01	OY	The boy found a shiny coin in the soil.
+oy	oy02	OY	Her voice was full of joy and noise.
+oy	oy03	OY	Point to the royal toy on the shelf.
+oy	oy04	OY	The oil began to boil in the pot.
+oy	oy05	OY	They chose to join the loyal crew.
+oy	oy06	OY	Avoid the moist earth near the pier.
+oy	oy07	OY	A spoiled child made a loud choice.
+oy	oy08	OY	We enjoy the oyster shell and the new toy.
+ch	ch01	CH	A lush chin strap held the fresh chalk.
+ch	ch02	CH	The shy child dragged a heavy wooden chair.
+ch	ch03	CH	Each shadow crossed the rich shoreline.
+ch	ch04	CH	A large church bell echoed down the porch.
+ch	ch05	CH	The pale chef picked a purple cherry.
+ch	ch06	CH	The set of china sat beside a plate of cheese.
+ch	ch07	CH	The plain pitcher sat on the kitchen bench.
+ch	ch08	CH	We watched the teacher catch a perch at the beach.
+uh	uh01	UH	Put the good book on the wooden hook.
+uh	uh02	UH	She took a quick look at the crooked brook.
+uh	uh03	UH	He stood by the bush and pulled his hood.
+uh	uh04	UH	The cook should push the full bowl back.
+uh	uh05	UH	A wolf walked through the quiet woods.
+uh	uh06	UH	The woman shook the sugar from her foot.
+zh	zh01	ZH	It was a real pleasure to measure the room.
+zh	zh02	ZH	The treasure sat behind the beige garage.
+zh	zh03	ZH	Her usual vision returned after leisure.
+zh	zh04	ZH	A sudden explosion shook the television.
+zh	zh05	ZH	The decision caused confusion in Asia.
+zh	zh06	ZH	They made a casual collage in the lounge.
+zh	zh07	ZH	A sharp illusion crossed the mirage.
+zh	zh08	ZH	Precision was vital for the revision.
+ay_w	ay01	AY	The wide lane climbed past a bright sign.
+ay_w	ay02	AY	We waited a while beside the quiet tide.
+ay_w	ay03	AY	A wise guide lit the pine fire at night.
+ay_w	ay04	AY	The white wine stayed cool in the cellar.
+ay_w	ay05	AY	My wife wiped the wild vine from the wire.
+ay_w	ay06	AY	The pine tree stood beside the five bright lights.
+r_coda	rc01	R	The short storm tore the board from the porch.
+r_coda	rc02	R	The horn rang across the north shore and port.
+r_coda	rc03	R	A warm corn soup spilled on the floor by the door.
+r_coda	rc04	R	The fair bear sat near the top stair with care.
+r_coda	rc05	R	Park the dark car under the sharp star.
+r_coda	rc06	R	Clear beer poured near the old pier.
+f_final	ff01	F	Waves crashed hard against the coral reef.
+f_final	ff02	F	The calm chief held a brief grief over the leaf.
+f_final	ff03	F	A thief took the beef near the stiff cliff.
+f_final	ff04	F	A tall shark fin sliced through the deep gulf.
+y_glide	yg01	Y	The young yellow dog ran across the yard.
+y_glide	yg02	Y	Yesterday you used a pure silver key.
+y_glide	yg03	Y	A huge cube of music filled the union.
+y_glide	yg04	Y	A cute mule carried a few million stones through the canyon.

@@ -443,3 +443,40 @@ fn clear_spring_preserves_ih_r_nucleus_and_r_voicing_before_s() {
     let s_abd = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("voiceless") && (g.t0 - s_seg.t0).abs() < 0.025).expect("/s/ abduction");
     assert!((s_abd.t0 - s_seg.t0).abs() < 0.002, "/s/ abduction after /ɹ/ should start at t0={:.3}, got {:.3}", s_seg.t0, s_abd.t0);
 }
+
+#[test]
+fn uncovered_english_phonemes_map_to_expected_ipa() {
+    // Verify G2P emits the expected IPA for phonemes with 0 or minimal coverage in
+    // tools/asr/sentences.tsv (train): /ɔɪ/, /ʒ/, /ʊ/, /j/, plus key weak contexts.
+    let g = g2p();
+    let base_of_word = |w: &str| -> String {
+        g.to_phrases(w).into_iter().flat_map(|p| p.segments).map(|s| base_of(&s.ipa).to_string()).collect()
+    };
+    for (word, expected_sub) in [
+        ("boy", "ɔɪ"),
+        ("coin", "ɔɪ"),
+        ("point", "ɔɪ"),
+        ("voice", "ɔɪ"),
+        ("pleasure", "ʒ"),
+        ("beige", "ʒ"),
+        ("garage", "ʒ"),
+        ("mirage", "ʒ"),
+        ("vision", "ʒ"),
+        ("book", "ʊ"),
+        ("full", "ʊ"),
+        ("wolf", "ʊ"),
+        ("sugar", "ʊ"),
+        ("yellow", "j"),
+        ("cube", "ju"),
+        ("pure", "jʊ"),
+        ("china", "tʃ"),
+        ("pitcher", "tʃ"),
+        ("wide", "waɪ"),
+        ("while", "waɪ"),
+        ("reef", "if"),
+        ("chief", "if"),
+    ] {
+        let got = base_of_word(word);
+        assert!(got.contains(expected_sub), "{word} -> {got:?} should contain {expected_sub:?}");
+    }
+}

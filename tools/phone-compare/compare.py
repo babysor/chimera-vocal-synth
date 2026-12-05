@@ -324,32 +324,52 @@ def _refs_from_alignments(path):
     return refs
 
 
-# The planner segments a diphthong as vowel + offglide; as a recogniser
-# target it is one phone (the screens' OFFGLIDE pairs, in ARPAbet).
-_DIPHTHONG = {("EH", "IY"): "EY", ("AA", "IY"): "AY", ("AH", "IY"): "AY",
-              ("OW", "UW"): "OW", ("AA", "UH"): "AW", ("AH", "UH"): "AW"}
+# The planner segments a diphthong as vowel + offglide with matching stress;
+# as a recogniser target it is one phone (exact base-IPA pairs from planner.rs).
+_DIPHTHONG_IPA = {
+    ("e", "i"): "EY",
+    ("a", "i"): "AY",
+    ("o", "u"): "OW",
+    ("a", "ʊ"): "AW",
+    ("ɔ", "ɪ"): "OY",
+}
+
+
+def sidecar_to_arpa(segs):
+    """Planner sidecar [[ipa, stress, t0, t1], ...] -> ARPAbet phone list."""
+    import unicodedata
+
+    norm = []
+    for entry in segs:
+        ipa = entry[0]
+        stress = entry[1] if len(entry) > 1 else None
+        base = "".join(c for c in ipa if unicodedata.category(c) != "Mn").replace("ː", "")
+        if base == "ʔ":
+            continue
+        norm.append((base, stress))
+    merged, i = [], 0
+    while i < len(norm):
+        b1, s1 = norm[i]
+        if i + 1 < len(norm):
+            b2, s2 = norm[i + 1]
+            if (b1, b2) in _DIPHTHONG_IPA and s1 is not None and s1 == s2:
+                merged.append(_DIPHTHONG_IPA[(b1, b2)])
+                i += 2
+                continue
+        if b1 == "ɾ":
+            merged.append("DX")
+        else:
+            merged += to_arpa(b1)
+        i += 1
+    return merged
 
 
 def _refs_from_sidecars(directory):
-    import unicodedata
-
     refs = {}
     for fn in sorted(os.listdir(directory)):
         if not fn.endswith(".json"):
             continue
-        phones = []
-        for ipa, *_rest in json.load(open(os.path.join(directory, fn))):
-            base = "".join(c for c in ipa if unicodedata.category(c) != "Mn")
-            phones += to_arpa(base)
-        merged, i = [], 0
-        while i < len(phones):
-            if i + 1 < len(phones) and (phones[i], phones[i + 1]) in _DIPHTHONG:
-                merged.append(_DIPHTHONG[(phones[i], phones[i + 1])])
-                i += 2
-            else:
-                merged.append(phones[i])
-                i += 1
-        refs[fn[:-5]] = merged
+        refs[fn[:-5]] = sidecar_to_arpa(json.load(open(os.path.join(directory, fn))))
     return refs
 
 
