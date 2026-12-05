@@ -4308,3 +4308,96 @@ recorded here so future runs do not repeat exhausted leads:
   human references; owner ear-check approved `v140`).
 - Verdict: kept.
 - Commit: `cf68e14`.
+
+### 236. Where long spoken vowels spend their time (exploratory)
+
+Three independent candidates start from Exp 235. The control CLI reproduced all 80 archived
+Subset-A WAVs byte for byte. The training diagnosis uses the same English MFA model for
+both the synth and the MA01/FA01 recordings of Harvard 00–09. Trimming leading and trailing
+padding leaves a mean 2,741 ms of synthetic speech against 2,288 ms of recorded speech.
+Primary monophthongs account for 139 ms of the 453 ms excess, internal gaps for 89 ms, other
+vowels for 70 ms, and nasals for 56 ms. Of the gap excess, 70 ms precedes a stop or
+affricate. Forced alignment alone cannot distinguish silence at a word boundary from a
+consonant closure. The same transcript can also produce different aligned pronunciations.
+
+- **Acoustic diagnosis.** Within each vowel, measure the longest voiced run crossing its
+  middle third where F1 and F2 move slowly. At a 20 Bark/s threshold, seven matched
+  word positions in six sentences (both voices, 14 observations) average 159 ms in the
+  synth and 124 ms in the recordings. The stable runs average 95 and 23 ms respectively.
+  The excess remains 64–71 ms at thresholds from 10 to 30 Bark/s. Female *box* is 170 ms
+  on both sides, with stable runs of 120 and 10 ms. These are acoustic estimates from two
+  reference speakers. Voice quality and tracking errors can also affect the measured runs.
+- **A. Shorter long vowels.** Before the aspiration allowance, subtract up to 17 ms of
+  pre-rate duration above a 130 ms floor (about 20 ms at reading rate). This applies to
+  primary-stressed monophthongs in multiword spoken English, excluding the final syllable,
+  last primary, explicit focus, rhotic nuclei and explicit lengths. The resulting plan
+  re-renders the whole sentence. A separate pitch-synchronous audio edit isolates the effect
+  of removing samples in the middle. Faster speakers can shorten stressed vowels while
+  maintaining similar transition rates. [Gay (1978)](https://pubmed.ncbi.nlm.nih.gov/632415/)
+- **A results.** In the ten changed training recordings with a matched word and vowel
+  label (five word positions), stable runs average 97 → 75 ms (human 42). Whole aligned
+  nuclei average 177 → 144 ms (human 125), partly from reassignment at liquid/vowel
+  boundaries. The planned saving averages only 10.5 ms per Harvard training recording.
+  The rhythm gap goes 1.011 → 1.026, and nPVI-V 59.23 → 58.41 (human 62.25).
+  Whisper train goes 4 → 5 errors / 302 words and held stays 19/300. Subset-A UTMOS
+  goes 3.8269 → 3.8193. On 12 fresh sentences fixed before rendering, both voices give
+  4/176 errors and UTMOS 3.7745 → 3.7735. Fourteen of 24 WAVs change and average 26.8 ms
+  shorter. The other ten WAVs match the control byte for byte.
+- **B. Earlier tongue-body raising before a velar stop.** During the second half of a
+  long (≥150 ms), prenuclear primary monophthong immediately before /k g/, add a weak
+  tongue-body-height gesture toward the upcoming closure. The chosen timing and weight
+  are experimental. Human speakers begin the dorsal closing movement in the context of
+  the preceding vowel. [Löfqvist & Gracco (1994)](https://pubmed.ncbi.nlm.nih.gov/8052675/)
+- **B results.** All 80 Subset-A phone timelines match the control byte for byte.
+  In the ten Harvard training sentences the gesture activates only on *box* and *hogs*,
+  both voices. In identical acoustic windows the stable run changes from 141 to 135 ms
+  (human 15), and the acoustic closure in *hogs* starts 8 ms earlier. The Subset-A WER
+  stays 23/602 and UTMOS goes 3.8269 → 3.8265. An independently frozen set of 12 fresh
+  sentences gives 14/164 errors for both renders, UTMOS 3.7825 → 3.7872 and identical
+  sample counts for all 24 WAVs. Sixteen waveforms change. Neither A nor B has a
+  demonstrated listener preference.
+- **Word boundaries.** At −25 dB relative to the flanking speech, *sheet to* has
+  249/249 ms of continuous low energy in the two synth voices against 121/57 ms in
+  the two recordings. The text planner splits after *sheet*. It schedules 104 ms for
+  its /t/, 40 ms of onset lead, and 109 ms for the /t/ of *to*. Release peaks fall
+  within 7 ms of the second planned stop end. In contrast, *parked truck* is planned
+  inside a single phrase with zero gap between the two /t/ gestures. Its quieter
+  portion is long, but the full aligned cluster in the male voice spans 250 ms against
+  the human's 260 ms. Cutting each amount that MFA labels as a gap would remove real
+  closure time.
+- **C. Shared stop closure inside a phrase.** In separate renders from Exp 235, charge
+  20% of the two stops' combined duration to overlap when the same oral stop ends one
+  word and begins the next. Shorten the coda down to a 40 ms pre-rate floor and keep the
+  onset's release and aspiration. English stop sequences show gestural overlap across
+  word boundaries. The chosen overlap tests the mechanism on the existing Klatt timings.
+  [Zsiga (2000)](https://doi.org/10.1006/jpho.2000.0109)
+- **C results.** Only *parked truck* changes in the 40 training WAVs. Coda /t/ goes
+  88 → 52 ms, onset /t/ stays 91 ms. The −25 dB quiet interval goes 206 → 176 ms
+  (male) and 200 → 165 ms (female). Subset-A WER stays 23/602. In 12 fresh sentences
+  fixed in advance, 18 of 24 WAVs change, by a mean −34.5 ms. Whisper goes 3 → 4
+  errors / 158 words, and UTMOS goes 3.7831 → 3.7765. The six control WAVs match
+  byte for byte. This inside-phrase rule leaves the automatic cut in *sheet to* intact.
+- **Direct listening control for the cut.** Remove exactly 5,760 samples between zero
+  crossings (120 ms at 48 kHz) inside the quiet interval of *sheet to* in each Exp 235 voice.
+  The remaining 129 ms of quiet, the exact original release, and the exact original
+  following vowel isolate the audible duration difference. PCM matches the original
+  outside the removed interval. Whisper stays 0/16, and UTMOS goes 3.6952 → 3.6979
+  over the two voices, with opposite directions individually. This is a listening
+  probe on one sentence. No listening votes have been collected.
+- **Checks and verdict.** A/B/C pass 92/62/23 targeted native checks respectively.
+  Typecheck passes. Median single-core `os=2` benchmark load, three alternating runs
+  per build, was 38.5% for the control and 38.1/38.2/38.2% for A/B/C.
+  On the control and A, `bun run test` stops at the existing beatbox golden
+  (max error 0.346106, first divergence sample 12). A direct WASM suite on A
+  passes 126/128. The IPA plugin expectation and the 5 s beat playback timeout also
+  fail on the control. The beat test on A passes with a 15 s timeout. The singer
+  guard was unmeasured (no local CSD dataset). All three candidates stay experimental.
+  Exp 235 is still the branch's English reading baseline.
+- **Listen next.** First compare the original and the isolated edit of *sheet to*. If
+  listeners prefer the shorter join, test coordinated closure and final release across
+  automatic, unpunctuated cuts on more speakers and new texts. For general vowel
+  naturalness, the long stationary centers warrant a broader trajectory experiment.
+  The local experiment directory is `out/hill/exp236-vowel-timing/`. The cut probe is
+  `stop-pair/flat-cut-listen/listen.html`. The three fresh A/B pages are in `fresh/`,
+  `motion/fresh/`, and `stop-pair/fresh/`. The duration audit, matched acoustic windows,
+  and patches are saved alongside the renders.

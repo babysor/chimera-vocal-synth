@@ -103,6 +103,7 @@
 Exp 233 + Exp 235 已把四柱白盒韵律总差从 Exp 232 的 **`1.175` 压到 `0.437`（−62.8%）**、人耳听感明显接近真人，且 Train WER 创下 **`1.32%`（4/302）** 历史新低。对照 `out/hill/exp235/final_verify2/prosody_report.json` 与逐句 Whisper 拆解，当前剩余短板高度集中，推荐按以下优先级推进 Exp 236+：
 
 ### P0（立竿见影 / 高确定性）：回收 Exp 235 在留出集上新增的短语边界与 Q2–Q3 塞擦误差（Held WER `6.33% → ~2.8%`）
+- **实验 236 的词界对照**。训练句 *Glue the sheet to the dark blue background* 在 *sheet | to* 自动分句，两侧分别安排约 104 和 109 ms 的 `/t/`，中间还有 40 ms。男女声波形连续低能量均为 249 ms，真人各为 121 / 57 ms。单独剪去闭塞中央 120 ms 后得到 129 ms，释放和送气逐采样保留，Whisper 两版均为 0/16 错词。可先听本地 `out/hill/exp236-vowel-timing/stop-pair/flat-cut-listen/listen.html`。同一短语内的重复塞音另做了引擎对照，12 个独立新句中错词由 3/158 增至 4/158。优先核查自动切口两侧是否重复安排完整闭塞。
 - **逐句实测诊断（`final_verify2` vs Exp 234）**：Subset-A 留出集新增的误差几乎全集中在**主谓短语切口 + Q2–Q3 陡降肺压下的 `/tʃ dʒ/` 与边界词**——
   - `held_nonsense_31-F` (*fresh chin → gin*)、`32-M/F` (*shy chairs → shite shares*)、`35-M/F` (*soft church → shirt*)、`36-F` (*tall judge → george*)、`38-F` (*plain pitcher → playing pitcher*)、`39-F` (*bright shop → sharp*)；
   - `train_harvard_00-M/F` (*slid on → slid down*，内部停顿缩至 `35/25 ms` 后 `/d # ɑ/` 黏连)；`nlp/long_clause2-M` (*a narrow → an arrow*)。
@@ -121,7 +122,7 @@ Exp 233 + Exp 235 已把四柱白盒韵律总差从 Exp 232 的 **`1.175` 压到
 - **实测差距**：`Dur 2.72/2.71 s` vs TSP `2.14/2.28 s`（仍慢 20–27%）；重读元音中位 `163.8 ms` vs 真人 `110 ms`；弱读元音 `69.2 ms` vs `50 ms`；`Vowel p90/p10 2.86` vs `4.25`；`Mod 5.5–10 Hz 0.06/0.07` vs `0.17/0.16`；`<45 ms` 音素 `0.37%` vs `16.72%`。
 - **为何直接加速必炸 WER（Exp 233 & 235 已反复验证）**：全局拉快 `READING_RATE`（`0.90–0.93`）或统一调快器官 `ω` 会把辅音闭塞与爆破压穿（WER 飙到 `6.3–16%`）。
 - **物理破局方向**：
-  1. **只压缩冗余稳态元音中段，不动辅音时长地板**：把当前 `164 ms` 的重读元音稳态中段（非句末、非双元音）向 `120–135 ms` 回收，并加大强/弱音节对比（推高 `p90/p10` 与 `5.5–10 Hz` 音节包络调制），同时锁死塞音/擦音/塞擦音的声学成立底线；
+  1. **句中重读单元音的稳态与过渡**。上面的 `164 ms` 是整个重读元音的计划时长。实验 236 用同一对齐器测了 7 个可配对词位、男女声共 14 例，合成和真人的元音平均长 `159 / 124 ms`，其中共振峰移动缓慢的中段为 `95 / 23 ms`。局部缩短最多 20 ms 后，新句听写持平，标准节奏差 `1.011 → 1.026`。另一独立候选在 `/k g/` 前提前抬舌，保持计划时长，4 例的稳态段 `141 → 135 ms`（真人 `15 ms`）。两组候选均留作盲听，默认基线仍为 Exp 235。详见 [实验 236](log.md#236-where-long-spoken-vowels-spend-their-time-exploratory)。
   2. **跨辅音 V-to-V 协同提前摆位（Anticipatory Coarticulation）**：允许下一元音的舌体/圆唇手势在当前非唇/非舌体主导辅音（如 `/p b m f v t d s z/`）期间提前起动，减少元音边界过渡耗时；
   3. **辅音与元音阻尼解耦**：当前 `set_spoken_english` 全局过阻尼 `ζ = 1.15` 虽平滑了元音但拖慢了舌尖/唇闭合弹起；可试验仅对元音/舌体保持过阻尼，而舌尖/双唇塞擦保持临界阻尼 `ζ ≈ 1.0`，让短音素不再被斜坡墙吞掉。
 
@@ -302,6 +303,6 @@ Exp 233 + Exp 235 已把四柱白盒韵律总差从 Exp 232 的 **`1.175` 压到
   - 改 Rust 后执行 `cargo build --release -p chimera-cli`（需要 `$HOME/.cargo/bin` 在 `PATH` 中），
     确认二进制新于源码后再测；对照前快照基线二进制或基线输出。
 - **日志与公共仓库纪律**：
-  - `docs/hill-climb/log.md` 最新实验编号为 **235**，新实验从 **236** 起（写前仍 `grep '^### '` 确认）。
+  - `docs/hill-climb/log.md` 最新实验编号为 **236**，下一编号为 **237**。
   - 写 commit 与文档不留本机绝对路径或主机名，推前检查 `git grep -nIE 'ts\.net|beelink|/home/|/tmp/claude'`。
 - **子代理默认模型**：并发探索、独立 worktree 声学实验或并行排查代码/方案时，**默认使用 `grok-4.7-high-fast` 子代理**（除非任务明确指定其他模型）。
