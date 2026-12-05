@@ -4051,3 +4051,60 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp231-t5/listen/` (8 wavs M/F for *every / pale / pitcher / paints*).
 - Verdict: kept.
 - Commit: `d13d2c5`.
+
+### 232. Tiny averaged-perceptron POS tagger (90 KB gz, pure Rust) for spoken homographs, unseen-verb phrasing, compounds, and licensed particles (kept)
+
+- Hypothesis: `crates/chimera/src/phonetics/english.rs` relied on a single CMUdict reading per
+  word (failing homographs such as *read / live / lead / wind / record / close / bass*) and a
+  hand-coded 80-verb lemma list (missing subject breaks on unseen verbs like *designed / repaired /
+  delivered / discovered*), while lacking compound-noun left stress and verb-particle promotion.
+  Replacing those blind spots with a tiny symbolic NLP front end (`< 100 KB` gzipped, pure Rust,
+  zero external runtime dependencies, running once per phrase before audio) should fix homographs
+  and long-sentence phrasing without touching the physical back end or regressing Subset-A.
+- Change (all gated to spoken English `to_phrases`; citation `word()`, singing, and other languages
+  unchanged):
+  - `crates/chimera/src/phonetics/pos_tagger.rs` + `pos_model.bin` (131,940 B raw / **89.6 KB**
+    gzipped, 16-tag greedy averaged perceptron, 5,497 FNV-1a hashed `i8` features, **7.4 µs/sentence**
+    in release; trained on UD English-EWT CC BY-SA 4.0 via `tools/train_pos_perceptron.py`;
+    non-punctuation accuracy **94.74%** dev / **95.23%** test).
+  - `crates/chimera/src/phonetics/english.rs`:
+    (1) POS-conditioned homograph disambiguation across ~25 English homographs (*read, live, lead,
+    wind, close, wound, record, present, tear, bow, use, house, minute, object, project, produce,
+    desert, refuse, permit, content, contrast, separate, bass* [musical vs fish], *does, sow*);
+    (2) out-of-list `*-ed` finite verb subject breaks, relative-clause skip (*sister who lives
+    abroad | repaired*), and subordinator awareness while leaving short Subset-A phrase cuts intact;
+    (3) `NOUN+NOUN` compound left-headed stress (`pitch_role = 4` on right noun, skipping subject
+    heads before the finite verb and adjective/verb false positives);
+    (4) licensed phrasal-verb particles (`up off on in down away back over through`, excluding
+    `out` so *"Watch out for the ice!"* keeps its exclamation UTMOS; licensed after verb or
+    verb+pronoun) promoted to lexical stress `1`;
+    (5) existential `there` fallback when tagged `EX` before a verb.
+  - Added 4 regression tests in `crates/chimera/tests/english.rs` (12/12 homographs, out-of-list
+    verb phrasing, compounds + licensed particles + `Watch out!` + `bass guitar`/`sea bass`,
+    model size ≤ 100 KB gz & latency < 100 µs).
+  - Ruled out in 3-track parallel comparison: Track 2 (112 KB dilated 1D-CNN, 357 µs/sent, 92.9%
+    POS — slower and lower POS accuracy, though its licensed `PARTICLES` rule excluding `out` was
+    adopted here); Track 3 (15 KB TSP-distilled logistic prosody — cut Subset-A WER to 1.66%/3.00%
+    and lifted train UTMOS to 4.033, but dipped held UTMOS 3.903→3.887 and caused Expressive focus
+    WER 0.00%→1.09%); `pitch_role = 3` on compound right-members (scored lower than `4` on both
+    `comp` 4.112 vs 4.118 and `long` 3.868 vs 3.877).
+- **18-Sentence NLP Stress-Test Probe (36 wavs M/F, vs Exp 230 baseline)**:
+  - **UTMOS22**: **3.8215 → 3.8410 (+0.020)**; **Whisper WER**: **1.67% (6/360) → 1.11% (4/360)**;
+    **F0 `p5–p95` range**: **6.42 → 6.59 st**.
+  - **Homographs (`homo`)**: **12/12 phones exact**, WER **1.61% → 0.00% (0/124)** (fixed *to wind → to win*).
+  - **Out-of-list verb long clauses (`long`)**: UTMOS **3.792 → 3.868 (+0.077)**; **phrasal verbs**:
+    **3.737 → 3.787 (+0.050)**; **compounds**: **4.112 → 4.118**.
+- **14-Sentence Expressive Prosody Probe (28 wavs)**: **3.8653 / 0.00% WER / 7.25 st** (unchanged).
+- **Subset-A (80 utts, on top of Exp 231 T5 `d13d2c5`)**:
+  - **UTMOS22**: All-80 **3.9596** (train **4.0179** [F **4.036**, M **4.000**], held **3.9013**).
+  - **Whisper `medium.en` (`beam=5`, CUDA)**: All-80 **2.82%** (17/602), Train **2.98%** (9/302),
+    Held **2.67%** (8/300) — zero regression.
+- Tests (release): 141/141 passed (`english` 46/46, `prosody_vq` 5/5, `voice_source` 6/6,
+  `consonant_artifacts` 3/3, `sung_release` 9/9, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14,
+  `stop_spans` 6/6, `homorganic_fricative` 1/1, `sibilant_place` 1/1, `singer_alloc` 4/4,
+  `labiodental_coda` 2/2, `frication_junction` 1/1, `engine::the_voice_holds` 2/2,
+  `output_does_not_depend_on_the_host_block_size` 1/1, `chimera-cli` 31/31), `wasm32` check clean.
+- Bench: `os=2` **38.8%** (`1.04 ms` / 128-sample block), `os=1` **17.4%** (`0.46 ms`).
+- Listen: `out/hill/exp231-nlp/listen/` (12 4-way comparison sets; owner chose Track 1 + licensed particles).
+- Verdict: kept.
+- Commit: `8cf9a51`.
