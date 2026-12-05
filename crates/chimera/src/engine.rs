@@ -137,6 +137,12 @@ impl Engine {
         self.voice.set_source(values);
     }
 
+    /// Spoken-English voice profile on the live human voice, or the constructor defaults.
+    /// See [`HumanVoice::set_spoken_english`].
+    pub fn set_spoken_english(&mut self, on: bool) {
+        self.voice.set_spoken_english(on);
+    }
+
     /// Bend the voice's pitch by this ratio (1: none), on top of whatever it is singing.
     pub fn set_bend(&mut self, ratio: f64) {
         self.voice.bend = ratio;

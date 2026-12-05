@@ -2,7 +2,7 @@
 //! oversampled internal rate and decimated. The same code renders in real time (the browser's
 //! AudioWorklet, a DAW's audio thread) and offline, sample for sample.
 
-use super::human_airway::HumanAirway;
+use super::human_airway::{HumanAirway, constructor_noise_gain};
 use crate::airway::decimator::Decimator;
 use crate::anatomy::geom::Vec2;
 use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanBody, N_ARTIC};
@@ -10,6 +10,7 @@ use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
 use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, sqrt, tanh};
 use crate::physics::CM_H2O;
+use crate::sources::glottis::DEFAULT_VOICE_POLE_HZ;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +61,24 @@ fn effort_at(pressure: f64) -> f64 {
 /// `effort_at` of the speaking pressure, 7.2 cmH₂O. Every effort law below is zero here, so speech
 /// at that pressure is the voice it was.
 const SPEAKING_EFFORT: f64 = 0.5;
+
+/// Resting lung pressure the passive F0 coupling is relative to (cmH₂O). Gate 1 at the speaking
+/// pressure is zero coupling, so a flat breath is the pitch it was.
+const REST_PRESSURE_CM: f64 = 7.2;
+
+/// `ParametricGlottis::next` already moves open quotient by this much per effort unit
+/// (`oq - 0.18 * (effort - 0.5)`). A spoken-English slope is the *total*; the parameter offset
+/// supplies only the difference, and singing never sets one.
+const BUILTIN_OQ_PER_EFFORT: f64 = -0.18;
+
+/// Phrase breath on 7.2 cmH₂O spans about −1.3 to +0.9 cmH₂O, and a stressed vowel adds ~0.9.
+/// A breath cutoff (gate → 0) is not that prosodic range. Clamp the coupling so the last voiced
+/// cycles cannot be dragged by a full 7 cmH₂O.
+const F0_COUPLING_CLAMP_CM: f64 = 2.4;
+
+/// Spoken-English symmetric effort law and passive subglottal-pressure → F0 coupling (experiment 226).
+const SPOKEN_EFFORT_SHAPE: (f64, f64) = (0.40, -0.25);
+const SPOKEN_F0_PER_CM: f64 = 0.45;
 
 /// Closure and skew of the area pulse. The closure steepens only above the speaking effort:
 /// Gauffin and Sundberg 1989, as cited by Sundberg (STL-QPSR 2–3/1994), have the source partials
@@ -277,7 +296,18 @@ pub struct HumanVoice {
     chink_scale: f64,
     /// Offset on modal open quotient (0 = default; +0.08 pairs with sealed closed phase in spoken English, exp 223).
     open_quotient_offset: f64,
+    /// Spoken-English symmetric effort law: `(sharpness slope, total open-quotient slope)` per
+    /// effort unit about [`SPEAKING_EFFORT`]. `None` keeps the one-sided closure of [`glottal_shape`]
+    /// (singing, and speech that did not ask). The glottis still applies [`BUILTIN_OQ_PER_EFFORT`].
+    speech_effort: Option<(f64, f64)>,
+    /// Passive dF0/dP_sub in semitones per cmH₂O relative to [`REST_PRESSURE_CM`]. 0 leaves pitch
+    /// independent of breath (singing and default speech).
+    f0_per_cm: f64,
 }
+
+/// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
+const DEFAULT_JITTER_FLOOR: f64 = 0.0021;
+const DEFAULT_SHIMMER_FLOOR: f64 = 0.02;
 
 /// How many times the airway is oversampled at this output rate: the smallest factor that puts
 /// the simulation above 60 kHz (2× at 44.1 and 48 kHz, 1× at 88.2 and 96 kHz). The tubes keep a
@@ -342,10 +372,12 @@ impl HumanVoice {
             lim_release: exp(-1.0 / (0.2 * fs_out)),
             max_penetration: 0.1,
             bend: 1.0,
-            jitter_floor: 0.0021,
-            shimmer_floor: 0.02,
+            jitter_floor: DEFAULT_JITTER_FLOOR,
+            shimmer_floor: DEFAULT_SHIMMER_FLOOR,
             chink_scale: 1.0,
             open_quotient_offset: 0.0,
+            speech_effort: None,
+            f0_per_cm: 0.0,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -400,6 +432,87 @@ impl HumanVoice {
     pub fn set_open_quotient_offset(&mut self, offset: f64) {
         self.open_quotient_offset = offset;
         self.apply_source();
+    }
+
+    /// Posterior chink scale (1 = constructor; 0 = sealed closed phase).
+    pub fn chink_scale(&self) -> f64 {
+        self.chink_scale
+    }
+
+    /// Modal open-quotient offset (0 = constructor).
+    pub fn open_quotient_offset(&self) -> f64 {
+        self.open_quotient_offset
+    }
+
+    /// Spoken-English symmetric effort → glottal shape. `sharp_slope` is d(closure sharpness)/d(effort)
+    /// about the speaking effort, replacing the one-sided `max(0, effort − 0.5)` term (legacy slope
+    /// 0.30, loud-only). `oq_slope` is the *total* d(open quotient)/d(effort); the glottis already
+    /// contributes −0.18, and only the difference is written onto the parameter. Singing never calls
+    /// this. Neither slope is a tension jump: both track the breath that is already in the score.
+    pub fn set_speech_effort_shape(&mut self, sharp_slope: f64, oq_slope: f64) {
+        self.speech_effort = Some((sharp_slope, oq_slope));
+    }
+
+    /// Current spoken-English symmetric effort slopes, or `None` (legacy one-sided closure).
+    pub fn speech_effort_shape(&self) -> Option<(f64, f64)> {
+        self.speech_effort
+    }
+
+    /// Passive subglottal-pressure → F0 coupling, semitones per cmH₂O relative to 7.2 (Titze 1989,
+    /// about 2–4 Hz/cmH₂O). 0 (the default) leaves pitch independent of breath. Applied in
+    /// [`Self::control`] on top of the gliding target, and clamped to ±2.4 cmH₂O so a breath cutoff
+    /// cannot dive the last voiced cycles. Singing leaves this at 0.
+    pub fn set_pressure_f0_coupling(&mut self, semitones_per_cm: f64) {
+        self.f0_per_cm = semitones_per_cm;
+    }
+
+    /// Current passive subglottal-pressure → F0 coupling (semitones per cmH₂O).
+    pub fn pressure_f0_coupling(&self) -> f64 {
+        self.f0_per_cm
+    }
+
+    fn modal_open_quotient(&self) -> f64 {
+        let s = self.source;
+        let body = self.airway.body;
+        clamp(0.78 - 0.36 * s.tension + body.open_phase + self.open_quotient_offset, 0.25, 0.95)
+    }
+
+    /// Spoken-English voice profile (experiments 220, 223, 225 and 226), or the constructor defaults.
+    ///
+    /// On: jitter and shimmer floor 0 (roughness still adds both), voicing gate 45 Hz, seal rate
+    /// 4 cm²/s, chink scale 0, open-quotient offset +0.08, constriction and teeth noise at 2× and
+    /// 1.1× the constructor gains (from `body.scale`, so a second call does not stack), breathiness
+    /// 0.08, resting epilarynx 0.8, symmetric effort `(0.40, −0.25)` and passive pressure→F0
+    /// coupling `0.45 st/cmH₂O`. Glottal aspiration noise stays at the constructor gain.
+    ///
+    /// Off restores seal rate 5, chink scale 1, open-quotient offset 0, the jitter/shimmer floor,
+    /// the constructor voicing-gate pole, breathiness 0.15, the 1/k³ noise gains, one-sided
+    /// effort closure, and zero pressure→F0 coupling. Epilarynx belongs to the next articulation:
+    /// turning the profile off leaves it.
+    pub fn set_spoken_english(&mut self, on: bool) {
+        self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
+        self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
+        self.airway.seal_rate = if on { 4.0 } else { 5.0 };
+        let mut gain = constructor_noise_gain(self.airway.body.scale);
+        if on {
+            gain.constriction *= 2.0;
+            gain.teeth *= 1.1;
+        }
+        self.airway.noise_gain = gain;
+        self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };
+        self.f0_per_cm = if on { SPOKEN_F0_PER_CM } else { 0.0 };
+        self.set_chink_scale(if on { 0.0 } else { 1.0 });
+        self.set_open_quotient_offset(if on { 0.08 } else { 0.0 });
+        self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
+        if on {
+            let mut rest = ArticPatch::default();
+            rest.set(ArticKey::Epilarynx, 0.8);
+            self.set_articulation(&rest, None);
+            self.artic.snap(&rest);
+            let x = self.artic.x;
+            self.airway.apply(&x, 0.0);
+            self.airway.net.snap_to_targets();
+        }
     }
 
     /// Add gestures (times on the voice clock).
@@ -645,13 +758,32 @@ impl HumanVoice {
         // vocal effort follows the pressure actually applied: a harder breath (a louder sung note)
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
         self.glottis.params.effort = effort_at(self.source.pressure * self.gate);
-        let (sharp, skew) = glottal_shape(self.source, self.glottis.params.effort);
+        let effort = self.glottis.params.effort;
+        let (sharp, skew) = if let Some((sharp_slope, oq_slope)) = self.speech_effort {
+            // Signed about the speaking effort, so a phrase that falls below 7.2 cmH₂O softens
+            // and a stressed peak above it firms. `glottal_shape` at exactly the speaking effort
+            // is the legacy closure with its one-sided term at zero.
+            let (sharp0, skew) = glottal_shape(self.source, SPEAKING_EFFORT);
+            let delta = effort - SPEAKING_EFFORT;
+            let sharp = clamp(sharp0 + sharp_slope * delta, 0.0, 1.0);
+            let extra = oq_slope - BUILTIN_OQ_PER_EFFORT;
+            self.glottis.params.open_quotient = clamp(self.modal_open_quotient() + extra * delta, 0.25, 0.95);
+            (sharp, skew)
+        } else {
+            glottal_shape(self.source, effort)
+        };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
         // pitch glide
         let g = js_max(0.002, if self.score_f0.is_some() { 0.03 } else { self.source.glide });
         self.f0 *= pow(f0_target * self.bend / self.f0, 1.0 - exp(-dt / g));
-        self.glottis.params.f0 = self.f0;
+        let mut f0_out = self.f0;
+        if self.f0_per_cm != 0.0 {
+            let p_cm = self.source.pressure * self.gate;
+            let dp = clamp(p_cm - REST_PRESSURE_CM, -F0_COUPLING_CLAMP_CM, F0_COUPLING_CLAMP_CM);
+            f0_out *= pow(2.0, self.f0_per_cm * dp / 12.0);
+        }
+        self.glottis.params.f0 = f0_out;
         // smoothed mean flow per tract node (for particle speeds)
         let a = 1.0 - exp(-dt / 0.03);
         let n_ph = self.airway.n_ph;

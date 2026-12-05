@@ -448,7 +448,7 @@ fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String]
         let last = i + 1 == n;
         phrases.push(Phrase {
             segments: segs[seg_at[i]..seg_at[i + 1]].to_vec(),
-            intonation: if last { intonation } else { Intonation::Flat },
+            intonation: if last { intonation } else { Intonation::Continuation },
             pause: if last { pause } else { cuts[i].1 },
             words: said[points[i]..points[i + 1]].to_vec(),
         });
@@ -502,6 +502,58 @@ pub(crate) fn is_phrase_punct(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | ';' | ':' | ',')
 }
 
+/// Words of one punctuation chunk. `*word*` marks an explicit focus word for spoken-English pitch.
+fn split_words(part: &str) -> Vec<(String, bool)> {
+    let lower = part.to_lowercase();
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut chars = lower.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '*' {
+            let mut inner = String::new();
+            let mut closed = false;
+            for d in chars.by_ref() {
+                if d == '*' {
+                    closed = true;
+                    break;
+                }
+                inner.push(d);
+            }
+            if closed {
+                flush_word_buf(&mut buf, &mut out);
+                let word: String = inner.chars().filter(|ch| ch.is_ascii_lowercase() || *ch == '\'' || *ch == '-').collect();
+                if !word.is_empty() {
+                    out.push((word, true));
+                }
+            } else {
+                buf.push('*');
+                buf.push_str(&inner);
+            }
+        } else {
+            buf.push(c);
+        }
+    }
+    flush_word_buf(&mut buf, &mut out);
+    out
+}
+
+fn flush_word_buf(buf: &mut String, out: &mut Vec<(String, bool)>) {
+    for w in buf.split(|c: char| !(c.is_ascii_lowercase() || c == '\'' || c == '-')) {
+        if !w.is_empty() {
+            out.push((w.to_string(), false));
+        }
+    }
+    buf.clear();
+}
+
+/// Modifiers and light verbs (not the nuclear accent, and not function words which are already stress 0).
+fn is_light_word(w: &str) -> bool {
+    matches!(
+        w,
+        "very" | "just" | "really" | "quite" | "still" | "also" | "even" | "only" | "rather" | "almost" | "often" | "always" | "never" | "said" | "went" | "came" | "got" | "made" | "took" | "looked" | "seemed" | "seems" | "kept" | "lets" | "let"
+    )
+}
+
 impl EnglishG2P {
     pub fn new() -> EnglishG2P {
         EnglishG2P::default()
@@ -530,8 +582,8 @@ impl EnglishG2P {
         let normalized = expand_numbers(&text.replace('’', "'"));
         // split on phrase punctuation, keeping the delimiter
         let parts = split_keeping(&normalized, is_phrase_punct);
-        let mut words: Vec<String> = Vec::new();
-        let mut flush = |delim: &str, words: &mut Vec<String>| {
+        let mut words: Vec<(String, bool)> = Vec::new();
+        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>| {
             if words.is_empty() {
                 return;
             }
@@ -539,13 +591,15 @@ impl EnglishG2P {
             // the words said: a token with no sound ("--", a lone apostrophe) is left out, so
             // the n-th word ends at the n-th word end
             let mut said: Vec<String> = Vec::new();
+            let mut focus_said: Vec<bool> = Vec::new();
             let mut spoken: Vec<Vec<Segment>> = Vec::new();
-            for w in words.iter() {
+            for (w, focused) in words.iter() {
                 let mut ws = self.word(w, true);
                 let Some(last) = ws.last_mut() else { continue };
                 last.word_end = Some(true);
                 spoken.push(ws);
                 said.push(w.clone());
+                focus_said.push(*focused);
             }
             // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel.
             // Existential "there" loses stress while keeping /ɛ/ (matching TSP EH1 + R and "their");
@@ -558,6 +612,20 @@ impl EnglishG2P {
                 } else if said[k] == "there" && is_existential_there(&said, k) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(0);
+                    }
+                }
+            }
+            for (k, ws) in spoken.iter_mut().enumerate() {
+                if focus_said[k] {
+                    let at = ws.iter().position(|s| is_vowel(&s.ipa) && s.stress == Some(1)).or_else(|| ws.iter().position(|s| is_vowel(&s.ipa)));
+                    if let Some(at) = at {
+                        ws[at].pitch_role = 1;
+                    }
+                } else if is_light_word(&said[k]) {
+                    for s in ws.iter_mut() {
+                        if is_vowel(&s.ipa) && s.pitch_role == 0 && s.stress == Some(1) {
+                            s.pitch_role = 3;
+                        }
                     }
                 }
             }
@@ -577,8 +645,13 @@ impl EnglishG2P {
             if segs.is_empty() {
                 return;
             }
+            let comma = delim.contains(',') && !delim.contains(['.', '!', '?', ';', ':']);
             let intonation = if q && !is_wh_question(&said) {
                 Intonation::Question
+            } else if delim.contains('!') {
+                Intonation::Exclamation
+            } else if comma {
+                Intonation::Continuation
             } else {
                 Intonation::Statement
             };
@@ -589,7 +662,7 @@ impl EnglishG2P {
                 && let Some(cut) = word_cut(&segs, at)
                 && cut < segs.len()
             {
-                phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Flat, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
+                phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: Intonation::Continuation, pause: SUBJECT_PAUSE, words: said[..at].to_vec() });
                 phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
             } else {
                 phrases.push(Phrase { segments: segs, intonation, pause, words: said });
@@ -599,8 +672,7 @@ impl EnglishG2P {
             if !part.is_empty() && part.chars().all(is_phrase_punct) {
                 flush(part, &mut words);
             } else {
-                let lower = part.to_lowercase();
-                words.extend(lower.split(|c: char| !(c.is_ascii_lowercase() || c == '\'' || c == '-')).filter(|w| !w.is_empty()).map(str::to_string));
+                words.extend(split_words(part));
             }
         }
         flush("", &mut words);

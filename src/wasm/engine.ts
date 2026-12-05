@@ -187,7 +187,7 @@ export interface PlanOptions {
   rate?: number;
   /** baseline pitch (Hz) */
   f0?: number;
-  intonation?: "statement" | "question" | "flat";
+  intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation";
   /** pitch excursion for stressed syllables (fraction) */
   accent?: number;
   /** the last segment is held open-ended (a sung note): no end-of-breath release */
@@ -208,7 +208,7 @@ export function plannedCounts(ipa: string[]): number[] {
   return call("plannedCounts", { ipa });
 }
 
-export function planPhrases(phrases: { segments: Segment[]; intonation?: "statement" | "question" | "flat"; pause?: number }[], options: PlanOptions): Plan {
+export function planPhrases(phrases: { segments: Segment[]; intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation"; pause?: number }[], options: PlanOptions): Plan {
   return call("planPhrases", { phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause })), options });
 }
 

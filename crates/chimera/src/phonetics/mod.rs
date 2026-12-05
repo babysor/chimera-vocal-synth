@@ -75,6 +75,14 @@ pub struct Segment {
     /// before ğ, "dağ" [daː]); None: as they give. An explicit `dur` wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
+    /// Spoken-English pitch role: 0 ordinary, 1 the vowel of an explicit `*focus*`,
+    /// 3 a light verb or modifier. Ignored outside spoken-English contours.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub pitch_role: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 impl Segment {
@@ -92,6 +100,10 @@ pub enum Intonation {
     /// final rise
     Question,
     Flat,
+    /// non-final boundary: keeps its accent, then settles +5.5% above the declination line
+    Continuation,
+    /// wider register, a stronger nuclear accent, and a fuller breath
+    Exclamation,
 }
 
 /// A segment as the planner timed it.

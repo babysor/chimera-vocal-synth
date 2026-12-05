@@ -240,9 +240,8 @@ fn voice_style(voice: &mut HumanVoice, f0: f64, english_speech: bool) -> Result<
         f0: Some(f0),
         pressure: num("pressure"),
         tension: num("tension"),
-        // English reading at 175/88 Hz. The source default is 0.15; 0.08 pairs with the
-        // deeper register to lift UTMOS without pushing held-out WER past 7.67 % (experiment 220).
-        // A style can still override it. Singing never comes through here.
+        // English reading at 175/88 Hz. The source default is 0.15; `set_spoken_english` already
+        // set 0.08 (experiment 220). A style replaces that. Singing never comes through here.
         breathiness: num("breathiness").or(english_speech.then_some(0.08)),
         brightness: num("brightness"),
         roughness: num("roughness"),
@@ -311,21 +310,9 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
         })
         .collect();
     let mut voice = HumanVoice::new(FS, b, 2);
-    if english_speech {
-        // Spoken English naturalness profile (experiments 220 and 225): no white jitter/shimmer
-        // floor (roughness still adds both), crisper 45 Hz voicing gate, softer 4.0 cm²/s seal
-        // slew, sealed modal closed phase (`chink_scale = 0`), +0.08 modal open-quotient offset,
-        // and restored supraglottal turbulence gains (constriction ×2.0, teeth ×1.1) so /f θ ʃ/
-        // and stop bursts match real speakers on the 17 cm subglottal tract. Singing and the
-        // instrument keep the constructor defaults.
-        voice.set_perturbation_floor(0.0, 0.0);
-        voice.glottis.set_voice_pole_hz(45.0);
-        voice.airway.seal_rate = 4.0;
-        voice.set_chink_scale(0.0);
-        voice.set_open_quotient_offset(0.08);
-        voice.airway.noise_gain.constriction *= 2.0;
-        voice.airway.noise_gain.teeth *= 1.1;
-    }
+    // The profile (or the constructor, for Turkish and Finnish). A style still overrides
+    // breathiness, epilarynx and the noise multipliers afterwards. Singing does not come through here.
+    voice.set_spoken_english(english_speech);
     let f0 = voice_style(&mut voice, f0, english_speech)?;
     let inputs: Vec<PhraseInput> = phrases
         .iter()

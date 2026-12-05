@@ -163,6 +163,8 @@ export interface Segment {
   componentStart?: boolean;
   /** a voiceless stop or affricate's aspiration as its front end decides it */
   aspirated?: boolean;
+  /** spoken-English pitch role: 0 ordinary, 1 explicit `*focus*`, 3 light verb/modifier */
+  pitchRole?: number;
   /** how long an aspirated stop aspirates (s); unset: 50 ms */
   vot?: number;
   /** tighten the glottal closing ramp on an aspirated stop with a short `vot` (Finnish unaspirated /p t̪ k/) */
@@ -207,9 +209,11 @@ export interface Plan {
  *  Finnish apart, so the player chooses (Rust's `syllables::Lang`). Hangul and Cyrillic go to their own front ends. */
 export type Lang = "en" | "tr" | "fi";
 
+export type Intonation = "statement" | "question" | "flat" | "continuation" | "exclamation";
+
 export interface Phrase {
   segments: Segment[];
-  intonation: "statement" | "question";
+  intonation: Intonation;
   /** pause after the phrase (s) */
   pause: number;
   words: string[];

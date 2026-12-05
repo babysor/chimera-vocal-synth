@@ -3698,3 +3698,58 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp225-subglottal-rad-breath/listen/` (28 A/B wavs vs Exp 222).
 - Verdict: kept.
 - Commit: `ee326de`.
+
+### 226. Spoken-English aero-prosodic voice quality (symmetric effort, passive pressure→F0, final breathy taper) and structured boundary/focus contours (kept)
+
+- Hypothesis: Spoken English sounded overly flat for two orthogonal reasons: (1) source timbre was
+  mechanically static across phrase breath declination (`glottal_shape` clamped effort below
+  7.2 cmH₂O, pitch ignored subglottal pressure, and sonorant endings stayed pressed until cutoff);
+  (2) `english.rs` / `planner.rs` gave every non-final phrase dead-flat `Intonation::Flat`, treated
+  commas and `!` identically to `.`, used a 90 ms F0 ramp that blunted peaks, and had no explicit
+  focus mark. Pairing physical aero-prosodic coupling (symmetric effort `0.40 / −0.25`, Titze 1989
+  passive `P_sub → F0` `0.45 st/cmH₂O` clamped ±2.4 cmH₂O, 90 ms `0.025 cm²` sonorant phrase-final
+  taper) with shallow spoken contour tiers (`onset ×1.05 / medial ×1.00 / nuclear ×1.45`, 70 ms F0
+  ramp, `+5.5%` continuation boundary + phrase-start reset, exclamation register/breath, `*focus*`
+  emphasis + post-focus deaccenting, light-word tier `0.58`) should widen expressive range and
+  naturalness without hurting intelligibility or touching singing.
+- Change (all temporary `CHIMERA_STACK` switches removed; clean spoken-English defaults across CLI,
+  WASM/browser, and plugin):
+  - `crates/chimera/src/voice/human_voice.rs`: `speech_effort: Option<(f64, f64)>` and `f0_per_cm: f64`
+    (enabled inside `set_spoken_english(true)` at `(0.40, −0.25)` and `0.45 st/cmH₂O`, clamped ±2.4
+    cmH₂O; restored to `None` / `0.0` on `set_spoken_english(false)`; constructor/singing bit-identical).
+  - `crates/chimera/src/phonetics/mod.rs`: `Segment.pitch_role: u8` and `Intonation::{Continuation, Exclamation}`.
+  - `crates/chimera/src/phonetics/english.rs`: commas and non-final cuts emit `Intonation::Continuation`,
+    `!` emits `Intonation::Exclamation`, `*word*` marks `pitch_role = 1`, light verbs/modifiers mark
+    `pitch_role = 3`.
+  - `crates/chimera/src/phonetics/planner.rs`: `SpokenContour::DEFAULT` (`1.05 / 1.00 / 1.45`, 70 ms
+    ramp), `push_spoken_contour`, `phrase-taper` (`0.025 cm²`, 90 ms before exhale on spoken English
+    vowel/sonorant endings only), exclamation breath lift (`+0.06 / +0.08`, `stress_breath 0.16`),
+    and `onset_reset` after `Continuation` in `plan_phrases`.
+  - `src/wasm/types.ts`, `src/wasm/engine.ts`, `src/worklet/protocol.ts`, `src/ui/speech.ts`: add
+    `"continuation" | "exclamation"` and `Segment.pitchRole` to TypeScript types.
+  - Regression tests in `crates/chimera/tests/english.rs`, `crates/chimera/tests/voice_source.rs`,
+    and `crates/chimera/tests/prosody_vq.rs`.
+  - Ruled out in parallel subagent ablations (on `ee326de` / `13ac936`): deep medial valleys
+    (`×0.55`, train WER 5.63%), 3-point intra-syllable scoop (shrank F0 range & UTMOS −0.020),
+    stacked continuation (`accent×1.06`, sounded like question break, WER 4.64%), raising `accent`
+    to 0.28 on V4 (train WER 1.32 → 3.64%), and 128K BiGRU learned F0 at 1.55× scale (reached 9.00 st
+    range & 3.865 female UTMOS, but train WER rose to 6.95%; preserved on `exp/prosody-learned-f0`).
+- **UTMOS22** (−23 dBFS, same 200 utterances as Exp 225):
+  - **All 200**: **3.791 ± 0.182 → 3.841 ± 0.191 (+0.050, 151/200 wins; M 3.825 [+0.035], F 3.857 [+0.065])**.
+  - **Train 40**: **3.834 → 3.906 (+0.072, 27/40 wins)**; **Held 40**: **3.769 → 3.832 (+0.063, 33/40 wins)**;
+    **Unseen TSP-B 120**: **3.784 → 3.822 (+0.039, 91/120 wins)**.
+  - Utterances `≥ 3.90`: **52 → 78**, `≥ 4.00`: **25 → 40**, `≥ 4.10`: **9 → 20**, max **4.240 → 4.273**.
+- **Dual-recogniser PER** (200 utterances vs Exp 225):
+  - **HuBERT PER**: Held40 `13.16 → 12.63%`, TSP-B fixed `15.64 → 15.07%`, **TSP-B real MFA `16.27 → 15.66%` (−0.61 pp)**, **Unseen160 `15.07 → 14.50%` (−0.57 pp)**, All 200 `14.47 → 14.10%`.
+  - **Meta wav2vec2 PER**: TSP-B fixed `10.28 → 9.96%`, **TSP-B real MFA `10.81 → 10.33%` (−0.48 pp)**, **Unseen160 `10.56 → 10.39%`**, All 200 `9.85 → 9.83%`.
+- **Whisper `medium.en` (`beam=5`, CUDA)**: train `2.65 → 2.98%` (8 → 9/302; nonsense female **7.04 → 0.00%**),
+  held **9.00 → 8.33%** (27 → 25/300), unseen160 **7.91%** (102/1290).
+- **Acoustics**: vowel-interior F0 range **3.55 → 4.70 st** (train) / **3.52 → 4.71 st** (held) (+33%);
+  tail spectral tilt `−2.85 → −3.62 dB` (train) / `−4.54 → −5.18 dB` (held).
+- Tests (release): `english` 22/22, `voice_source` 6/6, `prosody_vq` 1/1, `consonant_artifacts` 3/3,
+  `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `stop_spans` 6/6, `homorganic_fricative` 1/1,
+  `sibilant_place` 1/1, `sung_release`, `singer_alloc`, `engine::the_voice_holds` 2/2,
+  `engine::output_does_not_depend_on_the_host_block_size` 1/1, `chimera-cli` 31/31, `wasm32` check,
+  `bun run typecheck`. Bench (`os=2`): **38.4%** (`1.03 ms` / 128-sample block, vs `38.1%` on Exp 225).
+- Listen: `out/hill/prosody-stack/listen/` (66 A/B/C wavs: Exp 225 vs Track 3 V4 vs Exp 226 stack).
+- Verdict: kept.

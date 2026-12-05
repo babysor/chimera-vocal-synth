@@ -202,6 +202,12 @@ const VOL_GATE_S: f64 = 0.25;
 const VOL_GATE_LO: f64 = 0.15;
 const VOL_GATE_HI: f64 = 0.60;
 
+/// Constructor turbulence gains. Glottis stays 6.4e-6 (the fold's own jet). Constriction and
+/// teeth were levelled on the male (`k = 1`) and scale as 1/k³.
+pub fn constructor_noise_gain(scale: f64) -> NoiseGains {
+    NoiseGains { glottis: 6.4e-6, constriction: 1.364e-6 / pow(scale, 3.0), teeth: 3.0e-6 / pow(scale, 3.0) }
+}
+
 impl HumanAirway {
     /// `fs`: internal sample rate (Hz).
     pub fn new(fs: f64, body: HumanBody) -> Self {
@@ -303,7 +309,7 @@ impl HumanAirway {
             // were levelled on the male (k = 1). Re² noise scales as 1/k³ (experiment 200): his
             // stay put, hers (k = 0.9) rise ×1.37, a child's (k = 0.74) ×2.47. Glottal aspiration
             // is the fold's own jet and is not part of that scale.
-            noise_gain: NoiseGains { glottis: 6.4e-6, constriction: 1.364e-6 / pow(k, 3.0), teeth: 3.0e-6 / pow(k, 3.0) },
+            noise_gain: constructor_noise_gain(k),
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,

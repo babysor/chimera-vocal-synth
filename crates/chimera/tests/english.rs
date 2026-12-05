@@ -99,7 +99,7 @@ fn a_subject_breaks_before_its_finite_verb() {
     assert_eq!(words("Smoky fires lack flame and heat."), "smoky fires lack flame and heat");
     let cut = &g.to_phrases("The juice of lemons makes fine punch.");
     assert_eq!(cut.len(), 2);
-    assert_eq!(cut[0].intonation, Intonation::Flat);
+    assert_eq!(cut[0].intonation, Intonation::Continuation);
     assert_eq!(cut[0].pause, 0.14);
     assert_eq!(cut[1].intonation, Intonation::Statement);
     assert_eq!(words("Rice is often served in round bowls."), "rice is often served | in round bowls");
@@ -120,7 +120,7 @@ fn a_second_break_before_a_preposition_or_a_conjunction() {
     assert_eq!(words("A pot of tea helps to pass the evening."), "a pot of tea | helps to pass the evening");
     let cut = &g.to_phrases("The birch canoe slid on the smooth planks.");
     assert_eq!(cut.len(), 2);
-    assert_eq!(cut[0].intonation, Intonation::Flat);
+    assert_eq!(cut[0].intonation, Intonation::Continuation);
     assert_eq!(cut[0].pause, 0.14);
     assert_eq!(cut[1].intonation, Intonation::Statement);
 }
@@ -479,4 +479,38 @@ fn uncovered_english_phonemes_map_to_expected_ipa() {
         let got = base_of_word(word);
         assert!(got.contains(expected_sub), "{word} -> {got:?} should contain {expected_sub:?}");
     }
+}
+
+#[test]
+fn spoken_contour_marks_boundaries_exclamations_and_focus() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    let g = g2p();
+    let hello = g.to_phrases("Hello, world.");
+    assert_eq!(hello[0].intonation, Intonation::Continuation);
+    assert_eq!(hello[1].intonation, Intonation::Statement);
+    assert_eq!(g.to_phrases("What a brilliant idea!")[0].intonation, Intonation::Exclamation);
+    assert_eq!(g.to_phrases("Did you hear that sound?").last().unwrap().intonation, Intonation::Question);
+    assert_eq!(g.to_phrases("Where did it come from?").last().unwrap().intonation, Intonation::Statement);
+    let focus = g.to_phrases("I didn't say *she* stole the money.");
+    assert!(focus.iter().flat_map(|p| p.segments.iter()).any(|s| s.pitch_role == 1), "focused she");
+    let money = g.to_phrases("I didn't say she stole the *money*.");
+    assert!(money.iter().flat_map(|p| p.segments.iter()).any(|s| s.pitch_role == 1));
+    let vowel = vec![chimera::phonetics::Segment { ipa: "ɑ".into(), stress: Some(1), dur: Some(0.16), ..Default::default() }];
+    let pitches = |tone| {
+        let plan = plan_utterance(
+            &vowel,
+            &PlanOptions { t0: 0.05, f0: Some(100.0), intonation: Some(tone), english_speech: true, ..Default::default() },
+        );
+        plan.gestures.iter().filter_map(|g| g.targets.get(ControlKey::F0)).collect::<Vec<_>>()
+    };
+    let statement = pitches(Intonation::Statement);
+    assert!(statement.iter().any(|p| (*p - 80.5).abs() < 0.05), "statement fall {statement:?}");
+    let cont = pitches(Intonation::Continuation);
+    assert!(cont.iter().all(|p| *p > 90.0), "continuation fell {cont:?}");
+    assert!(cont.iter().any(|p| *p > 100.0), "continuation did not lift {cont:?}");
+    let shout = pitches(Intonation::Exclamation);
+    let peak = shout.iter().copied().fold(0.0_f64, f64::max);
+    let base_peak = statement.iter().copied().fold(0.0_f64, f64::max);
+    assert!(peak > base_peak, "exclamation peak {peak} vs {base_peak}");
 }

@@ -107,6 +107,9 @@ pub struct ParametricGlottis {
     sm_coef: f64,
 }
 
+/// Constructor voicing-gate pole (Hz). Spoken English raises it to 45.
+pub const DEFAULT_VOICE_POLE_HZ: f64 = 25.0;
+
 impl ParametricGlottis {
     pub fn new(fs: f64) -> Self {
         ParametricGlottis {
@@ -127,7 +130,7 @@ impl ParametricGlottis {
             voicing_sm: 0.0,
             dp_sm: 0.0,
             dp_coef: 1.0 - exp(-TAU * 30.0 / fs),
-            voice_coef: 1.0 - exp(-TAU * 25.0 / fs),
+            voice_coef: 1.0 - exp(-TAU * DEFAULT_VOICE_POLE_HZ / fs),
             area: 0.0,
             f0_now: 110.0,
             threshold: 2.5 * CM_H2O,
@@ -145,7 +148,7 @@ impl ParametricGlottis {
         self.dp_sm = 0.0;
     }
 
-    /// One-pole rate of the voicing gate (Hz). The constructor uses 25.
+    /// One-pole rate of the voicing gate (Hz). The constructor uses [`DEFAULT_VOICE_POLE_HZ`].
     pub fn set_voice_pole_hz(&mut self, hz: f64) {
         self.voice_coef = 1.0 - exp(-TAU * hz / self.fs);
     }

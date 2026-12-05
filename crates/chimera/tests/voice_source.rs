@@ -1,4 +1,6 @@
 //! How the human voice's source settings shape the glottis.
+use chimera::anatomy::human::BODY_MALE;
+use chimera::math::pow;
 use chimera::voice::human_voice::{HumanVoice, SourcePatch};
 
 #[test]
@@ -49,4 +51,108 @@ fn brightness_tilts_the_voice_and_its_default_changes_nothing() {
     println!("high-frequency share (dB): dark {:.1}, default {:.1}, bright {:.1}", dark.1, mid.1, bright.1);
     // little room to darken (the default closure is already soft), a lot to brighten
     assert!(dark.1 < mid.1 && mid.1 < bright.1 - 3.0, "{dark:?} {mid:?} {bright:?}");
+}
+
+#[test]
+fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE};
+
+    for body in [BODY_MALE, BODY_FEMALE] {
+        let mut v = HumanVoice::new(48_000.0, body, 1);
+        let base = v.airway.noise_gain;
+        assert_eq!(v.airway.seal_rate, 5.0);
+
+        // twice, so the noise multipliers are absolute (from body scale), not stacked
+        v.set_spoken_english(true);
+        v.set_spoken_english(true);
+        assert_eq!(v.chink_scale(), 0.0);
+        assert_eq!(v.open_quotient_offset(), 0.08);
+        assert_eq!(v.airway.seal_rate, 4.0);
+        assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.0);
+        assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.1);
+        assert_eq!(v.airway.noise_gain.glottis, base.glottis);
+        if body.scale == 1.0 {
+            assert_eq!(v.airway.noise_gain.constriction, 1.364e-6 * 2.0);
+            assert_eq!(v.airway.noise_gain.teeth, 3.0e-6 * 1.1);
+        }
+        assert_eq!(v.source.breathiness, 0.08);
+        assert_eq!(v.glottis.params.jitter, 0.0);
+        assert_eq!(v.glottis.params.shimmer, 0.0);
+        assert_eq!(v.artic.x.epilarynx, 0.8);
+        assert_eq!(v.speech_effort_shape(), Some((0.40, -0.25)));
+        assert_eq!(v.pressure_f0_coupling(), 0.45);
+
+        v.set_spoken_english(false);
+        assert_eq!(v.airway.seal_rate, 5.0);
+        assert_eq!(v.airway.noise_gain.constriction, base.constriction);
+        assert_eq!(v.airway.noise_gain.teeth, base.teeth);
+        assert_eq!(v.airway.noise_gain.glottis, base.glottis);
+        assert_eq!(v.chink_scale(), 1.0);
+        assert_eq!(v.open_quotient_offset(), 0.0);
+        assert_eq!(v.source.breathiness, 0.15);
+        assert_eq!(v.glottis.params.jitter, 0.0021);
+        assert_eq!(v.glottis.params.shimmer, 0.02);
+        assert_eq!(v.speech_effort_shape(), None);
+        assert_eq!(v.pressure_f0_coupling(), 0.0);
+        // epilarynx belongs to the next articulation, not to this switch
+        assert_eq!(v.artic.x.epilarynx, 0.8);
+    }
+}
+
+fn settled(pressure: f64, shape: Option<(f64, f64)>, f0_per_cm: f64) -> HumanVoice {
+    let mut v = HumanVoice::new(48000.0, BODY_MALE, 2);
+    v.set_source(&SourcePatch { pressure: Some(pressure), ..Default::default() });
+    if let Some((sharp, oq)) = shape {
+        v.set_speech_effort_shape(sharp, oq);
+    }
+    v.set_pressure_f0_coupling(f0_per_cm);
+    v.set_gate(1.0);
+    let mut out = vec![0.0f32; 19200]; // 0.4 s, long enough for the breath attack to settle
+    v.render(&mut out);
+    v
+}
+
+#[test]
+fn a_zero_coupling_matches_the_default_voice_sample_for_sample() {
+    let mut a = HumanVoice::new(48000.0, BODY_MALE, 2);
+    let mut b = HumanVoice::new(48000.0, BODY_MALE, 2);
+    b.set_pressure_f0_coupling(0.0);
+    a.set_gate(1.0);
+    b.set_gate(1.0);
+    let mut oa = vec![0.0f32; 9600];
+    let mut ob = vec![0.0f32; 9600];
+    a.render(&mut oa);
+    b.render(&mut ob);
+    assert_eq!(oa, ob);
+}
+
+#[test]
+fn symmetric_effort_softens_only_below_speaking_pressure() {
+    let rest_legacy = settled(7.2, None, 0.0).glottis.params.closure_sharpness;
+    let rest_sym = settled(7.2, Some((0.30, -0.18)), 0.0).glottis.params.closure_sharpness;
+    assert!((rest_legacy - rest_sym).abs() < 1e-6, "rest {rest_legacy} vs {rest_sym}");
+    let high_legacy = settled(8.2, None, 0.0).glottis.params.closure_sharpness;
+    let high_sym = settled(8.2, Some((0.30, -0.18)), 0.0).glottis.params.closure_sharpness;
+    assert!(high_legacy > rest_legacy + 0.02, "legacy should firm above 7.2: {high_legacy} vs {rest_legacy}");
+    assert!((high_legacy - high_sym).abs() < 1e-4, "above speaking effort {high_legacy} vs {high_sym}");
+    let low_legacy = settled(6.2, None, 0.0).glottis.params.closure_sharpness;
+    let low_sym = settled(6.2, Some((0.40, -0.18)), 0.0).glottis.params.closure_sharpness;
+    assert!((low_legacy - rest_legacy).abs() < 1e-4, "legacy stays bright below 7.2: {low_legacy}");
+    assert!(low_sym < rest_sym - 0.03, "symmetric softens below 7.2: {low_sym} vs {rest_sym}");
+}
+
+#[test]
+fn subglottal_pressure_lifts_f0_and_a_cutoff_is_clamped() {
+    let plain = settled(8.2, None, 0.0).glottis.params.f0;
+    let rest = settled(7.2, None, 0.45).glottis.params.f0;
+    assert!((plain - 110.0).abs() < 1e-4, "no coupling ignores pressure: {plain}");
+    assert!((rest - plain).abs() < 1e-4, "resting pressure is uncoupled: {rest} vs {plain}");
+    let up = settled(8.2, None, 0.45).glottis.params.f0;
+    let expect = plain * pow(2.0, 0.45 * (8.2 - 7.2) / 12.0);
+    assert!((up - expect).abs() < 1e-4, "{up} vs {expect}");
+    let cut = settled(0.5, None, 0.45).glottis.params.f0;
+    let clamped = plain * pow(2.0, 0.45 * -2.4 / 12.0);
+    let unclamped = plain * pow(2.0, 0.45 * (0.5 - 7.2) / 12.0);
+    assert!((cut - clamped).abs() < 1e-3, "{cut} vs clamped {clamped}");
+    assert!((cut - unclamped).abs() > 1.0, "cutoff must not take the full pressure dive");
 }
