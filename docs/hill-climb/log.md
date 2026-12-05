@@ -4233,3 +4233,78 @@ recorded here so future runs do not repeat exhausted leads:
 - Bench: `os=2` **38.5%** (`1.03 ms` / 128-sample block), `os=1` **17.4%** (`0.46 ms`).
 - Verdict: kept.
 - Commit: `36b0711`.
+
+### Experiment 235 (2026-12-05) — Spoken-English Expressiveness Stack: Glottal Sheen & Male Presence + F0-Decoupled Breath + Short Internal Pauses + Discourse Prosody
+
+- Hypothesis: Push spoken English expressiveness substantially closer to the 23-speaker TSP human
+  reference beyond Exp 233 across four parallel diagnostic tracks — (T1) closed-phase glottal sheen,
+  male 1–4 kHz presence, and phrase-final roughness; (T2) decoupling lung breath from F0 accents
+  and late-phrase downstep/accent alignment; (T3) connected-speech rhythm and internal non-comma
+  pause compression; and (T4) discourse/focus/question/list prosody — then stack and verify by ear.
+- Changes (all gated to spoken English via `english_speech` / `set_spoken_english(true)`; singing,
+  live notes, other languages, and isolated single-word citation forms stay untouched):
+  - **Voice quality & male 1–4 kHz presence (`network.rs`, `human_airway.rs`, `human_voice.rs`)**:
+    - Male spoken English keeps `open_quotient_offset = 0` (leaving `+0.08` for female/child),
+      adds `+0.15` closure sharpness (`MALE_SHARP_ADD`), and freezes downward effort darkening
+      (`MALE_DOWN_SLOPE = 0.0`) without crossing the `tension > 0.60` cliff.
+    - Closed-phase turbulent glottal sheen (`1.5–4.5 kHz` biquad, gated by glottal closure, voicing,
+      and `45–90 ms` phrase onset; `MALE_SHEEN = 20`, `FEMALE_SHEEN = 72`, tail boost `+0.45/+0.50`)
+      plus a phrase-final roughness ramp (`PHRASE_ROUGH = 0.15` across the last fifth of the breath
+      span) bring HNR into the human band without the posterior-chink harmonicity inversion.
+    - Spoken-English level trim (`MALE_LEVEL = 0.62`, `FEMALE_LEVEL = 0.60`) keeps peaks off the
+      `0.75` limiter.
+  - **F0-decoupled breath & accent dynamics (`planner.rs`)**:
+    - Zero `PRIMARY_BREATH`, add vowel-height-coupled `OPEN_BREATH_SPAN = 0.48` and
+      `CODA_BREATH = 0.07`, and shape steep statement breath (`STEEP = [0.06, 0.48, 0.82, 1.0]`,
+      `PHRASE_BREATH_0 = 0.16`, `PHRASE_BREATH_1 = -0.26 / -0.32`). Keeping `STEEP[2] = 0.82`
+      (instead of `0.88`) preserves enough Q3 lung pressure for medial voiceless affricate bursts
+      (`affricates::an_affricate_closure_is_silent_after_a_nasal_and_after_a_stop` >35 dB).
+    - Steeper statement onset (`STMT_ONSET = 1.72`), stronger late downstep (`STMT_STEP_LATE = 0.34`
+      from accent index 2), `22 ms` scored-F0 glide, and dynamic `L+H*` accent peak/fall alignment
+      matching human `|d2F0/dt2|` curvature.
+  - **Phrasing, rhythm & discourse prosody (`english.rs`, `durations.rs`, `planner.rs`)**:
+    - Compress internal non-comma clause pauses (`0.09 → 0.035 s`, `0.025 s` for short clauses) so
+      `Plan pause >50ms` drops `80% → 30%` (TSP `27.3%`) without collapsing phrase boundaries.
+    - Keep connected-speech vowel ramps gentle (`VOWEL_RAMP_FRAC`) while preserving tight closure
+      holds, plus contrastive/focus/post-focus deaccenting and wh-question/list/alternative prosody
+      refinements (covered by expanded tests in `english.rs`, `prosody_vq.rs`, `voice_source.rs`).
+- **Ruled out (do not repeat)**:
+  - Collapsing short clauses into a single phrase: train WER spiked to `6.29%` (*canoe slid* /
+    *river eats* fused without pre-cut separation).
+  - Cluster stop floor `<40 ms` or faster `READING_RATE` `0.90–0.93` with faster articulators
+    (`ω×1.12–1.18`, `ζ=1.02`): reached Dur `2.3–2.4 s`, but Subset-A WER jumped `6.3–16%`.
+  - Dynamic prominence `tension` modulation: inverted male phrase-end HNR drop (`−1.6..−2.0 dB`).
+  - Cutting passive `pressure→F0` coupling `0.45 → 0.22 st/cmH₂O`: barely moved `r(F0, Int)` while
+    flattening declination slope.
+  - Starting Yes/No rise inside a short nucleus and deaccenting `tomorrow`: `ynq` UTMOS `3.64 → 3.40`.
+  - Downstream `oral_min` gating (`0.02..0.15 k²`) on `sheen`: throttled close-vowel and phrase-end
+    sheen, erasing the male HNR drop and adding `+3` Subset-A WER errors.
+- **White-box Prosody Scorecard (`train_harvard 00..09` vs 23-speaker TSP, vs Exp 234 `850ae95`)**:
+  - **TOTAL gap**: **0.574 → 0.437 (−24%; −62.8% vs Exp 232 `1.175`)**
+  - **MacroF0**: `0.092 → 0.151` (`F0 corr r` M `0.48→0.53`, F `0.54→0.55` vs TSP `0.58`;
+    `RMSE` M **`2.97→2.79`** [exact TSP `2.79`], F `3.02→2.93`; slope `−6.29/−6.22 st`)
+  - **MicroF0**: **0.200 → 0.147** (`|d2F0/dt2|` M **`905→1036`** vs TSP `1026`, F `1137→1268` vs `1209`)
+  - **Rhythm**: **1.368 → 1.011** (`Plan pause >50ms` **`80%→30%`** vs TSP `27.3%`; Dur `2.83/2.82 →
+    2.72/2.71 s`; MaxPause `99/123 → 85/104 ms`)
+  - **EndVQ**: **0.636 → 0.439** (`HNR mean` M **`11.72→9.83`** vs TSP `8.93`, F **`16.14→13.36`** vs
+    TSP `12.39`; F `HNR drop` **`0.67→1.80 dB`** vs TSP `2.84`; `r(F0, Int)` `0.73/0.64 → 0.69/0.60`;
+    `Int Q1–Q4` `6.25/5.30 dB`)
+- **Guards (UTMOS22 −23 dBFS / Whisper `medium.en` `beam=5` CUDA)**:
+  - **Subset-A (80 utts)**: UTMOS `3.8866 → 3.8269`, WER **`3.99% (24/602) → 3.82% (23/602)`**
+    (**Train `3.31% → 1.32%` [4/302 — all-time best!]**, Held `4.67% → 6.33%` [19/300]).
+  - **Expressive 14-sent (28 wavs)**: UTMOS `3.8030 → 3.7318`, WER **`0.00%` (0/184)**.
+  - **NLP 18-sent (36 wavs)**: UTMOS `3.7740 → 3.6508`, WER `0.56% → 1.11%` (4/360; `contrast`
+    UTMOS `3.339 → 3.502`).
+- Tests (release): `english` 55/55, `prosody_vq` 8/8, `voice_source` 8/8, `affricates` 5/5,
+  `airway` 4/4, `aspiration` 14/14, `consonant_artifacts` 3/3, `denormals` 14/14, `fast_speech` 1/1,
+  `frication_junction` 1/1, `homorganic_fricative` 1/1, `japanese` 23/23, `labiodental_coda` 2/2,
+  `mandarin` 16/16, `sibilant_place` 1/1, `singer_alloc` 4/4, `skipped_ipa` 12/12, `stop_spans` 6/6,
+  `sung_release` 9/9, `engine::the_voice_holds` 2/2, `engine::output_does_not_depend_on_the_host_block_size`
+  1/1, `chimera-cli` 19/19 unit + 12/12 integration (1 ignored), `wasm32` check clean,
+  `bun run typecheck` clean.
+- Bench: `os=2` **38.5%** (`1.03 ms` / 128-sample block), `os=1` **17.4%** (`0.46 ms`) — zero CPU
+  regression vs Exp 234.
+- Listen: `out/hill/exp235/listen.html` (84-card A/B + blind listening page with TSP `MA01/FA01`
+  human references; owner ear-check approved `v140`).
+- Verdict: kept.
+- Commit: `cf68e14`.
