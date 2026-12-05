@@ -1057,7 +1057,8 @@ fn spoken_english_zh_narrows_and_lengthens_word_finally_only() {
         zh_dur(&meas_plain)
     );
 
-    // Spoken English /ʒ/ narrows TtY (+0.055) and raises glottal abduction (0.075 vs 0.06).
+    // Spoken English /ʒ/ narrows TtY (+0.055). Medial abduction is 0.090; word-final
+    // keeps the default 0.06 (0.075 devoiced *beige*).
     let zh_tty = |p: &chimera::phonetics::Plan| {
         p.gestures.iter().find(|g| g.label_str() == "ʒ").and_then(|g| g.targets.get(ArticKey::TtY)).unwrap()
     };
@@ -1069,8 +1070,83 @@ fn spoken_english_zh_narrows_and_lengthens_word_finally_only() {
             .unwrap()
     };
     assert!((zh_tty(&gar_en) - zh_tty(&gar_plain) - 0.055).abs() < 1e-6);
-    assert!((zh_abd(&gar_en) - 0.075).abs() < 1e-6);
+    assert!((zh_abd(&gar_en) - 0.06).abs() < 1e-6, "word-final /ʒ/ keeps the default opening");
+    assert!((zh_abd(&meas_en) - 0.090).abs() < 1e-6, "medial /ʒ/ opens to 0.090");
     assert!((zh_abd(&gar_plain) - 0.06).abs() < 1e-6);
+}
+
+#[test]
+fn spoken_english_female_coda_f_eases_only_the_word_final_tuck() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let lip = |text: &str, body: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let plan = plan_phrases(
+            &phrases,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(if body == "female" { 168.0 } else { 84.5 }), rate: Some(0.86), english_speech, ..Default::default() },
+        );
+        plan.gestures.iter().find(|g| g.label_str() == "f").and_then(|g| g.targets.get(ArticKey::LipAp)).expect(text)
+    };
+    let coda = lip("a leaf", "female", true);
+    let onset = lip("a fin", "female", true);
+    assert!((coda - onset - 0.010).abs() < 1e-6, "coda {coda} onset {onset}");
+    assert!((onset - lip("a fin", "female", false)).abs() < 1e-6, "onset tuck stays 0.02");
+    assert!((lip("a leaf", "male", true) - lip("a leaf", "male", false)).abs() < 1e-6, "male tuck stays 0.02");
+}
+
+#[test]
+fn voiced_stop_before_h_does_not_abduct_through_the_closure() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{EXHALE_LABEL, PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    let h_after = |text: &str, prev: &str| {
+        let plan = plan_of(text);
+        let i = plan
+            .segments
+            .windows(2)
+            .position(|w| base_of(&w[0].ipa) == prev && w[1].ipa == "h")
+            .unwrap_or_else(|| panic!("{text}: no {prev} h, got {}", plan.segments.iter().map(|s| s.ipa.as_str()).collect::<Vec<_>>().join(" ")));
+        let h = &plan.segments[i + 1];
+        let g = plan
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == "h" && g.targets.get(ControlKey::ABDUCTION).is_some() && (g.t0 - h.t0).abs() < 0.08)
+            .unwrap_or_else(|| panic!("{text}: no /h/ abduction"));
+        (h.t0, g.t0 - g.ramp_in, g.strength)
+    };
+    // Ramp begins at the release, not 40 ms back through the closure.
+    for (text, prev) in [("and hailed", "d"), ("and hung", "d"), ("big house", "g"), ("cab honked", "b")] {
+        let (t0, start, strength) = h_after(text, prev);
+        assert!((start - t0).abs() < 0.002, "{text}: /h/ abduction starts at {start:.3}, release is {t0:.3}");
+        assert!((strength - 3.0).abs() < 1e-6, "{text}: strength {strength}");
+    }
+    // After a vowel the early ramp stays (experiment 32).
+    let (t0, start, strength) = h_after("behind", "ɪ");
+    assert!((start - (t0 - 0.040)).abs() < 0.002, "behind: abduction start {start:.3}, wanted {:.3}", t0 - 0.040);
+    assert!((strength - 5.0).abs() < 1e-6, "behind strength {strength}");
+
+    // Utterance-final /ʒ/ opens the glottis at the segment boundary, not 15 ms inside it.
+    let mir = plan_of("a mirage");
+    let zh = mir.segments.iter().rfind(|s| s.ipa == "ʒ").expect("mirage ʒ");
+    let exh = mir.gestures.iter().rev().find(|g| g.label_str() == EXHALE_LABEL).expect("exhale");
+    let open_at = exh.t0 - exh.ramp_in;
+    assert!(open_at >= zh.t1 - 0.001, "exhale opens at {open_at:.3}, /ʒ/ ends {:.3}", zh.t1);
 }
 
 #[test]
@@ -1630,4 +1706,96 @@ fn pos_model_is_small_and_tags_quickly() {
     // Release builds stay well under 0.1 ms. Debug is looser so `cargo test` without --release still passes.
     let limit = if cfg!(debug_assertions) { 2000.0 } else { 100.0 };
     assert!(us < limit, "tag latency {us:.1} us");
+}
+
+/// Sum the two halves of a falling diphthong that sit immediately before `coda`
+/// (one sonorant, such as dark /l/, may intervene).
+fn diphthong_before(plan: &chimera::phonetics::Plan, nucleus: &str, offglide: &str, coda: &str) -> f64 {
+    let s = &plan.segments;
+    let i = s
+        .windows(3)
+        .rposition(|w| w[0].ipa == nucleus && w[1].ipa == offglide && w[2].ipa == coda)
+        .or_else(|| {
+            s.windows(4).rposition(|w| w[0].ipa == nucleus && w[1].ipa == offglide && w[3].ipa == coda && w[2].kind != "vowel")
+        })
+        .unwrap_or_else(|| panic!("no {nucleus}+{offglide} before {coda} in {}", s.iter().map(|x| x.ipa.as_str()).collect::<String>()));
+    (s[i].t1 - s[i].t0) + (s[i + 1].t1 - s[i + 1].t0)
+}
+
+#[test]
+fn spoken_english_pre_fortis_final_diphthongs_separate_voiceless_and_voiced_codas() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    const O: &str = "o\u{0320}";
+    const U: &str = "u\u{031F}";
+    const E: &str = "e\u{0320}";
+    const I: &str = "i\u{0320}";
+    // Medial "coat" stays uncapped so medial stops do not drop.
+    let coat = diphthong_before(&plan_of("Mend the coat before you go out."), O, U, "t");
+    let code = diphthong_before(&plan_of("Mend the code before you go out."), O, U, "d");
+    assert!(coat > 0.180, "medial unreleased coat stays uncapped, got {coat:.3}");
+    assert!(code + 0.005 >= coat, "medial code {code:.3} vs coat {coat:.3}");
+    // Phrase-final lengthening stays, but the voiceless diphthong is capped under the voiced one.
+    let coat_f = diphthong_before(&plan_of("The frost air passed through the coat."), O, U, "t");
+    let code_f = diphthong_before(&plan_of("The frost air passed through the code."), O, U, "d");
+    assert!(code_f - coat_f >= 0.120, "final coat {coat_f:.3} vs code {code_f:.3}");
+    assert!(coat_f <= 0.220, "final coat diphthong capped, got {coat_f:.3}");
+    // "lake" is phrase-final /eɪ/; the cap keeps it under the monophthong of "leg".
+    let lake = diphthong_before(&plan_of("Take the winding path to reach the lake."), E, I, "k");
+    assert!((lake - 0.163).abs() < 0.012, "phrase-final lake /eɪ/ uses the final cap, got {lake:.3}");
+    // Other languages keep the compressed factor: no diphthong cap.
+    let phrases: Vec<PhraseInput> = g
+        .to_phrases("The frost air passed through the coat.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plain = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech: false, ..Default::default() },
+    );
+    let coat_plain = diphthong_before(&plain, O, U, "t");
+    assert!(coat_plain > coat_f + 0.05, "other languages uncapped: english {coat_f:.3} plain {coat_plain:.3}");
+}
+
+#[test]
+fn pre_tonic_aspirated_stop_schwa_is_protected_without_stretching_post_tonic_reductions() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    // "birch canoe": word-initial aspirated /k/ + pre-tonic /ə/ before stressed /u/
+    // gets the 80 ms pre-rate floor so aspiration does not eat all modal voicing ("canoe" → "glue").
+    let canoe = plan_of("The birch canoe slid on the smooth planks.");
+    let schwa_i = canoe.segments.windows(2).position(|w| w[0].ipa == "k" && w[1].ipa.starts_with('ə')).expect("canoe schwa");
+    let schwa = &canoe.segments[schwa_i + 1];
+    assert!(schwa.t1 - schwa.t0 >= 0.085, "canoe schwa long enough to phonate at male pitch: {:.3}", schwa.t1 - schwa.t0);
+    // Post-tonic "chicken" (/k ə n/) and monosyllabic "to" (/t ə/) stay reduced.
+    let chicken = plan_of("These days a chicken leg is a rare dish.");
+    let ck_i = chicken.segments.windows(2).position(|w| w[0].ipa == "k" && w[1].ipa.starts_with('ə')).expect("chicken schwa");
+    let ck_schwa = &chicken.segments[ck_i + 1];
+    assert!(ck_schwa.t1 - ck_schwa.t0 < 0.075, "post-tonic chicken schwa must stay reduced: {:.3}", ck_schwa.t1 - ck_schwa.t0);
+    let to = plan_of("Help the woman get back to her feet.");
+    let to_i = to.segments.windows(2).position(|w| w[0].ipa == "t" && w[1].ipa.starts_with('ə')).expect("to schwa");
+    let to_schwa = &to.segments[to_i + 1];
+    assert!(to_schwa.t1 - to_schwa.t0 < 0.075, "function-word 'to' schwa must stay reduced: {:.3}", to_schwa.t1 - to_schwa.t0);
 }

@@ -129,8 +129,10 @@ fn unstressed_word_initial_stop_closes_while_the_vowel_is_still_open() {
     };
     let (past, ramp, abd, left) = tail("kəˈnu", "k", 0);
     assert!((abd - 0.28).abs() < 1e-9, "canoe's /k/ stays aspirated, abd {abd}");
-    assert!(left >= 0.035, "canoe /ə/ modal voice left {:.1} ms", 1000.0 * left);
-    assert!(ramp < 0.045 - 1e-9 && past < 0.015, "unstressed tail past {past} ramp {ramp}");
+    // Pre-tonic schwa is floored so the male voice gets several cycles after the burst.
+    // The tail stays the unstressed one (not the stressed 45 ms ramp).
+    assert!(left >= 0.045, "canoe /ə/ modal voice left {:.1} ms", 1000.0 * left);
+    assert!(ramp <= 0.028 + 1e-9 && past < 0.025, "unstressed tail past {past} ramp {ramp}");
 
     let stressed = 0.035 / 0.88 * 0.4;
     for (ipa, stop) in [("tˈɛl", "t"), ("plˈæŋks", "p")] {

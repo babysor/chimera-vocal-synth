@@ -1070,9 +1070,18 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     }
                 }
             } else if segs[i].ipa == "f" {
+                // The 0.02 cm tuck holds a male coda slit near 0.16 cm², which both
+                // recognizers hear as /f/. The same tuck on the female tract lands near
+                // 0.13 cm²: the self-branch is already at the self_comp cap, radiation
+                // chokes, and Meta hears the weaker diffuse fricative as /θ/ (Jongman,
+                // Wayland & Wong 2000). Ease only her tuck to 0.010 cm so the slit opens
+                // toward his. Only a word-final /f/: easing an onset (*from*, *fair*,
+                // *floor*) moved a following coda /ɹ/ into a deletion. Other bodies,
+                // onsets, and languages keep 0.02 cm.
+                let tuck = if o.english_speech && segs[i].word_end && body.preset() == Some(BodyName::Female) { 0.010 } else { 0.02 };
                 if let Some(d) = segs[i].def.as_mut() {
                     if let Some(x) = d.targets.get(ArticKey::LipAp) {
-                        d.targets.set(ArticKey::LipAp, x - 0.02);
+                        d.targets.set(ArticKey::LipAp, x - tuck);
                     }
                 }
             }
@@ -1389,9 +1398,30 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let k2 = 1.0; // abduction is body-scaled in the voice
         let mut voiced_again = t1; // when the folds are back, after an aspirated release
         if def.glottal == Some(Glottal::Open) {
-            // the folds close 10 ms before the span's end: with the lungs' port fixed, /h/ is 4-5 dB louder and MFA
-            // reads it about that much longer than the speakers' (hill-climb log, experiment 32)
-            gestures.push(Gesture::new(t0 - 0.01, t1 - 0.01, 0.03, 0.035, 5.0, one(ControlKey::ABDUCTION, 0.33 * k2)).label("h"));
+            // The folds close 10 ms before the span's end (experiment 32). The 30 ms ramp
+            // begins another 10 ms before that target, so /h/ is audible 40 ms early.
+            // After a voiced stop those 40 ms are the closure: measured abduction is already
+            // ~0.27 cm² (voicing 0) when the stop lets go, and the burst is aspirated /tʰ/
+            // ("and hailed" → "and tailed", "and hung" → "and tongue"). Löfqvist & Yoshioka
+            // 1984: /h/'s glottal opening is aligned with the fricative, and a voiced stop
+            // stays adducted through the closure. Start the ramp at the release. Strength 3
+            // (not 5) keeps the blend from saturating in the first ~10 ms, so the burst
+            // stays voiced. Holding the ramp another 18 ms past the release turned the
+            // remaining /t/ into a deletion but also deleted the stop on "and heat", so
+            // the release-aligned ramp is the one that keeps the burst voiced. Singing,
+            // live notes and other languages keep the early ramp.
+            let mut gt0 = t0 - 0.01;
+            let mut ramp_in = 0.03;
+            let mut strength = 5.0;
+            let after_voiced_stop = spoken
+                && o.english_speech
+                && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| p.manner == Manner::Stop && p.voicing == Voicing::Voiced);
+            if after_voiced_stop && t1 - t0 > 0.045 {
+                ramp_in = 0.030;
+                gt0 = t0 + ramp_in;
+                strength = 3.0;
+            }
+            gestures.push(Gesture::new(gt0, t1 - 0.01, ramp_in, 0.035, strength, one(ControlKey::ABDUCTION, 0.33 * k2)).label("h"));
         } else if def.glottal == Some(Glottal::Breathy) {
             gestures.push(Gesture::new(t0, t1, 0.03, 0.03, 5.0, one(ControlKey::ABDUCTION, 0.1 * k2)).label("ɦ"));
         } else if def.glottal == Some(Glottal::Stop) {
@@ -1514,7 +1544,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let opening = match def.ipa {
                 "ð" => DH_OPENING,
                 "z" => Z_OPENING,
-                "ʒ" if spoken && o.english_speech => 0.075,
+                // Medial /ʒ/ at 0.075 left the female glottis at 0.061 cm²: fully periodic,
+                // centroid ~1.8 kHz, and Meta deleted it (*usual*, *vision*, *leisure*).
+                // 0.090 raises DC flow while staying under the 0.22 cm² devoicing gate.
+                // Word-final /ʒ/ keeps the default 0.06. It is already 1.4× long, and both
+                // 0.075 and 0.090 devoiced *beige* toward /s/. The exhale no longer opens
+                // inside a final /ʒ/.
+                "ʒ" if spoken && o.english_speech && !s.word_end => 0.090,
                 _ => VOICED_FRICATIVE_OPENING,
             };
             // /z/ waits 60 ms (experiment 181), /v/ waits 60 ms (experiment 192). Spoken only.
@@ -1764,14 +1800,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let at = end + LET_GO_OPEN_AT;
             gestures.push(Gesture::new(at, end + 0.1, LET_GO_OPENING, 0.06, LET_GO_STRENGTH, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
         } else {
-            let at = end + if sonorant { 0.045 } else { 0.015 };
+            let mut at = end + if sonorant { 0.045 } else { 0.015 };
             // Utterance-final voiced affricate /dʒ/ (*sponge*, *edge*): a 30 ms exhale ramp-in at
             // `end + 0.015` begins parting the folds 15 ms inside the /ʒ/ release groove, creating
             // a voiceless [ʃ] exhale tail. Tightening ramp-in to 15 ms starts abduction right at
             // `end` while reaching full exhale at the same `end + 0.015` (no vocalic puff).
             // Clause-medial breaks (*judge |*, *badge |*), continuation or soft juncture, keep
             // the gentler 30 ms ramp.
-            let exh_ramp_in = if spoken
+            let mut exh_ramp_in = if spoken
                 && o.english_speech
                 && !intonation_is_medial(o.intonation)
                 && last.is_some_and(|l| l.ipa == "dʒ")
@@ -1780,6 +1816,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             } else {
                 0.03
             };
+            // Utterance-final /ʒ/ (*collage*, *mirage*, *garage*): the same 30 ms ramp was
+            // opening the glottis 15 ms inside the postalveolar groove. The tail devoiced
+            // into [ʃ] or a stop-like offset and Meta/HuBERT heard /dʒ/ or dropped the
+            // fricative. Begin the opening at the segment boundary.
+            if spoken && o.english_speech && !sonorant && last.is_some_and(|l| l.ipa == "ʒ") {
+                exh_ramp_in = 0.018;
+                at = end + exh_ramp_in;
+            }
             gestures.push(Gesture::new(at, end + 0.1, exh_ramp_in, 0.06, 6.0, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
         }
     }

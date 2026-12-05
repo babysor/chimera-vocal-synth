@@ -37,6 +37,22 @@ const EN_TENSE_I_FLOOR_MS: f64 = 66.0;
 /// Anti-swallow floor (ms, before rate) for an unstressed vowel that is not between stops.
 const EN_UNSTRESSED_FLOOR_MS: f64 = 50.0;
 
+/// Pre-rate cap (ms) on a phrase-final spoken-English diphthong before a voiceless
+/// stop. Klatt's 0.7 leaves "coat" at 276 ms and "lake" at 218 ms, inside the
+/// voiced-coda range. Medial codas are not capped: shortening "colt" dropped the
+/// /t/, and an unreleased medial /t/ needs a burst rather than a shorter vowel.
+const DIPHTHONG_FORTIS_FINAL_CAP_MS: f64 = 140.0;
+/// Floor (ms, pre-rate) for a same-word schwa after a voiceless stop. A 55–63 ms
+/// schwa leaves the male voice only two glottal cycles once aspiration has taken its
+/// onset ("canoe" → "glue"). Scoped strictly to /ə/ (not /ɪ ɚ/ in "chicken", "purple",
+/// "catches") so natural reduced vowels stay short.
+const SHORT_SCHWA_AFTER_FORTIS_MS: f64 = 80.0;
+
+fn is_diphthong(ipa: &str) -> bool {
+    let b = super::english::base_of(ipa);
+    matches!(b, "aɪ" | "aʊ" | "ɔɪ" | "eɪ" | "oʊ")
+}
+
 /// Klatt's inherent / minimum durations (ms).
 fn table(ipa: &str) -> Option<(f64, f64)> {
     Some(match ipa {
@@ -311,6 +327,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     i + 1
                 };
                 let nx = if nx_idx < n && word[nx_idx] == word[i] && !inf[nx_idx].vowel { Some(inf[nx_idx]) } else { None };
+                let mut fortis_stop = false;
                 if let Some(nx) = nx {
                     let voiced = nx.voiced == Some(true);
                     let mut f = 1.0;
@@ -318,6 +335,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                         f = if voiced { 1.6 } else { 1.0 };
                     } else if nx.manner == Some(Manner::Stop) || nx.manner == Some(Manner::Affricate) {
                         f = if voiced { 1.2 } else { scale.voiceless_coda.unwrap_or(0.7) };
+                        fortis_stop = !voiced;
                     } else if nx.manner == Some(Manner::Nasal) {
                         f = 0.85;
                     }
@@ -359,6 +377,31 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     if s.ipa.starts_with('i') {
                         d = d.max(EN_TENSE_I_FLOOR_MS);
                     }
+                }
+                // Phrase-final only. A medial cap shortened "wipe" until it was
+                // heard as "let", and it never moved unreleased "coat before".
+                if english_speech && fortis_stop && final_syl && is_diphthong(&s.ipa) {
+                    d = d.min(DIPHTHONG_FORTIS_FINAL_CAP_MS);
+                }
+                // Pre-tonic /ə/ after a word-initial aspirated voiceless stop ("canoe",
+                // "today", "police"): ~35 ms of VOT eats the schwa's onset, leaving only
+                // ~2 male pitch cycles if reduced to ~60 ms ("canoe" → "glue"). Scoped to
+                // word-initial stop + /ə/ before a later stressed syllable in the same word
+                // so post-tonic syllabic reductions ("chicken", "gentle", "purple") and
+                // monosyllabic function words ("to") keep their natural brevity.
+                let word_initial_stop = i > 0 && i - 1 == word_start[word[i]];
+                let has_later_stress = (i + 1..n)
+                    .take_while(|&k| word[k] == word[i])
+                    .any(|k| segs[k].stress.unwrap_or(0) > 0);
+                if english_speech
+                    && stress == 0
+                    && word_initial_stop
+                    && has_later_stress
+                    && super::english::base_of(&s.ipa) == "ə"
+                    && pv.is_some_and(|pv| pv.manner == Some(Manner::Stop) && pv.voiced != Some(true))
+                    && d < SHORT_SCHWA_AFTER_FORTIS_MS
+                {
+                    d = SHORT_SCHWA_AFTER_FORTIS_MS;
                 }
                 return d / 1000.0;
             }
