@@ -37,6 +37,7 @@
 //! vowel would be a silent note. No pitch bends.
 
 use super::inventory::phoneme;
+use super::linear_tagger::{self, LinearModel};
 use super::syllables::FrontEnd;
 use super::{Segment, Syllable};
 use crate::anatomy::human::BodyMix;
@@ -472,4 +473,153 @@ impl FrontEnd for Japanese {
     fn word(&self, word: &str) -> Vec<Syllable> {
         word_syllables(word)
     }
+}
+
+/// Column order of `nlp-ja.bin`. Same four tags as Mandarin. Do not reorder.
+const SEG_TAGS: [&str; 4] = ["B", "I", "E", "S"];
+
+/// A segmented word with this spelling does not start a new accent phrase. It stays high, on the
+/// phrase before it. は and へ, once they are their own word, are the particle readings.
+const PARTICLES: &[&str] = &["は", "が", "を", "に", "で", "と", "も", "の", "へ", "ね", "よ", "か", "や", "わ", "さ", "ぞ", "な", "から", "まで", "より", "って", "ので", "のに"];
+
+/// Spoken kana. Singing does not come here: a note keeps the melody, and は stays ha unless the
+/// whole word is one of the two greetings `word_syllables` already rewrites. With a segmenter,
+/// a topic は that is its own word is wa, and each content word is its own accent phrase
+/// (Tokyo heiban: the first mora low, the rest high, particles riding on the phrase before them).
+/// Without a model the whole chunk is one phrase, still heiban rather than a flat line.
+pub fn speech_phrases(text: &str, model: Option<&LinearModel>, f0: f64) -> Vec<super::english::Phrase> {
+    use super::syllables::is_lyric_punct;
+    let f0 = if f0.is_finite() && f0 >= 40.0 { f0 } else { 168.0 };
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut question = false;
+    let flush = |buf: &str, question: bool, out: &mut Vec<super::english::Phrase>| {
+        if buf.chars().all(|c| c.is_whitespace()) {
+            return;
+        }
+        out.push(speak_chunk(buf, question, model, f0));
+    };
+    for c in text.chars() {
+        if c == '?' || c == '？' {
+            question = true;
+        }
+        if is_lyric_punct(c) {
+            flush(&buf, question, &mut out);
+            buf.clear();
+            question = false;
+        } else if !c.is_whitespace() {
+            buf.push(c);
+        }
+    }
+    if !buf.is_empty() {
+        flush(&buf, question, &mut out);
+    }
+    out.retain(|p| !p.segments.is_empty());
+    out
+}
+
+fn speak_chunk(run: &str, question: bool, model: Option<&LinearModel>, f0: f64) -> super::english::Phrase {
+    use super::Intonation;
+    let words = segment_kana(run, model);
+    let mut aps: Vec<Vec<Syllable>> = Vec::new();
+    for (word, particle) in words {
+        let spoken = if particle && word == "は" {
+            "わ"
+        } else if particle && word == "へ" {
+            "え"
+        } else {
+            word.as_str()
+        };
+        let syls = word_syllables(spoken);
+        if syls.is_empty() {
+            continue;
+        }
+        if particle && !aps.is_empty() {
+            aps.last_mut().unwrap().extend(syls);
+        } else {
+            aps.push(syls);
+        }
+    }
+    let mut segments = Vec::new();
+    let mut words_out = Vec::new();
+    let n_ap = aps.len();
+    for (ai, ap) in aps.iter().enumerate() {
+        let decl = (0.99_f64).powi(ai as i32);
+        let n = ap.len();
+        let phrase_final = ai + 1 == n_ap;
+        for (i, syl) in ap.iter().enumerate() {
+            let low = n > 1 && i == 0;
+            let mut ratio = if low { 0.90 } else { 1.12 };
+            if question && phrase_final && i + 1 == n {
+                ratio *= 1.15;
+            }
+            let dur = if phrase_final && i + 1 == n {
+                0.18
+            } else if i + 1 == n {
+                0.16
+            } else if low {
+                0.12
+            } else {
+                0.14
+            };
+            for o in &syl.onset {
+                segments.push(Segment { word_end: None, f0: None, ..o.clone() });
+            }
+            let voiced = !matches!(syl.nucleus.ipa.as_str(), "ʔ");
+            segments.push(Segment {
+                dur: Some(dur),
+                stress: Some(if low { 0 } else { 1 }),
+                f0: voiced.then_some(f0 * decl * ratio),
+                word_end: None,
+                ..syl.nucleus.clone()
+            });
+            for c in &syl.coda {
+                segments.push(Segment { word_end: None, f0: None, ..c.clone() });
+            }
+            if i + 1 == n
+                && let Some(last) = segments.last_mut()
+            {
+                last.word_end = Some(true);
+            }
+            words_out.push(syl.text.clone());
+        }
+    }
+    super::english::Phrase {
+        segments,
+        intonation: if question { Intonation::Question } else { Intonation::Statement },
+        pause: 0.28,
+        words: words_out,
+    }
+}
+
+fn segment_kana(run: &str, model: Option<&LinearModel>) -> Vec<(String, bool)> {
+    let chars: Vec<char> = run.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    // the greetings rewrite は only when it is still inside the word
+    if run == "こんにちは" || run == "こんばんは" {
+        return vec![(run.to_string(), false)];
+    }
+    let Some(model) = model else {
+        return vec![(run.to_string(), false)];
+    };
+    if model.n_tags() != 4 {
+        return vec![(run.to_string(), false)];
+    }
+    let tags = linear_tagger::tag_chars(model, &chars, &SEG_TAGS);
+    let ends = linear_tagger::word_ends(&tags, 0, 2, 3);
+    let mut words = Vec::new();
+    let mut buf = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        buf.push(*c);
+        if ends[i] {
+            let particle = PARTICLES.contains(&buf.as_str());
+            words.push((std::mem::take(&mut buf), particle));
+        }
+    }
+    if !buf.is_empty() {
+        words.push((buf, false));
+    }
+    words
 }

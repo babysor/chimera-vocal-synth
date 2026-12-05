@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { skippedLines } from "../skipped.ts";
 import { useStore } from "../store.ts";
 import { useSing } from "../singing.ts";
-import { speakText, speakPhrases, stopSpeaking, onPlan, currentPlan, spokenWordNow, speakingNow, useSpeech, READING_RATE } from "../speech.ts";
+import { speakText, speakPhrases, stopSpeaking, onPlan, currentPlan, spokenWordNow, speakingNow, useSpeech, READING_RATE, type SpeakLang } from "../speech.ts";
 import { mouthWords } from "../mouthWords.ts";
-import { tokenizeIpa, type Lang } from "../../wasm/engine.ts";
+import { tokenizeIpa } from "../../wasm/engine.ts";
 import { Menu, Slider } from "./Controls.tsx";
 import { Chip, Screen } from "./Screen.tsx";
 import { LangPick } from "./LangPick.tsx";
@@ -17,10 +17,11 @@ import { V } from "../colors.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { inPlugin } from "../../audio/pluginBridge.ts";
 
-const EXAMPLES: Record<Lang, string[]> = {
+const EXAMPLES: Record<SpeakLang, string[]> = {
   en: ["Hello. Can you hear me?", "She sells sea shells by the sea shore.", "Every sound here is air moving through a throat.", "The quick brown fox jumps over the lazy dog."],
   tr: ["Merhaba, nasılsın?", "Bugün hava çok güzel.", "Türkçe konuşabiliyor musun?", "Şu köşe yaz köşesi, şu köşe kış köşesi."],
   fi: ["Hei, kuuletko minua?", "Revontulet leiskuvat talven yllä.", "Vesihiisi sihisi hississä.", "Yöllä Suomi soi hiljaa.", "Ärrän kierrän ympäri orren, ässän pistän taskuun."],
+  zh: ["你好，听得见吗？", "今天天气真不错。", "她在海边卖贝壳。", "nǐhǎo, xièxie."],
 };
 
 // IPA pulmonic consonant chart (rows = manner, columns = place); empty cells are null
@@ -161,11 +162,11 @@ export function SpeakRight() {
   const body = useStore((s) => s.body);
   const f0 = useStore((s) => s.source.f0);
   const start = useStore((s) => s.start);
-  // one language for Speak and Sing, kept with Sing's words
-  const lang = useSing((s) => s.lang);
-  const setLang = useSing((s) => s.setLang);
+  // Latin-script language is shared with Sing. Chinese is Speak's own chip; Han is read either way.
+  const singLang = useSing((s) => s.lang);
+  const setSingLang = useSing((s) => s.setLang);
   // kept in a store, so the plugin saves them with the project and reads them on the audio thread
-  const { text, ipa, rate, edit } = useSpeech();
+  const { text, ipa, lang, rate, edit } = useSpeech();
   const setText = (v: string) => edit({ text: v });
   const setIpa = (v: boolean) => edit({ ipa: v });
   const setRate = (v: number) => edit({ rate: v });
@@ -177,7 +178,10 @@ export function SpeakRight() {
   // in the browser each visit starts afresh, on the first example of the words' language (the
   // plugin's box is the project's, so it stays)
   useEffect(() => {
-    if (!inPlugin) edit({ text: EXAMPLES[lang][0], ipa: false, rate: READING_RATE });
+    if (!inPlugin) {
+      const l = useSing.getState().lang;
+      edit({ text: EXAMPLES[l][0], ipa: false, lang: l, rate: READING_RATE });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // in IPA mode: the symbols in the box that the voice will not say, updated as the text changes
@@ -205,11 +209,11 @@ export function SpeakRight() {
 
   const press = () => (speaking ? stopSpeaking() : void speak());
   // another language reads the words: an example of the old one gives way to the new one's first
-  const pickLang = (l: Lang) => {
+  const pickLang = (l: SpeakLang) => {
     if (l === lang && !ipa) return;
     if (l !== lang && EXAMPLES[lang].includes(text)) setText(EXAMPLES[l][0]);
-    setLang(l);
-    setIpa(false);
+    edit({ lang: l, ipa: false });
+    if (l !== "zh") setSingLang(l);
   };
 
   return (
@@ -229,7 +233,14 @@ export function SpeakRight() {
           <Slider label="Rate" value={rate} min={0.5} max={1.8} onChange={setRate} format={(v) => `${v.toFixed(2)}×`} />
         </div>
         {/* the plugin reads Latin script as English (other scripts by their own front ends) */}
-        {!inPlugin && <LangPick value={lang} onChange={pickLang} off={ipa} />}
+        {!inPlugin && (
+          <>
+            <LangPick value={lang === "zh" ? singLang : lang} onChange={pickLang} off={ipa || lang === "zh"} />
+            <Chip on={!ipa && lang === "zh"} onClick={() => pickLang("zh")} title="Chinese" aria-label="Chinese">
+              ZH
+            </Chip>
+          </>
+        )}
         <Chip on={ipa} onClick={() => setIpa(!ipa)}>
           Text is IPA
         </Chip>
@@ -246,7 +257,7 @@ export function SpeakRight() {
               }}
               rows={2}
               spellCheck={!ipa}
-              lang={ipa ? undefined : lang}
+              lang={ipa ? undefined : lang === "zh" ? "zh-CN" : lang}
               aria-label={ipa ? "IPA to speak" : "Text to speak"}
               placeholder={ipa ? "Type IPA, for example ˈhɛloʊ" : inPlugin ? "One line per note" : "Type something for the voice to say"}
             />

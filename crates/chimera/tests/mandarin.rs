@@ -46,6 +46,20 @@ fn pinyin_becomes_ipa_with_aspiration_said() {
 }
 
 #[test]
+fn speech_draws_a_rising_tone_and_names_the_characters() {
+    let said = syls("你好。");
+    let p = chimera::phonetics::mandarin::speech_phrases("你好。", &said, 168.0);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].words, ["你", "好"]);
+    let ni: Vec<f64> = p[0].segments.iter().filter(|s| s.ipa == "i").filter_map(|s| s.f0).collect();
+    assert!(ni.len() == 2 && ni[0] < ni[1], "{ni:?}");
+    let de = syls("的");
+    let quiet = chimera::phonetics::mandarin::speech_phrases("的", &de, 168.0);
+    assert!(quiet[0].segments.iter().all(|s| s.f0.is_none()));
+    assert!(quiet[0].segments.iter().any(|s| s.stress == Some(0)));
+}
+
+#[test]
 fn tones_are_read_and_not_sung_and_text_keeps_the_character() {
     let s = syls("你好");
     assert_eq!((s[0].text.as_str(), s[1].text.as_str()), ("你", "好"));
@@ -211,6 +225,41 @@ fn chang_after_a_degree_word() {
     assert_eq!(l.read("怎么长"), ["zen3", "me5", "zhang3"]);
     assert_eq!(l.read("很长大"), ["hen2", "zhang3", "da4"]); // and 3-3 sandhi on 很
     assert_eq!(l.read("长"), ["zhang3"]);
+}
+
+#[test]
+fn a_segmenter_keeps_known_sandhi_and_splits_a_long_run() {
+    use std::io::Read;
+    let root = format!("{}/../../public/data", env!("CARGO_MANIFEST_DIR"));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&std::fs::read(format!("{root}/mandarin.txt.gz")).unwrap()[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let mut raw = Vec::new();
+    flate2::read::GzDecoder::new(&std::fs::read(format!("{root}/nlp-zh.bin.gz")).unwrap()[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    assert!(raw.len() < 120_000, "{}", raw.len());
+    let mut l = MandarinLexicon::new();
+    l.load(&text);
+    l.load_segmenter(&raw).unwrap();
+    assert_eq!(l.read("你好"), ["ni2", "hao3"]);
+    assert_eq!(l.read("不会"), ["bu2", "hui4"]);
+    // no boundary the tagger can see: still one third-tone run
+    assert_eq!(l.read("我你好"), ["wo2", "ni2", "hao3"]);
+    // one compound, so the whole word sandhis (展览馆 3-3-3 → 2-2-3)
+    assert_eq!(l.read("展览馆"), ["zhan2", "lan2", "guan3"]);
+    // a boundary after 我: it stays third, and the rest of the run sandhis. A blind run made 我 second.
+    assert_eq!(l.read("我买好酒"), ["wo3", "mai2", "hao2", "jiu3"]);
+    let syls = Mandarin(&l).word("我买好酒");
+    assert!(syls[0].word_end, "我 ends a word");
+    let said = chimera::phonetics::mandarin::speech_phrases("我买好酒", &syls, 100.0);
+    let f0: Vec<f64> = said[0].segments.iter().filter_map(|s| s.f0).collect();
+    // half-third on 我 (one low target), not the citation rise
+    assert!((f0[0] - 82.0).abs() < 0.5, "{f0:?}");
+    let syls = Mandarin(&l).word("今天天气真不错");
+    let ends = syls.iter().filter(|s| s.word_end).count();
+    assert!(ends >= 2, "{ends}");
 }
 
 #[test]

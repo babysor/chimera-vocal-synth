@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
+import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
 import { tokenizeIpa } from "../wasm/engine.ts";
 import { planPhrases, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
@@ -20,21 +20,27 @@ export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
 export const zh = new MandarinLexicon();
 
+/** Speak's language. `zh` is Han and toned pinyin; Sing keeps en/tr/fi for Latin script. */
+export type SpeakLang = Lang | "zh";
+
 interface SpeechState {
   text: string;
   /** the text is IPA */
   ipa: boolean;
+  /** which front end reads the box. Han is read even while this is en/tr/fi. */
+  lang: SpeakLang;
   rate: number;
   /** in the plugin: the lines a note says, and the next one */
   lines: string[];
   cursor: number;
-  edit: (e: { text?: string; ipa?: boolean; rate?: number }) => void;
+  edit: (e: { text?: string; ipa?: boolean; lang?: SpeakLang; rate?: number }) => void;
   setCursor: (i: number) => void;
 }
 
 export const useSpeech = create<SpeechState>((set) => ({
   text: "Hello. Can you hear me?",
   ipa: false,
+  lang: "en",
   rate: READING_RATE,
   lines: [],
   cursor: 0,
@@ -95,12 +101,40 @@ export function speakPhrases(phrases: { segments: Segment[]; intonation?: "state
   return current;
 }
 
-/** Say text: IPA, or words read as `lang` (English unless said). */
-export async function speakText(text: string, o: { ipa: boolean; lang?: Lang; body: BodyMix; rate: number; f0: number }): Promise<SpokenPlan | null> {
+/** Say text: IPA, Chinese (Han or the ZH chip), or words read as `lang`. */
+export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number }): Promise<SpokenPlan | null> {
   if (!text.trim()) return null;
   let phrases: Phrase[];
+  const chinese = !o.ipa && (o.lang === "zh" || hasHan(text));
+  const japanese = !o.ipa && !chinese && hasKana(text) && !/[A-Za-z]/.test(text);
   if (o.ipa) phrases = ipaToPhrases(text);
-  else if (o.lang === "tr") phrases = turkishPhrases(text);
+  else if (japanese) {
+    try {
+      await jaSeg.load();
+    } catch {
+      // no segmenter: the line is still one heiban phrase
+    }
+    phrases = japanesePhrases(text, o.f0);
+  } else if (chinese) {
+    try {
+      await zh.load();
+    } catch {
+      return null;
+    }
+    try {
+      await zh.loadSegmenter();
+    } catch {
+      // the lexicon still reads; sandhi stays on the whole run
+    }
+    if (o.lang !== "zh") {
+      try {
+        await g2p.load();
+      } catch {
+        // an English word in the line still falls through to letter-to-sound
+      }
+    }
+    phrases = mandarinPhrases(text, o.f0);
+  } else if (o.lang === "tr") phrases = turkishPhrases(text);
   else if (o.lang === "fi") phrases = finnishPhrases(text);
   else {
     try {
@@ -111,7 +145,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: Lang; bo
     phrases = g2p.toPhrases(text);
   }
   if (!phrases.length) return null;
-  return speakPhrases(phrases, { ...o, englishSpeech: o.ipa || (o.lang ?? "en") === "en" });
+  return speakPhrases(phrases, { ...o, englishSpeech: !chinese && !japanese && (o.ipa || (o.lang ?? "en") === "en") });
 }
 
 export function stopSpeaking(): void {

@@ -13,6 +13,7 @@ pub mod inventory;
 pub mod ipa;
 pub mod japanese;
 pub mod korean;
+pub mod linear_tagger;
 pub mod mandarin;
 pub mod planner;
 pub mod pos_tagger;
@@ -182,6 +183,9 @@ pub struct Syllable {
     /// their second, more open target (~0.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offglide_share: Option<f64>,
+    /// Mandarin tone 1–5. Not serialized: a song follows its melody, and Speak draws the tone as pitch.
+    #[serde(skip)]
+    pub tone: Option<u8>,
 }
 
 /// Which end of its sung vowel a pitch bend sits at.

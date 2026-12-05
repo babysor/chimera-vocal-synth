@@ -113,14 +113,28 @@ export class EnglishG2P {
 
 /** Fetch a gzipped text file (servers differ: some send Content-Encoding: gzip, already inflated). */
 async function fetchGzText(url: string): Promise<string> {
+  const bytes = await fetchGzBytes(url);
+  return new TextDecoder().decode(bytes);
+}
+
+/** Gzipped bytes, inflated when the file still carries a gzip header. */
+async function fetchGzBytes(url: string): Promise<Uint8Array> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return new Response(stream).text();
+    return new Uint8Array(await new Response(stream).arrayBuffer());
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+function bytesToB64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+  }
+  return btoa(s);
 }
 
 /** Han characters, which the Mandarin front end reads once its lexicon is loaded. */
@@ -130,6 +144,8 @@ export const hasHan = (text: string): boolean => /[\u3400-\u4dbf\u4e00-\u9fff\uf
 export class MandarinLexicon {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
+  private segmenterLoading: Promise<void> | null = null;
+  private segmenterLoaded = false;
 
   get loaded(): boolean {
     return this.isLoaded;
@@ -149,6 +165,23 @@ export class MandarinLexicon {
       },
     );
     return this.loading;
+  }
+
+  /** Character segmentation for spoken sandhi and rhythm. Missing file: the lexicon's own sandhi. */
+  loadSegmenter(url = "/data/nlp-zh.bin.gz"): Promise<void> {
+    if (this.segmenterLoaded) return Promise.resolve();
+    if (this.segmenterLoading) return this.segmenterLoading;
+    this.segmenterLoading = fetchGzBytes(url).then(
+      (bytes) => {
+        call("zhSegLoad", { b64: bytesToB64(bytes) });
+        this.segmenterLoaded = true;
+      },
+      (e) => {
+        this.segmenterLoading = null;
+        throw e;
+      },
+    );
+    return this.segmenterLoading;
   }
 }
 
@@ -175,6 +208,46 @@ export function turkishPhrases(text: string): Phrase[] {
  */
 export function finnishPhrases(text: string): Phrase[] {
   return call("fiPhrases", { text });
+}
+
+/**
+ * Han characters and toned pinyin → spoken phrases. Tones are pitch around `f0` (Hz). Needs
+ * [`MandarinLexicon.load`] first; a character with no lexicon reading is skipped.
+ */
+export function mandarinPhrases(text: string, f0: number): Phrase[] {
+  return call("zhPhrases", { text, f0 });
+}
+
+/** Hiragana or katakana, which spoken Japanese reads once it is not also a Han line. */
+export const hasKana = (text: string): boolean => /[\u3040-\u30ff\uff66-\uff9d]/u.test(text);
+
+/** Spoken-Japanese word breaks (`public/data/nlp-ja.bin.gz`). Singing does not use this. */
+export class JapaneseSegmenter {
+  private loading: Promise<void> | null = null;
+  private isLoaded = false;
+
+  load(url = "/data/nlp-ja.bin.gz"): Promise<void> {
+    if (this.isLoaded) return Promise.resolve();
+    if (this.loading) return this.loading;
+    this.loading = fetchGzBytes(url).then(
+      (bytes) => {
+        call("jaSegLoad", { b64: bytesToB64(bytes) });
+        this.isLoaded = true;
+      },
+      (e) => {
+        this.loading = null;
+        throw e;
+      },
+    );
+    return this.loading;
+  }
+}
+
+export const jaSeg = new JapaneseSegmenter();
+
+/** Kana → spoken phrases. Pitch is Tokyo heiban around `f0`; a loaded segmenter splits accent phrases. */
+export function japanesePhrases(text: string, f0: number): Phrase[] {
+  return call("jaPhrases", { text, f0 });
 }
 
 // ------------------------------------------------------------------ planning

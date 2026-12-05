@@ -22,7 +22,8 @@ use chimera::phonetics::sing::{
     plan_song,
 };
 use chimera::phonetics::songs::{DEMO_SONGS, DemoSong};
-use chimera::phonetics::mandarin::{MandarinLexicon, is_han};
+use chimera::phonetics::japanese::{self, is_kana};
+use chimera::phonetics::mandarin::{self, MandarinLexicon, is_han};
 use chimera::phonetics::syllables::{Lang, lyrics_in, lyrics_to_syllables};
 use chimera::phonetics::finnish;
 use chimera::phonetics::turkish;
@@ -59,7 +60,24 @@ pub fn zh() -> Result<MandarinLexicon, String> {
     flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut text).map_err(|e| format!("{path}: {e}"))?;
     let mut l = MandarinLexicon::new();
     l.load(&text);
+    let seg = repo_path("public/data/nlp-zh.bin.gz");
+    if let Ok(bytes) = gunzip_bytes(&seg) {
+        l.load_segmenter(&bytes).map_err(|e| format!("{seg}: {e}"))?;
+    }
     Ok(l)
+}
+
+fn gunzip_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let gz = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut out).map_err(|e| format!("{path}: {e}"))?;
+    Ok(out)
+}
+
+fn ja_segmenter() -> Option<chimera::phonetics::linear_tagger::LinearModel> {
+    let path = repo_path("public/data/nlp-ja.bin.gz");
+    let bytes = gunzip_bytes(&path).ok()?;
+    chimera::phonetics::linear_tagger::LinearModel::parse(bytes).ok()
 }
 
 /// Lyrics → syllables through every built-in front end, Latin script read as `lang` (the Mandarin
@@ -404,6 +422,12 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let name = arg(a, 0, "out/text");
     let text = arg(a, 1, "Hello world.");
     let body_name = arg(a, 2, "male");
+    if text.chars().any(is_han) {
+        return mandarin_text(ctx, name, text, body_name);
+    }
+    if text.chars().any(is_kana) && !text.chars().any(|c| c.is_ascii_alphabetic()) {
+        return japanese_text(ctx, name, text, body_name);
+    }
     let g = g2p()?;
     let t = Instant::now();
     let s = say(&g, text, body_name)?;
@@ -422,6 +446,35 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
         fixed(ms, 0)
     );
     Ok(())
+}
+
+fn write_spoken(ctx: &Ctx, name: &str, s: &Spoken, ms: f64) -> Result<(), String> {
+    println!("{}", s.shown);
+    let file = wav_name(name);
+    ctx.write_wav(&file, &s.out)?;
+    println!("wrote {file}  {} s, rendered in {} ms", fixed(s.out.len() as f64 / FS, 2), fixed(ms, 0));
+    Ok(())
+}
+
+/// Han text through the Mandarin front end. The segmenter (`nlp-zh.bin.gz`) is used when it is present.
+fn mandarin_text(ctx: &Ctx, name: &str, text: &str, body_name: &str) -> Result<(), String> {
+    let g = g2p()?;
+    let lex = zh()?;
+    let f0 = text_f0(body_name);
+    let syls = lyrics_in(text, &g, &lex, Lang::En);
+    let t = Instant::now();
+    let s = say_phrases(&mandarin::speech_phrases(text, &syls, f0), body_name, false)?;
+    write_spoken(ctx, name, &s, ms_since(t))
+}
+
+/// Kana through the Japanese front end. The segmenter (`nlp-ja.bin.gz`) is used when it is present.
+/// Singing does not come through here.
+fn japanese_text(ctx: &Ctx, name: &str, text: &str, body_name: &str) -> Result<(), String> {
+    let model = ja_segmenter();
+    let f0 = text_f0(body_name);
+    let t = Instant::now();
+    let s = say_phrases(&japanese::speech_phrases(text, model.as_ref(), f0), body_name, false)?;
+    write_spoken(ctx, name, &s, ms_since(t))
 }
 
 /// Finnish text through its spelling rules and the phrase planner.

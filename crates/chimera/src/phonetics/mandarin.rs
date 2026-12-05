@@ -11,12 +11,13 @@
 //! - Pinyin → IPA on the inventory. Stops and affricates say their aspiration, which is what
 //!   Mandarin contrasts: b d g z zh j are unaspirated (p˭ t˭ k˭ ts˭ tʂ˭ tɕ˭), p t k c ch q aspirated.
 //! - Tones are read, not sung: a song follows its melody. They decide the sandhi above and the
-//!   neutral tone's reduced vowel, and wait for speech to be drawn as pitch.
+//!   neutral tone's reduced vowel. Speak draws them as pitch (`speech_phrases`).
 //!
 //! [`Pinyin`] reads Mandarin typed as pinyin instead, with no lexicon: a Latin word that carries
 //! tones (marks, "nǐhǎo", or numbers, "ni3 hao3") and parses as pinyin. Toneless words stay
 //! English.
 
+use super::linear_tagger::{self, LinearModel};
 use super::syllables::FrontEnd;
 use super::{Segment, Syllable};
 use std::collections::HashMap;
@@ -31,6 +32,9 @@ pub struct MandarinLexicon {
     chars: HashMap<char, String>,
     phrases: HashMap<String, Vec<String>>,
     longest: usize,
+    /// Character segmentation (`B I E S`). Absent: third-tone sandhi still runs over the whole
+    /// chunk, which is what the tests without this file lock in.
+    segmenter: Option<LinearModel>,
 }
 
 impl MandarinLexicon {
@@ -57,15 +61,30 @@ impl MandarinLexicon {
         !self.chars.is_empty()
     }
 
+    /// Load a `LTAG` segmentation model (4 tags: B I E S). The bytes are the raw table, not gzip.
+    pub fn load_segmenter(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let model = LinearModel::parse(bytes.to_vec())?;
+        if model.n_tags() != 4 {
+            return Err(format!("Mandarin segmenter has {} tags, want 4", model.n_tags()));
+        }
+        self.segmenter = Some(model);
+        Ok(())
+    }
+
+    pub fn has_segmenter(&self) -> bool {
+        self.segmenter.is_some()
+    }
+
     /// A run of Han characters → one numbered pinyin syllable per character ("" where unknown),
     /// by longest phrase match, then tone sandhi.
     pub fn read(&self, run: &str) -> Vec<String> {
         self.read_with_source(run).into_iter().map(|(p, _)| p).collect()
     }
 
-    /// [`read`](Self::read), with whether each reading came from a phrase (rather than the
-    /// character's own most common reading).
-    fn read_with_source(&self, run: &str) -> Vec<(String, bool)> {
+    /// [`read`](Self::read), with whether each reading came from a phrase, and the sandhi-domain
+    /// ends (one bool per character, true after the last character of a word). `None` when no
+    /// segmenter is loaded: sandhi then covers the whole run.
+    fn read_detailed(&self, run: &str) -> (Vec<(String, bool)>, Option<Vec<bool>>) {
         let cs: Vec<char> = run.chars().collect();
         let mut out: Vec<String> = Vec::with_capacity(cs.len());
         let mut from_phrase: Vec<bool> = Vec::with_capacity(cs.len());
@@ -97,10 +116,55 @@ impl MandarinLexicon {
                 out[i] = adjective.to_string();
             }
         }
-        sandhi(&cs, &mut out);
-        out.into_iter().zip(from_phrase).collect()
+        let ends = self.domain_ends(&cs, &from_phrase);
+        sandhi_bounded(&cs, &mut out, ends.as_deref());
+        (out.into_iter().zip(from_phrase).collect(), ends)
+    }
+
+    /// [`read`](Self::read), with whether each reading came from a phrase (rather than the
+    /// character's own most common reading).
+    fn read_with_source(&self, run: &str) -> Vec<(String, bool)> {
+        self.read_detailed(run).0
+    }
+
+    /// Segmenter words, with a lexicon phrase kept whole (银行 is one domain even if the tagger
+    /// splits it) and a boundary on either side of it.
+    fn domain_ends(&self, cs: &[char], from_phrase: &[bool]) -> Option<Vec<bool>> {
+        let model = self.segmenter.as_ref()?;
+        if cs.is_empty() {
+            return Some(Vec::new());
+        }
+        let tags = linear_tagger::tag_chars(model, cs, &SEG_TAGS);
+        let mut ends = linear_tagger::word_ends(&tags, 0, 2, 3);
+        let n = ends.len().min(from_phrase.len());
+        let mut i = 0;
+        while i < n {
+            if from_phrase[i] {
+                let start = i;
+                while i < n && from_phrase[i] {
+                    i += 1;
+                }
+                if start > 0 {
+                    ends[start - 1] = true;
+                }
+                for k in start..i.saturating_sub(1) {
+                    ends[k] = false;
+                }
+                ends[i - 1] = true;
+            } else {
+                i += 1;
+            }
+        }
+        if !ends.is_empty() {
+            let last = ends.len() - 1;
+            ends[last] = true;
+        }
+        Some(ends)
     }
 }
+
+/// Column order of `nlp-zh.bin`. Do not reorder.
+const SEG_TAGS: [&str; 4] = ["B", "I", "E", "S"];
 
 /// Polyphones that are adjectives after a degree word, where the character's default reading isn't
 /// (长's default zhǎng is the more frequent reading in running text: 长大, 校长, 成长).
@@ -121,16 +185,31 @@ fn set_tone(py: &mut String, t: u8) {
     }
 }
 
-fn sandhi(cs: &[char], py: &mut [String]) {
+/// `ends` is true on the last character of each sandhi domain. Inside a domain every third tone
+/// but the last becomes second; a following pass still flips a third tone that sits directly
+/// before another third tone across a domain (我|很|好 → 2-2-3). `None` is one domain, the whole run.
+fn sandhi_bounded(cs: &[char], py: &mut [String], ends: Option<&[bool]>) {
     let n = py.len();
     // 不 and 一 by the character: pinyin alone can't tell 不 bu4 from 部 bu4
     for i in 0..n {
         let next = if i + 1 < n { Some(tone(&py[i + 1])) } else { None };
-        match (cs[i], next) {
-            ('不', Some(4)) => set_tone(&mut py[i], 2),
-            ('一', Some(4)) => set_tone(&mut py[i], 2),
-            ('一', Some(1..=3)) => set_tone(&mut py[i], 4),
+        match (cs.get(i).copied(), next) {
+            (Some('不'), Some(4)) => set_tone(&mut py[i], 2),
+            (Some('一'), Some(4)) => set_tone(&mut py[i], 2),
+            (Some('一'), Some(1..=3)) => set_tone(&mut py[i], 4),
             _ => {}
+        }
+    }
+    if let Some(ends) = ends {
+        let mut start = 0;
+        for i in 0..n.min(ends.len()) {
+            if ends[i] {
+                third_tones(&mut py[start..=i]);
+                start = i + 1;
+            }
+        }
+        if start < n {
+            third_tones(&mut py[start..]);
         }
     }
     third_tones(py);
@@ -384,6 +463,7 @@ pub fn pinyin_syllable(py: &str, text: &str) -> Option<Syllable> {
         onset,
         nucleus: Segment::new(nucleus),
         coda: coda.iter().map(|c| Segment { dur: coda_dur(c), ..Segment::new(c) }).collect(),
+        tone: Some(t),
         // vowels before -n/-ng are nasalised. (Lighter neutral tones, breath 0.7 on 的 了, sounded
         // more natural but made them harder to recognise in the scramble test, so they stay full.)
         nasal_lead: (!coda.is_empty()).then_some(NASAL_LEAD),
@@ -432,8 +512,9 @@ impl FrontEnd for Mandarin<'_> {
     }
     fn word(&self, run: &str) -> Vec<Syllable> {
         let cs: Vec<char> = run.chars().collect();
+        let (read, ends) = self.0.read_detailed(run);
         let mut out: Vec<Syllable> = Vec::new();
-        for (i, ((py, phrase), c)) in self.0.read_with_source(run).iter().zip(&cs).enumerate() {
+        for (i, ((py, phrase), c)) in read.iter().zip(&cs).enumerate() {
             // erhua: 儿 after another syllable is its rhotic ending (一会儿 er5, 块儿, 哪儿), unless it's
             // a word's own syllable (女儿, 婴儿, or a phrase reading it with a tone): lyrics' 儿 is
             // mostly erhua. The data marks 哪儿/这儿/那儿 toned and lacks 婴儿-type words, hence the lists.
@@ -444,10 +525,18 @@ impl FrontEnd for Mandarin<'_> {
                 if let Some(prev) = out.last_mut() {
                     rhotacize(prev);
                     prev.text.push('儿');
+                    if ends.as_ref().is_some_and(|e| e.get(i) == Some(&true)) {
+                        prev.word_end = true;
+                    }
                     continue;
                 }
             }
-            out.extend(pinyin_syllable(py, &c.to_string()));
+            if let Some(mut syl) = pinyin_syllable(py, &c.to_string()) {
+                if ends.as_ref().is_some_and(|e| e.get(i) == Some(&true)) {
+                    syl.word_end = true;
+                }
+                out.push(syl);
+            }
         }
         out
     }
@@ -648,5 +737,160 @@ impl FrontEnd for Pinyin {
         let mut py: Vec<String> = sy.iter().map(|s| s.1.clone()).collect();
         third_tones(&mut py);
         sy.iter().zip(&py).filter_map(|((text, _), p)| pinyin_syllable(p, text)).collect()
+    }
+}
+
+/// Speak's reading of syllables the lyric router already produced (Han, toned pinyin, and any
+/// other front end in the same line). A Mandarin tone is two pitch targets through the vowel,
+/// around `f0`; a song never comes here. A neutral tone stays short and unstressed.
+pub fn speech_phrases(text: &str, syls: &[Syllable], f0: f64) -> Vec<super::english::Phrase> {
+    use super::Intonation;
+    use super::syllables::is_lyric_punct;
+    let f0 = if f0.is_finite() && f0 >= 40.0 { f0 } else { 168.0 };
+    let mut groups: Vec<Vec<&Syllable>> = vec![Vec::new()];
+    for s in syls {
+        if s.melisma == Some(true) {
+            continue;
+        }
+        groups.last_mut().unwrap().push(s);
+        if s.phrase_end {
+            groups.push(Vec::new());
+        }
+    }
+    groups.retain(|g| !g.is_empty());
+    let mut ask = Vec::new();
+    let mut q = false;
+    for c in text.chars() {
+        if c == '?' || c == '？' || c == '吗' {
+            q = true;
+        }
+        if is_lyric_punct(c) {
+            ask.push(q);
+            q = false;
+        }
+    }
+    // A loaded segmenter marks word ends inside the run. Break a long stretch there so the
+    // declination and the pause restart at a word, not only at punctuation. The question follows
+    // the punctuation group, so a minor break in front of it stays a statement. Short runs, and a
+    // lexicon with no segmenter, stay one group.
+    let mut packed: Vec<(Vec<&Syllable>, f64, bool)> = Vec::new();
+    for (gi, g) in groups.iter().enumerate() {
+        let question = ask.get(gi).copied().unwrap_or(q && gi + 1 == groups.len());
+        let mut cur: Vec<&Syllable> = Vec::new();
+        let mut since = 0usize;
+        let mut pieces: Vec<Vec<&Syllable>> = Vec::new();
+        for (i, s) in g.iter().enumerate() {
+            cur.push(*s);
+            since += 1;
+            let more = i + 1 < g.len();
+            if s.word_end && more && since >= 6 {
+                pieces.push(std::mem::take(&mut cur));
+                since = 0;
+            }
+        }
+        if !cur.is_empty() {
+            pieces.push(cur);
+        }
+        let n = pieces.len();
+        for (k, piece) in pieces.into_iter().enumerate() {
+            let last = k + 1 == n;
+            packed.push((piece, if last { 0.28 } else { 0.09 }, question && last));
+        }
+    }
+    packed
+        .into_iter()
+        .map(|(g, pause, question)| {
+            let mut segments = Vec::new();
+            let mut words = Vec::new();
+            for (i, s) in g.iter().enumerate() {
+                let decl = (0.985_f64).powi(i as i32);
+                let last = i + 1 == g.len();
+                push_spoken_syllable(&mut segments, s, f0 * decl, question && last, s.word_end && !last, last);
+                words.push(s.text.clone());
+            }
+            super::english::Phrase {
+                segments,
+                intonation: if question { Intonation::Question } else { Intonation::Statement },
+                pause,
+                words,
+            }
+        })
+        .collect()
+}
+
+/// (share of the vowel, pitch as a multiple of the syllable's f0). One row is a level tone.
+fn tone_shape(tone: u8) -> &'static [(f64, f64)] {
+    match tone {
+        1 => &[(1.0, 1.12)],
+        2 => &[(0.42, 0.90), (0.58, 1.16)],
+        3 => &[(0.45, 0.80), (0.55, 0.98)],
+        4 => &[(0.40, 1.20), (0.60, 0.84)],
+        _ => &[],
+    }
+}
+
+fn push_spoken_syllable(segs: &mut Vec<Segment>, syl: &Syllable, f0: f64, question: bool, lengthen: bool, phrase_final: bool) {
+    use super::planner::expand;
+    for o in &syl.onset {
+        segs.push(Segment { word_end: None, f0: None, ..o.clone() });
+    }
+    // A third tone that is not the last syllable of the group is the low half-third, not the
+    // citation rise. With no segmenter, sandhi has already turned those into second tones, so
+    // this only changes a third tone a word boundary kept.
+    let half = syl.tone == Some(3) && !phrase_final;
+    let full = syl.tone.and_then(|t| (1..=4).contains(&t).then(|| tone_shape(t))).unwrap_or(&[]);
+    let shape: &[(f64, f64)] = if half { &[(1.0, 0.82)] } else { full };
+    let rise = if question { 1.12 } else { 1.0 };
+    let stretch = if lengthen { 1.16 } else { 1.0 };
+    if shape.len() >= 2 && expand(&syl.nucleus.ipa).is_none() {
+        let total = 0.16 * stretch;
+        for (k, &(share, ratio)) in shape.iter().enumerate() {
+            let last = k + 1 == shape.len();
+            segs.push(Segment {
+                dur: Some(total * share),
+                stress: Some(1),
+                f0: Some(f0 * ratio * if last { rise } else { 1.0 }),
+                nasalized: syl.nucleus.nasalized,
+                word_end: None,
+                ..Segment::new(&syl.nucleus.ipa)
+            });
+        }
+    } else if let Some(t) = syl.tone {
+        let ratio = shape.last().map(|(_, r)| *r).unwrap_or(1.0);
+        segs.push(Segment {
+            dur: Some((if t == 5 { 0.08 } else { 0.15 }) * stretch),
+            stress: Some(if t == 5 { 0 } else { 1 }),
+            f0: (t != 5).then_some(f0 * ratio * rise),
+            nasalized: syl.nucleus.nasalized,
+            word_end: None,
+            ..syl.nucleus.clone()
+        });
+    } else {
+        segs.push(Segment { word_end: None, ..syl.nucleus.clone() });
+    }
+    for c in &syl.coda {
+        segs.push(Segment { word_end: None, f0: None, ..c.clone() });
+    }
+    if let Some(last) = segs.last_mut() {
+        last.word_end = Some(true);
+    }
+}
+
+#[cfg(test)]
+mod sandhi_tests {
+    use super::sandhi_bounded;
+
+    #[test]
+    fn third_tones_sandhi_inside_a_word_before_the_next_word() {
+        let cs: Vec<char> = "纸老虎".chars().collect();
+        let mut py = vec!["zhi3".into(), "lao3".into(), "hu3".into()];
+        sandhi_bounded(&cs, &mut py, Some(&[true, false, true]));
+        assert_eq!(py, ["zhi3", "lao2", "hu3"]);
+        let mut run = vec!["wo3".into(), "ni3".into(), "hao3".into()];
+        sandhi_bounded(&['我', '你', '好'], &mut run, None);
+        assert_eq!(run, ["wo2", "ni2", "hao3"]);
+        let mut two = vec!["wo3".into(), "mai3".into(), "hao3".into(), "jiu3".into()];
+        sandhi_bounded(&['我', '买', '好', '酒'], &mut two, Some(&[false, true, false, true]));
+        assert_eq!(two, ["wo2", "mai3", "hao2", "jiu3"]);
     }
 }

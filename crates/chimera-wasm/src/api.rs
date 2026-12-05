@@ -12,6 +12,7 @@ use chimera::phonetics::beatbox::{self, BeatStep};
 use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
 use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::linear_tagger::LinearModel;
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::syllables::{Lang, lyrics_in};
 use chimera::phonetics::{Segment, Syllable, finnish, ipa, songs, turkish, vowel_data};
@@ -37,6 +38,8 @@ struct State {
     g2p: EnglishG2P,
     /// the Mandarin front end's lexicon (loaded once, when lyrics first need it)
     mandarin: MandarinLexicon,
+    /// spoken-Japanese segmentation (`public/data/nlp-ja.bin.gz`), loaded with the lexicon's twin
+    ja: Option<LinearModel>,
 }
 
 thread_local! {
@@ -51,6 +54,40 @@ fn arg<T: serde::de::DeserializeOwned>(req: &Value, key: &str) -> Result<T, Stri
 
 fn to_json<T: serde::Serialize>(v: &T) -> Res {
     serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+fn b64_val(c: u8) -> Result<u8, String> {
+    Ok(match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return Err("segmenter: bad base64".into()),
+    })
+}
+
+fn decode_b64(s: &str) -> Result<Vec<u8>, String> {
+    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return Err("segmenter: bad base64 length".into());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        let av = b64_val(a)?;
+        let bv = b64_val(b)?;
+        out.push((av << 2) | (bv >> 4));
+        if c != b'=' {
+            let cv = b64_val(c)?;
+            out.push((bv << 4) | (cv >> 2));
+            if d != b'=' {
+                let dv = b64_val(d)?;
+                out.push((cv << 6) | dv);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn model<'a>(st: &'a mut State, req: &Value) -> Result<&'a mut Model, String> {
@@ -134,12 +171,39 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.mandarin.load(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
+        // raw LTAG bytes, base64, already decompressed by the page (nlp-zh.bin.gz)
+        "zhSegLoad" => {
+            let raw = decode_b64(&arg::<String>(req, "b64")?)?;
+            st.mandarin.load_segmenter(&raw)?;
+            Ok(json!(true))
+        }
+        "jaSegLoad" => {
+            let raw = decode_b64(&arg::<String>(req, "b64")?)?;
+            let model = LinearModel::parse(raw)?;
+            if model.n_tags() != 4 {
+                return Err(format!("Japanese segmenter has {} tags, want 4", model.n_tags()));
+            }
+            st.ja = Some(model);
+            Ok(json!(true))
+        }
+        "jaPhrases" => {
+            let text = arg::<String>(req, "text")?;
+            let f0 = arg::<Option<f64>>(req, "f0")?.unwrap_or(168.0);
+            to_json(&chimera::phonetics::japanese::speech_phrases(&text, st.ja.as_ref(), f0))
+        }
         // every built-in front end: pinyin, English or Turkish (`lang`, the language of
         // Latin-script words; unset: English), Korean, Russian, and Mandarin once its lexicon is loaded
         "lyricsToSyllables" => to_json(&lyrics_in(&arg::<String>(req, "text")?, &st.g2p, &st.mandarin, arg::<Option<Lang>>(req, "lang")?.unwrap_or_default())),
         // Turkish and Finnish need no dictionary: their spelling rules are the G2P
         "trPhrases" => to_json(&turkish::to_phrases(&arg::<String>(req, "text")?)),
         "fiPhrases" => to_json(&finnish::to_phrases(&arg::<String>(req, "text")?)),
+        // Han characters and toned pinyin, spoken: tones are pitch around `f0`, not a melody
+        "zhPhrases" => {
+            let text = arg::<String>(req, "text")?;
+            let f0 = arg::<Option<f64>>(req, "f0")?.unwrap_or(168.0);
+            let syls = lyrics_in(&text, &st.g2p, &st.mandarin, Lang::En);
+            to_json(&chimera::phonetics::mandarin::speech_phrases(&text, &syls, f0))
+        }
         // ---------------------------------------------------------------- creatures
         "creaturePreview" => {
             let id: String = arg(req, "id")?;

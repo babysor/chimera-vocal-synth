@@ -1,9 +1,10 @@
 //! Greedy averaged-perceptron POS tagger for spoken English.
 //!
 //! The weights live in [`MODEL`] (`pos_model.bin`), produced by
-//! `tools/train_pos_perceptron.py`: FNV-1a 64-bit feature hashes, one `i8` weight per tag,
-//! a single global scale. Argmax does not need the scale. No heap besides the returned tags,
-//! no external crate, and the table is searched in place so nothing is initialised lazily.
+//! `tools/train_pos_perceptron.py`. Lookup goes through [`super::linear_tagger`], the same table
+//! Chinese and Japanese load from a file. Argmax does not need the scale.
+
+use super::linear_tagger::{self, LinearModel};
 
 /// Tag order is the column order of the weight table. Do not reorder.
 pub const TAGS: [&str; 16] = [
@@ -73,11 +74,6 @@ impl Pos {
     }
 }
 
-const FNV_OFFSET: u64 = 14695981039346656037;
-const FNV_PRIME: u64 = 1099511628211;
-const HEADER: usize = 12;
-const RECORD: usize = 24;
-
 static MODEL: &[u8] = include_bytes!("pos_model.bin");
 
 pub fn model_bytes() -> &'static [u8] {
@@ -85,36 +81,24 @@ pub fn model_bytes() -> &'static [u8] {
 }
 
 pub fn model_scale() -> f32 {
-    f32::from_le_bytes([MODEL[8], MODEL[9], MODEL[10], MODEL[11]])
+    LinearModel::from_static(MODEL).map(|m| m.scale()).unwrap_or(0.0)
 }
+
+pub use linear_tagger::fnv_hash;
 
 pub fn model_features() -> usize {
     u16::from_le_bytes([MODEL[6], MODEL[7]]) as usize
 }
 
-/// FNV-1a 64 of `s`, the same function the trainer hashes feature strings with.
-pub fn fnv_hash(s: &str) -> u64 {
-    fnv_feed(FNV_OFFSET, s.as_bytes())
-}
-
-fn fnv_feed(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
-
 fn hash_kv(key: &[u8], val: &str) -> u64 {
-    fnv_feed(fnv_feed(FNV_OFFSET, key), val.as_bytes())
+    linear_tagger::fnv_feed(linear_tagger::fnv_feed(linear_tagger::FNV_OFFSET, key), val.as_bytes())
 }
 
 fn hash_pair(prefix: &[u8], a: &str, b: &str) -> u64 {
-    let mut h = fnv_feed(FNV_OFFSET, prefix);
-    h = fnv_feed(h, a.as_bytes());
-    h = fnv_feed(h, b"|");
-    h = fnv_feed(h, b.as_bytes());
-    h
+    let mut h = linear_tagger::fnv_feed(linear_tagger::FNV_OFFSET, prefix);
+    h = linear_tagger::fnv_feed(h, a.as_bytes());
+    h = linear_tagger::fnv_feed(h, b"|");
+    linear_tagger::fnv_feed(h, b.as_bytes())
 }
 
 fn prefix(w: &str, n: usize) -> &str {
@@ -170,31 +154,11 @@ fn shape_of(w: &str) -> &'static str {
     "L"
 }
 
-fn lookup(hash: u64) -> Option<&'static [u8]> {
-    let n = model_features();
-    let mut lo = 0usize;
-    let mut hi = n;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let off = HEADER + mid * RECORD;
-        let h = u64::from_le_bytes(MODEL[off..off + 8].try_into().unwrap());
-        match h.cmp(&hash) {
-            std::cmp::Ordering::Equal => return Some(&MODEL[off + 8..off + RECORD]),
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-        }
-    }
-    None
+fn add(model: &LinearModel, scores: &mut [i32; 16], hash: u64) {
+    model.add(scores, hash);
 }
 
-fn add(scores: &mut [i32; 16], hash: u64) {
-    let Some(w) = lookup(hash) else { return };
-    for t in 0..16 {
-        scores[t] += w[t] as i8 as i32;
-    }
-}
-
-fn decode(words: &[&str]) -> Vec<Pos> {
+fn decode(model: &LinearModel, words: &[&str]) -> Vec<Pos> {
     let mut tags = Vec::with_capacity(words.len());
     let mut prev = "NONE";
     let mut prev2 = "NONE";
@@ -203,23 +167,23 @@ fn decode(words: &[&str]) -> Vec<Pos> {
         let pw = if i > 0 { words[i - 1] } else { "<s>" };
         let nw = if i + 1 < words.len() { words[i + 1] } else { "</s>" };
         let mut scores = [0i32; 16];
-        add(&mut scores, fnv_feed(FNV_OFFSET, b"bias"));
-        add(&mut scores, hash_kv(b"w=", w));
-        add(&mut scores, hash_kv(b"s1=", suffix(w, 1)));
-        add(&mut scores, hash_kv(b"s2=", suffix(w, 2)));
-        add(&mut scores, hash_kv(b"s3=", suffix(w, 3)));
-        add(&mut scores, hash_kv(b"s4=", suffix(w, 4)));
-        add(&mut scores, hash_kv(b"p1=", prefix(w, 1)));
-        add(&mut scores, hash_kv(b"p2=", prefix(w, 2)));
-        add(&mut scores, hash_kv(b"p3=", prefix(w, 3)));
-        add(&mut scores, hash_kv(b"sh=", shape_of(w)));
-        add(&mut scores, hash_kv(b"pw=", pw));
-        add(&mut scores, hash_kv(b"nw=", nw));
-        add(&mut scores, hash_pair(b"ww=", pw, w));
-        add(&mut scores, hash_pair(b"wn=", w, nw));
-        add(&mut scores, hash_kv(b"pt=", prev));
-        add(&mut scores, hash_kv(b"pt2=", prev2));
-        add(&mut scores, hash_pair(b"pwt=", pw, prev));
+        add(model, &mut scores, fnv_hash("bias"));
+        add(model, &mut scores, hash_kv(b"w=", w));
+        add(model, &mut scores, hash_kv(b"s1=", suffix(w, 1)));
+        add(model, &mut scores, hash_kv(b"s2=", suffix(w, 2)));
+        add(model, &mut scores, hash_kv(b"s3=", suffix(w, 3)));
+        add(model, &mut scores, hash_kv(b"s4=", suffix(w, 4)));
+        add(model, &mut scores, hash_kv(b"p1=", prefix(w, 1)));
+        add(model, &mut scores, hash_kv(b"p2=", prefix(w, 2)));
+        add(model, &mut scores, hash_kv(b"p3=", prefix(w, 3)));
+        add(model, &mut scores, hash_kv(b"sh=", shape_of(w)));
+        add(model, &mut scores, hash_kv(b"pw=", pw));
+        add(model, &mut scores, hash_kv(b"nw=", nw));
+        add(model, &mut scores, hash_pair(b"ww=", pw, w));
+        add(model, &mut scores, hash_pair(b"wn=", w, nw));
+        add(model, &mut scores, hash_kv(b"pt=", prev));
+        add(model, &mut scores, hash_kv(b"pt2=", prev2));
+        add(model, &mut scores, hash_pair(b"pwt=", pw, prev));
         let mut best = 0usize;
         let mut bv = scores[0];
         for t in 1..16 {
@@ -267,7 +231,8 @@ fn post_pass(words: &[&str], tags: &mut [Pos]) {
 
 /// Tags one punctuation chunk. Words are already lowercased, as `to_phrases` splits them.
 pub fn tag_sentence(words: &[&str]) -> Vec<Pos> {
-    let mut tags = decode(words);
+    let model = LinearModel::from_static(MODEL).expect("pos model");
+    let mut tags = decode(&model, words);
     post_pass(words, &mut tags);
     tags
 }

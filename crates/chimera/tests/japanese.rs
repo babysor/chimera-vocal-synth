@@ -4,7 +4,7 @@
 //! sung through the planner and the voice.
 use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, HumanBody};
 use chimera::phonetics::english::{EnglishG2P, arpabet_to_segments};
-use chimera::phonetics::japanese::Japanese;
+use chimera::phonetics::japanese::{self, Japanese};
 use chimera::phonetics::korean::Korean;
 use chimera::phonetics::mandarin::{Mandarin, MandarinLexicon, Pinyin};
 use chimera::phonetics::russian::Russian;
@@ -467,6 +467,48 @@ fn a_voiced_wa_row_kana_reads_alike_however_it_is_typed() {
     assert_eq!(sung("わゝ"), "wa.wa");
     assert_eq!(shown("わゞ"), ["わ", "ゞ"]);
     assert_eq!(shown("ﾜﾞｲﾝ"), ["ﾜﾞ", "ｲ", "ﾝ"]);
+}
+
+#[test]
+fn a_loaded_segmenter_reads_topic_ha_as_wa() {
+    use std::io::Read;
+    let path = format!("{}/../../public/data/nlp-ja.bin.gz", env!("CARGO_MANIFEST_DIR"));
+    let mut raw = Vec::new();
+    flate2::read::GzDecoder::new(&std::fs::read(&path).unwrap()[..]).read_to_end(&mut raw).unwrap();
+    assert!(raw.len() < 120_000, "{}", raw.len());
+    let model = chimera::phonetics::linear_tagger::LinearModel::parse(raw).unwrap();
+    let ipa = |text: &str| {
+        japanese::speech_phrases(text, Some(&model), 168.0)
+            .into_iter()
+            .flat_map(|p| p.segments)
+            .map(|s| s.ipa)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let cat = ipa("ねこはそこにいます。");
+    let greet = ipa("こんにちは。");
+    eprintln!("cat {cat}");
+    eprintln!("greet {greet}");
+    assert!(cat.split_whitespace().any(|p| p == "w"), "topic は should be wa: {cat}");
+    assert!(greet.contains("w"), "こんにちは keeps its wa: {greet}");
+    // a new accent phrase starts low again, so pitch dips. One phrase only rises.
+    let p = japanese::speech_phrases("ねこはそこにいます。", Some(&model), 168.0);
+    let f0: Vec<f64> = p[0].segments.iter().filter_map(|s| s.f0).collect();
+    let dips = f0.windows(2).filter(|w| w[1] + 5.0 < w[0]).count();
+    assert!(dips >= 2, "accent phrases {dips}: {f0:?}");
+}
+
+#[test]
+fn spoken_kana_is_heiban_and_does_not_change_singing() {
+    let p = japanese::speech_phrases("ねこ。", None, 168.0);
+    let f0: Vec<f64> = p[0].segments.iter().filter_map(|s| s.f0).collect();
+    assert!(f0.len() >= 2, "{f0:?}");
+    assert!(f0[0] < f0[1], "first mora low, the rest high: {f0:?}");
+    let q = japanese::speech_phrases("ねこ？", None, 168.0);
+    let qf: Vec<f64> = q[0].segments.iter().filter_map(|s| s.f0).collect();
+    assert!(qf.last().unwrap() > f0.last().unwrap());
+    // singing still reads は as ha, including inside こんにちは's special case
+    assert!(sung("ねこ").contains('e'));
 }
 
 #[test]
