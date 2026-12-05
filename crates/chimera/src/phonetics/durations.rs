@@ -268,12 +268,21 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
         })
         .collect();
     // Klatt transcribes a vowel and its /ɹ/ as one nucleus (/AR/ "bar", /OR/ "boar"...), where the
-    // G2P gives two segments: without this the pair gets the vowel's whole span and the /ɹ/'s on top
+    // G2P gives two segments: without this the pair gets the vowel's whole span and the /ɹ/'s on top.
+    // The same split applies to unstressed /ɚ/ + prevocalic /ɹ/ ("every", "memory", "around").
     for i in 0..n.saturating_sub(1) {
         // (a vowel in the next word doesn't make it an onset: "car is" has "car"'s nucleus)
         let coda = i + 2 >= n || word[i + 2] != word[i + 1] || !inf[i + 2].vowel;
-        if inf[i].vowel && segs[i + 1].ipa == "ɹ" && word[i + 1] == word[i] && coda && segs[i].dur.is_none() && segs[i + 1].dur.is_none() {
-            durs[i] = (durs[i] - durs[i + 1]).max(NUCLEUS_VOWEL_MIN);
+        let rhotic_split = coda || segs[i].ipa.starts_with('ɚ');
+        if inf[i].vowel && segs[i + 1].ipa == "ɹ" && word[i + 1] == word[i] && rhotic_split && segs[i].dur.is_none() && segs[i + 1].dur.is_none() {
+            // Stressed /ɪɹ/ ("clear", "near", "here", "fear", "beer") averages ~70 ms /ɪ/ + 80 ms /ɹ/
+            // in TSP; subtracting /ɹ/ from lax /ɪ/'s 135 ms inherent otherwise crushes it to 40 ms.
+            let floor = if coda && segs[i].ipa.starts_with('ɪ') && segs[i].stress.unwrap_or(0) > 0 {
+                65.0
+            } else {
+                NUCLEUS_VOWEL_MIN
+            };
+            durs[i] = (durs[i] - durs[i + 1]).max(floor);
         }
     }
     // a long sound: the rules' duration, so many times over

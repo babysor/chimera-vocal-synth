@@ -727,6 +727,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         if o.english_speech {
             const DH_CURL_DOM: &[ArticKey] = &[ArticKey::TtX, ArticKey::TtY, ArticKey::TtCurl];
             const PRE_R_EH_HEIGHT_BLEND: f64 = 0.65;
+            const PRE_R_IH_HEIGHT_BLEND: f64 = 0.65;
             const PRE_R_HEIGHT_KEYS: [ArticKey; 3] = [ArticKey::TbY, ArticKey::Jaw, ArticKey::LipAp];
             for s in segs.iter_mut() {
                 if matches!(s.ipa, "ð" | "θ") {
@@ -734,27 +735,34 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         d.targets.set(ArticKey::TtCurl, 0.0);
                         d.dominant = DH_CURL_DOM;
                     }
+                } else if s.ipa == "ɹ" {
+                    if let Some(d) = s.def.as_mut() {
+                        d.targets.set(ArticKey::Larynx, -0.8);
+                        d.targets.set(ArticKey::Root, -0.9);
+                    }
                 }
             }
             let e_v = vowel_artic("e", body);
+            let i_v = vowel_artic("i", body);
             for i in 0..n.saturating_sub(1) {
                 let same_word_coda_r = segs[i].vowel.is_some()
                     && !segs[i].word_end
                     && segs[i + 1].ipa == "ɹ"
                     && (segs[i + 1].word_end || segs.get(i + 2).is_none_or(|nx| nx.vowel.is_none()));
                 if same_word_coda_r {
-                    if segs[i].ipa == "ɛ\u{0320}" {
-                        if let (Some(v), Some(e_v)) = (segs[i].vowel.as_mut(), e_v.as_ref()) {
-                            for k in PRE_R_HEIGHT_KEYS {
-                                if let (Some(x), Some(t)) = (v.get(k), e_v.get(k)) {
-                                    v.set(k, x + PRE_R_EH_HEIGHT_BLEND * (t - x));
-                                }
+                    let raise_to = if segs[i].ipa == "ɛ\u{0320}" {
+                        e_v.as_ref().map(|t| (t, PRE_R_EH_HEIGHT_BLEND))
+                    } else if segs[i].ipa.starts_with('ɪ') && segs[i].stress.unwrap_or(0) > 0 {
+                        i_v.as_ref().map(|t| (t, PRE_R_IH_HEIGHT_BLEND))
+                    } else {
+                        None
+                    };
+                    if let (Some(v), Some((target, blend))) = (segs[i].vowel.as_mut(), raise_to) {
+                        for k in PRE_R_HEIGHT_KEYS {
+                            if let (Some(x), Some(t)) = (v.get(k), target.get(k)) {
+                                v.set(k, x + blend * (t - x));
                             }
                         }
-                    }
-                    if let Some(d) = segs[i + 1].def.as_mut() {
-                        d.targets.set(ArticKey::Larynx, -0.8);
-                        d.targets.set(ArticKey::Root, -0.9);
                     }
                 }
             }
@@ -950,6 +958,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             }
             Manner::Fricative | Manner::Approximant | Manner::Lateral => {
                 let mut a = t0;
+                let mut b = t1;
+                if spoken && o.english_speech && def.ipa == "ɹ" {
+                    a = t0 - 0.018;
+                    if next_vowel {
+                        b = js_max(t0 + 0.015, t1 - 0.020);
+                    }
+                }
                 if spoken && def.ipa == "w" && prev_seg.is_some_and(|p| p.ipa == "s" && !p.word_end) {
                     a += o.w_after_s_late.unwrap_or(0.025);
                 }
@@ -963,7 +978,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if spoken && def.ipa == "f" && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(voiceless_fric_before_f) {
                     a = js_max(times[i - 1].t0 + 0.02, t0 - CROSS_FRIC_F_LEAD);
                 }
-                add_oral(&def.targets, js_min(a, t1 - 0.02), t1, 1.3 * fast, def.ipa);
+                add_oral(&def.targets, js_min(a, b - 0.02), b, 1.3 * fast, def.ipa);
             }
             Manner::Glottal | Manner::Vowel => {}
         }
@@ -1065,6 +1080,18 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             } else {
                 let mut end = t1 + 0.005;
                 let mut from = t0 - 0.015;
+                let mut ramp_in = 0.03;
+                let prev_sonorant = prev_seg.is_some_and(|p| {
+                    p.vowel.is_some()
+                        || p.def.as_ref().is_some_and(|d| {
+                            d.voicing == Voicing::Voiced
+                                && matches!(d.manner, Manner::Approximant | Manner::Lateral | Manner::Nasal)
+                        })
+                });
+                if spoken && o.english_speech && def.manner == Manner::Fricative && prev_sonorant {
+                    from = t0;
+                    ramp_in = 0.025;
+                }
                 if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
                     from = js_max(times[i - 1].t0 + 0.01, from - HOMORGANIC_FRIC_LEAD);
                 }
@@ -1078,7 +1105,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         }
                     }
                 }
-                gestures.push(Gesture::new(from, end, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
+                gestures.push(Gesture::new(from, end, ramp_in, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
             }
         } else if def.ipa == "ð" && def.manner == Manner::Stop {
             gestures.push(Gesture::new(t0 - 0.015, t1, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, DH_OPENING)).label("stop-like ð"));

@@ -817,6 +817,21 @@ fn apply_allophones(segs: &mut Vec<Segment>) {
             segs[i].ipa = "ɫ".into();
         }
     }
+    // General American prevocalic /ɹ/ after a rhotic vowel inside a word (CMUdict ER0/ER1 + V:
+    // "every", "memory", "delivery", "battery", "hurry", "around"). Without a consonantal /ɹ/
+    // onset, the two adjacent vowels overlap and shorten the following unstressed /i/.
+    let mut prevoc_r = Vec::new();
+    for i in 0..segs.len().saturating_sub(1) {
+        if segs[i].word_end != Some(true)
+            && matches!(base_of(&segs[i].ipa), "ɚ" | "ɝ")
+            && is_vowel(&segs[i + 1].ipa)
+        {
+            prevoc_r.push(i + 1);
+        }
+    }
+    for at in prevoc_r.into_iter().rev() {
+        segs.insert(at, Segment { ipa: "ɹ".into(), stress: Some(0), ..Default::default() });
+    }
 }
 
 /// A stressed vowel starting a word after a vowel in the same phrase ("saw apples"):

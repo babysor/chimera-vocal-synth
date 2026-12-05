@@ -370,3 +370,76 @@ fn locative_there_keeps_stressed_eh_while_existential_there_destresses() {
         assert_eq!(there_vowel(s), ("ɛ".into(), Some(0)), "{s}");
     }
 }
+
+#[test]
+fn er_plus_vowel_inserts_prevocalic_r_inside_word_only() {
+    let g = g2p();
+    let phrase_ipa = |text: &str| -> String {
+        g.to_phrases(text).into_iter().flat_map(|p| p.segments).map(|s| base_of(&s.ipa).to_string()).collect()
+    };
+    for (word, expected_sub) in [
+        ("every", "vɚɹi"),
+        ("battery", "ɾɚɹi"),
+        ("memory", "mɚɹi"),
+        ("delivery", "vɚɹi"),
+        ("hurry", "hɝɹi"),
+        ("around", "ɚɹaʊ"),
+    ] {
+        let ipa = phrase_ipa(word);
+        assert!(ipa.contains(expected_sub), "{word} -> {ipa:?} should contain {expected_sub:?}");
+    }
+    // Cross-word /ɚ/ + vowel must NOT insert an intrusive /ɹ/.
+    for phrase in ["over it", "butter is"] {
+        let ipa = phrase_ipa(phrase);
+        assert!(!ipa.contains("ɚɹ"), "{phrase:?} -> {ipa:?} must not insert cross-word /ɹ/");
+    }
+}
+
+#[test]
+fn every_third_keeps_i_open_before_voiceless_fricative() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let phrases: Vec<PhraseInput> = g
+        .to_phrases("The bill was paid every third week.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    let idx = plan.segments.windows(3).position(|w| w[0].ipa == "ɹ" && w[1].ipa.starts_with('i') && w[2].ipa == "θ").expect("every third ɹ+i+θ");
+    let r = &plan.segments[idx];
+    let iy = &plan.segments[idx + 1];
+    let th = &plan.segments[idx + 2];
+    assert!(iy.t1 - iy.t0 >= 0.070, "every /i/ should not be crushed: {:.3} s", iy.t1 - iy.t0);
+    // Prevocalic /ɹ/ starts early and releases before /i/ so F2 can rise into /i/.
+    let r_gest = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("ɹ") && (g.t1 - r.t1).abs() < 0.03).expect("/ɹ/ gesture");
+    assert!(r_gest.t1 < r.t1 - 0.015, "/ɹ/ should release early into /i/: gest.t1={:.3}, seg.t1={:.3}", r_gest.t1, r.t1);
+    // Voiceless /θ/ abduction after a vowel must start at t0 (not 15 ms early) so /i/ stays voiced.
+    let th_abd = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("voiceless") && (g.t0 - th.t0).abs() < 0.025).expect("/θ/ abduction");
+    assert!((th_abd.t0 - th.t0).abs() < 0.002, "/θ/ abduction should start at t0={:.3}, got {:.3}", th.t0, th_abd.t0);
+}
+
+#[test]
+fn clear_spring_preserves_ih_r_nucleus_and_r_voicing_before_s() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let phrases: Vec<PhraseInput> = g
+        .to_phrases("The source of the huge river is the clear spring.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    let idx = plan.segments.windows(4).position(|w| w[0].ipa == "l" && w[1].ipa.starts_with('ɪ') && w[2].ipa == "ɹ" && w[3].ipa == "s").expect("clear spring l+ɪ+ɹ+s");
+    let ih = &plan.segments[idx + 1];
+    let s_seg = &plan.segments[idx + 3];
+    // Stressed /ɪ/ before coda /ɹ/ must not be crushed to the 46.5 ms floor.
+    assert!(ih.t1 - ih.t0 >= 0.070, "clear /ɪ/ too short: {:.3} s", ih.t1 - ih.t0);
+    // Voiceless /s/ after coda /ɹ/ starts abduction at t0 (not 15 ms early) so /ɹ/ stays voiced.
+    let s_abd = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("voiceless") && (g.t0 - s_seg.t0).abs() < 0.025).expect("/s/ abduction");
+    assert!((s_abd.t0 - s_seg.t0).abs() < 0.002, "/s/ abduction after /ɹ/ should start at t0={:.3}, got {:.3}", s_seg.t0, s_abd.t0);
+}
