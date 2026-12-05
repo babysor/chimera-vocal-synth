@@ -2,6 +2,7 @@
 //! rules otherwise; American flapping and dark /l/; numbers spelled out; punctuation → phrase
 //! breaks and intonation.
 
+use super::pos_tagger::{self, Pos};
 use super::syllables::WordSource;
 use super::{Intonation, Segment};
 use crate::anatomy::human::BodyMix;
@@ -151,9 +152,9 @@ const VOWELS: [&str; 18] = ["ɑ", "æ", "ʌ", "ə", "ɔ", "aʊ", "aɪ", "ɛ", "�
 fn is_vowel(ipa: &str) -> bool {
     VOWELS.contains(&base_of(ipa))
 }
-/// The dictionary keeps one pronunciation per word; for these homographs it kept the rarer one
-/// (the verb "wind", past-tense "read"). Telling them apart needs grammar; the common reading wins.
-fn homograph(w: &str) -> Option<&'static str> {
+/// Citation / no-context reading. The dictionary kept the rarer one of these six (verb "wind",
+/// past "read"); without a tag the common reading still wins, so `word()` stays as it was.
+fn legacy_homograph(w: &str) -> Option<&'static str> {
     Some(match w {
         "wind" => "W IH1 N D",
         "read" => "R IY1 D",
@@ -161,6 +162,125 @@ fn homograph(w: &str) -> Option<&'static str> {
         "lead" => "L IY1 D",
         "close" => "K L OW1 Z",
         "wound" => "W UW1 N D",
+        _ => return None,
+    })
+}
+
+fn pos_verb(pos: Pos) -> bool {
+    matches!(pos, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng)
+}
+
+/// POS (plus a couple of local cues the probe sentences make obvious) picks the reading.
+/// `None` is the citation path used by singing and by `word()` with no sentence.
+fn homograph_phones(w: &str, pos: Option<Pos>, prev: &str, next: &str) -> Option<&'static str> {
+    let Some(pos) = pos else { return legacy_homograph(w) };
+    Some(match w {
+        "read" => {
+            if pos == Pos::VerbPast || next == "yesterday" || prev == "had" {
+                "R EH1 D"
+            } else {
+                "R IY1 D"
+            }
+        }
+        "live" => {
+            if matches!(pos, Pos::Adj | Pos::Adv) || matches!(next, "music" | "broadcast" | "concert" | "television" | "tv") {
+                "L AY1 V"
+            } else {
+                "L IH1 V"
+            }
+        }
+        "lead" => {
+            if matches!(pos, Pos::Noun | Pos::Adj) || matches!(next, "pipes" | "pipe" | "paint" | "poison") {
+                "L EH1 D"
+            } else {
+                "L IY1 D"
+            }
+        }
+        "wind" => {
+            if pos_verb(pos) || matches!(prev, "to" | "will" | "would" | "can" | "could") {
+                "W AY1 N D"
+            } else {
+                "W IH1 N D"
+            }
+        }
+        "close" => {
+            if matches!(pos, Pos::Adj | Pos::Adv) || matches!(prev, "very" | "too" | "so" | "really" | "quite") {
+                "K L OW1 S"
+            } else {
+                "K L OW1 Z"
+            }
+        }
+        "wound" => {
+            if pos == Pos::VerbPast { "W AW1 N D" } else { "W UW1 N D" }
+        }
+        "record" => {
+            if pos_verb(pos) || matches!(prev, "will" | "would" | "to" | "can" | "could" | "shall" | "should") {
+                "R IH0 K AO1 R D"
+            } else {
+                "R EH1 K ER0 D"
+            }
+        }
+        "present" => {
+            if pos_verb(pos) { "P R IH0 Z EH1 N T" } else { "P R EH1 Z AH0 N T" }
+        }
+        "tear" => {
+            if pos == Pos::Noun { "T IH1 R" } else { "T EH1 R" }
+        }
+        "bow" => {
+            if pos == Pos::Noun { "B OW1" } else { "B AW1" }
+        }
+        "use" => {
+            if pos_verb(pos) { "Y UW1 Z" } else { "Y UW1 S" }
+        }
+        "house" => {
+            if pos_verb(pos) { "HH AW1 Z" } else { "HH AW1 S" }
+        }
+        "minute" => {
+            if pos == Pos::Adj { "M AY0 N UW1 T" } else { "M IH1 N AH0 T" }
+        }
+        "object" => {
+            if pos_verb(pos) { "AH0 B JH EH1 K T" } else { "AA1 B JH EH0 K T" }
+        }
+        "project" => {
+            if pos_verb(pos) { "P R AH0 JH EH1 K T" } else { "P R AA1 JH EH0 K T" }
+        }
+        "produce" => {
+            if pos == Pos::Noun { "P R OW1 D UW0 S" } else { "P R AH0 D UW1 S" }
+        }
+        "desert" => {
+            if pos_verb(pos) { "D IH0 Z ER1 T" } else { "D EH1 Z ER0 T" }
+        }
+        "refuse" => {
+            if pos == Pos::Noun { "R EH1 F Y UW0 S" } else { "R AH0 F Y UW1 Z" }
+        }
+        "permit" => {
+            if pos == Pos::Noun { "P ER1 M IH0 T" } else { "P ER0 M IH1 T" }
+        }
+        "content" => {
+            if pos == Pos::Noun { "K AA1 N T EH0 N T" } else { "K AH0 N T EH1 N T" }
+        }
+        "contrast" => {
+            if pos_verb(pos) { "K AH0 N T R AE1 S T" } else { "K AA1 N T R AE0 S T" }
+        }
+        "separate" => {
+            if pos == Pos::Adj { "S EH1 P R IH0 T" } else { "S EH1 P ER0 EY2 T" }
+        }
+        "bass" => {
+            if matches!(next, "guitar" | "clef" | "drum" | "voice" | "player" | "line" | "note")
+                || matches!(prev, "double" | "upright" | "electric")
+            {
+                "B EY1 S"
+            } else {
+                "B AE1 S"
+            }
+        }
+        "does" => {
+            if pos == Pos::Noun { "D OW1 Z" } else { "D AH1 Z" }
+        }
+        "sow" => {
+            if pos_verb(pos) { "S OW1" } else { "S AW1" }
+        }
+        // "row" (a line, to row) shares /oʊ/; the quarrel noun is not separable by tag.
         _ => return None,
     })
 }
@@ -185,6 +305,16 @@ fn is_existential_there(said: &[String], k: usize) -> bool {
         && k > 0
         && listed(EXISTENTIAL_INV_AUX, &said[k - 1])
         && (k == 1 || (k == 2 && is_wh_word(&said[0])))
+}
+
+/// The tested "there is / is there" patterns win. A tag of EX also destresses "there" when the
+/// next word is a verb the closed list missed ("there lived"), and never a phrase-final locative.
+fn there_unstressed(said: &[String], tags: &[Pos], k: usize) -> bool {
+    if is_existential_there(said, k) {
+        return true;
+    }
+    tags.get(k) == Some(&Pos::Ex)
+        && matches!(tags.get(k + 1), Some(Pos::Aux | Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng))
 }
 
 /// No schwa weak form in Standard English (Gimson / Wells). Prepositions
@@ -360,24 +490,131 @@ const PHRASE_PREP: &str = "on in at to for with from under over across through b
 const PHRASE_CONJ: &str = "and but";
 const PHRASE_CLAUSE: &str = "when if because who that";
 const CLAUSE_PAUSE: f64 = 0.22;
+/// Left or right members that are not compound nouns: frequent adjectives and adverbs the tagger
+/// sometimes calls NOUN on short sentences ("round bowls", "straight"). A verb lemma is blocked
+/// in `compound_blocked` so "paper walks" is not deaccented.
+const COMPOUND_BLOCK: &str = "round pink loud pale bitter purple gentle straight narrow smooth tall heavy quiet bright dark cold warm fast slow hard large small fine late green thin wet long clear cheap fresh shy rich brown deep short huge plain soft sharp sweet black white blue red young old new big high low full ready simple";
 
-fn heavy_subject(words: &[String]) -> Option<usize> {
-    first_finite(words).filter(|&i| i >= 3 || words[..i].iter().any(|w| w == "of"))
+fn pos_finite(words: &[String], tags: &[Pos], i: usize) -> bool {
+    if i > 0 && words[i - 1] == "to" {
+        return false;
+    }
+    if !matches!(tags[i], Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::Aux) {
+        return false;
+    }
+    if matches!(words[i].as_str(), "can" | "may" | "will") {
+        return false;
+    }
+    if let Some(lem) = verb_lemma(&words[i])
+        && listed(VERB_AMBIG, &lem)
+    {
+        return false;
+    }
+    // Prenominal participle: "the parked truck", not "the girl sold bonds" (next is not a bare noun
+    // after a determiner). "sold bonds" has a noun on the left, so it stays finite.
+    if tags[i] == Pos::VerbPast
+        && matches!(tags.get(i + 1), Some(Pos::Noun))
+        && i > 0
+        && matches!(tags[i - 1], Pos::Det | Pos::Adj)
+    {
+        return false;
+    }
+    true
 }
 
-fn phrase_cuts(words: &[String]) -> Vec<(usize, f64)> {
-    let subject = heavy_subject(words);
+fn is_rel_marker(w: &str, tag: Pos) -> bool {
+    match w {
+        "who" | "which" => true,
+        "that" => !matches!(tag, Pos::Det | Pos::Adj | Pos::Adv | Pos::Noun),
+        _ => false,
+    }
+}
+
+fn rel_marker_before(words: &[String], tags: &[Pos], i: usize) -> bool {
+    words[..i].iter().zip(tags).any(|(w, t)| is_rel_marker(w, *t))
+}
+
+/// First finite verb by tag, skipping the verb inside a relative clause so
+/// "sister who lives abroad repaired" breaks at "repaired", not at "lives".
+fn first_pos_main(words: &[String], tags: &[Pos]) -> Option<usize> {
+    let mut in_rel = false;
+    let mut skipped = None;
+    for i in 0..words.len() {
+        if i > 0 && is_rel_marker(&words[i], tags[i]) {
+            in_rel = true;
+            continue;
+        }
+        if !pos_finite(words, tags, i) {
+            continue;
+        }
+        if in_rel {
+            in_rel = false;
+            skipped = Some(i);
+            continue;
+        }
+        return Some(i);
+    }
+    skipped
+}
+
+fn is_aux_word(w: &str) -> bool {
+    listed(FINITE_AUX, w) || matches!(w, "can" | "may" | "will")
+}
+
+fn clause_between(words: &[String], tags: &[Pos], a: usize, b: usize) -> bool {
+    (a + 1..b).any(|j| word_in_cut_list(PHRASE_CLAUSE, &words[j], tags[j]))
+}
+
+/// Where the subject pause goes. The old lemma list wins when it already found a verb, so the
+/// Harvard sentences keep their breaks. A tag adds a verb the list missed when it is an *-ed*
+/// form ("designed", "repaired"), moves the break out of a relative clause, or prefers a real
+/// verb over a later auxiliary across a subordinator ("close ... because ... is").
+fn phrasing_verb(words: &[String], tags: &[Pos]) -> Option<usize> {
+    if tags.len() != words.len() {
+        return first_finite(words);
+    }
+    let old = first_finite(words);
+    let pos = first_pos_main(words, tags);
+    match (old, pos) {
+        (None, Some(p)) if words[p].ends_with("ed") => Some(p),
+        (None, _) => None,
+        (Some(o), Some(p))
+            if p < o && matches!(tags[p], Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg) && is_aux_word(&words[o]) && clause_between(words, tags, p, o) =>
+        {
+            Some(p)
+        }
+        (Some(o), Some(p)) if p > o && rel_marker_before(words, tags, o) && words[p].ends_with("ed") => Some(p),
+        (Some(o), _) => Some(o),
+    }
+}
+
+fn word_in_cut_list(list: &str, w: &str, tag: Pos) -> bool {
+    if listed(list, w) {
+        return true;
+    }
+    list == PHRASE_CLAUSE
+        && tag == Pos::Conj
+        && matches!(w, "although" | "though" | "while" | "which" | "whereas" | "unless" | "whether" | "since")
+}
+
+fn heavy_subject(words: &[String], verb: Option<usize>) -> Option<usize> {
+    verb.filter(|&i| i >= 3 || words[..i].iter().any(|w| w == "of"))
+}
+
+fn phrase_cuts(words: &[String], tags: &[Pos]) -> Vec<(usize, f64)> {
+    let verb = phrasing_verb(words, tags);
+    let subject = heavy_subject(words, verb);
     let mut cuts: Vec<(usize, f64)> = Vec::new();
     if let Some(at) = subject {
         cuts.push((at, SUBJECT_PAUSE));
     }
-    if let Some(c) = choose_extra(words, subject, PHRASE_PREP, 1, 2, true, SUBJECT_PAUSE) {
+    if let Some(c) = choose_extra(words, tags, subject, verb, PHRASE_PREP, 1, 2, true, SUBJECT_PAUSE) {
         cuts.push(c);
     }
-    if let Some(c) = choose_extra(words, subject, PHRASE_CONJ, 3, 2, false, SUBJECT_PAUSE) {
+    if let Some(c) = choose_extra(words, tags, subject, verb, PHRASE_CONJ, 3, 2, false, SUBJECT_PAUSE) {
         cuts.push(c);
     }
-    if let Some(c) = choose_extra(words, subject, PHRASE_CLAUSE, 2, 1, false, CLAUSE_PAUSE) {
+    if let Some(c) = choose_extra(words, tags, subject, verb, PHRASE_CLAUSE, 2, 1, false, CLAUSE_PAUSE) {
         cuts.push(c);
     }
     cuts.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.partial_cmp(&a.1).unwrap()));
@@ -400,15 +637,15 @@ fn phrase_cuts(words: &[String]) -> Vec<(usize, f64)> {
     cuts
 }
 
-fn choose_extra(words: &[String], subject: Option<usize>, list: &str, min_before: usize, min_after: usize, after_verb: bool, pause: f64) -> Option<(usize, f64)> {
-    let verb = first_finite(words);
+fn choose_extra(words: &[String], tags: &[Pos], subject: Option<usize>, verb: Option<usize>, list: &str, min_before: usize, min_after: usize, after_verb: bool, pause: f64) -> Option<(usize, f64)> {
     let spans: Vec<(usize, usize)> = match subject {
         Some(at) => vec![(0, at), (at, words.len())],
         None => vec![(0, words.len())],
     };
     for (lo, hi) in spans {
         for j in lo..hi {
-            if !listed(list, &words[j]) {
+            let tag = tags.get(j).copied().unwrap_or(Pos::Noun);
+            if !word_in_cut_list(list, &words[j], tag) {
                 continue;
             }
             if after_verb && !verb.is_some_and(|v| j > v) {
@@ -420,6 +657,51 @@ fn choose_extra(words: &[String], subject: Option<usize>, list: &str, min_before
         }
     }
     None
+}
+
+fn compound_blocked(w: &str) -> bool {
+    w.contains('\'') || listed(COMPOUND_BLOCK, w) || verb_lemma(w).is_some()
+}
+
+/// "out" stays unstressed: promoting it in "watch out" hurts exclamation UTMOS.
+const PARTICLES: &str = "up off on in down away back over through";
+
+fn particle_licensed(tags: &[Pos], k: usize) -> bool {
+    if k == 0 {
+        return false;
+    }
+    if pos_verb(tags[k - 1]) {
+        return true;
+    }
+    k >= 2 && tags[k - 1] == Pos::Pron && pos_verb(tags[k - 2])
+}
+
+/// Right-headed pitch on NOUN+NOUN ("coffee shop", "post office", "stone bridge"): the right
+/// noun keeps its duration but is not a nuclear candidate (`pitch_role = 4`), giving English
+/// compound left-stress ("COFFEE shop", "POST office", "STONE bridge"). Subject heads immediately
+/// before the finite verb stay accented ("birch canoe | slid", "chicken leg | is"), and words the
+/// tagger confuses with nouns (adjectives, verb lemmas) are left alone.
+fn apply_compounds(spoken: &mut [Vec<Segment>], said: &[String], tags: &[Pos]) {
+    if spoken.len() != said.len() || tags.len() != said.len() {
+        return;
+    }
+    let verb = phrasing_verb(said, tags);
+    for i in 0..said.len().saturating_sub(1) {
+        if tags[i] != Pos::Noun || tags[i + 1] != Pos::Noun {
+            continue;
+        }
+        if compound_blocked(&said[i]) || compound_blocked(&said[i + 1]) {
+            continue;
+        }
+        if verb.is_some_and(|v| v == i + 2) {
+            continue;
+        }
+        for s in &mut spoken[i + 1] {
+            if is_vowel(&s.ipa) && s.stress == Some(1) && s.pitch_role == 0 {
+                s.pitch_role = 4;
+            }
+        }
+    }
 }
 
 fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String], cuts: &[(usize, f64)], intonation: Intonation, pause: f64) -> bool {
@@ -718,12 +1000,18 @@ impl EnglishG2P {
             let mut said: Vec<String> = Vec::new();
             let mut focus_said: Vec<bool> = Vec::new();
             let mut spoken: Vec<Vec<Segment>> = Vec::new();
-            for (w, focused) in words.iter() {
-                let mut ws = self.word(w, true);
+            let mut tags: Vec<Pos> = Vec::new();
+            let refs: Vec<&str> = words.iter().map(|(w, _)| w.as_str()).collect();
+            let tags_all = pos_tagger::tag_sentence(&refs);
+            for (i, (w, focused)) in words.iter().enumerate() {
+                let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
+                let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
+                let mut ws = self.word_pos(w, true, Some(tags_all[i]), prev, next);
                 let Some(last) = ws.last_mut() else { continue };
                 last.word_end = Some(true);
                 spoken.push(ws);
                 said.push(w.clone());
+                tags.push(tags_all[i]);
                 focus_said.push(*focused);
             }
             // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel.
@@ -734,9 +1022,14 @@ impl EnglishG2P {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.ipa = variant_of("ə").to_string();
                     }
-                } else if said[k] == "there" && is_existential_there(&said, k) {
+                } else if said[k] == "there" && there_unstressed(&said, &tags, k) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(0);
+                    }
+                } else if tags[k] == Pos::Rp && listed(PARTICLES, &said[k]) && particle_licensed(&tags, k) {
+                    let flat = spoken[k].iter().filter(|s| is_vowel(&s.ipa)).all(|s| s.stress == Some(0));
+                    if flat && let Some(s) = spoken[k].iter_mut().find(|s| is_vowel(&s.ipa)) {
+                        s.stress = Some(1);
                     }
                 }
             }
@@ -754,6 +1047,7 @@ impl EnglishG2P {
                     }
                 }
             }
+            apply_compounds(&mut spoken, &said, &tags);
             for mut ws in spoken {
                 segs.append(&mut ws);
             }
@@ -785,8 +1079,9 @@ impl EnglishG2P {
             };
             // Phrase cuts stay as settled in t10. Track 3 only retags pitch_role inside them.
             let n0 = phrases.len();
-            if !push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said), intonation, pause) {
-                if let Some(at) = heavy_subject(&said)
+            let verb_at = phrasing_verb(&said, &tags);
+            if !push_cut_phrases(&mut phrases, &segs, &said, &phrase_cuts(&said, &tags), intonation, pause) {
+                if let Some(at) = heavy_subject(&said, verb_at)
                     && let Some(cut) = word_cut(&segs, at)
                     && cut < segs.len()
                 {
@@ -820,12 +1115,18 @@ impl EnglishG2P {
 
     /// One word → segments with lexical stress. `reduce`: weak forms of function words (speech).
     pub fn word(&self, w: &str, reduce: bool) -> Vec<Segment> {
+        self.word_pos(w, reduce, None, "", "")
+    }
+
+    /// `pos` selects homograph readings in sentence context. `None` is citation form.
+    fn word_pos(&self, w: &str, reduce: bool, pos: Option<Pos>, prev: &str, next: &str) -> Vec<Segment> {
         let lower = w.to_lowercase();
         let clean = lower.trim_matches('\'');
-        let entry = homograph(clean).or_else(|| self.dict.as_ref().and_then(|d| d.get(clean)).map(String::as_str));
+        let entry = homograph_phones(clean, pos, prev, next).or_else(|| self.dict.as_ref().and_then(|d| d.get(clean)).map(String::as_str));
         if let Some(entry) = entry.filter(|e| !e.is_empty()) {
             let mut segs = arpabet_to_segments(entry);
-            if reduce && is_function_word(clean) && !listed(STRONG_FORMS, clean) {
+            // A noun homograph of a function word ("does" the plural of "doe") keeps its vowel.
+            if reduce && is_function_word(clean) && !listed(STRONG_FORMS, clean) && pos != Some(Pos::Noun) {
                 let nv = segs.iter().filter(|s| is_vowel(&s.ipa)).count();
                 for s in segs.iter_mut() {
                     s.stress = Some(0);
@@ -874,14 +1175,14 @@ impl EnglishG2P {
             return segments;
         }
         // possessive `'s` / `s'` on a dictionary stem ("silicon's", "memory's", "womens'")
-        if let Some(segs) = self.possessive(&lower, clean) {
+        if let Some(segs) = self.possessive(&lower, clean, pos) {
             return segs;
         }
         letter_to_sound(clean)
     }
 
     /// Possessive `'s` or plural possessive `s'` missing from CMUdict whose stem is in the dictionary.
-    fn possessive(&self, lower: &str, clean: &str) -> Option<Vec<Segment>> {
+    fn possessive(&self, lower: &str, clean: &str, pos: Option<Pos>) -> Option<Vec<Segment>> {
         let dict = self.dict.as_ref()?;
         let stem = clean.strip_suffix("'s").or_else(|| {
             (!lower.starts_with('\'') && lower.ends_with("s'") && !clean.ends_with("ss"))
@@ -891,7 +1192,7 @@ impl EnglishG2P {
         if stem.len() < 2 {
             return None;
         }
-        let entry = homograph(stem).or_else(|| dict.get(stem).map(String::as_str))?;
+        let entry = homograph_phones(stem, pos, "", "").or_else(|| dict.get(stem).map(String::as_str))?;
         if entry.is_empty() {
             return None;
         }

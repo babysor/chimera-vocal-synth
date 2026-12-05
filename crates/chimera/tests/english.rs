@@ -1416,3 +1416,159 @@ fn spoken_english_th_slit_and_male_ae_height() {
     let (_, male_tby) = spoken_shift("æ\u{0320}", BodyMix::new(0.0, 0.0)).expect("æ̠ shift");
     assert!(male_tby <= 0.0, "male æ̠ TbY shift should not raise the tongue: {male_tby}");
 }
+
+fn vowel_base(ipa: &str) -> bool {
+    matches!(
+        base_of(ipa),
+        "ɑ" | "æ" | "ʌ" | "ə" | "ɔ" | "aʊ" | "aɪ" | "ɛ" | "ɝ" | "ɚ" | "eɪ" | "ɪ" | "i" | "oʊ" | "ɔɪ" | "ʊ" | "u" | "ɐ"
+    )
+}
+
+/// Base IPA of each occurrence of `target`, with a stress digit on every vowel (`ɹɛ1d`).
+fn readings_of(text: &str, target: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in g2p().to_phrases(text) {
+        let mut wi = 0usize;
+        let mut cur = String::new();
+        for s in &p.segments {
+            cur.push_str(base_of(&s.ipa));
+            if vowel_base(&s.ipa) {
+                cur.push(char::from(b'0' + s.stress.unwrap_or(0)));
+            }
+            if s.word_end == Some(true) {
+                if p.words.get(wi).map(String::as_str) == Some(target) {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+                wi += 1;
+            }
+        }
+    }
+    out
+}
+
+fn vowel_stress_of(text: &str, word: &str, nth: usize) -> Option<u8> {
+    let mut seen = 0usize;
+    for p in g2p().to_phrases(text) {
+        let mut wi = 0usize;
+        let mut stress = None;
+        let mut took = false;
+        for s in &p.segments {
+            if !took && vowel_base(&s.ipa) {
+                stress = s.stress;
+                took = true;
+            }
+            if s.word_end == Some(true) {
+                if p.words.get(wi).map(String::as_str) == Some(word) {
+                    if seen == nth {
+                        return stress;
+                    }
+                    seen += 1;
+                }
+                wi += 1;
+                stress = None;
+                took = false;
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn homograph_sentences_use_the_pos_reading() {
+    // 12/12: both tokens of each of the six probe sentences.
+    // Final /d/ flaps before a reduced vowel ("read it", "record a", "record in"); the vowel is the contrast.
+    assert_eq!(readings_of("I read the book yesterday, and I will read it again tonight.", "read"), ["ɹɛ1d", "ɹi1ɾ"]);
+    assert_eq!(readings_of("They live in a quiet town and watch live music every Friday.", "live"), ["lɪ1v", "laɪ1v"]);
+    assert_eq!(readings_of("Heavy lead pipes can lead to serious trouble.", "lead"), ["lɛ1d", "li1d"]);
+    assert_eq!(readings_of("Strong wind made it hard to wind the loose rope.", "wind"), ["wɪ1nd", "waɪ1nd"]);
+    assert_eq!(readings_of("We will record a new record in the studio tomorrow.", "record"), ["ɹɪ0kɔ1ɹɾ", "ɹɛ1kɚ0ɾ"]);
+    assert_eq!(readings_of("Please close the window because the storm is very close.", "close"), ["kloʊ1z", "kloʊ1s"]);
+}
+
+#[test]
+fn out_of_list_verbs_are_tagged_and_phrased() {
+    use chimera::phonetics::pos_tagger::{self, Pos};
+    let g = g2p();
+    let words = |text: &str| g.to_phrases(text).iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | ");
+    assert_eq!(words("The tall engineer from Chicago designed a faster engine."), "the tall engineer from chicago | designed a faster engine");
+    assert_eq!(words("My older sister who lives abroad repaired the broken clock."), "my older sister | who lives abroad | repaired the broken clock");
+    assert_eq!(
+        words("Although the weather looked terrible, the small crew delivered the supplies on time."),
+        "although the weather | looked terrible | the small crew | delivered the supplies on time"
+    );
+    assert_eq!(
+        words("The curious traveler discovered a narrow trail behind the old stone bridge."),
+        "the curious traveler | discovered a narrow trail behind the old stone bridge"
+    );
+    for verb in ["designed", "repaired", "delivered", "discovered"] {
+        let tags = pos_tagger::tag_sentence(&[verb]);
+        assert_eq!(tags[0], Pos::VerbPast, "{verb}");
+    }
+    // Short Harvard sentences stay one phrase when the old list refused the verb.
+    assert_eq!(words("A cold paper walks under the sharp tree."), "a cold paper walks under the sharp tree");
+    assert_eq!(words("The hogs were fed chopped corn and garbage."), "the hogs were fed chopped corn and garbage");
+    // "sold" is already on the irregular list, so this held-out sentence keeps its subject break.
+    assert_eq!(words("The girl at the booth sold fifty bonds."), "the girl at the booth | sold fifty bonds");
+}
+
+#[test]
+fn compounds_yield_and_particles_keep_stress() {
+    assert_eq!(role_of("A dark green greenhouse sits beside the coffee shop.", "shop", 0), 4);
+    assert_eq!(role_of("The bus driver waited near the post office.", "office", 0), 4);
+    assert_eq!(role_of("The curious traveler discovered a narrow trail behind the old stone bridge.", "bridge", 0), 4);
+    // Subject heads and adjective+noun pairs keep a full accent.
+    assert_eq!(role_of("The bus driver waited near the post office.", "driver", 0), 0);
+    assert_eq!(role_of("The birch canoe slid on the smooth planks.", "planks", 0), 0);
+    assert_eq!(role_of("Rice is often served in round bowls.", "bowls", 0), 0);
+    assert_eq!(role_of("The birch canoe slid on the smooth planks.", "canoe", 0), 0);
+    // "off" / "up" were unstressed strong forms; as licensed verb particles they keep lexical stress.
+    assert_eq!(vowel_stress_of("Turn off the bright kitchen light before you leave.", "off", 0), Some(1));
+    assert_eq!(vowel_stress_of("She picked up the heavy box and put it down.", "up", 0), Some(1));
+    assert_eq!(vowel_stress_of("She picked up the heavy box and put it down.", "down", 0), Some(1));
+    assert_eq!(vowel_stress_of("The birch canoe slid on the smooth planks.", "on", 0), Some(0));
+    // "out" stays unstressed in exclamations ("watch out").
+    assert_eq!(vowel_stress_of("Watch out for the ice!", "out", 0), Some(0));
+    // Musical "bass" vs fish "bass".
+    assert_eq!(readings_of("He played bass guitar after eating sea bass.", "bass"), ["beɪ1s", "bæ1s"]);
+}
+
+#[test]
+fn pos_model_is_small_and_tags_quickly() {
+    use chimera::phonetics::pos_tagger::{self, Pos};
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    assert_eq!(pos_tagger::fnv_hash("bias"), 16046958360727669156);
+    assert_eq!(pos_tagger::fnv_hash("w=read"), 14220720456029794961);
+    let raw = pos_tagger::model_bytes();
+    assert!(raw.starts_with(b"CPOS"));
+    let mut enc = GzEncoder::new(Vec::new(), Compression::new(9));
+    enc.write_all(raw).unwrap();
+    let gz = enc.finish().unwrap().len();
+    let words = ["i", "read", "the", "book", "yesterday", "and", "i", "will", "read", "it", "again", "tonight"];
+    let t0 = std::time::Instant::now();
+    let n = 2000;
+    for _ in 0..n {
+        std::hint::black_box(pos_tagger::tag_sentence(&words));
+    }
+    let us = t0.elapsed().as_secs_f64() * 1.0e6 / n as f64;
+    eprintln!(
+        "pos model raw {} bytes ({:.1} KB) gzip {} bytes ({:.1} KB) scale {:.4} features {} latency {:.2} us/sentence",
+        raw.len(),
+        raw.len() as f64 / 1024.0,
+        gz,
+        gz as f64 / 1024.0,
+        pos_tagger::model_scale(),
+        pos_tagger::model_features(),
+        us
+    );
+    assert!(gz <= 100 * 1024, "gzipped model {gz} bytes");
+    let tags = pos_tagger::tag_sentence(&words);
+    assert_eq!(tags[1], Pos::VerbPast);
+    assert_eq!(tags[8], Pos::VerbBase);
+    // Release builds stay well under 0.1 ms. Debug is looser so `cargo test` without --release still passes.
+    let limit = if cfg!(debug_assertions) { 2000.0 } else { 100.0 };
+    assert!(us < limit, "tag latency {us:.1} us");
+}
