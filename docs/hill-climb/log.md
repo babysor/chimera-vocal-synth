@@ -3578,3 +3578,69 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp-there-fix/listen/` (owner approved).
 - Verdict: kept.
 - Commit: `6fb24dc`.
+
+### 224. Prevocalic /ɹ/ on ER+V ("every"), /ɪɹ/ nucleus ("clear"), and sonorant-to-fricative abduction (kept)
+
+- Hypothesis: Dual-recogniser audit (HuBERT + Meta `wav2vec2-lv-60-espeak-cv-ft` across 200 sentences
+  including 120 unseen TSP-B with real human MFA refs) plus ear-check on *"every"* and *"clear"*
+  exposed three compounding planner/duration bugs:
+  1. CMUdict encodes word-medial `ER0/ER1 + V` (*"every"*, *"battery"*, *"memory"*, *"delivery"*,
+     *"mystery"*, *"history"*, *"hurry"*, *"worry"*, *"around"*, *"operation"*) without an
+     intervening `/ɹ/`. Without a consonantal `/ɹ/` onset, `speech_durations` compressed the
+     following unstressed `/i/` (`66.8 ms`) and mutual vowel overlap washed out both `/ɝ/` and `/i/`.
+     Inserting prevocalic `/ɹ/` after same-word `ɚ`/`ɝ` before a vowel (never cross-word), sharing
+     `ɚ + ɹ` nucleus duration (`46.5 + 84.3 ms`), extending spoken `/ɹ/` `Larynx = -0.8, Root = -0.9`
+     to all spoken `/ɹ/`, starting spoken `/ɹ/` `18 ms` early, and releasing prevocalic `/ɹ/` `20 ms`
+     before a following vowel restores both the rhotic F3 dip and the F2 rise into `/i/`.
+  2. Voiceless fricative (`/θ f s ʃ/`) abduction used `from = t0 - 0.015, ramp_in = 0.030`, opening
+     the glottis `45 ms` before fricative onset and devoicing the second half of short vowels
+     (*"every third"* `/i/` dropped to `−31.3 dB` at +26 ms) and coda sonorants (*"clear spring"*
+     `/ɹ/` dropped to `−35.1 dB` 36 ms before `/s/`). Delaying abduction to `from = t0, ramp_in =
+     0.025` after any voiced sonorant (vowel, approximant, lateral, nasal) in spoken English keeps
+     voicing alive to the fricative boundary.
+  3. Stressed `/ɪɹ/` (*"clear"*, *"near"*, *"here"*, *"fear"*, *"beer"*) was crushed to the `46.5 ms`
+     floor by `speech_durations`'s `V - ɹ` subtraction (vs TSP median `70 + 80 = 150 ms`) and sat too
+     open (`F1 ≈ 445 Hz` vs TSP `MA02_03` `373 Hz`), squeezing `/l/` out of `/kl/` (*"clear"* →
+     `K IH`). Flooring stressed pre-coda-`/ɹ/` `/ɪ/` at `65 ms` and blending its height keys
+     (`TbY, Jaw, LipAp`) 65% toward calibrated `/i/` (symmetric with Exp 223's `/ɛ/` → `/e/`) fixes
+     both `/kl/` and `/ɪɹ/`.
+- Change: `crates/chimera/src/phonetics/english.rs` inserts prevocalic `/ɹ/` after same-word `ɚ`/`ɝ`
+  before a vowel; `crates/chimera/src/phonetics/durations.rs` shares `ɚ + ɹ` duration and floors
+  stressed `/ɪ/` before coda `/ɹ/` at `65 ms`; `crates/chimera/src/phonetics/planner.rs` extends
+  spoken `/ɹ/` `Larynx = -0.8, Root = -0.9`, adds `18 ms` `/ɹ/` anticipation and `20 ms` prevocalic
+  release, blends stressed pre-coda-`/ɹ/` `/ɪ/` height 65% toward `/i/`, and delays voiceless
+  fricative abduction after voiced sonorants to `from = t0, ramp_in = 0.025`;
+  `crates/chimera/tests/english.rs` adds 3 regression tests (`er_plus_vowel_inserts_prevocalic_r_inside_word_only`,
+  `every_third_keeps_i_open_before_voiceless_fricative`, `clear_spring_preserves_ih_r_nucleus_and_r_voicing_before_s`).
+  Ruled out in ablations: scoping `/ɹ/` `Larynx/Root` & early lead only to post-ER/prevocalic `/ɹ/`
+  (lost unseen `R`/`F`/`IY` and Whisper held/TSP-B gains); retracting/raising `/ɹ/` to `TtX = 5.10–5.15,
+  TtY = 9.55–9.65, LipAp = 0.55–0.68, LipProt = 0.85–0.95` (dropped isolated *"car"* F3 to `1623 Hz`
+  but hurt Meta `AO` `−4.5 pp` and overall unseen-160 PER); lowering `/ɹ/` `TtY` to `8.85` (raised
+  `/ɪɹ/` F3 `"near"` `1905 → 2253 Hz`).
+- Acoustics: *"every third"* male `/i/` steadied at `−22.5..−25.8 dB`, `F2 = 1999–2141 Hz` (vs
+  `−31.3 dB`, `1687 Hz` before); `/ɝ+ɹ/` F3 `1942–1979 Hz`.
+- Dual-recogniser 200-utterance generalization vs `28e4174` (fixed baseline sidecar refs + real TSP
+  MFA on 120 unseen TSP-B, 3,117 phones):
+  - **HuBERT PER (Acc)**: train40 **12.40 → 11.89%** (`−0.51 pp`), held40 **13.00 → 12.79%** (`−0.21 pp`),
+    TSP-B fixed **15.82 → 14.89%** (`−0.92 pp`), unseen160 **15.16 → 14.40%** (`−0.76 pp`, Acc `85.62 → 86.35%`),
+    TSP-B real MFA **16.07 → 15.21%** (`−0.87 pp`, Acc `84.70 → 85.63%`).
+  - **Meta wav2vec2 PER (Acc)**: train40 **7.48 → 6.56%** (`−0.92 pp`), held40 **11.64 → 11.01%** (`−0.63 pp`),
+    TSP-B fixed **10.41 → 9.71%** (`−0.70 pp`), unseen160 **10.69 → 10.01%** (`−0.68 pp`, Acc `90.99 → 91.87%`),
+    TSP-B real MFA **10.72 → 9.98%** (`−0.74 pp`, Acc `91.31 → 92.30%`).
+  - Unseen160 dual-confirmed phone gains: `L` `+4.2/+2.1 pp`, `R` `+3.3/+2.2 pp`, `F` `+6.5/+2.2 pp`,
+    `IY` `+3.5/+3.5 pp`, `ER` `+2.3/+1.1 pp`, `TH` `+11.1/+0.0 pp (100%)`, `EY` `+3.0/+3.0 pp (100%)`.
+- **UTMOS22** (norm, all 200): **3.609 → 3.684 (+0.075)** (train40 `3.665 → 3.723`, held40 `3.582 → 3.668`,
+  TSP-B `3.599 → 3.676`).
+- **Whisper `medium.en` (`beam=5`, CUDA)**: held40 **8.33 → 7.67%** (`25 → 23/300`, fixed *"Kirkspring"* →
+  *"clear spring"*), unseen160 flat **7.52%** (`97/1290`), train40 `1.99 → 3.97%` (`6 → 12/302`).
+- Targeted probes: 44-wav `ER+V`/*"every"* suite HuBERT PER **17.86 → 12.66%** (`-ry` **7/34 → 25/34**),
+  Meta PER **20.45 → 16.72%** (`-ry` **13/34 → 31/34**), Whisper WER **11.11 → 6.11%**; 18-wav *"clear"*
+  suite HuBERT `K+L` restored on **8/8** *"clear"* utterances and Whisper fixed *"clear spring"*,
+  *"clear water"*, *"beer"* (**18/18** target words right).
+- Tests: `english` 20/20, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `consonant_artifacts` 3/3,
+  `homorganic_fricative` 1/1, `sibilant_place` 1/1, `stop_spans` 6/6, `engine::the_voice_holds` 2/2,
+  `engine::output_does_not_depend_on_the_host_block_size`, `wasm32` check, `bun run typecheck`.
+  Bench (`os=2`): **37.6%** (`1.00 ms` / 128-sample block).
+- Listen: `out/hill/exp224-er-prevoc/listen/` (60 A/B wavs covering `every`/ER+V and `clear`/`near`/`beer`).
+- Verdict: kept.
+- Commit: `d669ef0`.
