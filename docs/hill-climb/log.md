@@ -4108,3 +4108,72 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp231-nlp/listen/` (12 4-way comparison sets; owner chose Track 1 + licensed particles).
 - Verdict: kept.
 - Commit: `8cf9a51`.
+
+### 233. Spoken English four-pillar prosody stack: declination, micro-F0, stress-timed rhythm, and phrase-end fade (kept)
+
+- Hypothesis: Even after Exp 232 pushed Subset-A UTMOS22 to `3.960` and Whisper WER to `2.82%`,
+  spoken English still sounded distinctly synthetic beside real TSP recordings (`~/datasets/tsp/48k`,
+  23 speakers: 11M/12F + 300 MFA alignments). Direct white-box comparison exposed four prosodic gaps
+  that UTMOS22 and ASR largely ignore:
+  (1) **Macro F0**: flat declination (`−2.43/−2.35 st` vs human `−5.87/−5.24 st`), low same-sentence
+  contour correlation (`r = 0.24/0.31` vs human–human `0.58`), and an artificial Q4 nuclear bounce
+  (`+0.69/+0.68 st` vs human monotonic downstep `−0.48/−0.55 st`), compounded by internal non-comma
+  `Continuation` resets;
+  (2) **Micro F0**: flat-top vowel terraces (`|dF0/dt| = 12.8/14.2 st/s` vs human `17.4/20.3 st/s`,
+  `p5–p95 = 6.9 st` vs `9.0–9.4 st`);
+  (3) **Rhythm**: low stress-timed vowel contrast (`nPVI-V 54.0` vs `62.3`), overstretched
+  unstressed vowels (`78.8 ms` vs `50 ms`) and phrase-final voiceless-coda vowels (*planks* `301 ms`),
+  plus fixed ~45 ms articulatory ramps;
+  (4) **Phrase-end fade & voice quality**: weak intensity drop (`2.91/2.53 dB` vs `6.03/6.44 dB`)
+  and over-pure phrase endings.
+- Tooling: Added fast white-box prosody scorecard `tools/prosody-compare/prosody_score.py` measuring
+  all four pillars on `train_harvard 00..09` against the 23-speaker TSP reference (cached at
+  `out/hill/prosody-tsp-ref.json`), with optional `--with-guards` (UTMOS22 + Whisper `medium.en`).
+- Change (4 parallel Wave 1 tracks merged and retuned in Wave 2 as `S_mild_086`; all gated to spoken
+  English `english_speech` / `set_spoken_english`, leaving singing, live notes, other languages, and
+  isolated single-word citation forms untouched):
+  - **Macro F0 (`english.rs`, `planner.rs`)**: internal non-comma breaks (subject/verb, PP,
+    conjunction) emit `Intonation::Flat` to keep one declarative declination arc instead of resetting
+    via `Continuation`; spoken statement declination steepened to `24%`, onset `×1.58` with `18%`
+    per-accent downstep and nuclear cap `×0.80` (eliminating the Q4 bounce) plus wider statement fall.
+  - **Micro F0 (`planner.rs`)**: dynamic accent rise-peak-fall (`SPOKEN_ACCENT_PEAK = 1.072`),
+    consonant-induced vowel-onset F0 perturbation (`+7.5%` voiceless obstruents / `−4.5%` voiced),
+    and deeper inter-accent unstressed valleys.
+  - **Stress-timed rhythm (`durations.rs`, `planner.rs`)**: in multi-word connected English speech
+    (`connected_en = english_speech && word_start.len() > 1`), compress unstressed and function-word
+    vowels, moderate phrase-final lengthening before voiceless codas (`EN_FORTIS_PHRASE = 1.12`,
+    `EN_FORTIS_CAP_MS = 180`), and scale articulatory ramps proportionally to short phone durations
+    (`12 ms` floor).
+  - **Phrase-end fade & VQ (`planner.rs`, `human_voice.rs`)**: broader utterance-final breath/pressure
+    taper and gentle glottal abduction/laxing on sonorant endings, plus a mild spoken-English
+    noise/tilt adjustment.
+  - Ruled out in Wave 1/2 sweeps: faster default `READING_RATE` `0.95/1.00` (hurt held WER
+    `4.33 → 7.00%` on short codas), stronger accent peaks (`+12%`) and heavier phrase-end chink
+    (hurt UTMOS/ASR on final stops), and applying connected-speech duration rules to isolated
+    single-word citation forms (broke CLI `render_speech` length).
+- **White-box Prosody Scorecard (`train_harvard 00..09` vs 23-speaker TSP, vs Exp 232 `a76c428`)**:
+  - **TOTAL gap**: **1.175 → 0.589 (−50%)**
+  - **MacroF0**: **1.308 → 0.102** (`r 0.24/0.31 → 0.47/0.55`, slope `−2.43/−2.35 → −5.70/−5.34 st`
+    vs TSP `−5.87/−5.24`, `Q1–Q4 4.54/4.25` vs `4.66/4.34`, `Q4–Q3 +0.69/+0.68 → −0.61/−0.59`)
+  - **MicroF0**: **0.979 → 0.223** (`p5–p95 6.9 → 9.29/9.25 st` vs `9.41/9.01`, `|dF0/dt| 12.8/14.2 →
+    15.80/19.30 st/s` vs `17.41/20.28`)
+  - **Rhythm**: **1.559 → 1.343** (`nPVI-V 54.0 → 59.75` vs `62.25`; unstressed vowel median
+    `78.8 → 69.2 ms`)
+  - **EndVQ**: **0.855 → 0.690** (`Int Q1–Q4 drop 2.91/2.53 → 6.50/5.39 dB` vs `6.03/6.44`)
+- **Guards (UTMOS22 −23 dBFS / Whisper `medium.en` `beam=5` CUDA)**:
+  - **Expressive 14-sent (28 wavs)**: `3.865 / 0.00%` → **`3.800 / 0.00%` (0/184)**
+  - **NLP 18-sent (36 wavs)**: `3.841 / 1.11%` → **`3.781 / 0.56%` (2/360; long clauses `4/88 → 0/88`)**
+  - **Subset-A 80 utts**: `3.960 / 2.82%` → **`3.884 / 4.15%`** (train `3.97%` 12/302, held `4.33%` 13/300)
+  - Note: UTMOS22 prefers flatter studio-like prosody over real-speaker declination/fade, so owner
+    ear-check was decisive on the blind/A-B listening page (`out/hill/exp233-prosody/listen.html`,
+    72 cards with `human_ref/` TSP `MA01/FA01` references).
+- Tests (release): `chimera-cli` 19/19 unit + 12/12 integration (1 ignored), `english` 47/47,
+  `prosody_vq` 7/7, `voice_source` 6/6, `consonant_artifacts` 3/3, `sung_release` 9/9,
+  `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `stop_spans` 6/6, `homorganic_fricative` 1/1,
+  `sibilant_place` 1/1, `singer_alloc` 4/4, `labiodental_coda` 2/2, `frication_junction` 1/1,
+  `fast_speech` 1/1, `skipped_ipa` 12/12, `slit_tests` 2/2, `engine` contract 3/3, `wasm32` check
+  clean, `bun run typecheck` clean.
+- Bench: `os=2` **38.7%** (`1.03 ms` / 128-sample block), `os=1` **17.3%** (`0.46 ms`).
+- Listen: `out/hill/exp233-prosody/listen.html` (owner ear-check approved: "明显更好了").
+- Verdict: kept.
+- Commit: `30a0b96`.
