@@ -3805,3 +3805,73 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp227-stack/final/listen/` (24 A/B wavs: Exp 226 vs Exp 227).
 - Verdict: kept.
 - Commit: `2de24aa`.
+
+### 228. Spoken English uncovered-phoneme gap fixes (/ɔɪ tʃ f aɪ ʊ ɹ ʒ/) stacked on Exp 227 (kept)
+
+- Hypothesis: `tools/asr/sentences.tsv` omitted `/ɔɪ ʒ ŋ/` and had near-zero tokens for `/tʃ ʊ/` and
+  specific hard contexts (`/w+aɪ/`, post-front-vowel coda `/f/`, closed rhotic rimes `/ɔɹ ɪɹ/`).
+  First we committed an independent 50-sentence (100 wav M/F, 100% disjoint) diagnostic suite
+  (`tools/phone-compare/probes/en_gaps.tsv` + `probe_gaps.py` + `sidecar_to_arpa` OY/flap fix,
+  commit `13ac936`), then ran 5 parallel root-cause tracks and stacked all 5 cleanly on Exp 227
+  (`6bb6065`), keeping singing and other languages untouched:
+  1. **Spoken `/ɔɪ/`** (`planner.rs`): calibrated `/ɔ/` + 40/60 + 0.65 crossfade started unrounded
+     `/ɪ/` at 1% of the diphthong and collapsed `/ɔɪ/ → /aɪ/`. Starting spoken `ɔɪ̠` on calibrated
+     rounded mid-back `/o/` with `/i/` offglide, 45/55 split, and 45% offglide crossfade leaves
+     ~20% unblended `[o]` onset (monophthong `/ɔ/` and sung `/ɔɪ/` untouched).
+  2. **Spoken `/tʃ/`** (`planner.rs`): premature glottal adduction (`t1 − 30 ms` into a held oral
+     groove), missing closure latency delay, over-long prevocalic frication at rate 0.86, and
+     word-boundary `/tʃ # ʃ/` groove merger caused 35% HuBERT/Meta error (`CH→JH/T/S/R`). Fixed
+     under `spoken && o.english_speech`: prevocalic `/tʃ/` `×0.86` (coda preserved for *porch* /
+     *birch*), `affricate_closure_delay` (`+15 ms` post-vowel, `+25 ms` post-sibilant/affricate),
+     prevocalic oral release `-16 ms`, abduction from `t0 + 0.10·dur` held to `t1 - 6/-10 ms`
+     (`ramp_out = 22 ms`), and `tsh-sh-dip` (`CLOSURE 0.90`, `t1-5..t1+15 ms`) at `/tʃ # ʃ/`.
+  3. **Word-final `/f/`** (`human.rs`, `human_airway.rs`, `planner.rs`): the open-front floor past
+     the tucked lower lip dropped `3.5·k`, creating a 1.61 body-cm / ~5.4 kHz quarter-wave front
+     horn read as `/θ s/` (90.9% Meta error). Shortening the floor drop to `2.0·k` (~0.88 body-cm,
+     ~10 kHz), adding `self_comp = clamp(0.75·k² / max(min_a, 0.04·k²), 1.0, 3.2)` when
+     `fwd == src && labiodental > 0.5` (restoring radiated body level without touching `/θ s ʃ/`
+     or `flat_slit_band`), and anticipating post-sonorant spoken `/f/` by 17 ms at speed 1.5
+     (keeping Exp 227's 12 ms lead elsewhere and Exp 213's 25 ms cross-fricative lead) cleared
+     both the horn and late tuck while keeping `an_f_does_not_click` passing.
+  4. **Spoken `/w+aɪ/` & `/ʊ/+dark-/ɫ/`** (`english.rs`, `planner.rs`): male `a̠` `TbX` shift was
+     `-0.02` vs female `-0.50`, and 40/60 + 0.65 ramp crushed `/a/` F1 under `/w/` rounding; matching
+     male `a̠` `TbX = -0.50` and giving spoken `aɪ̠` a 50/50 split + 0.50 offglide ramp (leaving
+     `w-round` intact) opened `/w+aɪ/` completely. Raising male `ʊ̟` `TbY` shift `-0.30 → 0.00`,
+     shortening monophthong `ʊ̟` `0.8 → 0.68` (`!s.glide_from` preserves `/aʊ/` offglide), and
+     coarticulating same-word `ʊ̟ + ɫ` (`TbY = 6.4, Root = -0.35, LipProt = 0.3`) fixed *full/wolf*.
+  5. **Coda `/ɹ/` & word-final `/ʒ/`** (`durations.rs`, `planner.rs`): fixed Exp 224's `65.0 → 0.065 s`
+     unit bug on the stressed `/ɪɹ/` floor (which had clamped *clear/beer/near* to 310 ms), made
+     Klatt coda duration conditioning look through same-word coda `/ɹ/` (*port* vs *poured*, *short*
+     vs *board*), blended pre-rhotic `/ɔ/` 65% toward `/o/` on 5 keys (`TbY/Jaw/LipAp/LipProt/LipWidth`),
+     retracted/rounded same-word coda `/ɹ/` (`TtX = 5.18, TtY = 9.48, LipProt = 0.90`), narrowed
+     spoken `/ʒ/` (`TtY +0.055`, abduction `0.06 → 0.075`), and lengthened word-final `/ʒ/` `×1.40`.
+- **8-Group Uncovered-Phoneme Probe** (`tools/phone-compare/probes/en_gaps.tsv`, 100 wavs M/F, vs Exp 227 `6bb6065`):
+  - `oy` (OY, n=40): HuB **92.5 → 0.0%** (−92.5 pp), Meta **100.0 → 72.5%** (−27.5 pp), Whi **19.8 → 2.4%** (−17.5 pp).
+  - `ch` (CH, n=40): HuB **35.0 → 5.0%** (−30.0 pp), Meta **35.0 → 0.0%** (−35.0 pp), Whi **13.1 → 7.7%** (−5.4 pp).
+  - `uh` (UH, n=44): HuB **11.4 → 2.3%** (−9.1 pp), Meta **43.2 → 27.3%** (−15.9 pp), Whi **9.2 → 4.1%** (−5.1 pp).
+  - `zh` (ZH, n=38): HuB **34.2 → 18.4%** (−15.8 pp), Meta **10.5 → 10.5%** (+0.0 pp), Whi **5.6 → 4.6%** (−0.9 pp).
+  - `ay_w` (AY, n=52): HuB **19.2 → 0.0%** (−19.2 pp), Meta **15.4 → 0.0%** (−15.4 pp), Whi **21.6 → 5.9%** (−15.7 pp).
+  - `r_coda` (R, n=62): HuB **79.0 → 62.9%** (−16.1 pp), Meta **30.6 → 27.4%** (−3.2 pp), Whi **19.4 → 12.0%** (−7.4 pp).
+  - `f_final` (F, n=22): HuB **40.9 → 9.1%** (−31.8 pp), Meta **90.9 → 18.2%** (−72.7 pp), Whi **7.1 → 1.4%** (−5.7 pp).
+  - `y_glide` (Y, guard, n=34): HuB **8.8 → 8.8%** (+0.0 pp), Meta **0.0 → 2.9%**, Whi **2.9 → 5.9%**.
+  - **100-utt Gap-Probe UTMOS22 (−23 dBFS)**: **3.734 → 3.757 (+0.023, 62/100 wins)**.
+- **80-Utterance Subset-A Generalization** (`tools/asr/sentences.tsv`, 40 train + 40 held, vs Exp 227 `6bb6065`):
+  - **Whisper `medium.en` (`beam=5`, CUDA)**: **held 7.67% → 5.33% (−2.34 pp, new all-time best;**
+    `held-nonsense-female 2.82%`, `held-nonsense-male 5.63%`, `harvard-female 0.00%`, `nonsense-female 0.00%`
+    — **0.00% female train WER**), train `2.98 → 3.64%` (11/302), **all-80 combined 5.32% → 4.49% (−0.83 pp)**.
+  - **HuBERT PER**: all-80 **11.99 → 11.16% (−0.83 pp)**, **held-40 11.68 → 9.79% (−1.89 pp)**.
+  - **Meta wav2vec2 PER**: all-80 **9.71 → 7.79% (−1.92 pp)**, train-40 **7.38 → 6.56% (−0.82 pp)**,
+    **held-40 12.11 → 9.05% (−3.05 pp)**.
+  - **UTMOS22 (−23 dBFS)**: **all-80 3.919 → 3.943 ± 0.177 (+0.024; 31/80 ≥ 4.00 [39%], max 4.318)**;
+    **train-40 3.967 → 3.984** (`F 4.002 → 4.008`, `M 3.932 → 3.960`);
+    **held-40 3.871 → 3.901 (+0.030, first time ≥ 3.90; `F 3.928 → 3.948`, `M 3.815 → 3.854`)**.
+- Tests (release): 114/114 passed (`english` 28/28, `labiodental_coda` 2/2, `consonant_artifacts` 3/3,
+  `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `stop_spans` 6/6, `sibilant_place` 1/1,
+  `homorganic_fricative` 1/1, `prosody_vq` 1/1, `voice_source` 6/6, `frication_junction` 1/1,
+  `singer_alloc` 4/4, `slit_tests` 2/2, `engine::the_voice_holds` 2/2,
+  `engine::output_does_not_depend_on_the_host_block_size` 1/1, `chimera-cli` 31/31), `wasm32` check clean,
+  `bun run typecheck` clean.
+- Bench (`os=2`, back-to-back vs Exp 227): **38.6%** (`1.03 ms` / 128-sample block, vs `40.9%` / `1.09 ms`).
+- Listen: `out/hill/exp228-gaps-stack/listen/` (28 A/B wavs across `oy/ch/uh/zh/ay_w/r_coda/f_final`, M/F).
+- Verdict: kept.
+- Commit: `cfbbee5`.
