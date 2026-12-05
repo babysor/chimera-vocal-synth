@@ -762,6 +762,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     if spoken {
         let o_v = vowel_artic("o", body);
         let i_v = vowel_artic("i", body);
+        let ih_v = vowel_artic("ɪ", body);
         for i in 0..segs.len().saturating_sub(1) {
             if segs[i].ipa == "ɔ\u{0320}" && segs[i + 1].glide_from && segs[i + 1].ipa == "ɪ\u{0320}" {
                 if let Some(o_art) = o_v {
@@ -769,6 +770,39 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 }
                 if let Some(i_art) = i_v {
                     segs[i + 1].vowel = Some(i_art);
+                }
+            }
+            // Spoken /eɪ/ before dark /ɫ/ ("pale"): the default 40/60 split + /i/ offglide reads
+            // as /iɫ/ (*peel*). Keep more mid nucleus and undershoot the offglide toward /ɪ/.
+            if o.english_speech
+                && segs[i].ipa == "e\u{0320}"
+                && segs[i + 1].glide_from
+                && segs[i + 1].ipa == "i\u{0320}"
+                && segs.get(i + 2).is_some_and(|nx| nx.ipa == "ɫ")
+            {
+                let total = segs[i].dur + segs[i + 1].dur;
+                segs[i].dur = total * 0.55;
+                segs[i + 1].dur = total * 0.45;
+                if let Some(ih) = ih_v {
+                    segs[i + 1].vowel = Some(ih);
+                }
+            }
+        }
+        // After inserted prevocalic /ɹ/ on ER+V ("every"), clear tip curl / lip protrusion on the
+        // following vowel so F3 recovers and the tail is a plain /i/, not more rhotic colour.
+        if o.english_speech {
+            for i in 1..segs.len().saturating_sub(1) {
+                if segs[i].ipa == "ɹ"
+                    && segs[i + 1].vowel.is_some()
+                    && !segs[i - 1].word_end
+                    && (segs[i - 1].ipa.starts_with('ɝ') || segs[i - 1].ipa.starts_with('ɚ'))
+                {
+                    if let Some(v) = segs[i + 1].vowel.as_mut() {
+                        v.set(ArticKey::TtCurl, 0.0);
+                        if let Some(p) = v.get(ArticKey::LipProt) {
+                            v.set(ArticKey::LipProt, 0.3 * p);
+                        }
+                    }
                 }
             }
         }
@@ -830,6 +864,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // its full span to hold closure after /ɹ/ (*porch*, *birch*).
                 if segs[i].ipa == "tʃ" && segs.get(i + 1).is_some_and(|nx| nx.vowel.is_some()) {
                     segs[i].dur *= 0.86;
+                }
+                // Stressed /ɪ/ into same-word /tʃ/ ("pitcher"): a short nucleus + strong closure
+                // leaves a gap Whisper fills as /k/ (*picture*). Give the vowel a little more
+                // modal voice before the seal.
+                if segs[i].ipa.starts_with('ɪ')
+                    && segs[i].stress.unwrap_or(0) > 0
+                    && !segs[i].word_end
+                    && segs.get(i + 1).is_some_and(|nx| nx.ipa == "tʃ")
+                {
+                    segs[i].dur += 0.018;
                 }
                 // Spoken English non-utterance-final pre-fortis /ɑ̘/ before a voiceless stop (*shop*
                 // at a medial Continuation break, *box*, *stockings*): Klatt's long (240, 100) /ɑ/
@@ -1015,12 +1059,19 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         // English falling diphthong offglide: ramp through 65% of span, hold last 35% (experiments 136, 144).
         // /ɔɪ/ uses 45% on 45/55 (~20% [o] onset, ~30% [i] tail); /aɪ/ uses 50% on 50/50 so /a/
         // opens after /w/ rounding or stop aspiration instead of collapsing into /ɛ/.
+        // /eɪ/ before dark /ɫ/ ("pale") uses 45% on the 55/45 split so the mid nucleus stays clear.
         if spoken && segs[i].glide_from && base_of(segs[i].ipa) != segs[i].ipa {
             let span = times[i].t1 - times[i].t0;
+            let pale_l = i > 0
+                && segs[i - 1].ipa == "e\u{0320}"
+                && segs[i].ipa == "i\u{0320}"
+                && segs.get(i + 1).is_some_and(|nx| nx.ipa == "ɫ");
             let k = if i > 0 && segs[i - 1].ipa == "ɔ\u{0320}" && segs[i].ipa == "ɪ\u{0320}" {
                 0.45
             } else if i > 0 && segs[i - 1].ipa == "a\u{0320}" && segs[i].ipa == "i\u{0320}" {
                 0.50
+            } else if pale_l {
+                0.45
             } else {
                 0.65
             };
@@ -1028,10 +1079,15 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         }
         if spoken && i + 1 < segs.len() && segs[i + 1].glide_from && base_of(segs[i + 1].ipa) != segs[i + 1].ipa {
             let span = times[i + 1].t1 - times[i + 1].t0;
+            let pale_l = segs[i].ipa == "e\u{0320}"
+                && segs[i + 1].ipa == "i\u{0320}"
+                && segs.get(i + 2).is_some_and(|nx| nx.ipa == "ɫ");
             let k = if segs[i].ipa == "ɔ\u{0320}" && segs[i + 1].ipa == "ɪ\u{0320}" {
                 0.45
             } else if segs[i].ipa == "a\u{0320}" && segs[i + 1].ipa == "i\u{0320}" {
                 0.50
+            } else if pale_l {
+                0.45
             } else {
                 0.65
             };
@@ -1177,15 +1233,27 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if spoken && o.english_speech && def.ipa == "ɹ" {
                     a = t0 - 0.018;
                     if next_vowel {
-                        b = js_max(t0 + 0.015, t1 - 0.020);
+                        // After a rhotic nucleus ("every", "memory"), release earlier so F2 rises
+                        // and F3 recovers into a clear non-rhotic /i/ instead of syllabic ER.
+                        let after_er = prev_seg.is_some_and(|p| p.ipa.starts_with('ɝ') || p.ipa.starts_with('ɚ'));
+                        let early = if after_er { 0.032 } else { 0.020 };
+                        b = js_max(t0 + 0.015, t1 - early);
                     }
                 }
                 if spoken && def.ipa == "w" && prev_seg.is_some_and(|p| p.ipa == "s" && !p.word_end) {
                     a += o.w_after_s_late.unwrap_or(0.025);
                 }
                 // The groove is the stop's release target: be there as the closure lets go.
+                // After /n t s/ ("paints"), a full 30 ms lead turns the nasal+/t/ into an
+                // affricate-like /ntʃ/ (*pinches*); keep a shorter handoff so /t/ still bursts.
                 if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
-                    a = js_max(times[i - 1].t0 + 0.02, t0 - HOMORGANIC_FRIC_LEAD);
+                    let after_nasal_stop = o.english_speech
+                        && i >= 2
+                        && !segs[i - 2].word_end
+                        && !segs[i - 1].word_end
+                        && segs[i - 2].def.as_ref().is_some_and(|d| d.manner == Manner::Nasal);
+                    let lead = if after_nasal_stop { 0.012 } else { HOMORGANIC_FRIC_LEAD };
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - lead);
                 }
                 // /s ʃ θ/ → /f/: the glottis stays abducted while /s/ lets go before the
                 // labiodental slit is in place, and the open tract is an /h/ ("fine" → "hand").
@@ -1351,7 +1419,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     ramp_in = 0.025;
                 }
                 if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
-                    from = js_max(times[i - 1].t0 + 0.01, from - HOMORGANIC_FRIC_LEAD);
+                    let after_nasal_stop = o.english_speech
+                        && i >= 2
+                        && !segs[i - 2].word_end
+                        && !segs[i - 1].word_end
+                        && segs[i - 2].def.as_ref().is_some_and(|d| d.manner == Manner::Nasal);
+                    let lead = if after_nasal_stop { 0.012 } else { HOMORGANIC_FRIC_LEAD };
+                    from = js_max(times[i - 1].t0 + 0.01, from - lead);
                 }
                 if spoken && def.ipa == "s" && !s.word_end {
                     if let Some(n) = segs.get(i + 1) {
@@ -1420,25 +1494,39 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         // whose TbY 7.4–8.0 already sits above POSTALV_DOME_TBY 7.0), release the dome 20 ms before
         // t1 with a 15 ms ramp_out instead of trailing 40 ms into the vowel, avoiding an [e]-like
         // onset glide in "sheep", "cheap", "ship", and "chin".
+        // After a high-front vowel ("pitcher"), delay the dome until frication: a body peak through
+        // the closure makes a second (velar) seal that HuBERT/Whisper hear as /k/ (*picture*).
         if def.place == "postalveolar" && def.targets.get(ArticKey::TbX).is_none() && matches!(def.manner, Manner::Fricative | Manner::Affricate) {
             let next_hi_front = spoken && o.english_speech && next_vowel
                 && matches!(base_of(segs[i + 1].ipa), "i" | "ɪ");
+            let prev_hi_front = spoken
+                && o.english_speech
+                && i > 0
+                && segs[i - 1].vowel.is_some()
+                && matches!(base_of(segs[i - 1].ipa), "i" | "ɪ");
             let (d_end, d_ro) = if next_hi_front {
                 (js_max(t0 + 0.015, t1 - 0.020), 0.015)
             } else {
                 (t1, 0.04)
             };
-            gestures.push(
-                Gesture::new(
-                    t0,
-                    d_end,
-                    0.04,
-                    d_ro,
-                    POSTALV_DOME_STRENGTH,
-                    Targets::default().with(ArticKey::TbX, POSTALV_DOME_TBX).with(ArticKey::TbY, POSTALV_DOME_TBY),
-                )
-                .label("postalv-dome"),
-            );
+            let d_start = if prev_hi_front && def.manner == Manner::Affricate {
+                t0 + dur * AFFRICATE_CLOSURE
+            } else {
+                t0
+            };
+            if d_end > d_start + 0.012 {
+                gestures.push(
+                    Gesture::new(
+                        d_start,
+                        d_end,
+                        0.04,
+                        d_ro,
+                        POSTALV_DOME_STRENGTH,
+                        Targets::default().with(ArticKey::TbX, POSTALV_DOME_TBX).with(ArticKey::TbY, POSTALV_DOME_TBY),
+                    )
+                    .label("postalv-dome"),
+                );
+            }
         }
         // Coarticulation trail capped at TRAIL_SHARE of the following vowel (experiment 122).
         // Speech only, and not for front-end explicit aspiration/VOT.
@@ -2385,7 +2473,14 @@ fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f
         return js_max(closure_at + 0.02, t1 - 0.040);
     }
     if spoken && next.is_some_and(|n| homorganic_stop_fricative(def, n)) {
-        let b = t1 - HOMORGANIC_FRIC_LEAD;
+        // /n t s/ ("paints"): keep more of the /t/ seal so the release is a stop burst, not an
+        // affricate that reads as /tʃ/ (*pinches*).
+        let after_nasal = english_speech
+            && i > 0
+            && !segs[i - 1].word_end
+            && segs[i - 1].def.as_ref().is_some_and(|d| d.manner == Manner::Nasal);
+        let lead = if after_nasal { 0.012 } else { HOMORGANIC_FRIC_LEAD };
+        let b = t1 - lead;
         return if b >= closure_at + 0.02 { b } else { t1 };
     }
     t1

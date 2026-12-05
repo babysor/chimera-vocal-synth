@@ -102,6 +102,13 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
 
 /// The least left of a vowel in a vowel + /ɹ/ nucleus (s): Klatt's shortest vowel minimum, /ɪ/'s.
 const NUCLEUS_VOWEL_MIN: f64 = 0.04;
+/// Unstressed /ɚ/ before a same-word onset /ɹ/ ("every", "memory"): the coda-style subtract
+/// otherwise floors at [`NUCLEUS_VOWEL_MIN`] (~46 ms after rate 0.86) while /ɹ/ stays ~84 ms and
+/// /i/ ~148 ms, so the rhotic never establishes then releases — ear/HuBERT collapse to *ever*
+/// (`EH V ER IY`). Keep a short but audible rhotic nucleus (pre-rate).
+const PREVOCALIC_ER_MIN: f64 = 0.075;
+/// Cap on that onset /ɹ/ hold (s) so the tip can let go into a clear non-rhotic /i/.
+const PREVOCALIC_R_MAX: f64 = 0.058;
 
 /// Klatt's inherent and minimum duration (ms) of a phoneme, if the table has it.
 /// A phone with no row takes its base's (`english::base_of`), so an English variant lasts
@@ -305,12 +312,19 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
     for i in 0..n.saturating_sub(1) {
         // (a vowel in the next word doesn't make it an onset: "car is" has "car"'s nucleus)
         let coda = i + 2 >= n || word[i + 2] != word[i + 1] || !inf[i + 2].vowel;
-        let rhotic_split = coda || segs[i].ipa.starts_with('ɚ');
+        let prevocalic_er = !coda && segs[i].ipa.starts_with('ɚ');
+        let rhotic_split = coda || prevocalic_er;
         if inf[i].vowel && segs[i + 1].ipa == "ɹ" && word[i + 1] == word[i] && rhotic_split && segs[i].dur.is_none() && segs[i + 1].dur.is_none() {
             // Stressed /ɪɹ/ ("clear", "near", "here", "fear", "beer") averages ~70 ms /ɪ/ + 80 ms /ɹ/
             // in TSP; subtracting /ɹ/ from lax /ɪ/'s 135 ms inherent otherwise crushes it to 40 ms.
+            // Prevocalic /ɚ ɹ V/ keeps a higher /ɚ/ floor and trims the onset /ɹ/ hold.
+            if prevocalic_er {
+                durs[i + 1] = durs[i + 1].min(PREVOCALIC_R_MAX);
+            }
             let floor = if coda && segs[i].ipa.starts_with('ɪ') && segs[i].stress.unwrap_or(0) > 0 {
                 0.065
+            } else if prevocalic_er {
+                PREVOCALIC_ER_MIN
             } else {
                 NUCLEUS_VOWEL_MIN
             };

@@ -414,11 +414,84 @@ fn every_third_keeps_i_open_before_voiceless_fricative() {
     let th = &plan.segments[idx + 2];
     assert!(iy.t1 - iy.t0 >= 0.070, "every /i/ should not be crushed: {:.3} s", iy.t1 - iy.t0);
     // Prevocalic /ɹ/ starts early and releases before /i/ so F2 can rise into /i/.
-    let r_gest = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("ɹ") && (g.t1 - r.t1).abs() < 0.03).expect("/ɹ/ gesture");
+    let r_gest = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("ɹ") && (g.t1 - r.t1).abs() < 0.045).expect("/ɹ/ gesture");
     assert!(r_gest.t1 < r.t1 - 0.015, "/ɹ/ should release early into /i/: gest.t1={:.3}, seg.t1={:.3}", r_gest.t1, r.t1);
     // Voiceless /θ/ abduction after a vowel must start at t0 (not 15 ms early) so /i/ stays voiced.
     let th_abd = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("voiceless") && (g.t0 - th.t0).abs() < 0.025).expect("/θ/ abduction");
     assert!((th_abd.t0 - th.t0).abs() < 0.002, "/θ/ abduction should start at t0={:.3}, got {:.3}", th.t0, th_abd.t0);
+}
+
+#[test]
+fn every_keeps_audible_rhotic_nucleus_before_prevocalic_r() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    for word in ["every", "memory", "battery", "delivery", "mystery", "around"] {
+        let plan = plan_of(word);
+        let idx = plan
+            .segments
+            .windows(3)
+            .position(|w| w[0].ipa.starts_with('ɝ') && w[1].ipa == "ɹ" && w[2].kind == "vowel")
+            .unwrap_or_else(|| panic!("{word}: missing ɝ ɹ V"));
+        let er = &plan.segments[idx];
+        let r = &plan.segments[idx + 1];
+        let v = &plan.segments[idx + 2];
+        let er_dur = er.t1 - er.t0;
+        let r_dur = r.t1 - r.t0;
+        assert!(er_dur >= 0.070, "{word}: rhotic nucleus too short ({er_dur:.3} s); collapses to *ever*");
+        assert!(r_dur <= 0.075, "{word}: onset /ɹ/ hold too long ({r_dur:.3} s)");
+        let r_gest = plan
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == "ɹ" && (g.t1 - r.t1).abs() < 0.04)
+            .unwrap_or_else(|| panic!("{word}: /ɹ/ gesture"));
+        assert!(r_gest.t1 < r.t1 - 0.025, "{word}: /ɹ/ should release early into V");
+        let v_gest = plan
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == v.ipa && (g.t0 - v.t0).abs() < 0.02)
+            .unwrap_or_else(|| panic!("{word}: vowel gesture"));
+        assert_eq!(v_gest.targets.get(ArticKey::TtCurl).unwrap_or(0.0), 0.0, "{word}: /i/ must uncurl after ER+/ɹ/");
+    }
+    // Stressed ER1+V ("hurry") never used the ɚ-split floor; leave its longer nucleus alone.
+    let hurry = plan_of("hurry");
+    let idx = hurry.segments.windows(3).position(|w| w[0].ipa.starts_with('ɝ') && w[1].ipa == "ɹ").expect("hurry");
+    assert!(hurry.segments[idx].t1 - hurry.segments[idx].t0 >= 0.100, "hurry stressed ɝ should stay long");
+}
+
+#[test]
+fn pale_before_dark_l_keeps_mid_nucleus() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let phrases: Vec<PhraseInput> = g
+        .to_phrases("The cheap ship judges the pale shell.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    let idx = plan
+        .segments
+        .windows(3)
+        .position(|w| w[0].ipa == "e\u{0320}" && w[1].ipa == "i\u{0320}" && w[2].ipa == "ɫ")
+        .expect("pale e+i+ɫ");
+    let nuc = &plan.segments[idx];
+    let off = &plan.segments[idx + 1];
+    let share = (nuc.t1 - nuc.t0) / ((nuc.t1 - nuc.t0) + (off.t1 - off.t0));
+    assert!(share >= 0.52, "pale /eɪ/ nucleus share before /ɫ/ should be ≥0.52, got {share:.3}");
 }
 
 #[test]
