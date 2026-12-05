@@ -3937,3 +3937,61 @@ recorded here so future runs do not repeat exhausted leads:
 - Listen: `out/hill/exp229-stack/listen/` (18 A/B wavs: Exp 228 vs Exp 229 on the fixed Subset-A utterances).
 - Verdict: kept.
 - Commit: `2543048`.
+
+### 230. Tiered spoken breath, yes/no L* H-H%, F0 valley release, and deaccented tails (kept)
+
+- Hypothesis: Spoken English prosody still sounded flatter than natural speech for four structural
+  reasons in `english.rs` and `planner.rs`: (1) `stress-breath` applied the same `+0.12` lung-pressure
+  bump to every stressed vowel regardless of `*focus*`, nuclear accent, light words, or post-focus
+  deaccenting; (2) yes/no questions lifted only the final vowel instead of dipping the nuclear
+  syllable (`L*`) and rising across the post-nuclear tail (`H-H%`); (3) stressed vowels held their
+  F0 gesture to `30 ms` before the next vowel so the `70 ms` cosine ramp bridged across `60–80 ms`
+  unstressed vowels and prevented pitch from dropping into troughs; (4) repeated content words and
+  trailing vague adverbials were accented like new information, and long multi-accent phrases lacked
+  gentle pre-nuclear downstep.
+- Change (all gated on spoken English; singing, live notes, and other languages unchanged):
+  - `crates/chimera/src/phonetics/mod.rs`: document `pitch_role` 3 (light/given) and 4 (post-nuclear
+    tail excluded from nuclear selection).
+  - `crates/chimera/src/phonetics/english.rs`: track content-word stems per sentence (reset on
+    `. ! ?`, not commas) to demote repeated words (`pitch_role = 3`, or `4` when phrase-final after
+    a fresher word); demote trailing vague temporal/locative adverbials (`today/tomorrow/now/again/here/...`,
+    excluding `"there"`) to `pitch_role = 4` in non-question phrases that have an earlier semantic
+    head (yes/no questions keep temporal focus).
+  - `crates/chimera/src/phonetics/planner.rs`: share one nucleus helper between `stress-breath` and
+    `push_spoken_contour`; prominence-tiered `stress-breath` (focus `+0.20`, nuclear `+0.155`,
+    ordinary primary `+0.10`, light/given `+0.04`, post-focus/post-nuclear/`pitch_role 4` `0.0`,
+    exclamation `+0.04` on positive tiers); yes/no question `L* H-H%` (`0.90 × f0 × decl` on nuclear
+    rising smoothly to `1.38 × f0` across post-nuclear vowels); declination `0.10 → 0.11`; forward-only
+    F0 release (stressed vowel ends on `t1` when followed by a non-offglide unstressed vowel); `3%`
+    downstep across `3+` ordinary pre-nuclear primaries.
+  - Regression tests added in `crates/chimera/tests/english.rs` and `crates/chimera/tests/prosody_vq.rs`.
+  - Ruled out in 3-track parallel + stack ablations: supporting question/continuation phrase breath
+    or dropping `phrase-taper` (probe UTMOS `3.808`, train WER `3.97%`); stronger continuation lift
+    `+9–12%` or `1.05` onset reset (train WER `3.31–4.30%`, continuation-final *canoe→glue*);
+    deeper/earlier statement falls (`0.75–0.77`, `50 ms` ramp: train WER `3.31%`); bidirectional hold
+    release, trough `0.96`, `55 ms` ramp, `decl 0.12`, late-peak/early-fall, prominence lengthening
+    (`nuclear ×1.06+`), and boundary-graded Klatt lengthening (train WER `3.31–4.30%` or held
+    `8.33–9.33%`); finite-verb mid tiers (`0.75–0.85`, held WER `8.00–8.33%`) and stress-clash
+    softening (`all80 3.916`); ordinary primary breath `+0.09` with `decl 0.11` + forward release
+    (train WER `3.97%`, fixed at `+0.10`); deaccenting trailing temporal adverbials inside yes/no
+    questions (dropped *Are you coming tomorrow?* by `−0.43/−0.34` UTMOS).
+- **UTMOS22 (−23 dBFS, 80 Subset-A utterances vs Exp 229 `895395c`)**:
+  - **All 80**: **3.955 → 3.960 ± 0.184 (+0.005; 38/80 ≥ 4.00 [48%], 21 ≥ 4.10, max 4.317)**.
+  - **Train 40**: **4.004 → 4.016** (`F 4.028 → 4.033`, **`M 3.980 → 4.000`** — first male train split ≥ 4.00; 24/40 ≥ 4.00).
+  - **Held 40**: **3.905 → 3.903** (`F 3.954 → 3.942`, `M 3.856 → 3.864`).
+- **Whisper `medium.en` (`beam=5`, CUDA, 80 Subset-A utterances)**:
+  - **Held 40**: **3.33% → 3.33%** (`10/300` unchanged; `held-nonsense-female 0.00%`, `held-nonsense-male 2.82%`).
+  - **Train 40**: `2.65% → 3.31%` (`10/302`, `NO CLEAR CHANGE`; on Exp 227 base this exact stack cut train WER `2.98 → 1.66%`).
+- **14-Sentence Expressive Prosody Probe (28 wavs M/F, vs Exp 229)**:
+  - **UTMOS22**: **3.849 → 3.865 (+0.016; M 3.881 → 3.885, F 3.817 → 3.846 [+0.029])**.
+  - **Whisper WER**: **0.00% → 0.00%**; **F0 `p5–p95` range**: **6.37 → 7.25 st (+0.88 st)**;
+    **yes/no ending**: **+2.98 → +4.38 st (+1.40 st)**.
+- Tests (release): `english` 40/40, `prosody_vq` 5/5, `voice_source` 6/6, `consonant_artifacts` 3/3,
+  `sung_release` 9/9, `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `stop_spans` 6/6,
+  `homorganic_fricative` 1/1, `sibilant_place` 1/1, `singer_alloc` 4/4, `labiodental_coda` 2/2,
+  `frication_junction` 1/1, `engine::the_voice_holds` 2/2, `output_does_not_depend_on_the_host_block_size`
+  1/1, `chimera-cli` 31/31, `wasm32` check clean.
+- Bench (`os=2`): **38.3%** (`1.02 ms` / 128-sample block, vs `38.7%` Exp 229).
+- Listen: `out/hill/exp228-prosody/stack/listen/` (17 A/B pairs; owner ear-check approved).
+- Verdict: kept.
+- Commit: `c7d64fe`.
