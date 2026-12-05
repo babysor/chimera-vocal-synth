@@ -846,3 +846,355 @@ fn spoken_english_zh_narrows_and_lengthens_word_finally_only() {
     assert!((zh_abd(&gar_en) - 0.075).abs() < 1e-6);
     assert!((zh_abd(&gar_plain) - 0.06).abs() < 1e-6);
 }
+
+#[test]
+fn spoken_english_w_narrows_lips_velum_and_uncurls_tip() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, spoken: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions {
+                body: "male".into(),
+                t0: 0.05,
+                f0: Some(115.0),
+                rate: Some(0.86),
+                sung: Some(!spoken),
+                english_speech,
+                ..Default::default()
+            },
+        )
+    };
+
+    let en = plan_of("paper walks", true, true);
+    let en_w = en.gestures.iter().find(|g| g.label_str() == "w").expect("spoken English /w/");
+    assert!((en_w.targets.get(ArticKey::LipAp).unwrap() - 0.04).abs() < 1e-6);
+    assert!((en_w.targets.get(ArticKey::LipProt).unwrap() - 1.50).abs() < 1e-6);
+    assert!((en_w.targets.get(ArticKey::LipWidth).unwrap() - 0.0).abs() < 1e-6);
+    assert!((en_w.targets.get(ArticKey::TbX).unwrap() - 2.15).abs() < 1e-6);
+    assert!((en_w.targets.get(ArticKey::TbY).unwrap() - 7.30).abs() < 1e-6);
+    assert!((en_w.targets.get(ArticKey::TtCurl).unwrap() - 0.0).abs() < 1e-6);
+
+    // Non-English speech and singing must keep the base /w/ targets untouched.
+    for (english_speech, spoken) in [(false, true), (true, false)] {
+        let p = plan_of("paper walks", english_speech, spoken);
+        let w = p.gestures.iter().find(|g| g.label_str() == "w").expect("base /w/");
+        assert!((w.targets.get(ArticKey::LipAp).unwrap() - 0.28).abs() < 1e-6);
+        assert!((w.targets.get(ArticKey::LipProt).unwrap() - 1.40).abs() < 1e-6);
+        assert!((w.targets.get(ArticKey::LipWidth).unwrap() - 0.05).abs() < 1e-6);
+        assert!((w.targets.get(ArticKey::TbX).unwrap() - 2.30).abs() < 1e-6);
+        assert!((w.targets.get(ArticKey::TbY).unwrap() - 7.35).abs() < 1e-6);
+        assert!(w.targets.get(ArticKey::TtCurl).is_none());
+    }
+}
+
+
+#[test]
+fn spoken_english_lax_ih_and_postalv_high_front_dome() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(84.5), rate: Some(0.86), english_speech, sung, ..Default::default() },
+        )
+    };
+    let ih_dur = |p: &chimera::phonetics::Plan| {
+        let s = p.segments.iter().find(|s| s.ipa == "ɪ\u{0320}").expect("ɪ̠ seg");
+        s.t1 - s.t0
+    };
+
+    // 1. Stressed monophthong /ɪ/ ("hill", "ship") trims overstretched Klatt inherent (135 -> 105 ms)
+    //    in spoken English only, staying cleanly shorter than tense /eɪ/.
+    let hill_en = plan_of("hill", true, None);
+    let hill_plain = plan_of("hill", false, None);
+    let hill_sung = plan_of("hill", true, Some(true));
+    assert!(
+        ih_dur(&hill_en) < ih_dur(&hill_plain) - 0.035,
+        "spoken English 'hill' /ɪ/ ({:.3} s) should shorten vs plain ({:.3} s)",
+        ih_dur(&hill_en),
+        ih_dur(&hill_plain)
+    );
+    assert!((ih_dur(&hill_sung) - ih_dur(&hill_plain)).abs() < 1e-6, "sung /ɪ/ must stay untouched");
+
+    // 2. Unstressed /ɪ/ ("is"), pre-coda-/ɹ/ /ɪ/ ("clear"), and /ɔɪ/ ("boy") keep their durations.
+    let is_en = plan_of("Rice is warm.", true, None);
+    let is_plain = plan_of("Rice is warm.", false, None);
+    assert!(
+        (ih_dur(&is_en) - ih_dur(&is_plain)).abs() < 1e-6,
+        "unstressed /ɪ/ in 'is' must not shorten ({:.3} vs {:.3})",
+        ih_dur(&is_en),
+        ih_dur(&is_plain)
+    );
+    let clear_en = plan_of("clear", true, None);
+    let clear_plain = plan_of("clear", false, None);
+    assert!(
+        (ih_dur(&clear_en) - ih_dur(&clear_plain)).abs() < 1e-6,
+        "pre-rhotic /ɪɹ/ in 'clear' must keep its duration ({:.3} vs {:.3})",
+        ih_dur(&clear_en),
+        ih_dur(&clear_plain)
+    );
+    let boy_en = plan_of("boy", true, None);
+    let boy_plain = plan_of("boy", false, None);
+    assert!(
+        (ih_dur(&boy_en) - ih_dur(&boy_plain)).abs() < 1e-6,
+        "/ɔɪ/ offglide in 'boy' must keep its duration ({:.3} vs {:.3})",
+        ih_dur(&boy_en),
+        ih_dur(&boy_plain)
+    );
+
+    // 3. Postalveolar dome releases 20 ms early (ramp_out 15 ms) before spoken English /i ɪ/
+    //    ("sheep", "ship", "cheap"), but keeps t1 / 40 ms ramp_out before non-high-front vowels
+    //    ("shop") and when not spoken English.
+    let dome_of = |p: &chimera::phonetics::Plan| {
+        let seg = p.segments.iter().find(|s| matches!(s.ipa.as_str(), "ʃ" | "tʃ")).expect("postalv seg");
+        let g = p.gestures.iter().find(|g| g.label_str() == "postalv-dome").expect("postalv-dome");
+        (seg.t1, g.t1, g.ramp_out)
+    };
+    for word in ["sheep", "ship", "cheap"] {
+        let p_en = plan_of(word, true, None);
+        let (seg_t1, g_t1, ro) = dome_of(&p_en);
+        let p_plain = plan_of(word, false, None);
+        let (s2, g2, ro2) = dome_of(&p_plain);
+        assert!(
+            seg_t1 - g_t1 > 0.018 && ro < ro2 - 0.008,
+            "{word} spoken English postalv-dome should release ~20 ms early with shorter ramp_out (en: seg_t1={seg_t1:.3}, g_t1={g_t1:.3}, ro={ro:.3}; plain: seg_t1={s2:.3}, g_t1={g2:.3}, ro={ro2:.3})"
+        );
+        assert!(
+            (s2 - g2).abs() < 1e-6 && ro2 > 0.020,
+            "{word} non-English postalv-dome must stay untouched (seg_t1={s2:.3}, g_t1={g2:.3}, ro={ro2:.3})"
+        );
+    }
+    let shop_en = plan_of("shop", true, None);
+    let shop_plain = plan_of("shop", false, None);
+    let (s_sh, g_sh, ro_sh) = dome_of(&shop_en);
+    let (s_sp, g_sp, ro_sp) = dome_of(&shop_plain);
+    assert!(
+        (s_sh - g_sh).abs() < 1e-6 && (g_sh - g_sp).abs() < 1e-6 && (ro_sh - ro_sp).abs() < 1e-6,
+        "'shop' postalv-dome before /ɑ/ must stay untouched (en: seg_t1={s_sh:.3}, g_t1={g_sh:.3}, ro={ro_sh:.3}; plain: seg_t1={s_sp:.3}, g_t1={g_sp:.3}, ro={ro_sp:.3})"
+    );
+}
+
+#[test]
+fn spoken_english_delays_stop_and_affricate_closure_after_coda_r() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(84.5), rate: Some(0.86), english_speech, sung, ..Default::default() },
+        )
+    };
+    let lead_before_seg = |plan: &chimera::phonetics::Plan, ipa: &str| {
+        let seg = plan.segments.iter().rfind(|s| s.ipa == ipa).unwrap_or_else(|| panic!("missing {ipa}"));
+        let clo = plan
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == ipa && g.strength >= 20.0 && g.t0 >= seg.t0 - 0.05)
+            .unwrap_or_else(|| panic!("missing closure gesture for {ipa}"));
+        seg.t0 - clo.t0
+    };
+
+    // Stops (labial /p/, alveolar /d/, velar /k/) and voiceless affricate /tʃ/ after coda /ɹ/
+    // delay closure in spoken English so they do not seal 22–31 ms inside the ~69 ms coda /ɹ/.
+    for (word, ipa, expected_delta) in [("sharp", "p", 0.008), ("board", "d", 0.012), ("dark", "k", 0.012), ("porch", "tʃ", 0.012)] {
+        let en = plan_of(word, true, None);
+        let plain = plan_of(word, false, None);
+        let sung = plan_of(word, true, Some(true));
+        let lead_en = lead_before_seg(&en, ipa);
+        let lead_plain = lead_before_seg(&plain, ipa);
+        let lead_sung = lead_before_seg(&sung, ipa);
+        let diff = lead_plain - lead_en;
+        assert!(
+            (diff - expected_delta).abs() < 1e-6,
+            "{word} /{ipa}/: expected {:.3} s post-/ɹ/ closure delay in spoken English, got {:.4} s (plain={:.4}, en={:.4})",
+            expected_delta,
+            diff,
+            lead_plain,
+            lead_en
+        );
+        assert!(
+            (lead_sung - lead_plain).abs() < 1e-6,
+            "{word} /{ipa}/: singing must not get spoken-English post-/ɹ/ closure delay (sung={:.4}, plain={:.4})",
+            lead_sung,
+            lead_plain
+        );
+    }
+}
+
+#[test]
+fn spoken_english_pre_fortis_aa_caps_medial_shop_not_final_chalk() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+    let aa_dur = |p: &chimera::phonetics::Plan| {
+        let s = p.segments.iter().find(|s| s.ipa.starts_with('ɑ')).expect("ɑ seg");
+        s.t1 - s.t0
+    };
+
+    // Medial Continuation break ("A bright shop | chooses..."): pre-fortis /ɑ̘/ before /p/
+    // is capped (~180 ms spoken) instead of stretching to 276 ms (*shop* → *sharp*).
+    let shop_en = plan_of("A bright shop chooses the gentle sheet.", true);
+    let shop_plain = plan_of("A bright shop chooses the gentle sheet.", false);
+    assert!(aa_dur(&shop_en) <= 0.195, "shop /ɑ̘/ should be capped <= 195 ms, got {:.3} s", aa_dur(&shop_en));
+    assert!(aa_dur(&shop_plain) > 0.240, "non-english_speech shop /ɑ̘/ stays unchanged: {:.3} s", aa_dur(&shop_plain));
+
+    // Utterance-final Statement ("The fresh chalk.") keeps true sentence-final lengthening.
+    let chalk_en = plan_of("The fresh chalk.", true);
+    assert!(aa_dur(&chalk_en) > 0.220, "utterance-final chalk /ɑ̘/ should keep sentence-final length: {:.3} s", aa_dur(&chalk_en));
+}
+
+#[test]
+fn spoken_english_dh_after_stop_avoids_helped_and_crushed_at_the() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    // "Help the": /ð/ after voiceless bilabial /p/ stays a tightened fricative and /p/ ends
+    // glottal abduction slightly before t1, avoiding a voiceless [pt] double burst (*helped the*).
+    let help_en = plan_of("Help the woman get back to her feet.", true);
+    let help_plain = plan_of("Help the woman get back to her feet.", false);
+    let p_idx = help_en.segments.windows(2).position(|w| w[0].ipa == "p" && w[1].ipa == "ð").expect("p + ð");
+    let p_seg = &help_en.segments[p_idx];
+    let dh_seg = &help_en.segments[p_idx + 1];
+    assert_eq!(dh_seg.kind, "fricative", "spoken English /ð/ after /p/ stays a fricative");
+    let dh_plain = help_plain.segments.iter().find(|s| s.ipa == "ð").expect("plain ð");
+    assert_eq!(dh_plain.kind, "stop", "non-english_speech /ð/ after /p/ remains a stop");
+    let p_asp = help_en
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "aspiration" && g.t0 >= p_seg.t0 && g.t0 < p_seg.t1)
+        .expect("/p/ abduction");
+    assert!(p_asp.t1 < p_seg.t1, "/p/ abduction before /ð/ should end before p.t1: {:.3} vs {:.3}", p_asp.t1, p_seg.t1);
+
+    // "at the": alveolar /t/ must not extend its full seal (TtY) across /ð/.
+    let at_en = plan_of("The girl at the booth sold fifty bonds.", true);
+    let t_idx = at_en.segments.windows(2).position(|w| w[0].ipa == "t" && w[1].ipa == "ð").expect("t + ð");
+    let t_seg = &at_en.segments[t_idx];
+    let dh2 = &at_en.segments[t_idx + 1];
+    let t_tip = at_en
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "t" && g.targets.get(ArticKey::TtY).is_some() && (g.t0 - t_seg.t0).abs() < 0.03)
+        .expect("/t/ tip gesture");
+    assert!(t_tip.t1 < dh2.t0 + 0.015, "/t/ must not hold across /ð/: t_tip.t1={:.3}, dh.t0={:.3}, dh.t1={:.3}", t_tip.t1, dh2.t0, dh2.t1);
+}
+
+#[test]
+fn spoken_english_voiced_affricate_keeps_coda_voicing_and_moderate_rounding() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{EXHALE_LABEL, PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    let sponge_en = plan_of("The plain pitcher shoves a huge sponge.", true);
+    let sponge_plain = plan_of("The plain pitcher shoves a huge sponge.", false);
+    let last_abd = |p: &chimera::phonetics::Plan| {
+        p.gestures
+            .iter()
+            .rev()
+            .find(|g| g.label_str() == "voiced affricate")
+            .and_then(|g| g.targets.get(ControlKey::ABDUCTION))
+            .unwrap()
+    };
+    let last_lip = |p: &chimera::phonetics::Plan| {
+        p.gestures
+            .iter()
+            .rev()
+            .find(|g| g.label_str() == "dʒ" && g.targets.get(ArticKey::LipProt).is_some())
+            .and_then(|g| g.targets.get(ArticKey::LipProt))
+            .unwrap()
+    };
+    let last_exh_rin = |p: &chimera::phonetics::Plan| {
+        p.gestures.iter().rev().find(|g| g.label_str() == EXHALE_LABEL).unwrap().ramp_in
+    };
+    assert!((last_abd(&sponge_en) - 0.18).abs() < 1e-6);
+    assert!((last_abd(&sponge_plain) - 0.36).abs() < 1e-6);
+    assert!((last_lip(&sponge_en) - 0.45).abs() < 1e-6);
+    assert!((last_lip(&sponge_plain) - 0.75).abs() < 1e-6);
+    assert!((last_exh_rin(&sponge_en) - 0.015).abs() < 1e-6);
+    assert!((last_exh_rin(&sponge_plain) - 0.03).abs() < 1e-6);
+
+    // Medial Continuation break ("The tall judge | washes...") keeps the gentle 30 ms exhale ramp.
+    let judge_en = plan_of("The tall judge washes a purple cherry.", true);
+    let first_exh = judge_en.gestures.iter().find(|g| g.label_str() == EXHALE_LABEL).unwrap();
+    assert!((first_exh.ramp_in - 0.03).abs() < 1e-6);
+}
+
+#[test]
+fn spoken_english_th_slit_and_male_ae_height() {
+    use chimera::anatomy::human::{ArticKey, BodyMix};
+    use chimera::phonetics::english::spoken_shift;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    let thin_en = plan_of("The thin road.", true);
+    let thin_plain = plan_of("The thin road.", false);
+    let th_tty = |p: &chimera::phonetics::Plan| {
+        p.gestures.iter().find(|g| g.label_str() == "θ").and_then(|g| g.targets.get(ArticKey::TtY)).unwrap()
+    };
+    assert!((th_tty(&thin_en) - th_tty(&thin_plain) - 0.20).abs() < 1e-6);
+
+    // Male /æ̠/ must not carry positive TbY raising (which previously dropped male F1 below /ɛ/).
+    let (_, male_tby) = spoken_shift("æ\u{0320}", BodyMix::new(0.0, 0.0)).expect("æ̠ shift");
+    assert!(male_tby <= 0.0, "male æ̠ TbY shift should not raise the tongue: {male_tby}");
+}

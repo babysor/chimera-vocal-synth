@@ -179,7 +179,22 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             }
             let fallback = inf[i].dur.unwrap_or(0.08);
             // inherent_ms, not table: a listed variant has no row of its own.
-            let (inh0, min0) = inherent_ms(&s.ipa).unwrap_or((1000.0 * fallback, 600.0 * fallback));
+            let (mut inh0, min0) = inherent_ms(&s.ipa).unwrap_or((1000.0 * fallback, 600.0 * fallback));
+            // Spoken English stressed monophthong /ɪ/ (not before same-word coda /ɹ/):
+            // Klatt's 135 ms inherent stretched by rate 0.86 reaches 155–201 ms on monosyllables
+            // and phrase-final words ("ship", "chin", "milk", "hill"), overlapping tense /eɪ/
+            // (~173 ms) vs real TSP /ɪ/ (60–70 ms median). Lowering inherent to 105 ms while
+            // keeping min=40 ms trims overstretched nuclei without crushing short polysyllabic
+            // tokens ("fixes", "pitcher"), unstressed /ɪ/ ("is", "in"), or /ɪɹ/ ("clear").
+            if english_speech && s.ipa == "ɪ\u{0320}" && s.stress.unwrap_or(0) > 0 {
+                let is_coda_r = i + 1 < n
+                    && word[i + 1] == word[i]
+                    && segs[i + 1].ipa == "ɹ"
+                    && (i + 2 >= n || word[i + 2] != word[i + 1] || !inf[i + 2].vowel);
+                if !is_coda_r {
+                    inh0 = 105.0;
+                }
+            }
             let (inh, mut min, mut p) = (inh0, min0, 1.0f64);
             if inf[i].vowel {
                 let stress = s.stress.unwrap_or(0);

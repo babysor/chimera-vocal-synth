@@ -771,7 +771,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     for i in 0..segs.len() {
         // (a pause: the utterance's start, or an explicit one, the `_` of IPA's `|` or a comma)
         let after_pause_or_obstruent = i == 0 || segs[i - 1].ipa == "_" || segs[i - 1].def.is_some_and(|d| matches!(d.manner, Manner::Stop | Manner::Affricate | Manner::Fricative));
-        if segs[i].ipa == "ð" && after_pause_or_obstruent {
+        // Spoken English /p # ð/ ("Help the"): promoting /ð/ to a dental stop right behind a
+        // voiceless bilabial stop produces a voiceless [pt] double burst ("helped the"). Keeping
+        // /ð/ as a tightened dental fricative lets /p/ release directly into voiced dental friction.
+        let after_voiceless_bilabial = spoken
+            && o.english_speech
+            && i > 0
+            && segs[i - 1].def.is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiceless && d.place == "bilabial");
+        if segs[i].ipa == "ð" && after_pause_or_obstruent && !after_voiceless_bilabial {
             // /ð/ after a pause or obstruent is a dental stop held a slit short of contact so its
             // voice bar sounds through (experiments 24 and 123).
             let d = segs[i].def.as_mut().unwrap();
@@ -779,6 +786,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let mut targets = dental_closure();
             targets.set(ArticKey::TtY, DH_SLIT_TT_Y);
             d.targets = targets;
+        } else if segs[i].ipa == "ð" && after_voiceless_bilabial {
+            if let Some(d) = segs[i].def.as_mut() {
+                if let Some(y) = d.targets.get(ArticKey::TtY) {
+                    d.targets.set(ArticKey::TtY, y + 0.18);
+                }
+            }
         }
     }
     // Kept dual-recogniser consonant fits (experiments 195 and 196), spoken only.
@@ -798,6 +811,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         //    or onset /ɹ/.
         if o.english_speech {
             const DH_CURL_DOM: &[ArticKey] = &[ArticKey::TtX, ArticKey::TtY, ArticKey::TtCurl];
+            const W_SPOKEN_DOM: &[ArticKey] = &[ArticKey::LipAp, ArticKey::LipProt, ArticKey::LipWidth, ArticKey::TbX, ArticKey::TbY, ArticKey::TtCurl];
             const PRE_R_EH_HEIGHT_BLEND: f64 = 0.65;
             const PRE_R_IH_HEIGHT_BLEND: f64 = 0.65;
             const PRE_R_AO_BLEND: f64 = 0.65;
@@ -812,12 +826,38 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if segs[i].ipa == "tʃ" && segs.get(i + 1).is_some_and(|nx| nx.vowel.is_some()) {
                     segs[i].dur *= 0.86;
                 }
+                // Spoken English non-utterance-final pre-fortis /ɑ̘/ before a voiceless stop (*shop*
+                // at a medial Continuation break, *box*, *stockings*): Klatt's long (240, 100) /ɑ/
+                // stretched by medial phrase-final lengthening reached 276 ms (> *sharp*'s /ɑɹ/ at
+                // 205 ms), causing both voices to read *shop* as *sharp*. Utterance-final words
+                // (*chalk.*) keep true sentence-final lengthening; medial/internal pre-fortis /ɑ̘/
+                // is capped at 155 ms pre-rate (~180 ms spoken).
+                let utt_final_coda = i + 2 >= n && o.intonation != Some(Intonation::Continuation);
+                if segs[i].ipa == "ɑ\u{0318}"
+                    && !utt_final_coda
+                    && segs.get(i + 1).and_then(|nx| nx.def.as_ref()).is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiceless)
+                {
+                    segs[i].dur = js_min(segs[i].dur, 0.155);
+                }
             }
             for s in segs.iter_mut() {
                 if matches!(s.ipa, "ð" | "θ") {
                     if let Some(d) = s.def.as_mut() {
                         d.targets.set(ArticKey::TtCurl, 0.0);
                         d.dominant = DH_CURL_DOM;
+                        // Calibrated /θ/ (0.15 cm²) loses dental turbulence in open-vowel contexts
+                        // (*depth*, *thin* → /f/); tightening the dental slit restores 3–6 kHz energy.
+                        if s.ipa == "θ" {
+                            if let Some(y) = d.targets.get(ArticKey::TtY) {
+                                d.targets.set(ArticKey::TtY, y + 0.20);
+                            }
+                        }
+                    }
+                } else if s.ipa == "dʒ" {
+                    // Spoken English /dʒ/: 0.75 lip protrusion over-rounded the postalveolar release
+                    // into /u̟/ (*juice* → /dʒɹus/); moderating protrusion to 0.45 cleans the transition.
+                    if let Some(d) = s.def.as_mut() {
+                        d.targets.set(ArticKey::LipProt, 0.45);
                     }
                 } else if s.ipa == "ɹ" {
                     if let Some(d) = s.def.as_mut() {
@@ -829,6 +869,33 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         if let Some(y) = d.targets.get(ArticKey::TtY) {
                             d.targets.set(ArticKey::TtY, y + 0.055);
                         }
+                    }
+                } else if s.ipa == "w" {
+                    // Spoken English /w/: the default approximant (LipAp 0.28, TbX 2.30) leaves
+                    // ~0.36–0.41 cm² at the lips and F2 ~930–1090 Hz (right in /l/ territory,
+                    // especially under Exp 227's 1.5x lip radiation). Narrowing the rounded lip
+                    // channel (~0.11–0.13 cm², Stevens 1998), nudging the velar body slightly
+                    // back/down along the soft palate, and uncurling the tip after rhotics lowers
+                    // F1/F2 into the human /w/ band (~360/740 Hz M, ~405/875 Hz F) without
+                    // frication or disturbing singing / other languages.
+                    if let Some(d) = s.def.as_mut() {
+                        if let Some(x) = d.targets.get(ArticKey::LipAp) {
+                            d.targets.set(ArticKey::LipAp, x - 0.24);
+                        }
+                        if let Some(x) = d.targets.get(ArticKey::LipProt) {
+                            d.targets.set(ArticKey::LipProt, x + 0.10);
+                        }
+                        if let Some(x) = d.targets.get(ArticKey::LipWidth) {
+                            d.targets.set(ArticKey::LipWidth, x - 0.05);
+                        }
+                        if let Some(x) = d.targets.get(ArticKey::TbX) {
+                            d.targets.set(ArticKey::TbX, x - 0.15);
+                        }
+                        if let Some(x) = d.targets.get(ArticKey::TbY) {
+                            d.targets.set(ArticKey::TbY, x - 0.05);
+                        }
+                        d.targets.set(ArticKey::TtCurl, 0.0);
+                        d.dominant = W_SPOKEN_DOM;
                     }
                 }
             }
@@ -1030,7 +1097,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
         // Where a stop's oral hold ends: through a same-organ stop (Exp 208), early onto a
         // tip affricate (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
-        let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, closure_at);
+        let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, o.english_speech, closure_at);
         match def.manner {
             Manner::Stop if pre_placed_behind_closure(&segs, i) => {
                 let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
@@ -1044,7 +1111,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 add_oral(&def.targets, t0, stop_end(t0), 1.55 * fast, def.ipa)
             }
             Manner::Stop => {
-                let c = t0 + js_min(stop_closure_delay(def.place, prev_seg), js_max(0.0, dur - 0.03));
+                let c = t0 + js_min(stop_closure_delay(def.place, prev_seg, spoken && o.english_speech), js_max(0.0, dur - 0.03));
                 add_oral(&def.targets, c, stop_end(c), 1.55 * fast, def.ipa)
             }
             Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
@@ -1078,7 +1145,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     t0
                 };
                 add_oral(&def.targets, c, split, 2.0 * fast, def.ipa);
-                if let Some(rel) = def.release.and_then(|r| phoneme(r, body)) {
+                if let Some(mut rel) = def.release.and_then(|r| phoneme(r, body)) {
+                    if spoken && o.english_speech && def.voicing == Voicing::Voiced {
+                        rel.targets.set(ArticKey::LipProt, 0.45);
+                    }
                     let rel_end = if spoken_vl && next_vowel { js_max(split + 0.015, t1 - 0.016) } else { t1 };
                     oral_gestures_into(&rel, &rel.targets, js_max(t0, split - 0.015), rel_end, 1.4 * fast, def.ipa, gestures);
                 }
@@ -1222,6 +1292,17 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     (true, Some(v)) => js_max(0.0, v - ramp_vot) / rate,
                     (false, _) => 0.012 * 0.4,
                 };
+                if !aspirated
+                    && spoken
+                    && o.english_speech
+                    && def.manner == Manner::Stop
+                    && def.place == "bilabial"
+                    && segs.get(i + 1).is_some_and(|n| n.ipa == "ð")
+                {
+                    // End /p/'s glottal abduction slightly before the boundary into /ð/ so the
+                    // dental fricative voices instead of devoicing into a [t] (*Help the* → *helped the*).
+                    past = -0.005;
+                }
                 // Only when a front end explicitly opts in (`short_ramp: Some(true)`), a short VOT
                 // (< 30 ms) also tightens the glottal closing ramp so the folds open early during
                 // closure (0.36, no [d] bleed) and snap shut on release without an English [tʰ]
@@ -1301,7 +1382,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let open_at = js_min(t0 - 0.015 + delay, t1 - 0.02);
             gestures.push(Gesture::new(open_at, t1, 0.03, 0.03, 3.0, one(ControlKey::ABDUCTION, opening)).label("voiced frication"));
         } else if def.manner == Manner::Affricate {
-            gestures.push(affricate_folds(t0 + dur * AFFRICATE_CLOSURE, t1).label("voiced affricate"));
+            let open = t0 + dur * AFFRICATE_CLOSURE;
+            let g = if spoken && o.english_speech && !next_vowel {
+                // Coda/final English /dʒ/ (*sponge*, *edge*): 0.36 cm² abduction exceeded voiceless
+                // /tʃ/ (0.30) and devoiced the release to /tʃ/. Half abduction preserves voicing
+                // while retaining postalveolar friction.
+                affricate_folds_abduction(open, t1, 0.18)
+            } else {
+                affricate_folds(open, t1)
+            };
+            gestures.push(g.label("voiced affricate"));
         } else if def.manner == Manner::Stop {
             // Keep a front tongue from sliding back through a voiced closure (batch 10).
             push_voiced_stop_hold(gestures, &segs, i, t0, t1);
@@ -1321,14 +1411,24 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         }
         // Postalveolar /ʃ ʒ tʃ dʒ/ dome the anterior tongue body behind the blade (Stevens 1998;
         // Toda, Maeda & Honda 2010), preventing back/low vowels (/u ɑ/) from pulling the body back
-        // through the frication (experiment 203).
+        // through the frication (experiment 203). Before a spoken English high-front vowel (/i ɪ/,
+        // whose TbY 7.4–8.0 already sits above POSTALV_DOME_TBY 7.0), release the dome 20 ms before
+        // t1 with a 15 ms ramp_out instead of trailing 40 ms into the vowel, avoiding an [e]-like
+        // onset glide in "sheep", "cheap", "ship", and "chin".
         if def.place == "postalveolar" && def.targets.get(ArticKey::TbX).is_none() && matches!(def.manner, Manner::Fricative | Manner::Affricate) {
+            let next_hi_front = spoken && o.english_speech && next_vowel
+                && matches!(base_of(segs[i + 1].ipa), "i" | "ɪ");
+            let (d_end, d_ro) = if next_hi_front {
+                (js_max(t0 + 0.015, t1 - 0.020), 0.015)
+            } else {
+                (t1, 0.04)
+            };
             gestures.push(
                 Gesture::new(
                     t0,
-                    t1,
+                    d_end,
                     0.04,
-                    0.04,
+                    d_ro,
                     POSTALV_DOME_STRENGTH,
                     Targets::default().with(ArticKey::TbX, POSTALV_DOME_TBX).with(ArticKey::TbY, POSTALV_DOME_TBY),
                 )
@@ -1477,7 +1577,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             gestures.push(Gesture::new(at, end + 0.1, LET_GO_OPENING, 0.06, LET_GO_STRENGTH, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
         } else {
             let at = end + if sonorant { 0.045 } else { 0.015 };
-            gestures.push(Gesture::new(at, end + 0.1, 0.03, 0.06, 6.0, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
+            // Utterance-final voiced affricate /dʒ/ (*sponge*, *edge*): a 30 ms exhale ramp-in at
+            // `end + 0.015` begins parting the folds 15 ms inside the /ʒ/ release groove, creating
+            // a voiceless [ʃ] exhale tail. Tightening ramp-in to 15 ms starts abduction right at
+            // `end` while reaching full exhale at the same `end + 0.015` (no vocalic puff).
+            // Clause-medial Continuation breaks (*judge |*, *badge |*) keep the gentler 30 ms ramp.
+            let exh_ramp_in = if spoken
+                && o.english_speech
+                && o.intonation != Some(Intonation::Continuation)
+                && last.is_some_and(|l| l.ipa == "dʒ")
+            {
+                0.015
+            } else {
+                0.03
+            };
+            gestures.push(Gesture::new(at, end + 0.1, exh_ramp_in, 0.06, 6.0, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
         }
     }
     // ---- intonation: pitch targets on vowels
@@ -1737,8 +1851,12 @@ const POSTALV_DOME_STRENGTH: f64 = 1.2;
 /// span too short for the 30 ms closing (a fast sung note) closes faster, so the breath doesn't spill
 /// into the vowel.
 fn affricate_folds(open: f64, t1: f64) -> Gesture {
+    affricate_folds_abduction(open, t1, 0.36)
+}
+
+fn affricate_folds_abduction(open: f64, t1: f64, abduction: f64) -> Gesture {
     let (hold, closing) = if t1 - open > 0.03 { (t1 - 0.03, 0.03) } else { (open, t1 - open) };
-    Gesture::new(open, hold, 0.035, closing, 6.0, one(ControlKey::ABDUCTION, 0.36))
+    Gesture::new(open, hold, 0.035, closing, 6.0, one(ControlKey::ABDUCTION, abduction))
 }
 
 fn nasal_closure_delay(place: &str) -> f64 {
@@ -1787,12 +1905,17 @@ fn push_voiced_stop_hold(gestures: &mut Vec<Gesture>, segs: &[Seg], i: usize, t0
     gestures.push(Gesture::new(t0, until, 0.01, VOICED_STOP_RELEASE, VOICED_STOP_HOLD, tg).label("voiced-stop cavity"));
 }
 
-fn stop_closure_delay(place: &str, prev: Option<&Seg>) -> f64 {
+fn stop_closure_delay(place: &str, prev: Option<&Seg>, english_speech: bool) -> f64 {
     let Some(prev) = prev else { return 0.0 };
     let (lips, tip, dorsum) = if prev.vowel.is_some() {
         (0.003, 0.019, 0.015)
     } else if matches!(prev.ipa, "s" | "z" | "ʃ" | "ʒ") {
         (0.02, 0.035, 0.02)
+    } else if english_speech && prev.ipa == "ɹ" {
+        // Post-vocalic coda /ɹ/ before a stop (~69 ms at reading rate) needs closure latency
+        // compensation like a vowel so the following stop's 22–31 ms lead does not seal the tract
+        // before /ɹ/ completes its F3 fall (exp 229).
+        (0.008, 0.012, 0.012)
     } else {
         return 0.0;
     };
@@ -1805,7 +1928,7 @@ fn stop_closure_delay(place: &str, prev: Option<&Seg>) -> f64 {
 
 /// Closure latency compensation for a spoken English voiceless affricate (mirrors
 /// `stop_closure_delay`): without it, the 31 ms closing lead seals 20–30 ms inside a
-/// preceding vowel or fricative/affricate release, truncating /ʃ v dʒ/ and stretching
+/// preceding vowel, coda /ɹ/, or fricative/affricate release, truncating /ɹ ʃ v dʒ/ and stretching
 /// the closure to 80–95 ms.
 fn affricate_closure_delay(prev: Option<&Seg>) -> f64 {
     let Some(prev) = prev else { return 0.0 };
@@ -1813,6 +1936,8 @@ fn affricate_closure_delay(prev: Option<&Seg>) -> f64 {
         0.015
     } else if matches!(prev.ipa, "s" | "z" | "ʃ" | "ʒ" | "tʃ" | "dʒ") {
         0.025
+    } else if prev.ipa == "ɹ" {
+        0.012
     } else {
         0.0
     }
@@ -2017,10 +2142,17 @@ fn pre_placed_behind_closure(segs: &[Seg], i: usize) -> bool {
 /// ("background"), hand a tip stop to a tip affricate 40 ms early ("fed chopped"), or hand a
 /// voiceless stop to a same-place fricative 30 ms early ("sweet stone"); singing still ends
 /// inside its own note.
-fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f64, spoken: bool, closure_at: f64) -> f64 {
+fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f64, spoken: bool, english_speech: bool, closure_at: f64) -> f64 {
     let next = segs.get(i + 1).and_then(|n| n.def.as_ref());
-    if spoken && next.is_some_and(|n| n.manner == Manner::Stop && closing_organ(n.place) == closing_organ(def.place)) {
+    // Do not merge a same-organ stop's full closure across spoken English /ð/ (*at the*): /t/'s
+    // alveolar seal (TtY 9.68) would override /ð/'s dental slit (8.5) and crush /ð/ to silence.
+    if spoken && next.is_some_and(|n| n.manner == Manner::Stop && !(english_speech && n.ipa == "ð") && closing_organ(n.place) == closing_organ(def.place)) {
         return times[i + 1].t1;
+    }
+    // Spoken English /p # ð/ (*Help the*): oral_gestures_into releases lips 19 ms early, which
+    // opens a voiceless labial burst into /ð/; holding to `t1 + 0.019` places the release at `t1`.
+    if spoken && english_speech && def.place == "bilabial" && def.voicing == Voicing::Voiceless && next.is_some_and(|n| n.ipa == "ð") {
+        return t1 + 0.019;
     }
     // Tip stop into a tip affricate (*fed chopped*): the tip was still sliding onto
     // the affricate's place as the closure started, so the first 20 ms hissed
