@@ -515,7 +515,16 @@ impl HumanAirway {
                 };
                 let behind = (f.teeth_s - s_min) / self.body.scale;
                 let (lp, hp, comp) = flat_slit_band(behind, min_a, self.net.u[src as usize].abs(), self.body.scale, labiodental);
-                list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c * comp).band(lp, hp));
+                // When a labiodental constriction lands on the last oral branch (fwd == src),
+                // there is no wide downstream branch to carry the dipole: injecting into `src`
+                // itself drives through the slit's own 1/A inertance and kinetic loss, choking
+                // radiated frication as the slit narrows. Compensate that self-branch load.
+                let self_comp = if fwd == src && labiodental > 0.5 {
+                    js_min(3.2, js_max(1.0, (0.75 * k2) / js_max(min_a, 0.04 * k2)))
+                } else {
+                    1.0
+                };
+                list.push(NoiseSpec::new(src as usize, fwd as usize, bwd as usize, g.constriction * w_area * w_lat_c * comp * self_comp).band(lp, hp));
                 // a jet that leaves its channel at the teeth doesn't strike them. /θ/ stays inside
                 // 1.4 body-cm of them, its release included (to 1.38); /s/ stays beyond 1.6 (the
                 // female's, the closer one). The old ramp from 1.0 caught /θ/'s release and gave it

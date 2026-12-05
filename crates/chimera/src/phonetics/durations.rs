@@ -207,8 +207,21 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     min *= 0.5; // unstressed: minimum halved, shortened
                     p *= scale.unstressed.unwrap_or(0.7);
                 }
-                // the following consonant (same word): voiced fricatives lengthen, voiceless stops shorten
-                let nx = if i + 1 < n && word[i + 1] == word[i] && !inf[i + 1].vowel { Some(inf[i + 1]) } else { None };
+                // the following consonant (same word): voiced fricatives lengthen, voiceless stops shorten.
+                // In spoken English, post-vocalic coda conditioning looks through a same-word coda /ɹ/
+                // ("port" vs "poured", "short" vs "board", "storm", "corn", "warm").
+                let nx_idx = if english_speech
+                    && i + 2 < n
+                    && word[i + 1] == word[i]
+                    && word[i + 2] == word[i]
+                    && segs[i + 1].ipa == "ɹ"
+                    && !inf[i + 2].vowel
+                {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                let nx = if nx_idx < n && word[nx_idx] == word[i] && !inf[nx_idx].vowel { Some(inf[nx_idx]) } else { None };
                 if let Some(nx) = nx {
                     let voiced = nx.voiced == Some(true);
                     let mut f = 1.0;
@@ -264,7 +277,11 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             if i > 0 && inf[i].manner == Some(Manner::Stop) && inf[i - 1].manner == Some(Manner::Fricative) {
                 p *= 0.65;
             }
-            (min + (inh - min) * p) / 1000.0
+            let mut d = min + (inh - min) * p;
+            if english_speech && s.ipa == "ʒ" && s.word_end == Some(true) {
+                d *= 1.40;
+            }
+            d / 1000.0
         })
         .collect();
     // Klatt transcribes a vowel and its /ɹ/ as one nucleus (/AR/ "bar", /OR/ "boar"...), where the
@@ -278,7 +295,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             // Stressed /ɪɹ/ ("clear", "near", "here", "fear", "beer") averages ~70 ms /ɪ/ + 80 ms /ɹ/
             // in TSP; subtracting /ɹ/ from lax /ɪ/'s 135 ms inherent otherwise crushes it to 40 ms.
             let floor = if coda && segs[i].ipa.starts_with('ɪ') && segs[i].stress.unwrap_or(0) > 0 {
-                65.0
+                0.065
             } else {
                 NUCLEUS_VOWEL_MIN
             };

@@ -1068,7 +1068,7 @@ impl HumanVocalTract {
                     if x > ll_edge.x {
                         let face = js_min(ll_edge.y - (x - ll_edge.x) * 4.0 / 3.0, m.outer.y);
                         let open = smoothstep(LAB_FRONT_OPENS, 1.0, lab) * smoothstep(0.0, LAB_FRONT_RAMP * k, x - ll_edge.x);
-                        let y_in = lerp(face, m.outer.y - 3.5 * k, open);
+                        let y_in = lerp(face, m.outer.y - 2.0 * k, open);
                         m.inner = v(x, y_in);
                         m.d = m.outer.y - y_in;
                     }

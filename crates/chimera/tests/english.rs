@@ -437,8 +437,13 @@ fn clear_spring_preserves_ih_r_nucleus_and_r_voicing_before_s() {
     let idx = plan.segments.windows(4).position(|w| w[0].ipa == "l" && w[1].ipa.starts_with('ɪ') && w[2].ipa == "ɹ" && w[3].ipa == "s").expect("clear spring l+ɪ+ɹ+s");
     let ih = &plan.segments[idx + 1];
     let s_seg = &plan.segments[idx + 3];
-    // Stressed /ɪ/ before coda /ɹ/ must not be crushed to the 46.5 ms floor.
-    assert!(ih.t1 - ih.t0 >= 0.070, "clear /ɪ/ too short: {:.3} s", ih.t1 - ih.t0);
+    // Stressed /ɪ/ before coda /ɹ/ must not be crushed to the 46.5 ms floor, nor blown up to the
+    // 310 ms vowel cap (a 65.0 ms-vs-s unit bug previously stretched every /ɪɹ/ vowel to 310 ms).
+    assert!(
+        ih.t1 - ih.t0 >= 0.070 && ih.t1 - ih.t0 <= 0.140,
+        "clear /ɪ/ duration out of range: {:.3} s",
+        ih.t1 - ih.t0
+    );
     // Voiceless /s/ after coda /ɹ/ starts abduction at t0 (not 15 ms early) so /ɹ/ stays voiced.
     let s_abd = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("voiceless") && (g.t0 - s_seg.t0).abs() < 0.025).expect("/s/ abduction");
     assert!((s_abd.t0 - s_seg.t0).abs() < 0.002, "/s/ abduction after /ɹ/ should start at t0={:.3}, got {:.3}", s_seg.t0, s_abd.t0);
@@ -513,4 +518,331 @@ fn spoken_contour_marks_boundaries_exclamations_and_focus() {
     let peak = shout.iter().copied().fold(0.0_f64, f64::max);
     let base_peak = statement.iter().copied().fold(0.0_f64, f64::max);
     assert!(peak > base_peak, "exclamation peak {peak} vs {base_peak}");
+}
+
+#[test]
+fn spoken_oy_uses_rounded_mid_back_onset_and_high_front_offglide() {
+    use chimera::anatomy::human::{ArticKey, BodyMix};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance, vowel_artic};
+    let g = g2p();
+    let boy = g.to_phrases("boy");
+    let saw = g.to_phrases("saw");
+
+    for (name, body) in [("male", BodyMix::MALE), ("female", BodyMix::FEMALE)] {
+        let opts = PlanOptions { body, t0: 0.05, rate: Some(0.86), english_speech: true, ..Default::default() };
+        let plan = plan_utterance(&boy[0].segments, &opts);
+        let idx = plan.segments.windows(2).position(|w| w[0].ipa == "ɔ\u{0320}" && w[1].ipa == "ɪ\u{0320}").expect("ɔ̠+ɪ̠ in boy");
+        let nuc = &plan.segments[idx];
+        let off = &plan.segments[idx + 1];
+        let nuc_dur = nuc.t1 - nuc.t0;
+        let off_dur = off.t1 - off.t0;
+        let share = nuc_dur / (nuc_dur + off_dur);
+        assert!((share - 0.45).abs() < 0.01, "{name}: /ɔɪ/ nucleus share should be ~0.45, got {share:.3}");
+
+        let g_nuc = plan.gestures.iter().find(|g| g.label_str() == "ɔ\u{0320}").expect("nucleus gesture");
+        let g_off = plan.gestures.iter().find(|g| g.label_str() == "ɪ\u{0320}").expect("offglide gesture");
+        let o_art = vowel_artic("o", body).unwrap();
+        let i_art = vowel_artic("i", body).unwrap();
+        assert!((g_nuc.targets.get(ArticKey::LipAp).unwrap() - o_art.get(ArticKey::LipAp).unwrap()).abs() < 1e-6, "{name}: /ɔɪ/ onset should use /o/ LipAp");
+        assert!((g_nuc.targets.get(ArticKey::LipProt).unwrap() - o_art.get(ArticKey::LipProt).unwrap()).abs() < 1e-6, "{name}: /ɔɪ/ onset should use /o/ LipProt");
+        assert!((g_off.targets.get(ArticKey::TbX).unwrap() - i_art.get(ArticKey::TbX).unwrap()).abs() < 1e-6, "{name}: /ɔɪ/ offglide should target /i/ TbX");
+        // Offglide ramp-in must leave an unblended [o] onset (~20% of the diphthong).
+        let pure_onset = (g_off.t0 - g_off.ramp_in - nuc.t0) / (nuc_dur + off_dur);
+        assert!(pure_onset >= 0.18, "{name}: /ɔɪ/ pure onset too short: {pure_onset:.3}");
+
+        // Standalone monophthong /ɔ/ ("saw") must keep its calibrated open posture.
+        let saw_plan = plan_utterance(&saw[0].segments, &opts);
+        let g_saw = saw_plan.gestures.iter().find(|g| g.label_str() == "ɔ\u{0320}").expect("saw /ɔ/ gesture");
+        assert!(g_saw.targets.get(ArticKey::LipAp).unwrap() > 0.8, "{name}: monophthong /ɔ/ LipAp should stay open");
+    }
+
+    // Singing ("ɔɪ" with sung: Some(true)) stays on calibrated /ɔ/ + /ɪ/ with 55/45 split.
+    let sung_segs = vec![Segment { ipa: "ɔɪ".into(), dur: Some(0.4), stress: Some(1), ..Default::default() }];
+    let sung = plan_utterance(&sung_segs, &PlanOptions { body: BodyMix::MALE, t0: 0.05, sung: Some(true), ..Default::default() });
+    let g_nuc = sung.gestures.iter().find(|g| g.label_str() == "ɔ").expect("sung ɔ");
+    assert!(g_nuc.targets.get(ArticKey::LipAp).unwrap() > 0.8, "sung /ɔɪ/ must not be altered");
+}
+
+#[test]
+fn spoken_ch_holds_voicelessness_and_separates_homorganic_clusters() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_for = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    // 1. Prevocalic /tʃ/ (*fresh chalk*): abduction opens early in closure and holds past the
+    //    oral release end (preventing a voiced [ʒ] tail → /dʒ/), and closure is delayed after /ʃ/.
+    let p_sh_ch = plan_for("fresh chalk", true);
+    let ch_idx = p_sh_ch.segments.windows(2).position(|w| w[0].ipa == "ʃ" && w[1].ipa == "tʃ").expect("fresh chalk ʃ+tʃ") + 1;
+    let ch = &p_sh_ch.segments[ch_idx];
+    let ch_oral: Vec<_> = p_sh_ch.gestures.iter().filter(|g| g.label.as_ref().map(|l| l.as_str()) == Some("tʃ")).collect();
+    assert!(ch_oral.len() >= 2, "expected closure + release oral gestures for /tʃ/");
+    let closure = ch_oral[0];
+    let release = ch_oral[1];
+    assert!(
+        closure.t0 > ch.t0 - 0.015,
+        "after /ʃ/, /tʃ/ closure should be delayed so /ʃ/ isn't truncated: clo.t0={:.3}, seg.t0={:.3}",
+        closure.t0,
+        ch.t0
+    );
+    let abd = p_sh_ch
+        .gestures
+        .iter()
+        .find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("aspiration") && g.t0 >= ch.t0 && g.t0 < ch.t1)
+        .expect("/tʃ/ abduction gesture");
+    assert!(
+        abd.t1 > release.t1,
+        "/tʃ/ abduction hold ({:.3}) must extend past oral release ({:.3}) to avoid a voiced [ʒ] tail",
+        abd.t1,
+        release.t1
+    );
+
+    // 2. Word-boundary /tʃ # ʃ/ (*each shadow*): brief glottal airflow dip separates the two
+    //    postalveolar grooves in English speech, and is absent when `english_speech` is false.
+    let p_ch_sh = plan_for("each shadow", true);
+    let ch2 = p_ch_sh.segments.iter().find(|s| s.ipa == "tʃ").expect("each /tʃ/");
+    let dip = p_ch_sh
+        .gestures
+        .iter()
+        .find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("tsh-sh-dip"))
+        .expect("expected tsh-sh-dip on /tʃ # ʃ/");
+    assert!((dip.t0 - (ch2.t1 - 0.005)).abs() < 0.002, "dip should align with /tʃ # ʃ/ boundary");
+
+    let p_other = plan_for("each shadow", false);
+    assert!(
+        p_other.gestures.iter().all(|g| g.label.as_ref().map(|l| l.as_str()) != Some("tsh-sh-dip")),
+        "tsh-sh-dip must stay gated to spoken English"
+    );
+}
+
+#[test]
+fn spoken_ay_after_w_opens_nucleus_while_keeping_w_rounding() {
+    use chimera::phonetics::english::spoken_shift;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    // Male /a̠/ must retract back like female so /aɪ/ opens to [ɑ] rather than [ɛ/e].
+    let (m_tbx, _) = spoken_shift("a\u{0320}", "male".into()).expect("male a̠ shift");
+    assert!(m_tbx <= -0.45, "male a̠ TbX shift should retract back, got {m_tbx}");
+
+    let g = g2p();
+    let phrases: Vec<PhraseInput> = g
+        .to_phrases("The wide white wine.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(
+        &phrases,
+        &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    let idx = plan
+        .segments
+        .windows(3)
+        .position(|w| w[0].ipa == "w" && w[1].ipa == "a\u{0320}" && w[2].ipa == "i\u{0320}")
+        .expect("w + a̠ + i̠ in 'wide'");
+    let a = &plan.segments[idx + 1];
+    let i = &plan.segments[idx + 2];
+    let a_dur = a.t1 - a.t0;
+    let i_dur = i.t1 - i.t0;
+    // 50/50 split gives /a̠/ an equal share with /i̠/.
+    assert!((a_dur - i_dur).abs() < 0.005, "spoken /aɪ/ should split 50/50: a={a_dur:.3}s i={i_dur:.3}s");
+    // /w/ lip rounding must remain intact so /w/ does not collapse to /l/.
+    let w_round = plan
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "w-round" && (g.t0 - a.t0).abs() < 0.01)
+        .expect("w-round carry onto /a̠/");
+    assert!(w_round.t1 > w_round.t0, "w-round should have non-zero hold");
+    // Offglide /i̠/ gesture ramps in over 0.50 of its span (not 0.65), leaving /a̠/ an open window.
+    let i_gest = plan
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "i\u{0320}" && (g.t0 - i.t0).abs() < 0.005)
+        .expect("/i̠/ gesture");
+    assert!(
+        (i_gest.ramp_in / i_dur - 0.50).abs() < 0.03,
+        "spoken /aɪ/ offglide ramp_in should be ~0.50 of span, got {:.3}",
+        i_gest.ramp_in / i_dur
+    );
+}
+
+#[test]
+fn spoken_uh_duration_and_dark_l_coarticulation_preserve_aw_offglide() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::english::spoken_shift;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    // Male /ʊ̟/ should not drop TbY down toward /o/.
+    let (_, m_tby) = spoken_shift("ʊ\u{031F}", "male".into()).expect("male ʊ̟ shift");
+    assert!(m_tby >= -0.05, "male ʊ̟ TbY shift should not drop toward /o/, got {m_tby}");
+
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+
+    // Same-word /ʊ + ɫ/ ("full", "wolf") lowers dorsum, retracts root, and eases lip protrusion
+    // on dark /ɫ/ so it does not form a rhotic F3~2.0 kHz cavity.
+    for word in ["full", "wolf"] {
+        let plan = plan_of(word);
+        let idx = plan
+            .segments
+            .windows(2)
+            .position(|w| w[0].ipa == "ʊ\u{031F}" && w[1].ipa == "ɫ")
+            .unwrap_or_else(|| panic!("expected ʊ̟ + ɫ in {word:?}"));
+        let l_seg = &plan.segments[idx + 1];
+        let l_gests: Vec<_> = plan
+            .gestures
+            .iter()
+            .filter(|g| g.label_str() == "ɫ" && (g.t0 - l_seg.t0).abs() < 0.02)
+            .collect();
+        assert!(l_gests.iter().any(|g| g.targets.get(ArticKey::TbY).is_some_and(|v| v <= 6.5)), "{word}: ɫ TbY should be lowered");
+        assert!(l_gests.iter().any(|g| g.targets.get(ArticKey::Root).is_some_and(|v| v < 0.0)), "{word}: ɫ Root should retract");
+        assert!(l_gests.iter().any(|g| g.targets.get(ArticKey::LipProt).is_some_and(|v| v <= 0.4)), "{word}: ɫ LipProt should ease");
+    }
+
+    // /aʊ/'s /ʊ̟/ offglide ("loud") keeps the 0.8× ratio relative to /a̠/ (not crushed to 0.68×).
+    let loud = plan_of("loud");
+    let idx = loud
+        .segments
+        .windows(2)
+        .position(|w| w[0].ipa == "a\u{0320}" && w[1].ipa == "ʊ\u{031F}")
+        .expect("a̠ + ʊ̟ in 'loud'");
+    let a_dur = loud.segments[idx].t1 - loud.segments[idx].t0;
+    let u_dur = loud.segments[idx + 1].t1 - loud.segments[idx + 1].t0;
+    let ratio = u_dur / a_dur;
+    // 40/60 split with 0.8× on ʊ̟ gives 0.60*0.80 / 0.40 = 1.20 (vs 1.02 if crushed to 0.68×).
+    assert!(ratio > 1.12, "/aʊ/ offglide ʊ̟ should keep 0.8× share, got u/a={ratio:.3}");
+}
+
+#[test]
+fn spoken_english_coda_r_raises_ao_retracts_r_and_clips_pre_fortis() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    // 1. Pre-rhotic /ɔ/ in "port" raises and rounds toward /o/ compared to non-rhotic "paw".
+    let port = plan_of("port", true);
+    let paw = plan_of("paw", true);
+    let port_v = port.gestures.iter().find(|g| g.label_str() == "ɔ\u{0320}").expect("port ɔ̠");
+    let paw_v = paw.gestures.iter().find(|g| g.label_str() == "ɔ\u{0320}").expect("paw ɔ̠");
+    assert!(
+        port_v.targets.get(ArticKey::TbY).unwrap() > paw_v.targets.get(ArticKey::TbY).unwrap() + 0.4,
+        "pre-rhotic /ɔ/ should raise TbY"
+    );
+    assert!(
+        port_v.targets.get(ArticKey::LipAp).unwrap() < paw_v.targets.get(ArticKey::LipAp).unwrap() - 0.2,
+        "pre-rhotic /ɔ/ should narrow LipAp"
+    );
+
+    // 2. Coda /ɹ/ retracts and rounds (TtX=5.18, TtY=9.48, LipProt=0.90), while onset /ɹ/ stays unchanged.
+    let port_r = port.gestures.iter().find(|g| g.label_str() == "ɹ").expect("port coda /ɹ/");
+    let red = plan_of("red", true);
+    let red_r = red.gestures.iter().find(|g| g.label_str() == "ɹ").expect("red onset /ɹ/");
+    assert!((port_r.targets.get(ArticKey::TtX).unwrap() - 5.18).abs() < 1e-6);
+    assert!((port_r.targets.get(ArticKey::TtY).unwrap() - 9.48).abs() < 1e-6);
+    assert!((port_r.targets.get(ArticKey::LipProt).unwrap() - 0.90).abs() < 1e-6);
+    assert!(red_r.targets.get(ArticKey::TtX).unwrap() > 5.3, "onset /ɹ/ must not be retracted");
+
+    // 3. Pre-fortis clipping looks through coda /ɹ/: "port" vowel is shorter than "poured" vowel.
+    let poured = plan_of("poured", true);
+    let dur_ao = |p: &chimera::phonetics::Plan| {
+        let s = p.segments.iter().find(|s| s.ipa.starts_with('ɔ')).expect("ɔ seg");
+        s.t1 - s.t0
+    };
+    assert!(
+        dur_ao(&port) < dur_ao(&poured) - 0.030,
+        "port vowel ({:.3} s) should be shorter than poured ({:.3} s)",
+        dur_ao(&port),
+        dur_ao(&poured)
+    );
+
+    // 4. Non-English plans remain untouched.
+    let port_plain = plan_of("port", false);
+    let plain_r = port_plain.gestures.iter().find(|g| g.label_str() == "ɹ").expect("plain /ɹ/");
+    assert!(plain_r.targets.get(ArticKey::TtX).unwrap() > 5.3);
+}
+
+#[test]
+fn spoken_english_zh_narrows_and_lengthens_word_finally_only() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "female".into(), t0: 0.05, f0: Some(168.0), rate: Some(0.86), english_speech, ..Default::default() },
+        )
+    };
+
+    let gar_en = plan_of("garage", true);
+    let gar_plain = plan_of("garage", false);
+    let zh_dur = |p: &chimera::phonetics::Plan| {
+        let s = p.segments.iter().find(|s| s.ipa == "ʒ").expect("ʒ seg");
+        s.t1 - s.t0
+    };
+    assert!(
+        zh_dur(&gar_en) > zh_dur(&gar_plain) * 1.35,
+        "word-final /ʒ/ should lengthen ~1.40x in spoken English ({:.3} s vs {:.3} s)",
+        zh_dur(&gar_en),
+        zh_dur(&gar_plain)
+    );
+
+    // Medial /ʒ/ in "measure" is not stretched by the word-final factor.
+    let meas_en = plan_of("measure", true);
+    let meas_plain = plan_of("measure", false);
+    assert!(
+        (zh_dur(&meas_en) - zh_dur(&meas_plain)).abs() < 0.005,
+        "medial /ʒ/ should keep its duration ({:.3} s vs {:.3} s)",
+        zh_dur(&meas_en),
+        zh_dur(&meas_plain)
+    );
+
+    // Spoken English /ʒ/ narrows TtY (+0.055) and raises glottal abduction (0.075 vs 0.06).
+    let zh_tty = |p: &chimera::phonetics::Plan| {
+        p.gestures.iter().find(|g| g.label_str() == "ʒ").and_then(|g| g.targets.get(ArticKey::TtY)).unwrap()
+    };
+    let zh_abd = |p: &chimera::phonetics::Plan| {
+        p.gestures
+            .iter()
+            .find(|g| g.label_str() == "voiced frication")
+            .and_then(|g| g.targets.get(ControlKey::ABDUCTION))
+            .unwrap()
+    };
+    assert!((zh_tty(&gar_en) - zh_tty(&gar_plain) - 0.055).abs() < 1e-6);
+    assert!((zh_abd(&gar_en) - 0.075).abs() < 1e-6);
+    assert!((zh_abd(&gar_plain) - 0.06).abs() < 1e-6);
 }
