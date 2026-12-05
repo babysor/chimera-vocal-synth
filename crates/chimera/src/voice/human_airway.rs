@@ -53,7 +53,7 @@ const DENTAL_SLIT_HZ: f64 = 9500.0;
 /// Fraction of pharyngeal and oral wall volume velocity heard as skin sound. The
 /// yielding wall was audible at 0.25 and duller below it. 0.40 is as high as the /f/
 /// onset stays under the click test; 0.45 crossed it (exp 224).
-const TRACT_WALL_RADIATION: f64 = 0.40;
+const TRACT_WALL_RADIATION: f64 = 0.55;
 
 /// Band of the constriction source `(lowpass Hz, highpass Hz, gain compensation)`.
 ///

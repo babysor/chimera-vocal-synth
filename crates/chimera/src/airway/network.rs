@@ -353,6 +353,10 @@ pub struct AirwayNetwork {
     /// radiated volume velocity of each radiator (telemetry)
     pub rad_u: Vec<f64>,
     rad_prev_total: f64,
+    /// Radiator index whose aperture is scaled in the Flanagan load (-1 = geometric).
+    lip_rad: i32,
+    /// Area scale of that aperture inside L and R only (1 = section area).
+    lip_rad_scale: f64,
 
     // --- sources/boundaries ---
     noise: Vec<NoiseSource>,
@@ -463,6 +467,8 @@ impl AirwayNetwork {
             rad_l_prev: Vec::new(),
             rad_u: Vec::new(),
             rad_prev_total: 0.0,
+            lip_rad: -1,
+            lip_rad_scale: 1.0,
             noise: Vec::with_capacity(16),
             noise_next: Vec::with_capacity(16),
             rng: Rng::new(12345),
@@ -701,6 +707,12 @@ impl AirwayNetwork {
         self.vol_open_hi = hi;
         self.vol_open_floor = open_scale;
         self.vol_gate_mode = mode;
+    }
+
+    /// Flanagan parallel R–L at one radiator sees `scale` times the aperture area.
+    pub fn set_lip_radiation(&mut self, rad: usize, scale: f64) {
+        self.lip_rad = rad as i32;
+        self.lip_rad_scale = scale;
     }
 
     /// Per-sample scales from the areas this sample is about to take. No allocation.
@@ -1233,8 +1245,15 @@ impl AirwayNetwork {
             if r < 0 {
                 self.p[k] += (t / c) * self.flow_sum[k];
             } else {
+                let rad_i = r;
                 let r = r as usize;
-                let a = if self.area[k] > 1e-4 { self.area[k] } else { 1e-4 };
+                let mut a = if self.area[k] > 1e-4 { self.area[k] } else { 1e-4 };
+                if rad_i == self.lip_rad && self.lip_rad_scale != 1.0 {
+                    a *= self.lip_rad_scale;
+                    if a < 1e-4 {
+                        a = 1e-4;
+                    }
+                }
                 let lr = (8.0 * RHO) / (3.0 * PI * sqrt(PI * a));
                 let rr = (128.0 * RHO * C_SOUND) / (9.0 * PI * PI * a);
                 let p_old = self.p[k];

@@ -65,6 +65,8 @@ pub struct ArticulatorBank {
     /// per-articulator speed multiplier (gestures can request faster/slower motion)
     pub speed: [f64; N_ARTIC],
     omega: [f64; N_ARTIC],
+    /// damping ratio of x'' = ω²(T−x) − 2ζω x' (1 = critical default)
+    zeta: [f64; N_ARTIC],
     /// effective targets used in the last step (base blended with gestures), for telemetry
     pub effective: HumanArtic,
 }
@@ -77,7 +79,7 @@ impl Default for ArticulatorBank {
 
 impl ArticulatorBank {
     pub fn new() -> Self {
-        let mut b = ArticulatorBank { x: NEUTRAL, v: [0.0; N_ARTIC], target: NEUTRAL, tip_free: true, speed: [1.0; N_ARTIC], omega: ARTIC_SPECS.map(|s| 2.0 * PI * s.hz), effective: NEUTRAL };
+        let mut b = ArticulatorBank { x: NEUTRAL, v: [0.0; N_ARTIC], target: NEUTRAL, tip_free: true, speed: [1.0; N_ARTIC], omega: ARTIC_SPECS.map(|s| 2.0 * PI * s.hz), zeta: [1.0; N_ARTIC], effective: NEUTRAL };
         let tip = rest_tip(NEUTRAL.jaw, NEUTRAL.tb_x, NEUTRAL.tb_y);
         b.x.tt_x = tip.x;
         b.target.tt_x = tip.x;
@@ -94,6 +96,11 @@ impl ArticulatorBank {
             let s = artic_spec(k);
             self.target.set(k, js_min(s.max, js_max(s.min, val)));
         }
+    }
+
+    /// Set damping ratio for every articulator (1.0 = critical default).
+    pub fn set_zeta_all(&mut self, zeta: f64) {
+        self.zeta = [zeta; N_ARTIC];
     }
 
     /// Jump immediately (no dynamics), e.g. on voice creation.
@@ -139,9 +146,9 @@ impl ArticulatorBank {
             }
             self.effective.set(k, tgt);
             let w = self.omega[i] * sp;
-            // semi-implicit Euler on x'' = w²(T − x) − 2w x'  (stable for w·dt < 1)
+            // semi-implicit Euler on x'' = w²(T − x) − 2ζw x'  (ζ = 1 is critical; stable for w·dt < 1)
             let x = self.x.get(k);
-            let acc = w * w * (tgt - x) - 2.0 * w * self.v[i];
+            let acc = w * w * (tgt - x) - 2.0 * self.zeta[i] * w * self.v[i];
             self.v[i] += acc * dt;
             let mut nx = x + self.v[i] * dt;
             // an articulator sent to zero (the velum raised, the tongue's sides back up) arrives

@@ -1022,6 +1022,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if spoken && def.ipa == "f" && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(voiceless_fric_before_f) {
                     a = js_max(times[i - 1].t0 + 0.02, t0 - CROSS_FRIC_F_LEAD);
                 }
+                // Spoken /f/ labial tuck anticipation (Bell-Berti & Harris 1979): finishes the
+                // lab 0.5 handover while the vowel aperture is still open, dropping male /ɑfɑ/
+                // onset peak +5.9 -> +2.1 dB and unlocking higher skin radiation (exp 227).
+                if spoken && def.ipa == "f" {
+                    a = js_min(a, t0 - LABIODENTAL_ANTICIPATION);
+                }
                 add_oral(&def.targets, js_min(a, b - 0.02), b, 1.3 * fast, def.ipa);
             }
             Manner::Glottal | Manner::Vowel => {}
@@ -1686,6 +1692,8 @@ const HOMORGANIC_FRIC_LEAD: f64 = 0.030;
 /// are not homorganic, so the alveolar groove used to open into a bare abducted tract
 /// ("fine punch" → "hand punch").
 const CROSS_FRIC_F_LEAD: f64 = 0.025;
+/// Extra anticipation of a spoken /f/ (s), on top of the 8 ms articulator early and 30 ms ramp.
+const LABIODENTAL_ANTICIPATION: f64 = 0.012;
 
 fn voiceless_fric_before_f(d: &PhonemeDef) -> bool {
     d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless && matches!(d.ipa, "s" | "ʃ" | "θ")

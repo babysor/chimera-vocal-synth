@@ -501,6 +501,12 @@ impl HumanVoice {
         self.airway.noise_gain = gain;
         self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };
         self.f0_per_cm = if on { SPOKEN_F0_PER_CM } else { 0.0 };
+        // Experiment 227: slightly overdamped articulators (ζ = 1.15) and 1.5× Flanagan lip
+        // radiation aperture on the sealed-chink spoken English tract. Singing keeps ζ = 1.0
+        // and geometric lip radiation (1.0).
+        self.artic.set_zeta_all(if on { 1.15 } else { 1.0 });
+        let rl = self.airway.rad_lips;
+        self.airway.net.set_lip_radiation(rl, if on { 1.5 } else { 1.0 });
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         self.set_open_quotient_offset(if on { 0.08 } else { 0.0 });
         self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
