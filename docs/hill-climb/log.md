@@ -3753,3 +3753,55 @@ recorded here so future runs do not repeat exhausted leads:
   `bun run typecheck`. Bench (`os=2`): **38.4%** (`1.03 ms` / 128-sample block, vs `38.1%` on Exp 225).
 - Listen: `out/hill/prosody-stack/listen/` (66 A/B/C wavs: Exp 225 vs Track 3 V4 vs Exp 226 stack).
 - Verdict: kept.
+- Commit: `443d732`.
+
+### 227. Spoken /f/ tuck lead, skin radiation 0.55, overdamped articulators (ζ=1.15), and 1.5× lip radiation (kept)
+
+- Hypothesis: Two parallel `grok-4.7-high-fast` subagent sweeps on Exp 225 (`304b8d6`) found four
+  orthogonal, zero-CPU physical upgrades that stack cleanly on top of Exp 226 (`443d732`):
+  1. Diagnosing `consonant_artifacts::an_f_does_not_click` proved the male `/ɑfɑ/` `+5.9 dB` onset
+     peak occurred at `t0 − 16 ms` (`labiodental = 0.51`, `LipAp = 1.04 cm`, `voicing = 0.07`) — a
+     lip-to-incisor handover burst, not a glottal pulse or frication. Anticipating the spoken `/f/`
+     tuck by `12 ms` (Bell-Berti & Harris 1979) finishes the handover while the vowel aperture is
+     open, dropping male `/ɑfɑ/` from `+5.9 → +2.1 dB` and unlocking higher skin radiation.
+  2. Raising pharynx and oral `wall_radiation` from `0.40 → 0.55` recovers natural low-mid skin
+     warmth without raising held-out WER (softer cheeks `k=1.0–1.5e5` and a tracheal taper climbed
+     UTMOS further but raised held WER to `9.3–10.0%`, so they were not kept).
+  3. Slightly overdamped spoken-English articulators (`ζ = 1.15` vs critical `1.0`) smooth
+     vowel–consonant settling and cut Whisper errors (`+0.020` train UTMOS alone).
+  4. Scaling the Flanagan lip-radiation aperture `1.5×` inside `set_spoken_english(true)` lowers
+     lip radiation impedance ($R \propto 1/A$, $L \propto A^{-1/2}$) on the sealed-chink spoken
+     tract (`+0.018` train / `+0.027` held UTMOS alone).
+- Change (all spoken-English voice knobs wired through `HumanVoice::set_spoken_english(true)` so
+  CLI, WASM/browser, and plugin stay aligned while singing and default `HumanVoice::new()` stay
+  bit-identical):
+  - `crates/chimera/src/phonetics/planner.rs`: `LABIODENTAL_ANTICIPATION = 0.012` on spoken `/f/`
+    only (`/v/` untouched: leading `/v/` caused female `/ɑvɑ/` to click at `+7.3 dB`).
+  - `crates/chimera/src/voice/human_airway.rs`: `TRACT_WALL_RADIATION` `0.40 → 0.55`.
+  - `crates/chimera/src/control/articulators.rs`: per-articulator damping `zeta` (default `1.0`)
+    and `set_zeta_all(f64)`.
+  - `crates/chimera/src/airway/network.rs`: `set_lip_radiation(rad, scale)` (default `1.0`).
+  - `crates/chimera/src/voice/human_voice.rs`: `set_spoken_english(true)` sets `zeta = 1.15` and
+    `lip_radiation = 1.5` (restored to `1.0` / `1.0` when `false`).
+  - Ruled out in the same sweeps: softer cheek stiffness `k=1.0–1.5e5` + tracheal taper (held WER
+    `9.3–10.0%`), locking `closure_sharpness` to `0.05` on top of Exp 226's dynamic effort (train
+    WER `4.64%`), lip radiation `×2.5–6` + slow tongue `ω` (train WER `3.6–6.0%`), Rosenberg-C,
+    return-phase $T_a$, thinner glottal port `0.15·k` (held WER `9.67%`), jaw–tongue coupling
+    without recalibration (`−0.004` to `−0.029`).
+- **UTMOS22** (−23 dBFS, 80 Subset-A utterances vs Exp 226 `443d732`):
+  - **All 80**: **3.869 → 3.919 ± 0.187 (+0.050)**.
+  - **Train 40**: **3.906 → 3.967 ± 0.153 (+0.061; female 4.002 [first split ≥ 4.00], male 3.932)**.
+  - **Held 40**: **3.832 → 3.871 ± 0.204 (+0.039; female 3.928, male 3.815)**.
+  - Utterances `≥ 4.00`: **29/80 (36%)**, `≥ 4.10`: **17/80**, max **4.321** (`nonsense-female-40`).
+- **Whisper `medium.en` (`beam=5`, CUDA)**:
+  - **Train**: **2.98% → 2.98%** (9/302; Harvard M **1.25%**, Harvard F **1.25%**, Nonsense F **0.00%**, female overall **0.66%**).
+  - **Held**: **8.33% → 7.67%** (23/300; Held Nonsense M **9.86%**).
+- Tests (release): `affricates` 5/5, `airway` 4/4, `aspiration` 14/14, `consonant_artifacts` 3/3
+  (male `/ɑfɑ/` `+2.1 dB`), `english` 22/22, `prosody_vq` 1/1, `voice_source` 6/6,
+  `frication_junction` 1/1, `homorganic_fricative` 1/1, `sibilant_place` 1/1, `singer_alloc` 4/4,
+  `stop_spans` 6/6, `engine::the_voice_holds` 2/2, `engine::output_does_not_depend_on_the_host_block_size`
+  1/1, `chimera-cli` 31/31, `wasm32` check, `bun run typecheck`.
+- Bench (`os=2`, back-to-back idle vs Exp 226): **38.9%** (`1.04 ms` / 128-sample block, identical to Exp 226 `38.9%`).
+- Listen: `out/hill/exp227-stack/final/listen/` (24 A/B wavs: Exp 226 vs Exp 227).
+- Verdict: kept.
+- Commit: `2de24aa`.
