@@ -38,6 +38,21 @@ fn phrase_taper_applies_only_to_spoken_english_sonorant_endings() {
 }
 
 #[test]
+fn an_obstruent_ending_keeps_breath_support_without_extra_abduction() {
+    let cat = plan_utterance(&tokenize_ipa("ˈkæt"), &english(None));
+    let coda = cat.gestures.iter().find(|g| g.label_str() == "coda-support").expect("final stop");
+    assert!(coda.targets.get(ControlKey::ABDUCTION).is_none());
+    assert!(coda.targets.get(ControlKey::BREATH).unwrap() > 0.7);
+    assert!(cat.gestures.iter().all(|g| g.label_str() != "phrase-taper"));
+    let well = plan_utterance(&tokenize_ipa("ˈwɛl"), &english(None));
+    assert!(well.gestures.iter().all(|g| g.label_str() != "coda-support"));
+    let sung = plan_utterance(&tokenize_ipa("ˈkæt"), &PlanOptions { sung: Some(true), ..english(None) });
+    assert!(sung.gestures.iter().all(|g| g.label_str() != "coda-support" && g.label_str() != "vowel-openness"));
+    let other = plan_utterance(&tokenize_ipa("ˈkæt"), &PlanOptions { english_speech: false, ..Default::default() });
+    assert!(other.gestures.iter().all(|g| g.label_str() != "coda-support" && g.label_str() != "vowel-openness"));
+}
+
+#[test]
 fn a_yes_no_question_dips_the_nucleus_then_rises() {
     let opts = PlanOptions {
         body: BodyMix::MALE,
@@ -74,7 +89,11 @@ fn stress_breath_follows_focus_and_the_nuclear_accent() {
     ];
     let english = PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(100.0), english_speech: true, ..Default::default() };
     let plan = plan_utterance(&segs, &english);
-    assert_eq!(plan.gestures.iter().filter(|g| g.label_str() == "stress-breath").count(), 1, "the primary after focus is deaccented");
+    let focus = plan.segments.iter().find(|s| s.ipa == "e").unwrap();
+    let later = plan.segments.iter().find(|s| s.ipa == "o").unwrap();
+    let on = |t0: f64, t1: f64| plan.gestures.iter().filter(|g| g.label_str() == "stress-breath" && g.t0 >= t0 - 1e-3 && g.t0 < t1).count();
+    assert!(on(focus.t0, focus.t1) >= 1, "focus keeps its breath");
+    assert_eq!(on(later.t0, later.t1), 0, "the primary after focus is deaccented");
 
     // The same words outside spoken English keep a stress gesture on every primary.
     let other = plan_utterance(&segs, &PlanOptions { english_speech: false, ..english.clone() });
@@ -131,7 +150,7 @@ fn breath_vals(plan: &Plan) -> Vec<f64> {
     plan.gestures.iter().filter(|g| g.label_str() == "breath").filter_map(|g| g.targets.get(ControlKey::BREATH)).collect()
 }
 
-/// A statement holds the onset and lands the last quarter on the phrase-final breath.
+/// A statement holds the onset and lands the last quarter on a supported floor, not a cliff.
 /// A continuation keeps the linear support line so the boundary does not die out.
 #[test]
 fn statement_breath_falls_at_the_end_and_a_continuation_keeps_support() {
@@ -144,8 +163,9 @@ fn statement_breath_falls_at_the_end_and_a_continuation_keeps_support() {
     let statement = breath_vals(&plan_utterance(&long, &spoken()));
     assert_eq!(statement.len(), 4, "four plateaus, got {statement:?}");
     assert!(statement[0] > 1.10, "onset stays full, got {}", statement[0]);
-    assert!(statement[3] < 0.70, "last quarter is the fade, got {}", statement[3]);
-    assert!(statement[0] - statement[2] < statement[2] - statement[3], "the drop is convex, got {statement:?}");
+    assert!(statement[3] > 0.68 && statement[3] < 0.86, "last quarter stays supported, got {}", statement[3]);
+    assert!(statement[0] - statement[3] > 0.30, "the phrase still falls, got {statement:?}");
+    assert!(statement[2] - statement[3] < 0.15, "the coda is not a cliff, got {statement:?}");
 
     let cont = breath_vals(&plan_utterance(
         &long,
@@ -170,7 +190,7 @@ fn spoken_declination_is_a_little_steeper() {
     let seg = plan.segments.iter().find(|s| s.ipa == "ə").unwrap();
     let hz = plan.gestures.iter().find(|g| g.label_str() == "pitch" && (g.t0 - seg.t0).abs() < 1e-9).unwrap().targets.get(ControlKey::F0).unwrap();
     let prog = (seg.t0 - 0.05) / (plan.end - 0.05).max(0.2);
-    let expect = 100.0 * (1.0 - 0.24 * prog);
+    let expect = 100.0 * (1.0 - 0.195 * prog);
     assert!((hz - expect).abs() < 1e-6, "spoken declination {hz} vs {expect} at prog {prog}");
     let legacy = plan_utterance(&long, &PlanOptions { english_speech: false, ..spoken() });
     let seg_l = legacy.segments.iter().find(|s| s.ipa == "ə").unwrap();
@@ -207,4 +227,14 @@ fn consonant_f0_perturbs_only_the_vowel_onset() {
     assert!((bare - 1.0).abs() < 0.04, "a bare vowel opens on the accent, got {bare}");
     assert!(voiceless > 1.05, "a voiceless stop lifts the onset, got {voiceless}");
     assert!(voiced < bare - 0.01, "a voiced stop dips the onset, got {voiced} vs {bare}");
+
+    // The accent peak is later and higher than the consonant bump.
+    let plan = pair(Some("t"));
+    let v = plan.segments.iter().find(|s| s.ipa == "ɑ").unwrap();
+    let gs: Vec<_> = plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= v.t0 - 1e-6 && g.t0 < v.t1).collect();
+    let peak_g = gs.iter().max_by(|a, b| a.targets.get(ControlKey::F0).unwrap().partial_cmp(&b.targets.get(ControlKey::F0).unwrap()).unwrap()).unwrap();
+    let onset_g = gs.iter().min_by(|a, b| a.t0.partial_cmp(&b.t0).unwrap()).unwrap();
+    let dur = v.t1 - v.t0;
+    assert!(peak_g.t0 >= v.t0 + 0.30 * dur, "peak is after the onset, at {}", (peak_g.t0 - v.t0) / dur);
+    assert!(peak_g.targets.get(ControlKey::F0).unwrap() > onset_g.targets.get(ControlKey::F0).unwrap(), "the accent outranks the consonant bump");
 }

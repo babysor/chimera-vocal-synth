@@ -373,6 +373,18 @@ pub struct AirwayNetwork {
     pub viscous_omega: f64,
     /// scale on turbulence noise gain
     pub noise_scale: f64,
+    /// Spoken-English closed-phase sheen (0 = off, and the shared turbulence RNG is not touched).
+    sheen_gain: f64,
+    /// Pharynx branch that receives the sheen (−1 until configured).
+    sheen_fwd: i32,
+    /// Glottal port whose area gates the closed phase (−1 until configured).
+    sheen_glottis: i32,
+    sheen_hp: f64,
+    sheen_lp1: f64,
+    sheen_lp2: f64,
+    sheen_lp_coef: f64,
+    sheen_hp_coef: f64,
+    sheen_rng: Rng,
     /// last output sample (radiated pressure derivative)
     pub out: f64,
 }
@@ -478,8 +490,43 @@ impl AirwayNetwork {
             viscous_scale: 1.0,
             viscous_omega: 2.0 * PI * 700.0,
             noise_scale: 1.0,
+            sheen_gain: 0.0,
+            sheen_fwd: -1,
+            sheen_glottis: -1,
+            sheen_hp: 0.0,
+            sheen_lp1: 0.0,
+            sheen_lp2: 0.0,
+            sheen_lp_coef: 0.0,
+            sheen_hp_coef: 0.0,
+            sheen_rng: Rng::new(0x5eed_2342),
             out: 0.0,
         }
+    }
+
+    /// Where the spoken-English closed-phase sheen is injected, and which port's area gates it.
+    /// Gain stays 0 until [`Self::set_sheen_gain`], so singing and other languages are unchanged.
+    pub fn configure_sheen(&mut self, fwd: usize, glottis: usize) {
+        self.sheen_fwd = fwd as i32;
+        self.sheen_glottis = glottis as i32;
+        // Mid band 1.5–4.5 kHz: inter-harmonic air, not the broadband hiss of a wide jet.
+        self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * 4500.0) / self.fs);
+        self.sheen_hp_coef = exp((-2.0 * PI * 1500.0) / self.fs);
+    }
+
+    /// Closed-phase sheen amplitude. 0 clears the filter and does not advance its generator.
+    pub fn set_sheen_gain(&mut self, gain: f64) {
+        if gain > 0.0 {
+            self.sheen_gain = gain;
+        } else {
+            self.sheen_gain = 0.0;
+            self.sheen_hp = 0.0;
+            self.sheen_lp1 = 0.0;
+            self.sheen_lp2 = 0.0;
+        }
+    }
+
+    pub fn sheen_gain(&self) -> f64 {
+        self.sheen_gain
     }
 
     pub fn add_tube(&mut self, spec: TubeSpec) -> Tube {
@@ -858,7 +905,8 @@ impl AirwayNetwork {
         let per_branch = [&self.u, &self.mom, &self.rad_ul, &self.rad_u];
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
-        arrays + noise + is_denormal(self.rad_prev_total) as usize
+        let sheen = [self.sheen_hp, self.sheen_lp1, self.sheen_lp2].iter().filter(|x| is_denormal(**x)).count();
+        arrays + noise + sheen + is_denormal(self.rad_prev_total) as usize
     }
 
     /// Zero whatever has decayed to nothing, each on its own. The flush above waits for the whole
@@ -893,6 +941,9 @@ impl AirwayNetwork {
             tiny(&mut s.lp2);
             tiny(&mut s.level);
         }
+        tiny(&mut self.sheen_hp);
+        tiny(&mut self.sheen_lp1);
+        tiny(&mut self.sheen_lp2);
     }
 
     /// Replace the set of turbulence noise sources (called at control rate). Filter states of
@@ -1044,6 +1095,7 @@ impl AirwayNetwork {
         if !self.noise.is_empty() {
             self.compute_noise();
         }
+        self.inject_sheen();
 
         // 3) branches
         let visc = sqrt((RHO * MU * self.viscous_omega) / 2.0) * self.viscous_scale;
@@ -1282,6 +1334,26 @@ impl AirwayNetwork {
         self.rad_prev_total = rad_total;
         self.out = out;
         out
+    }
+
+    /// Mid-band noise on the epilarynx, strong while the vibrating glottis is shut and quiet while
+    /// it is open or abducted. Its own generator, so a gain of 0 leaves the turbulence sequence
+    /// bit-identical. Not Reynolds-driven: a posterior chink raised Praat harmonicity instead.
+    fn inject_sheen(&mut self) {
+        if !(self.sheen_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
+            return;
+        }
+        let area = self.port_area[self.sheen_glottis as usize];
+        let closed = 1.0 - smoothstep(0.004, 0.030, area);
+        // A small open-phase floor fills the gaps between harmonics; the closed phase carries the rest.
+        let gate = 0.20 + 0.80 * closed;
+        let scale = sqrt(self.fs / 96000.0);
+        let w = self.sheen_rng.bipolar() * 1.732;
+        self.sheen_hp += (1.0 - self.sheen_hp_coef) * (w - self.sheen_hp);
+        let hp_out = w - self.sheen_hp;
+        self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
+        self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
+        self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
     }
 
     fn compute_noise(&mut self) {

@@ -277,6 +277,9 @@ impl HumanAirway {
             let k2 = k * k;
             net.set_volume_gate(pharynx.first_node(), oral.last_node() + 1, oral.first_node(), oral.last_node() + 1, VOL_GATE_LO * k2, VOL_GATE_HI * k2, VOL_GATE_S, VOL_GATE_MODE);
         }
+        // Closed-phase sheen injects into the epilarynx, gated by the glottal port. Gain stays 0
+        // until spoken English asks for it.
+        net.configure_sheen(pharynx.branch(1), glottis_port);
         HumanAirway {
             net,
             tract,

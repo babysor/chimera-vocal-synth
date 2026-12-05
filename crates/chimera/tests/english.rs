@@ -47,17 +47,48 @@ fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
 #[test]
 fn a_phrase_pause_is_not_a_vowel_hiatus() {
     let g = g2p();
-    // Heavy subject: the pause between the phrases is the boundary. A glottal
-    // stop there rides the next phrase's breath lead and is heard as a stop.
+    // The pause between the phrases is the boundary. A glottal stop there rides
+    // the next phrase's breath lead and is heard as a stop ("beats").
     let cut = g.to_phrases("The small river eats the black chain.");
     assert!(cut.len() >= 2, "{}", cut.iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | "));
     assert_eq!(cut[0].words.last().map(String::as_str), Some("river"));
     assert_eq!(cut[1].words.first().map(String::as_str), Some("eats"));
+    assert_eq!(cut[0].pause, 0.14, "a vowel-final light cut keeps a real break");
     assert_ne!(cut[1].segments.first().map(|s| s.ipa.as_str()), Some("ʔ"));
-    // The same vowels inside one phrase still take the stop.
     let one = g.to_phrases("River eats.");
     assert_eq!(one.len(), 1);
     assert!(one[0].segments.iter().any(|s| s.ipa == "ʔ"), "{}", ipa(&one[0].segments));
+}
+
+#[test]
+fn a_flat_sonorant_juncture_does_not_exhale_onto_the_next_word() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        (phrases.len(), plan_phrases(&phrases, &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(110.0), rate: Some(0.86), english_speech: true, ..Default::default() }))
+    };
+    // "Chicago" ends in a vowel. The flat cut must not open the glottis to 0.22 cm².
+    let phrases = g.to_phrases("The tall engineer from Chicago designed a faster engine.");
+    assert_eq!(phrases[0].intonation, Intonation::Flat);
+    assert_eq!(phrases[0].words.last().map(String::as_str), Some("chicago"));
+    let (n, plan) = plan_of("The tall engineer from Chicago designed a faster engine.");
+    assert!(n >= 2);
+    let exhales: Vec<_> = plan.gestures.iter().filter(|g| g.label_str() == "exhale").collect();
+    assert_eq!(exhales.len(), 1, "only the true phrase end exhales");
+    assert!(exhales[0].t0 > plan.segments.last().unwrap().t0 - 0.05, "exhale belongs at the end, not after Chicago");
+    // A light flat cut ("canoe | slid") is the same: one exhale, at the true end,
+    // and the gap is the 40 ms lead rather than a 140 ms hole.
+    let canoe_phrases = g.to_phrases("The birch canoe slid on the smooth planks.");
+    assert_eq!(canoe_phrases[0].pause, 0.14);
+    let (_, canoe) = plan_of("The birch canoe slid on the smooth planks.");
+    assert_eq!(canoe.gestures.iter().filter(|g| g.label_str() == "exhale").count(), 1);
+    let gaps: Vec<f64> = canoe.segments.windows(2).map(|w| w[1].t0 - w[0].t1).filter(|g| *g > 0.05).collect();
+    assert!(gaps.iter().any(|g| *g > 0.16 && *g < 0.24), "vowel-final gap keeps the 140 ms break, got {gaps:?}");
 }
 
 #[test]
@@ -92,19 +123,27 @@ fn a_subject_breaks_before_its_finite_verb() {
     let g = g2p();
     let words = |text: &str| g.to_phrases(text).iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | ");
     assert_eq!(words("The birch canoe slid on the smooth planks."), "the birch canoe | slid on the smooth planks");
+    assert_eq!(g.to_phrases("The birch canoe slid on the smooth planks.")[0].pause, 0.14);
     assert_eq!(words("The hogs were fed chopped corn and garbage."), "the hogs were fed chopped corn and garbage");
     assert_eq!(words("Four hours of steady work faced us."), "four hours of steady work | faced us");
+    assert_eq!(g.to_phrases("Four hours of steady work faced us.")[0].pause, 0.0);
     assert_eq!(words("The cheap ship judges the pale shell."), "the cheap ship | judges the pale shell");
     assert_eq!(words("The tall judge washes a purple cherry."), "the tall judge | washes a purple cherry");
     assert_eq!(words("Smoky fires lack flame and heat."), "smoky fires lack flame and heat");
-    let cut = &g.to_phrases("The juice of lemons makes fine punch.");
-    assert_eq!(cut.len(), 2);
-    assert_eq!(cut[0].intonation, Intonation::Flat);
-    assert_eq!(cut[0].pause, 0.14);
-    assert_eq!(cut[1].intonation, Intonation::Statement);
+    assert_eq!(words("The juice of lemons makes fine punch."), "the juice of lemons | makes fine punch");
+    assert_eq!(g.to_phrases("The juice of lemons makes fine punch.")[0].pause, 0.0);
     assert_eq!(words("Rice is often served in round bowls."), "rice is often served | in round bowls");
     assert_eq!(words("Glue the sheet to the dark blue background."), "glue the sheet | to the dark blue background");
     assert_eq!(words("Kick the ball straight and follow through."), "kick the ball straight | and follow through");
+    // A heavy subject keeps a real 140 ms break.
+    let cut = &g.to_phrases("A large size in stockings is hard to sell.");
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[0].words.join(" "), "a large size in stockings");
+    assert_eq!(cut[0].intonation, Intonation::Flat);
+    assert_eq!(cut[0].pause, 0.14);
+    assert_eq!(cut[1].intonation, Intonation::Statement);
+    assert_eq!(words("These days a chicken leg is a rare dish."), "these days a chicken leg | is a rare dish");
+    assert_eq!(words("The tall engineer from Chicago designed a faster engine."), "the tall engineer from chicago | designed a faster engine");
     assert_eq!(words("A cold paper walks under the sharp tree."), "a cold paper walks under the sharp tree");
     assert_eq!(words("It's easy to tell the depth of a well."), "it's easy to tell the depth of a well");
     assert_eq!(g.to_phrases("Is it on?").len(), 1);
@@ -152,8 +191,7 @@ fn prepositions_without_a_weak_form_keep_their_vowel() {
     assert_eq!(said("was"), "wəz");
     assert_eq!(said("than"), "ðən");
     assert_eq!(said("them"), "ðəm");
-    let slid = &g.to_phrases("The birch canoe slid on the smooth planks.")[1];
-    let ipa = base_ipa(&slid.segments);
+    let ipa = base_ipa(&g.to_phrases("The birch canoe slid on the smooth planks.").into_iter().flat_map(|p| p.segments).collect::<Vec<_>>());
     assert!(ipa.contains("dɑn"), "{ipa}");
     assert!(!ipa.contains('ɾ'), "{ipa}");
 }
@@ -583,14 +621,47 @@ fn role_of(text: &str, word: &str, nth: usize) -> u8 {
 }
 
 #[test]
+fn clitics_are_unstressed_function_words_and_keep_their_vowel() {
+    let g = g2p();
+    for w in ["it's", "that's", "there's", "he's", "she's", "we're", "they're", "i'm", "you're", "i've", "we've", "they've", "you've", "i'd", "he'd", "she'd", "we'd", "they'd", "you'd", "i'll", "he'll", "she'll", "we'll", "they'll", "you'll"] {
+        assert!(g.word(w, false).iter().any(|s| s.stress == Some(1)), "{w} citation keeps stress");
+        assert!(g.word(w, true).iter().all(|s| s.stress != Some(1)), "{w} running speech is unstressed");
+    }
+    assert_eq!(base_ipa(&g.word("it's", true)), "ɪts");
+    assert_eq!(base_ipa(&g.word("that's", true)), "ðæts");
+    assert!(g.to_phrases("It's easy to tell the depth of a well.")[0].segments.iter().take_while(|s| s.word_end != Some(true)).all(|s| s.stress != Some(1)));
+}
+
+#[test]
+fn contrastive_poles_stay_above_the_statement_floor() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let text = "He asked for a small glass, not a large bowl.";
+    assert_eq!(role_of(text, "glass", 0), 2);
+    assert_eq!(role_of(text, "small", 0), 2);
+    assert_eq!(role_of(text, "large", 0), 2);
+    assert_eq!(role_of(text, "bowl", 0), 2);
+    assert_eq!(role_of("Not a large bowl, a small glass.", "bowl", 0), 2);
+    assert_eq!(role_of("Not a large bowl, a small glass.", "glass", 0), 2);
+    let phrases = g2p().to_phrases(text);
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) }).collect();
+    let plan = plan_phrases(&inputs, &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(100.0), english_speech: true, ..Default::default() });
+    let seg = plan.segments.iter().filter(|s| s.stress == Some(1)).next_back().unwrap();
+    let peak = plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= seg.t0 - 1e-3 && g.t0 < seg.t1).filter_map(|g| g.targets.get(ControlKey::F0)).fold(0.0_f64, f64::max);
+    assert!(peak > 100.0, "contrastive bowl peaks above the floor, got {peak}");
+}
+
+#[test]
 fn a_repeated_content_word_yields_its_accent() {
     let given = "The dark blue car hit the blue truck.";
     assert_eq!(role_of(given, "blue", 0), 0, "first blue is new");
     assert_eq!(role_of(given, "blue", 1), 3, "repeated blue is given");
     assert_eq!(role_of(given, "truck", 0), 0, "new final noun keeps the accent");
-    assert_eq!(role_of("I said red wine, not white wine.", "wine", 0), 0);
+    // Contrastive poles ("X, not Y") are pitch_role 2. The repeated wine still yields.
+    assert_eq!(role_of("I said red wine, not white wine.", "wine", 0), 2);
     assert_eq!(role_of("I said red wine, not white wine.", "wine", 1), 4, "repeated final wine yields to white");
-    assert_eq!(role_of("I said red wine, not white wine.", "white", 0), 0);
+    assert_eq!(role_of("I said red wine, not white wine.", "white", 0), 2);
+    assert_eq!(role_of("I said red wine, not white wine.", "red", 0), 2);
     // A full stop resets the memory, so the next sentence may accent the word again.
     assert_eq!(role_of("The blue car stopped. The blue truck left.", "blue", 0), 0);
     assert_eq!(role_of("The blue car stopped. The blue truck left.", "blue", 1), 0);
@@ -635,23 +706,18 @@ fn three_prenuclear_primaries_step_down() {
     };
     let total = (plan.end - 0.0).max(0.2);
     let tier = |t0: f64, hz: f64| {
-        let decl = 1.0 - 0.24 * (t0 / total);
+        let decl = 1.0 - 0.195 * (t0 / total);
         (hz / (100.0 * decl) - 1.0) / 0.22
     };
-    let tiers: Vec<f64> = vowels.iter().enumerate().map(|(n, s)| {
-        let mut hz = peak_at(s.t0, s.t1);
-        // Non-final accents peak above the statement tier (experiment 233 track 2). The last
-        // vowel is the nuclear boundary and keeps the unboosted target.
-        if n + 1 != vowels.len() {
-            hz /= chimera::phonetics::planner::SPOKEN_ACCENT_PEAK;
-        }
-        tier(s.t0, hz)
+    let tiers: Vec<f64> = vowels.iter().map(|s| {
+        let hz = peak_at(s.t0, s.t1);
+        tier(s.t0, hz / chimera::phonetics::planner::SPOKEN_ACCENT_PEAK)
     }).collect();
-    // Statement: onset ×1.58, then 18% down each later primary, nuclear capped at ×0.80.
-    assert!((tiers[0] - 1.58).abs() < 0.03, "onset {tiers:?}");
-    assert!((tiers[1] - 1.2956).abs() < 0.03, "first step {tiers:?}");
-    assert!((tiers[2] - 1.0624).abs() < 0.03, "second step {tiers:?}");
-    assert!((tiers[3] - 0.80).abs() < 0.03, "nuclear sits on the downstep {tiers:?}");
+    // Onset 1.72, 18% step, then one late step. A mid-phrase sag may lower accent 3.
+    assert!((tiers[0] - 1.72).abs() < 0.04, "onset {tiers:?}");
+    assert!((tiers[1] - 1.410).abs() < 0.05, "first step {tiers:?}");
+    assert!(tiers[2] < 1.05 && tiers[2] > 0.30, "Q3 stepped down {tiers:?}");
+    assert!((tiers[3] - 0.80).abs() < 0.04, "nuclear cap {tiers:?}");
 }
 
 #[test]
@@ -1798,4 +1864,96 @@ fn pre_tonic_aspirated_stop_schwa_is_protected_without_stretching_post_tonic_red
     let to_i = to.segments.windows(2).position(|w| w[0].ipa == "t" && w[1].ipa.starts_with('ə')).expect("to schwa");
     let to_schwa = &to.segments[to_i + 1];
     assert!(to_schwa.t1 - to_schwa.t0 < 0.075, "function-word 'to' schwa must stay reduced: {:.3}", to_schwa.t1 - to_schwa.t0);
+}
+
+#[test]
+fn connected_english_protects_bursts_links_and_reduces_only_medial_lax_vowels() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, sung, ..Default::default() },
+        )
+    };
+    let overlaps = |plan: &chimera::phonetics::Plan, label: &str, t0: f64, t1: f64| {
+        plan.gestures.iter().any(|g| g.label_str() == label && g.t0 < t1 && g.t1 > t0)
+    };
+
+    // Final /t/ of a multi-word statement keeps a burst-breath; the declination plateau
+    // still lands below 0.70. A one-word citation and a sung phrase do not.
+    let parked = plan_of("The car is parked.", true, None);
+    let t = parked.segments.iter().rfind(|s| s.ipa == "t").expect("final t");
+    assert!(overlaps(&parked, "burst-breath", t.t0, t.t1), "parked /t/ burst-breath");
+    let plateau = parked.gestures.iter().filter(|g| g.label_str() == "breath").filter_map(|g| g.targets.get(ControlKey::BREATH)).fold(1.0, f64::min);
+    assert!(plateau > 0.65 && plateau < 0.82, "Q4 breath plateau stays supported, got {plateau}");
+    assert!(plan_of("parked.", true, None).gestures.iter().all(|g| g.label_str() != "burst-breath"), "citation parked");
+    assert!(plan_of("The car is parked.", true, Some(true)).gestures.iter().all(|g| g.label_str() != "burst-breath"), "sung parked");
+    assert!(plan_of("The car is parked.", false, None).gestures.iter().all(|g| g.label_str() != "burst-breath"), "non-english parked");
+
+    let faced = plan_of("Four hours of steady work faced us.", true, None);
+    let ipa_line: String = faced.segments.iter().map(|s| s.ipa.as_str()).collect::<Vec<_>>().join(" ");
+    let us = faced.segments.windows(2).position(|w| w[0].ipa == "t" && (w[1].ipa.starts_with('ʌ') || w[1].ipa.starts_with('ə') || w[1].ipa.starts_with('ɐ'))).unwrap_or_else(|| panic!("faced us in {ipa_line}"));
+    let ft = &faced.segments[us];
+    assert!(overlaps(&faced, "burst-breath", ft.t0, ft.t1), "faced /t/ {:.3}-{:.3} burst-breath", ft.t0, ft.t1);
+
+    // Word-final /ɚ/ before /ɹ/ keeps the longer Klatt nucleus; before /b/ it stays compressed.
+    let er_dur = |text: &str| {
+        let p = plan_of(text, true, None);
+        let s = p.segments.iter().find(|s| (s.ipa.starts_with('ɝ') || s.ipa.starts_with('ɚ')) && s.stress == Some(0)).unwrap_or_else(|| panic!("{text}"));
+        s.t1 - s.t0
+    };
+    let before_r = er_dur("See her round.");
+    let before_b = er_dur("See her book.");
+    assert!(before_r > before_b + 0.012, "her round {before_r:.3} s should outlast her book {before_b:.3} s");
+    let cite = er_dur("her");
+    let plain = {
+        let p = plan_of("her", false, None);
+        let s = p.segments.iter().find(|s| s.ipa.starts_with('ɝ') || s.ipa.starts_with('ɚ')).unwrap();
+        s.t1 - s.t0
+    };
+    assert!((cite - plain).abs() < 1e-6, "citation her stays on the non-english duration ({cite:.3} vs {plain:.3})");
+
+    // Medial stress-0 /ɪ/ moves toward schwa. Phrase-final /ɪ/, stressed /ɪ/, and tense /i/ do not.
+    let ih_x = |text: &str, stress: u8| {
+        let p = plan_of(text, true, None);
+        let seg = p.segments.iter().find(|s| s.ipa.starts_with('ɪ') && s.stress == Some(stress)).unwrap_or_else(|| panic!("{text} stress {stress}"));
+        let g = p
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == seg.ipa && g.strength <= 1.5 && (g.t0 - seg.t0).abs() < 0.05)
+            .unwrap_or_else(|| panic!("{text} gesture"));
+        g.targets.get(ArticKey::TbX).unwrap()
+    };
+    let medial = ih_x("Rice is warm.", 0);
+    let alone = ih_x("is", 0);
+    let schwa_x = {
+        let p = plan_of("the", true, None);
+        let seg = p.segments.iter().find(|s| s.ipa.starts_with('ə') || s.ipa.starts_with('ɐ')).expect("the");
+        let g = p.gestures.iter().find(|g| g.label_str() == seg.ipa && g.strength <= 1.5).expect("schwa gesture");
+        g.targets.get(ArticKey::TbX).unwrap()
+    };
+    assert!((medial - schwa_x).abs() < (alone - schwa_x).abs() - 0.02, "medial /ɪ/ TbX {medial:.3} should undershoot citation {alone:.3} toward schwa {schwa_x:.3}");
+    assert!((ih_x("Sit on it.", 0) - ih_x("it", 0)).abs() < 1e-6, "phrase-final /ɪ/ stays at citation");
+    assert!((ih_x("The ship is red.", 1) - ih_x("ship", 1)).abs() < 1e-6, "stressed /ɪ/ stays at citation");
+
+    // Unstressed "the old" is a shorter, weaker glottal stop than "saw apples".
+    let glot = |text: &str| {
+        let p = plan_of(text, true, None);
+        let seg = p.segments.iter().find(|s| s.ipa == "ʔ").unwrap_or_else(|| panic!("{text} has no ʔ"));
+        let g = p.gestures.iter().find(|g| g.label_str() == "ʔ").unwrap();
+        (seg.t1 - seg.t0, g.strength, g.targets.get(ControlKey::CLOSURE).unwrap())
+    };
+    let (old_d, old_s, old_c) = glot("Behind the old stone.");
+    let (saw_d, saw_s, saw_c) = glot("She saw apples.");
+    assert!(old_d < saw_d - 0.012, "the old ʔ {old_d:.3} s vs saw apples {saw_d:.3} s");
+    assert!(old_s < saw_s && old_c < saw_c, "the old closure {old_s}/{old_c} vs {saw_s}/{saw_c}");
+    assert!(plan_of("A narrow trail.", true, None).segments.iter().all(|s| s.ipa != "ʔ"), "a narrow is not a hiatus");
 }

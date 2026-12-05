@@ -31,7 +31,7 @@ fn brightness_tilts_the_voice_and_its_default_changes_nothing() {
     v.set_source(&SourcePatch { tension: Some(0.55), ..Default::default() });
     let default = v.glottis.params.closure_sharpness;
     assert!((default - 0.22).abs() < 1e-12, "{default}");
-    let mut tilt = |b: f64| {
+    let tilt = |b: f64| {
         let mut v = HumanVoice::with_defaults(48000.0);
         v.set_source(&SourcePatch { tension: Some(0.55), brightness: Some(b), ..Default::default() });
         v.set_gate(1.0);
@@ -66,7 +66,8 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         v.set_spoken_english(true);
         v.set_spoken_english(true);
         assert_eq!(v.chink_scale(), 0.0);
-        assert_eq!(v.open_quotient_offset(), 0.08);
+        let oq = if body.open_phase < 0.02 { 0.0 } else { 0.08 };
+        assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
         assert_eq!(v.airway.seal_rate, 4.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.0);
         assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.1);
@@ -100,6 +101,58 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         // epilarynx belongs to the next articulation, not to this switch
         assert_eq!(v.artic.x.epilarynx, 0.8);
     }
+}
+
+#[test]
+fn male_spoken_closure_stays_bright_when_the_breath_falls() {
+    use chimera::anatomy::human::BODY_FEMALE;
+    let sharp = |body, pressure| {
+        let mut v = HumanVoice::new(48000.0, body, 1);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch { pressure: Some(pressure), tension: Some(0.5), ..Default::default() });
+        v.glottis.params.closure_sharpness
+    };
+    let male_rest = sharp(BODY_MALE, 7.2);
+    let male_low = sharp(BODY_MALE, 5.4);
+    let female_rest = sharp(BODY_FEMALE, 7.2);
+    let female_low = sharp(BODY_FEMALE, 5.4);
+    assert!(male_rest > female_rest + 0.08, "male presence {male_rest} vs female {female_rest}");
+    assert!(male_low + 1e-9 >= male_rest, "falling breath does not darken the male closure: {male_low} vs {male_rest}");
+    assert!(female_low < female_rest - 0.02, "female still softens as the breath falls: {female_low} vs {female_rest}");
+    assert!(male_rest < 0.55, "stays clear of the tension cliff, got {male_rest}");
+    assert_eq!(HumanVoice::new(48000.0, BODY_MALE, 1).airway.net.sheen_gain(), 0.0);
+}
+
+#[test]
+fn spoken_phrase_tail_adds_shimmer_only_at_the_end() {
+    use chimera::anatomy::human::BodyMix;
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    let opts = PlanOptions { body: BodyMix::MALE, english_speech: true, f0: Some(110.0), t0: 0.05, ..Default::default() };
+    let plan = plan_utterance(&tokenize_ipa("ðə ˈkæt sæt ɑn ðə ˈmæt"), &opts);
+    let mut v = HumanVoice::new(16_000.0, BODY_MALE, 1);
+    v.set_spoken_english(true);
+    v.schedule(&plan.gestures);
+    let mut early = 0.0;
+    let mut late = 0.0;
+    let mut buf = [0.0f32; 1600];
+    let steps = ((plan.end * 10.0) as usize).max(1);
+    for i in 0..steps {
+        v.render(&mut buf);
+        let sh = v.glottis.params.shimmer;
+        if i == steps / 5 {
+            early = sh;
+        }
+        if i + 1 == steps {
+            late = sh;
+        }
+    }
+    assert!(early < 0.005, "body stays clean, shimmer {early}");
+    assert!(late > 0.02, "the last fraction shimmers, got {late} (early {early})");
+    let mut sung = HumanVoice::new(16_000.0, BODY_MALE, 1);
+    sung.schedule(&plan.gestures);
+    sung.render(&mut buf);
+    assert_eq!(sung.glottis.params.shimmer, 0.02, "singing keeps its floor and ignores the phrase tail");
 }
 
 fn settled(pressure: f64, shape: Option<(f64, f64)>, f0_per_cm: f64) -> HumanVoice {

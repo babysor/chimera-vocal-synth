@@ -36,6 +36,9 @@ const EN_FORTIS_CAP_MS: f64 = 170.0;
 const EN_TENSE_I_FLOOR_MS: f64 = 66.0;
 /// Anti-swallow floor (ms, before rate) for an unstressed vowel that is not between stops.
 const EN_UNSTRESSED_FLOOR_MS: f64 = 50.0;
+/// Phrase-final lengthening on a Flat internal cut. 1.40 is Klatt's clause-final
+/// factor (no change). 1.0 is what track 1 tried; it swallowed "canoe" / "served".
+const FLAT_PRE_CUT_LEN: f64 = 1.40;
 
 /// Pre-rate cap (ms) on a phrase-final spoken-English diphthong before a voiceless
 /// stop. Klatt's 0.7 leaves "coat" at 276 ms and "lake" at 218 ms, inside the
@@ -138,6 +141,16 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
     })
 }
 
+/// The next word begins with /ɹ/ ("her round", "for real").
+fn next_word_starts_with_r(i: usize, n: usize, word: &[usize], segs: &[super::Segment]) -> bool {
+    let w = word[i];
+    let mut k = i + 1;
+    while k < n && word[k] == w {
+        k += 1;
+    }
+    k < n && super::english::base_of(&segs[k].ipa) == "ɹ"
+}
+
 /// The least left of a vowel in a vowel + /ɹ/ nucleus (s): Klatt's shortest vowel minimum, /ɪ/'s.
 const NUCLEUS_VOWEL_MIN: f64 = 0.04;
 /// Unstressed /ɚ/ before a same-word onset /ɹ/ ("every", "memory"): the coda-style subtract
@@ -187,7 +200,7 @@ pub struct KlattScale {
 
 /// Durations (s) for one phrase of segments (explicit `dur` values are kept).
 pub fn klatt_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo) -> Vec<f64> {
-    speech_durations(segs, info, false, KlattScale::default())
+    speech_durations(segs, info, false, KlattScale::default(), true)
 }
 
 /// Same-word coda contains a voiceless stop, affricate, or fricative ("planks", "truck", "dish").
@@ -206,7 +219,7 @@ fn coda_has_voiceless_obstruent(i: usize, n: usize, word: &[usize], inf: &[SegIn
     any && fortis
 }
 
-pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale) -> Vec<f64> {
+pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale, lengthen_final: bool) -> Vec<f64> {
     let n = segs.len();
     let inf: Vec<SegInfo> = segs.iter().map(info).collect();
     // words: index ranges split after wordEnd
@@ -288,8 +301,24 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     && (i > 0 && matches!(inf[i - 1].manner, Some(Manner::Stop | Manner::Affricate)) && inf[i - 1].voiced != Some(true))
                     && inf.get(i + 1).is_some_and(|nx| matches!(nx.manner, Some(Manner::Stop | Manner::Affricate)));
                 let fortis_closed = connected_en && coda_has_voiceless_obstruent(i, n, &word, &inf);
+                // Word-final /ɝ ə/ before a word-initial /ɹ/ ("her round"): the connected
+                // unstressed factors took this nucleus 115 → 100 ms and Whisper lost the link.
+                // Keep Klatt's unstressed factors here. Other unstressed vowels still compress.
+                let link_rhotic = connected_en
+                    && word_final_syl
+                    && next_word_starts_with_r(i, n, &word, segs)
+                    && matches!(super::english::base_of(&s.ipa), "ɝ" | "ɚ" | "ə" | "ɐ");
                 if final_syl {
-                    let default_pf = if fortis_closed { EN_FORTIS_PHRASE } else { 1.4 };
+                    // A Flat cut is not a clause boundary. Dropping all the way to the
+                    // non-final 0.6 factor swallowed the pre-cut vowel; a milder factor
+                    // keeps the word while shortening the pause budget.
+                    let default_pf = if fortis_closed {
+                        EN_FORTIS_PHRASE
+                    } else if lengthen_final {
+                        1.4
+                    } else {
+                        FLAT_PRE_CUT_LEN
+                    };
                     p *= scale.phrase_final.unwrap_or(default_pf); // clause-final lengthening
                 } else {
                     p *= 0.6; // non-phrase-final shortening
@@ -301,7 +330,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     p *= 0.8; // polysyllabic shortening
                 }
                 if stress == 0 {
-                    if connected_en && !between_vl {
+                    if connected_en && !between_vl && !link_rhotic {
                         min *= EN_UNSTRESSED_MIN;
                         p *= scale.unstressed.unwrap_or(EN_UNSTRESSED_P);
                         if !word_has_stress[word[i]] {

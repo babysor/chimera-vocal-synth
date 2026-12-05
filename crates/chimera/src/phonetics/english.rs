@@ -287,8 +287,14 @@ fn homograph_phones(w: &str, pos: Option<Pos>, prev: &str, next: &str) -> Option
 
 /// monosyllabic function words are unstressed in running speech (and reduce)
 const FUNCTION_WORDS: &str = "a an the of to in on at by for from with as and or but nor so if is am are was were be been do does did has have had will would can could should shall may might must it its i you he she we they me him her us them my your his our their this that than then not no";
+/// Pronoun and auxiliary contractions. CMUdict marks them stress-1 ("it's" IH1), which
+/// threw a full pitch accent on Harvard "It's". The vowel stays full.
+const CLITIC_FUNCTION: &str = "it's that's there's he's she's we're they're i'm you're i've we've they've you've i'd he'd she'd we'd they'd you'd i'll he'll she'll we'll they'll you'll";
+fn is_clitic_function(w: &str) -> bool {
+    listed(CLITIC_FUNCTION, w)
+}
 fn is_function_word(w: &str) -> bool {
-    FUNCTION_WORDS.split(' ').any(|f| f == w)
+    listed(FUNCTION_WORDS, w) || is_clitic_function(w)
 }
 
 /// Existential "there" ("there is", "is there a...") is unstressed; locative/adverbial and
@@ -345,21 +351,27 @@ fn is_wh_question(words: &[String]) -> bool {
 }
 
 const SUBJECT_PAUSE: f64 = 0.14;
-/// Unpunctuated clauses of at most this many words take a soft juncture (flat pitch, one
-/// shared declination) instead of a continuation rise, unless they contain a clause
-/// subordinator (experiment 233). Longer clauses keep the continuation break. Explicit commas
-/// are already their own phrases before [`phrase_cuts`] runs.
-const SHORT_CLAUSE_MAX: usize = 8;
-/// Silence at a soft juncture. Same length as the old subject break, so the next word
-/// stays separable, but the pitch line does not rise and reset.
-const JUNCTURE_PAUSE: f64 = 0.14;
+/// Unpunctuated clauses of at most this many words take a flat juncture instead of
+/// a continuation rise, unless they contain a clause subordinator. Longer clauses
+/// keep the continuation break. Commas are already their own phrases.
+const SHORT_CLAUSE_MAX: usize = 10;
+/// Heavy subject (5+ words, tail of 3+): a real break ("stockings | is").
+const JUNCTURE_PAUSE: f64 = 0.140;
+/// Light flat cut after a consonant. The pause itself is zero; the next piece's
+/// 40 ms onset lead is the whole gap, under the 50 ms pause counter. The flat
+/// phrase does not exhale, so this is not an [h].
+const LIGHT_JUNCTURE_PAUSE: f64 = 0.0;
+/// Light flat cut after a vowel ("canoe | slid", "river | eats"). A 40 ms gap
+/// fused the words. The same 140 ms break as a heavy subject, with no exhale,
+/// keeps them apart. Consonant-final light cuts stay at [`LIGHT_JUNCTURE_PAUSE`].
+const VOWEL_JUNCTURE_PAUSE: f64 = 0.140;
 
 fn has_clause_subordinator(words: &[String], tags: &[Pos]) -> bool {
     words.iter().zip(tags.iter()).any(|(w, tag)| word_in_cut_list(PHRASE_CLAUSE, w, *tag))
 }
 
-/// A short unpunctuated clause keeps its cut as a soft juncture. A subordinator still
-/// takes the continuation break.
+/// A short unpunctuated clause keeps its cut as a flat juncture. A subordinator
+/// still takes the continuation break.
 fn suppress_internal_cuts(words: &[String], tags: &[Pos]) -> bool {
     words.len() <= SHORT_CLAUSE_MAX && !has_clause_subordinator(words, tags)
 }
@@ -762,6 +774,11 @@ fn push_cut_phrases(phrases: &mut Vec<Phrase>, segs: &[Segment], said: &[String]
     true
 }
 
+/// The word ending at cut `n` finishes on a vowel ("canoe", "river").
+fn cut_ends_vowel(segs: &[Segment], n: usize) -> bool {
+    word_cut(segs, n).is_some_and(|cut| cut > 0 && is_vowel(&segs[cut - 1].ipa))
+}
+
 fn word_cut(segs: &[Segment], n: usize) -> Option<usize> {
     let mut seen = 0usize;
     for (i, s) in segs.iter().enumerate() {
@@ -926,6 +943,26 @@ fn is_semantic_head(words: &[String], j: usize, has_primary: bool) -> bool {
     w != "there" && !is_function_word(w) && !is_vague_adverb(w) && !is_light_word(w) && !is_finite_verb(words, j)
 }
 
+/// A content verb, including an -ing form ("coming"), but not an auxiliary.
+fn is_content_verb(words: &[String], j: usize) -> bool {
+    let w = words[j].as_str();
+    if is_function_word(w) || is_aux_word(w) || w == "there" {
+        return false;
+    }
+    if is_finite_verb(words, j) {
+        return true;
+    }
+    let Some(stem) = w.strip_suffix("ing").filter(|s| s.len() >= 2) else { return false };
+    if listed(VERB_LEMMA, stem) || listed(VERB_LEMMA, &format!("{stem}e")) {
+        return true;
+    }
+    let b = stem.as_bytes();
+    if b.len() >= 3 && b[b.len() - 1] == b[b.len() - 2] && !matches!(b[b.len() - 1], b'a' | b'e' | b'i' | b'o' | b'u') {
+        return listed(VERB_LEMMA, &stem[..stem.len() - 1]);
+    }
+    false
+}
+
 /// Repeated content words and trailing vague adverbials (experiment 228 track 3). A repeat that
 /// is not the only accent in the phrase drops to the light tier, and a repeat or vague tail that
 /// would otherwise take the nuclear accent yields it to the fresher word before it. "there" is
@@ -965,6 +1002,7 @@ fn apply_track3(phrases: &mut [Phrase], seen: &mut HashSet<String>) {
                 seen.insert(stem);
             }
         }
+        // Deaccenting "tomorrow" in a yes/no question dropped ynq UTMOS (experiment 234).
         if phrase.intonation != Intonation::Question {
             let mut v = phrase.words.len();
             while v > 0 && is_vague_adverb(&phrase.words[v - 1]) {
@@ -978,6 +1016,59 @@ fn apply_track3(phrases: &mut [Phrase], seen: &mut HashSet<String>) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Mark up to two content primaries at the end of a pole (`pitch_role` 2).
+/// Given (4), light (3) and explicit focus (1) are left alone.
+fn mark_contrast_pole(phrase: &mut Phrase, words_from: usize) {
+    let ranges = word_ranges(&phrase.segments);
+    if ranges.len() != phrase.words.len() || words_from >= phrase.words.len() {
+        return;
+    }
+    let mut picked: Vec<usize> = Vec::new();
+    for i in (words_from..phrase.words.len()).rev() {
+        let w = phrase.words[i].as_str();
+        if is_function_word(w) || w == "not" {
+            if !picked.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if is_content_verb(&phrase.words, i) && !picked.is_empty() {
+            break;
+        }
+        picked.push(i);
+        if picked.len() >= 2 {
+            break;
+        }
+    }
+    for wi in picked {
+        let (lo, hi) = ranges[wi];
+        if let Some(s) = phrase.segments[lo..hi].iter_mut().find(|s| is_vowel(&s.ipa) && s.stress == Some(1) && s.pitch_role == 0) {
+            s.pitch_role = 2;
+        }
+    }
+}
+
+/// "X, not Y" and "not X, Y": both contrasted heads stay prominent.
+fn apply_contrast(phrases: &mut [Phrase]) {
+    for i in 0..phrases.len() {
+        if phrases[i].intonation == Intonation::Question {
+            continue;
+        }
+        let starts_not = phrases[i].words.first().is_some_and(|w| w == "not");
+        if !starts_not {
+            continue;
+        }
+        if i > 0 && phrases[i - 1].intonation != Intonation::Question {
+            mark_contrast_pole(&mut phrases[i - 1], 0);
+            mark_contrast_pole(&mut phrases[i], 0);
+        }
+        if i + 1 < phrases.len() && phrases[i + 1].intonation != Intonation::Question {
+            mark_contrast_pole(&mut phrases[i], 0);
+            mark_contrast_pole(&mut phrases[i + 1], 0);
         }
     }
 }
@@ -1101,17 +1192,26 @@ impl EnglishG2P {
             } else {
                 Intonation::Statement
             };
-            // Short unpunctuated clauses take a soft juncture: a short silence, flat medial
-            // pitch, and one declination shared with the next phrase (experiment 233). Longer
-            // clauses, subordinators, and commas keep a continuation break.
+            // A short unpunctuated clause keeps a flat cut. Light cuts have no
+            // pause of their own (the next onset lead is the gap, and the phrase
+            // does not exhale). A heavy subject keeps 140 ms. Longer clauses,
+            // subordinators, and commas keep a continuation break.
             let n0 = phrases.len();
             let verb_at = phrasing_verb(&said, &tags);
             let soft = suppress_internal_cuts(&said, &tags);
             let mut cuts = phrase_cuts(&said, &tags);
             if soft {
-                let j = JUNCTURE_PAUSE;
                 for c in &mut cuts {
-                    c.1 = j;
+                    let tail = said.len() - c.0;
+                    let heavy = c.0 >= 5 && tail >= 3;
+                    let vowel_edge = cut_ends_vowel(&segs, c.0);
+                    c.1 = if heavy {
+                        JUNCTURE_PAUSE
+                    } else if vowel_edge {
+                        VOWEL_JUNCTURE_PAUSE
+                    } else {
+                        LIGHT_JUNCTURE_PAUSE
+                    };
                 }
             }
             if !push_cut_phrases(&mut phrases, &segs, &said, &cuts, intonation, pause, soft) {
@@ -1120,7 +1220,15 @@ impl EnglishG2P {
                     && cut < segs.len()
                 {
                     let boundary = if soft { Intonation::Flat } else { Intonation::Continuation };
-                    let bpause = if soft { JUNCTURE_PAUSE } else { SUBJECT_PAUSE };
+                    let bpause = if !soft {
+                        SUBJECT_PAUSE
+                    } else if at >= 5 && said.len() - at >= 3 {
+                        JUNCTURE_PAUSE
+                    } else if cut_ends_vowel(&segs, at) {
+                        VOWEL_JUNCTURE_PAUSE
+                    } else {
+                        LIGHT_JUNCTURE_PAUSE
+                    };
                     phrases.push(Phrase { segments: segs[..cut].to_vec(), intonation: boundary, pause: bpause, words: said[..at].to_vec() });
                     phrases.push(Phrase { segments: segs[cut..].to_vec(), intonation, pause, words: said[at..].to_vec() });
                 } else {
@@ -1140,6 +1248,7 @@ impl EnglishG2P {
             }
         }
         flush("", &mut words);
+        apply_contrast(&mut phrases);
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates
         // and the stop releases as a consonant ("river | eats" → beats).
@@ -1161,8 +1270,16 @@ impl EnglishG2P {
         let entry = homograph_phones(clean, pos, prev, next).or_else(|| self.dict.as_ref().and_then(|d| d.get(clean)).map(String::as_str));
         if let Some(entry) = entry.filter(|e| !e.is_empty()) {
             let mut segs = arpabet_to_segments(entry);
+            // Contractions lose the dictionary stress-1 and keep the vowel. Citation
+            // and singing pass reduce=false and stay stressed.
+            if reduce && is_clitic_function(clean) {
+                for s in segs.iter_mut() {
+                    if is_vowel(&s.ipa) {
+                        s.stress = Some(0);
+                    }
+                }
             // A noun homograph of a function word ("does" the plural of "doe") keeps its vowel.
-            if reduce && is_function_word(clean) && !listed(STRONG_FORMS, clean) && pos != Some(Pos::Noun) {
+            } else if reduce && is_function_word(clean) && !listed(STRONG_FORMS, clean) && pos != Some(Pos::Noun) {
                 let nv = segs.iter().filter(|s| is_vowel(&s.ipa)).count();
                 for s in segs.iter_mut() {
                     s.stress = Some(0);
@@ -1322,6 +1439,9 @@ pub fn arpabet_to_segments(phones: &str) -> Vec<Segment> {
 /// A glottal stop before a stressed vowel that starts a word after another vowel.
 /// `0.035 × 0.88`: English reading runs at 0.88, so the stop comes out 35 ms (experiment 66).
 const VOWEL_HIATUS_GLOTTAL: f64 = 0.035 * 0.88;
+/// Same stop after an unstressed vowel ("the old", "to open"): about 16 ms at rate 0.86,
+/// so the hiatus does not chop the function word off the following vowel (experiment 234).
+const VOWEL_HIATUS_SOFT: f64 = 0.016 * 0.88;
 
 /// A following vowel lax enough to license a flap across a word boundary.
 /// Reduced schwa, the article's ɐ, KIT ɪ ("get it", "put it") and ɚ.
@@ -1378,17 +1498,38 @@ fn apply_allophones(segs: &mut Vec<Segment>) {
 
 /// A stressed vowel starting a word after a vowel in the same phrase ("saw apples"):
 /// a short glottal stop. Not used across a phrase cut.
+/// The word ending at `i` (the first phone of the next word) has no primary or secondary vowel.
+fn previous_word_all_unstressed(segs: &[Segment], i: usize) -> bool {
+    let mut k = i;
+    loop {
+        if k == 0 {
+            return true;
+        }
+        k -= 1;
+        if is_vowel(&segs[k].ipa) && matches!(segs[k].stress, Some(1) | Some(2)) {
+            return false;
+        }
+        if k == 0 || segs[k - 1].word_end == Some(true) {
+            return true;
+        }
+    }
+}
+
 fn insert_vowel_hiatus(segs: &mut Vec<Segment>) {
     let mut at = Vec::new();
     for i in 1..segs.len() {
         let prev = &segs[i - 1];
         let stressed = matches!(segs[i].stress, Some(1) | Some(2));
         if prev.word_end == Some(true) && is_vowel(&prev.ipa) && is_vowel(&segs[i].ipa) && stressed {
-            at.push(i);
+            // A function word ("the old", "to open") is a lighter stop. A content word
+            // that merely ends unstressed ("river eats") keeps the full glottal attack,
+            // as does "saw apples".
+            at.push((i, previous_word_all_unstressed(segs, i)));
         }
     }
-    for i in at.into_iter().rev() {
-        segs.insert(i, Segment { ipa: "ʔ".into(), dur: Some(VOWEL_HIATUS_GLOTTAL), stress: Some(0), ..Default::default() });
+    for (i, soft) in at.into_iter().rev() {
+        let dur = if soft { VOWEL_HIATUS_SOFT } else { VOWEL_HIATUS_GLOTTAL };
+        segs.insert(i, Segment { ipa: "ʔ".into(), dur: Some(dur), stress: Some(0), ..Default::default() });
     }
 }
 

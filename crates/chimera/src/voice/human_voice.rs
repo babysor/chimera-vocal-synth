@@ -8,7 +8,7 @@ use crate::anatomy::geom::Vec2;
 use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanBody, N_ARTIC};
 use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
-use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, sqrt, tanh};
+use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, smoothstep, sqrt, tanh};
 use crate::physics::CM_H2O;
 use crate::sources::glottis::DEFAULT_VOICE_POLE_HZ;
 use serde::{Deserialize, Serialize};
@@ -78,12 +78,49 @@ const F0_COUPLING_CLAMP_CM: f64 = 2.4;
 
 /// Spoken-English symmetric effort law and passive subglottal-pressure → F0 coupling (experiment 226).
 const SPOKEN_EFFORT_SHAPE: (f64, f64) = (0.40, -0.25);
+/// Male spoken English (`open_phase` near 0): extra closure so 1–4 kHz is not a soft pulse.
+/// Kept well below the tension > 0.60 cliff (that term is untouched; tension stays 0.5).
+const MALE_SHARP_ADD: f64 = 0.15;
+/// Falling breath used to darken the male closure (`effort_sharp_slope` 0.40). Frozen at 0.
+const MALE_DOWN_SLOPE: f64 = 0.0;
+/// Phrase-final roughness added over the last quarter of the breath span. Below diplophonia (0.5)
+/// and fry. The jitter/shimmer floors stay 0; this is the only perturbation.
+const PHRASE_ROUGH: f64 = 0.15;
+/// Closed-phase sheen amplitude. Female is higher: her open phase is longer, and 1.5–4.5 kHz
+/// harmonicity sits further above the TSP women. Male stays quieter so the presence boost is not hiss.
+const MALE_SHEEN: f64 = 20.0;
+const FEMALE_SHEEN: f64 = 72.0;
+/// Extra sheen over the last fifth. Kept modest: a stronger tail dropped UTMOS
+/// (the phrase end went breathy) without a matching Praat HNR drop on the men.
+const MALE_SHEEN_TAIL: f64 = 0.45;
+const FEMALE_SHEEN_TAIL: f64 = 0.50;
+/// Spoken level trim so the brighter closure and the sheen do not sit on the 0.75 limiter.
+/// Idempotent: applied from [`HumanVoice::gain_base`], not stacked. Baseline male peak was 0.69.
+const MALE_LEVEL: f64 = 0.62;
+const FEMALE_LEVEL: f64 = 0.60;
+/// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
+fn male_anatomy(open_phase: f64) -> bool {
+    open_phase < 0.02
+}
 const SPOKEN_F0_PER_CM: f64 = 0.45;
 /// Glide while a pitch gesture is active. Singing and other languages keep 30 ms.
 const SCORED_F0_GLIDE: f64 = 0.03;
 /// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
 /// F0 pulse shorter than itself. `source.glide` (60 ms) is not this path.
 const SPOKEN_SCORED_F0_GLIDE: f64 = 0.022;
+
+/// Spoken-English closure. Copies only, so it can run while the glottis parameters are borrowed.
+fn shape_spoken_closure(source: VoiceSource, open_phase: f64, oq_offset: f64, slopes: (f64, f64), spoken: bool, male: bool, effort: f64) -> (f64, f64, f64) {
+    let (sharp_slope, oq_slope) = slopes;
+    let (sharp0, skew) = glottal_shape(source, SPEAKING_EFFORT);
+    let delta = effort - SPEAKING_EFFORT;
+    let slope = if spoken && male && delta < 0.0 { MALE_DOWN_SLOPE } else { sharp_slope };
+    let add = if spoken && male { MALE_SHARP_ADD } else { 0.0 };
+    let sharp = clamp(sharp0 + add + slope * delta, 0.0, 1.0);
+    let modal = clamp(0.78 - 0.36 * source.tension + open_phase + oq_offset, 0.25, 0.95);
+    let oq = clamp(modal + (oq_slope - BUILTIN_OQ_PER_EFFORT) * delta, 0.25, 0.95);
+    (sharp, skew, oq)
+}
 
 /// Closure and skew of the area pulse. The closure steepens only above the speaking effort:
 /// Gauffin and Sundberg 1989, as cited by Sundberg (STL-QPSR 2–3/1994), have the source partials
@@ -263,6 +300,8 @@ pub struct HumanVoice {
     lung_flow: f64,
     f0: f64,
     pub output_gain: f64,
+    /// Constructor output gain, before the spoken-English male trim.
+    gain_base: f64,
     dc_x: f64,
     dc_y: f64,
     dc_coef: f64,
@@ -310,6 +349,14 @@ pub struct HumanVoice {
     f0_per_cm: f64,
     /// Time constant (s) while a scored F0 gesture is active. Spoken English sets a shorter one.
     scored_f0_glide: f64,
+    /// Spoken-English profile is on. Singing and other languages leave this false and stay
+    /// bit-identical: sheen gain 0, no phrase roughness, no male closure offset.
+    spoken: bool,
+    /// `open_phase` near 0 (adult male template). Female and child keep the softer source.
+    male_presence: bool,
+    /// Breath-span of the scheduled spoken phrase (voice clock). Empty until a breath gesture arrives.
+    phrase_t0: f64,
+    phrase_t1: f64,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -330,6 +377,7 @@ impl HumanVoice {
     pub fn new(fs_out: f64, body: HumanBody, oversample: usize) -> Self {
         let m = oversample;
         let fs = fs_out * m as f64;
+        let male_presence = male_anatomy(body.open_phase);
         let airway = HumanAirway::new(fs, body);
         let n_tract = airway.n_ph + airway.n_or;
         let mut v = HumanVoice {
@@ -352,6 +400,7 @@ impl HumanVoice {
             lung_flow: 0.0,
             f0: DEFAULT_SOURCE.f0,
             output_gain: 5.5e-7,
+            gain_base: 5.5e-7,
             dc_x: 0.0,
             dc_y: 0.0,
             dc_coef: exp((-2.0 * PI * 25.0) / fs_out),
@@ -386,6 +435,10 @@ impl HumanVoice {
             speech_effort: None,
             f0_per_cm: 0.0,
             scored_f0_glide: SCORED_F0_GLIDE,
+            spoken: false,
+            male_presence,
+            phrase_t0: f64::MAX,
+            phrase_t1: 0.0,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -401,6 +454,7 @@ impl HumanVoice {
         } else {
             0.875 + 0.125 * (sc - 0.9) / 0.1
         };
+        v.gain_base = v.output_gain;
         v.apply_source();
         v
     }
@@ -484,29 +538,48 @@ impl HumanVoice {
         self.scored_f0_glide
     }
 
-    fn modal_open_quotient(&self) -> f64 {
-        let s = self.source;
-        let body = self.airway.body;
-        clamp(0.78 - 0.36 * s.tension + body.open_phase + self.open_quotient_offset, 0.25, 0.95)
+    /// Closure, skew and open quotient under the spoken-English effort law. Male anatomy adds
+    /// [`MALE_SHARP_ADD`] and does not darken when effort falls below speaking pressure.
+    /// A free function so `apply_source` can call it while `glottis.params` is borrowed.
+    fn shaped_closure(&self, effort: f64) -> (f64, f64, f64) {
+        shape_spoken_closure(self.source, self.airway.body.open_phase, self.open_quotient_offset, self.speech_effort.unwrap_or((0.0, BUILTIN_OQ_PER_EFFORT)), self.spoken, self.male_presence, effort)
     }
 
-    /// Spoken-English voice profile (experiments 220, 223, 225 and 226), or the constructor defaults.
+    /// 0 through the body of a spoken phrase, 1 across the last fifth. The rise is finished by
+    /// 90% of the breath span, which is where Praat's phrase-tail harmonicity is measured.
+    fn phrase_tail(&self, t: f64) -> f64 {
+        let span = self.phrase_t1 - self.phrase_t0;
+        if !(span > 0.05) {
+            return 0.0;
+        }
+        smoothstep(0.72, 0.90, (t - self.phrase_t0) / span)
+    }
+
+    /// Spoken-English voice profile (experiments 220, 223, 225, 226 and 234), or the constructor defaults.
     ///
     /// On: jitter and shimmer floor 0 (roughness still adds both; a 0.5% jitter floor moved
     /// female HNR toward TSP but erased the male phrase-final HNR drop, experiment 233),
     /// voicing gate 45 Hz, seal rate 4 cm²/s, chink scale 0 (a posterior gap of 0.002–0.017 cm²
-    /// raised Praat harmonicity instead of lowering it), open-quotient offset +0.08,
-    /// constriction and teeth noise at 2× and 1.1× the constructor gains (from `body.scale`,
-    /// so a second call does not stack), breathiness 0.08, resting epilarynx 0.8, symmetric
-    /// effort `(0.40, −0.25)`, passive pressure→F0 coupling `0.45 st/cmH₂O`, and a 22 ms
-    /// scored-F0 glide. Glottal aspiration noise stays at the constructor gain. The performer's
-    /// source glide is untouched.
+    /// raised Praat harmonicity instead of lowering it), open-quotient offset +0.08 on a female
+    /// or child body and 0 on the adult male (`open_phase` near 0), constriction and teeth noise
+    /// at 2× and 1.1× the constructor gains (from `body.scale`, so a second call does not stack),
+    /// breathiness 0.08, resting epilarynx 0.8, symmetric effort `(0.40, −0.25)` with the male
+    /// downward slope frozen and a +0.15 closure offset, passive pressure→F0 coupling
+    /// `0.45 st/cmH₂O`, and a 22 ms scored-F0 glide. A closed-phase sheen (not the chink) and a
+    /// phrase-final roughness ramp run only while this is on. The performer's source glide is untouched.
     ///
     /// Off restores seal rate 5, chink scale 1, open-quotient offset 0, the jitter/shimmer floor,
     /// the constructor voicing-gate pole, breathiness 0.15, the 1/k³ noise gains, one-sided
-    /// effort closure, zero pressure→F0 coupling, and the 30 ms scored-F0 glide. Epilarynx belongs to the next articulation:
+    /// effort closure, zero pressure→F0 coupling, zero sheen, and the 30 ms scored-F0 glide. Epilarynx belongs to the next articulation:
     /// turning the profile off leaves it.
     pub fn set_spoken_english(&mut self, on: bool) {
+        self.spoken = on;
+        self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
+        if !on {
+            self.phrase_t0 = f64::MAX;
+            self.phrase_t1 = 0.0;
+            self.airway.net.set_sheen_gain(0.0);
+        }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
         self.airway.seal_rate = if on { 4.0 } else { 5.0 };
@@ -532,7 +605,9 @@ impl HumanVoice {
         // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08
         // (Holmberg, Hillman & Perkell 1988, exp 223).
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
-        self.set_open_quotient_offset(if on { 0.08 } else { 0.0 });
+        // Holmberg, Hillman & Perkell 1988 on the longer female open phase. The male template's
+        // open phase is already 0; another +0.08 left stressed vowels ~11 dB dark in 1–4 kHz.
+        self.set_open_quotient_offset(if on && !self.male_presence { 0.08 } else { 0.0 });
         self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
         if on {
             let mut rest = ArticPatch::default();
@@ -547,6 +622,19 @@ impl HumanVoice {
 
     /// Add gestures (times on the voice clock).
     pub fn schedule(&mut self, gestures: &[Gesture]) {
+        if self.spoken {
+            for g in gestures {
+                if g.label_str() == "breath" {
+                    let start = g.t0 - g.ramp_in;
+                    if start < self.phrase_t0 {
+                        self.phrase_t0 = start;
+                    }
+                    if g.t1 > self.phrase_t1 {
+                        self.phrase_t1 = g.t1;
+                    }
+                }
+            }
+        }
         self.score.add_all(gestures);
     }
 
@@ -558,6 +646,8 @@ impl HumanVoice {
     /// Cancel scheduled gestures (speech stops; the voice returns to the performer's posture).
     pub fn cancel_score(&mut self) {
         self.score.clear();
+        self.phrase_t0 = f64::MAX;
+        self.phrase_t1 = 0.0;
     }
 
     /// breath/voice on (1) or off (0); intermediate values scale the pressure
@@ -598,7 +688,13 @@ impl HumanVoice {
         // closure steepens further (`glottal_shape`); `control` applies the same law to the effort
         // the breath actually has.
         let eff = if self.score.size() == 0 { effort_at(s.pressure) } else { g.effort };
-        let (sharp, skew) = glottal_shape(s, eff);
+        let (sharp, skew) = if let Some(slopes) = self.speech_effort {
+            let (sharp, skew, oq) = shape_spoken_closure(s, body.open_phase, self.open_quotient_offset, slopes, self.spoken, self.male_presence, eff);
+            g.open_quotient = oq;
+            (sharp, skew)
+        } else {
+            glottal_shape(s, eff)
+        };
         g.closure_sharpness = sharp;
         g.skew = skew;
         g.fry = s.fry;
@@ -789,21 +885,36 @@ impl HumanVoice {
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
         self.glottis.params.effort = effort_at(self.source.pressure * self.gate);
         let effort = self.glottis.params.effort;
-        let (sharp, skew) = if let Some((sharp_slope, oq_slope)) = self.speech_effort {
+        let (sharp, skew) = if self.speech_effort.is_some() {
             // Signed about the speaking effort, so a phrase that falls below 7.2 cmH₂O softens
             // and a stressed peak above it firms. `glottal_shape` at exactly the speaking effort
-            // is the legacy closure with its one-sided term at zero.
-            let (sharp0, skew) = glottal_shape(self.source, SPEAKING_EFFORT);
-            let delta = effort - SPEAKING_EFFORT;
-            let sharp = clamp(sharp0 + sharp_slope * delta, 0.0, 1.0);
-            let extra = oq_slope - BUILTIN_OQ_PER_EFFORT;
-            self.glottis.params.open_quotient = clamp(self.modal_open_quotient() + extra * delta, 0.25, 0.95);
+            // is the legacy closure with its one-sided term at zero. A male spoken voice freezes
+            // the downward slope and adds a presence offset (experiment 234).
+            let (sharp, skew, oq) = self.shaped_closure(effort);
+            self.glottis.params.open_quotient = oq;
             (sharp, skew)
         } else {
             glottal_shape(self.source, effort)
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
+        if self.spoken {
+            let tail = self.phrase_tail(t);
+            let rough = js_min(0.45, self.source.roughness + tail * PHRASE_ROUGH);
+            let gp = &mut self.glottis.params;
+            gp.jitter = self.jitter_floor + 0.0245 * rough;
+            gp.shimmer = self.shimmer_floor + 0.22 * rough;
+            // Voicing is ~0 while the folds are abducted, so a fricative or a stop burst does not
+            // take the sheen. The closed-phase gate inside the airway does the rest.
+            let voice = js_min(1.0, js_max(0.0, self.glottis.voicing));
+            let (base, boost) = if self.male_presence { (MALE_SHEEN, MALE_SHEEN_TAIL) } else { (FEMALE_SHEEN, FEMALE_SHEEN_TAIL) };
+            // The first 80 ms of pressure used to phonate a schwa Whisper heard as "a" / "to".
+            let age = t - self.phrase_t0;
+            let onset = smoothstep(0.045, 0.090, age);
+            self.airway.net.set_sheen_gain(base * (1.0 + boost * tail) * voice * onset);
+        } else if self.airway.net.sheen_gain() > 0.0 {
+            self.airway.net.set_sheen_gain(0.0);
+        }
         // pitch glide. A scored target uses `scored_f0_glide` (30 ms, or the spoken-English
         // shorter constant). With no score, the performer's glide stands.
         let g = js_max(0.002, if self.score_f0.is_some() { self.scored_f0_glide } else { self.source.glide });

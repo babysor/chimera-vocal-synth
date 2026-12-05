@@ -53,13 +53,24 @@ const DH_OPENING: f64 = 0.035;
 const DH_SLIT_TT_Y: f64 = 8.5;
 /// How far a spoken English vowel reaches into its neighbours, relative to the historical lead of 1 (experiment 220).
 const SPOKEN_OVERLAP: f64 = 1.25;
+/// Connected multi-word English only (experiment 234). A slightly longer vowel-to-vowel
+/// reach, so citation words stay on [`SPOKEN_OVERLAP`].
+/// Tried 1.90: male |dF2/dt| only 5086→4658, and micro-F0 plus "a narrow"→"an arrow"
+/// got worse. 1.35 was the same story, smaller. Stay on the citation overlap.
+const CONNECTED_OVERLAP: f64 = 1.25;
+/// Share of the way a connected-speech stress-0 lax vowel (`/ɪ ɛ ʊ/`) moves toward schwa
+/// on [`SPACE_KEYS`]. Phrase-final nuclei, tense `/i u/`, and stressed vowels stay put.
+const LAX_SCHWA_BLEND: f64 = 0.28;
 /// Phrase-final lengthening cap for a spoken English vowel (s, experiment 220).
 const SPOKEN_VOWEL_CAP: f64 = 0.31;
 /// Below this segment length (s), a fixed 40–60 ms ramp swallows the phone.
 /// Spoken English scales `ramp_in` / `ramp_out` down to [`SHORT_RAMP_FRAC`] of the
-/// span, never under [`SHORT_RAMP_FLOOR`] (experiment 233).
+/// span, never under [`SHORT_RAMP_FLOOR`] (experiment 233). Connected speech keeps
+/// that fraction on closures (strength ≥ 8) and uses [`VOWEL_RAMP_FRAC`] on vowel
+/// gestures and low-strength tongue-body transitions so F2 does not snap (experiment 234).
 const SHORT_SEG_S: f64 = 0.065;
 const SHORT_RAMP_FRAC: f64 = 0.42;
+const VOWEL_RAMP_FRAC: f64 = 0.62;
 const SHORT_RAMP_FLOOR: f64 = 0.015;
 /// Release holds on a closure stay at least this long so the burst does not click.
 const SHORT_HOLD_FLOOR: f64 = 0.018;
@@ -82,19 +93,33 @@ const SPOKEN_DECL: f64 = 0.11;
 const MICRO_ALIGN: bool = true;
 const MICRO_TROUGH: bool = true;
 const MICRO_CF0: bool = true;
-/// Intra-vowel pitch-accent peak, as a ratio on the accent target. 1.12 (~+1.96 st)
-/// on the statement tiers (onset ×1.58) cost stressed words on subset_a. 1.08 (~+1.33 st)
-/// keeps the rise inside the vowel.
-pub const SPOKEN_ACCENT_PEAK: f64 = 1.080;
+/// Intra-vowel pitch-accent peak, as a ratio on the accent target (experiment 234).
+/// 1.08 sat under the consonant bump, so the measured peak was the first 40 ms.
+/// 1.095 stays above that bump and inside the vowel's own quintile.
+pub const SPOKEN_ACCENT_PEAK: f64 = 1.095;
 /// Opening of the accent, on the tier. The peak above it is the rise inside the vowel.
 const ACCENT_ONSET: f64 = 1.000;
-/// End of the accent (~−0.26 st). The swing stays in the accent register.
+/// End of a non-final accent (~−0.26 st). The swing stays in the accent register.
 const ACCENT_FALL: f64 = 0.985;
 /// Unstressed vowel between pitch accents, under the declination line (~−0.89 st).
-/// 0.93 with the statement line pushed weak vowels far enough that a few codas dropped.
 const UNSTRESSED_TROUGH: f64 = 0.950;
-/// Voiceless obstruent onset raise (Hombert 1978), about +1.49 st.
-const CF0_RISE: f64 = 1.090;
+/// Weak vowel right after the first pitch accent. A deeper trough here dropped Q2.
+const POST_ONSET_TROUGH: f64 = 0.945;
+/// Voiceless onset raise. Under [`SPOKEN_ACCENT_PEAK`] so the accent is the peak,
+/// and above 1.05 so the consonant-F0 test still sees the lift. 1.06 sank Q1.
+const CF0_RISE: f64 = 1.075;
+/// L+H* peak window, as a fraction of the vowel. 0.50–0.74 moved the high into Q3.
+const LH_PEAK_LO: f64 = 0.36;
+const LH_PEAK_HI: f64 = 0.58;
+/// Fraction of the vowel at which a non-final accent starts to settle.
+const LH_FALL_AT: f64 = 0.68;
+/// Same window when a reduced vowel follows in the word ("every"). The late peak
+/// landed on /v/ and both speakers heard "there very".
+const LH_TAIL_LO: f64 = 0.12;
+const LH_TAIL_HI: f64 = 0.34;
+const LH_TAIL_FALL: f64 = 0.55;
+/// Contrastive pole (`pitch_role` 2), as a multiple of the stress excursion.
+const CONTRAST_TIER: f64 = 1.35;
 /// Voiced stop onset dip, about −0.53 st.
 const CF0_DIP: f64 = 0.970;
 /// How long the consonant perturbation holds before it relaxes (s).
@@ -392,6 +417,10 @@ pub struct PlanOptions {
     /// Medial piece of a statement: statement tiers, no nuclear accent, no final fall.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub medial_phrase: bool,
+    /// The previous flat cut had no pause of its own. The onset lead is 40 ms
+    /// instead of 60 ms, so the gap stays under the 50 ms pause counter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short_juncture: bool,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -638,6 +667,7 @@ pub fn plan_utterance(input: &[Segment], o: &PlanOptions) -> Plan {
         },
         english_speech,
         KlattScale { phrase_final: o.vowel_final, unstressed: o.vowel_unstressed, voiceless_coda: o.vowel_coda },
+        !(english_speech && o.intonation == Some(Intonation::Flat)),
     );
     if spoken {
         for (d, s) in durs.iter_mut().zip(input) {
@@ -737,7 +767,15 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     }
     let space = o.vowel_space.filter(|_| spoken).unwrap_or(1.0);
     let schwa = if space != 1.0 { vowel_artic("ə", body) } else { None };
-    for s in segs.iter_mut() {
+    // Multi-word spoken English. Isolated citation words have `word_end` only on the last segment.
+    let connected_en = spoken && o.english_speech && segs.iter().enumerate().any(|(i, s)| s.word_end && i + 1 < segs.len());
+    let lax_schwa = if connected_en { vowel_artic("ə", body) } else { None };
+    let last_nuc = if connected_en {
+        segs.iter().enumerate().rev().find(|(_, s)| !s.glide_from && vowel_artic(s.ipa, body).is_some()).map(|(i, _)| i)
+    } else {
+        None
+    };
+    for (vi, s) in segs.iter_mut().enumerate() {
         let v = vowel_artic(s.ipa, body);
         if let Some(mut v) = v {
             if let Some(n) = schwa.as_ref() {
@@ -790,6 +828,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x - 0.3); }
                     }
                     _ => {}
+                }
+            }
+            // Experiment 234: stress-0 lax monophthongs in connected English undershoot toward
+            // schwa. Tense /i u/, stressed vowels, diphthong offglides, and the phrase-final
+            // nucleus keep their citation reach so the last word stays identifiable.
+            if let Some(n) = lax_schwa.as_ref()
+                && s.stress == Some(0)
+                && !s.glide_from
+                && last_nuc != Some(vi)
+                && matches!(base_of(s.ipa), "ɪ" | "ɛ" | "ʊ")
+            {
+                for k in SPACE_KEYS {
+                    if let (Some(x), Some(c)) = (v.get(k), n.get(k)) {
+                        v.set(k, x + LAX_SCHWA_BLEND * (c - x));
+                    }
                 }
             }
             if let Some(shift) = o.phone_shift.as_ref().filter(|_| spoken).and_then(|m| m.get(s.ipa)) {
@@ -1087,7 +1140,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             }
         }
     }
-    let mut t = o.t0 + 0.06; // breath onset lead
+    // Breath onset lead. A flat cut with no pause of its own uses 40 ms, under
+    // the 50 ms pause counter, and that phrase does not exhale. A real break
+    // (vowel-final or heavy, 140 ms) keeps 60 ms so the gap matches the
+    // intelligibility of the longer hole. A multi-word utterance's first piece
+    // uses 30 ms: a 60 ms lead phonated a schwa Whisper heard as "a" before
+    // "strong". Citation words and singing keep 60 ms.
+    let first_piece = o.decl_origin.is_none_or(|origin| (o.t0 - origin).abs() < 1e-3);
+    let onset_lead = if !first_piece && o.english_speech && o.short_juncture {
+        0.040
+    } else if connected_en && first_piece {
+        0.030
+    } else {
+        0.06
+    };
+    let mut t = o.t0 + onset_lead;
     let mut times: SmallVec<[Span; INLINE_SEGMENTS]> = SmallVec::new();
     let dur_scale = o.dur_scale.filter(|_| spoken).unwrap_or(1.0);
     for s in &segs {
@@ -1105,7 +1172,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         t += d;
     }
     let end = t;
-    let overlap = o.overlap.filter(|_| spoken).unwrap_or(if o.english_speech && spoken { SPOKEN_OVERLAP } else { 1.0 });
+    let overlap = o.overlap.filter(|_| spoken).unwrap_or(if connected_en {
+        CONNECTED_OVERLAP
+    } else if o.english_speech && spoken {
+        SPOKEN_OVERLAP
+    } else {
+        1.0
+    });
     let default_vot = o.vot.filter(|_| spoken).unwrap_or(DEFAULT_VOT);
     // ---- vowel gestures: overlap neighbours so the tongue travels vowel-to-vowel
     let v_idx: SmallVec<[usize; INLINE_SEGMENTS]> = segs.iter().enumerate().filter(|(_, s)| s.vowel.is_some()).map(|(i, _)| i).collect();
@@ -1425,7 +1498,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         } else if def.glottal == Some(Glottal::Breathy) {
             gestures.push(Gesture::new(t0, t1, 0.03, 0.03, 5.0, one(ControlKey::ABDUCTION, 0.1 * k2)).label("ɦ"));
         } else if def.glottal == Some(Glottal::Stop) {
-            gestures.push(Gesture::new(t0, t1, 0.012, 0.015, 8.0, one(ControlKey::CLOSURE, 1.0)).label("ʔ"));
+            // Unstressed function-word hiatus ("the old", "to open"): a shorter, weaker stop.
+            // Content-word hiatus ("saw apples") keeps the full glottal attack.
+            let soft = spoken && o.english_speech && i > 0 && segs[i - 1].word_end && segs[i - 1].vowel.is_some() && prev_word_reduced(&segs, i);
+            let (closure, strength) = if soft { (0.55, 4.0) } else { (1.0, 8.0) };
+            gestures.push(Gesture::new(t0, t1, 0.012, 0.015, strength, one(ControlKey::CLOSURE, closure)).label("ʔ"));
         } else if def.voicing == Voicing::Voiceless {
             if def.manner == Manner::Affricate && s.aspirated.is_none() && s.vot.is_none() {
                 // apart from the closure on, and together again as the frication ends: in an
@@ -1703,12 +1780,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // Experiment 226: an exclamation speaks on a fuller breath (+0.06 / +0.08).
     let phrase_breath = o.english_speech && spoken && !open_end;
     let tone = o.intonation.unwrap_or(Intonation::Statement);
-    let steep_fade = matches!(tone, Intonation::Statement | Intonation::Exclamation);
+    // A short final piece ("faced us", under 0.8 s) would spend the whole drop on those
+    // words. Keep the linear support line there.
+    let short_tail = o.english_speech && o.decl_origin.is_some() && !o.medial_phrase && (end - o.t0) < 0.80;
+    let steep_fade = matches!(tone, Intonation::Statement | Intonation::Exclamation) && !short_tail;
     let exclaim_breath = phrase_breath && tone == Intonation::Exclamation;
+    let stmt_end = if o.body.body().open_phase < 0.02 { PHRASE_BREATH_1 } else { FEMALE_PHRASE_BREATH_1 };
     let (breath0, breath1) = if steep_fade {
         (
             if exclaim_breath { PHRASE_BREATH_0 + 0.06 } else { PHRASE_BREATH_0 },
-            if exclaim_breath { PHRASE_BREATH_1 + 0.08 } else { PHRASE_BREATH_1 },
+            if exclaim_breath { stmt_end + 0.08 } else { stmt_end },
         )
     } else {
         (PHRASE_BREATH_SUPPORT_0, PHRASE_BREATH_SUPPORT_1)
@@ -1744,7 +1825,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             } else {
                 0.0
             };
-            if db == 0.0 {
+            // Open vowels carry more breath than close ones, independent of the F0 accent.
+            let open_db = if phrase_breath { vowel_open_breath(s.ipa) } else { 0.0 };
+            let lift = db + open_db;
+            if lift.abs() < 0.004 {
                 continue;
             }
             let v_t0 = times[i].t0;
@@ -1760,20 +1844,45 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let sr_in = js_min(0.035, st0 - breath_a);
                 let sr_out = js_min(0.035, breath_end - st1);
                 let target = if phrase_breath {
-                    breath_step(0.5 * (st0 + st1), breath_a, breath_end, breath0, breath1, steep_fade) + 2.0 * db
+                    breath_step(0.5 * (st0 + st1), breath_a, breath_end, breath0, breath1, steep_fade) + 2.0 * lift
                 } else {
                     1.0 + 2.0 * db
                 };
-                gestures.push(Gesture::new(st0, st1, sr_in, sr_out, 1.0, one(ControlKey::BREATH, target)).label("stress-breath"));
+                let label = if db == 0.0 { "vowel-openness" } else { "stress-breath" };
+                gestures.push(Gesture::new(st0, st1, sr_in, sr_out, 1.0, one(ControlKey::BREATH, target)).label(label));
             }
         }
+    }
+    // Final obstruent support. /t/ and voiceless affricates are owned by burst-breath
+    // (strength 8), so this strength-1 bump does not add on top of that hold: the mixer
+    // is a weighted mean. Other codas (/p k s f/) keep the small bump and no extra abduction.
+    if phrase_breath && !sonorant {
+        if let Some(last_i) = segs.len().checked_sub(1) {
+            let burst_phone = segs[last_i].def.is_some_and(|d| d.ipa == "t" || (d.manner == Manner::Affricate && d.voicing == Voicing::Voiceless));
+            let burst_owned = connected_en && steep_fade && burst_phone;
+            if !burst_owned {
+                let t0 = js_max(times[last_i].t0, breath_a);
+                let t1 = js_min(times[last_i].t1, breath_end);
+                if t1 > t0 + 0.008 {
+                    let step = breath_step(0.5 * (t0 + t1), breath_a, breath_end, breath0, breath1, steep_fade);
+                    gestures.push(Gesture::new(t0, t1, 0.015, 0.02, 1.0, one(ControlKey::BREATH, step + 2.0 * CODA_BREATH)).label("coda-support"));
+                }
+            }
+        }
+    }
+    // Experiment 234: the steep fade starved the /t/ burst of
+    // "faced us" and "parked". Hold breath through that closure and release, then let the
+    // plateau fade the voiced tail. Citation words and non-statements are not on this path.
+    if connected_en && (steep_fade || short_tail) {
+        push_final_burst_breath(gestures, &segs, &times, breath_a, breath_end);
     }
     // Experiment 226: spoken English eases a vowel or sonorant ending out with a tiny abduction
     // (0.025 cm² over the last 90 ms) before the exhale, instead of holding a pressed closure
     // until the breath cuts off. Obstruent endings keep their consonant release; singing uses
     // `let_go` and never this. A longer abduction on top of the convex breath fade overshot
     // both the intensity drop and the female HNR drop (experiment 233).
-    if phrase_breath && sonorant && !open_end {
+    let flat_taper = o.english_speech && spoken && o.intonation == Some(Intonation::Flat);
+    if phrase_breath && sonorant && !open_end && !flat_taper {
         let ab = o.phrase_taper.unwrap_or(SPOKEN_PHRASE_TAPER_CM2);
         if ab > 0.0 {
             let ms = o.phrase_taper_ms.unwrap_or(SPOKEN_PHRASE_TAPER_MS);
@@ -1795,7 +1904,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // an [h]. A sung one ends the way a singer ends a note: the folds part slowly, from before the
     // vowel's end, while the breath is still there, and the tone thins over the last tenth of a
     // second instead of being cut off as the pressure crosses the voicing threshold.
-    if !open_end {
+    // A spoken-English Flat juncture is not the end of the breath group. The
+    // 0.22 cm² exhale is an [h] on the next onset when the gap is only the 40 ms
+    // lead ("river eats" → "river hits", "canoe slid" → "canoes laid"). Singing
+    // uses Flat for a held note and is not on this path (`spoken` is false).
+    let flat_juncture = o.english_speech && spoken && o.intonation == Some(Intonation::Flat);
+    if !open_end && !flat_juncture {
         if let_go {
             let at = end + LET_GO_OPEN_AT;
             gestures.push(Gesture::new(at, end + 0.1, LET_GO_OPENING, 0.06, LET_GO_STRENGTH, one(ControlKey::ABDUCTION, 0.22)).label(EXHALE_LABEL));
@@ -1912,12 +2026,19 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         if rate > 1.0 {
             scale_ramps(&mut gestures[first_gesture..], rate, true);
         }
-        fit_short_english_ramps(&mut gestures[first_gesture..], &segs, &times);
+        fit_short_english_ramps(&mut gestures[first_gesture..], &segs, &times, connected_en);
     } else if rate > 1.0 {
         shorten_timing(&mut gestures[first_gesture..], rate);
     }
     let last = times.last().map_or((end, end), |x| (x.t0, x.t1));
     Timing { end, last }
+}
+
+/// Breath offset from vowel openness (height 0 close … 1 open). Mid vowels are nearly flat.
+fn vowel_open_breath(ipa: &str) -> f64 {
+    let key = base_of(ipa);
+    let height = super::vowel_data::VOWELS.iter().find(|v| v.ipa == key).map(|v| v.height).unwrap_or(0.5);
+    (height - 0.45) * OPEN_BREATH_SPAN
 }
 
 /// Where the spoken-English nuclear accent sits. Stress-breath and [`push_spoken_contour`] both
@@ -2047,38 +2168,82 @@ fn push_level(gestures: &mut Vec<Gesture>, t0: f64, t1: f64, ramp: f64, hz: f64,
     }
 }
 
-/// Rise into a peak held through the middle of the vowel, then settle to [`ACCENT_FALL`].
-/// A consonant perturbation takes the first 36 ms. The closing ramp-out stays short.
-fn push_accent(gestures: &mut Vec<Gesture>, t0: f64, end_t: f64, vowel_span: f64, target: f64, cf0: f64, ramp: f64) {
+/// L+H* on a spoken-English stressed vowel. Opens on the accent, rises to a peak at
+/// `peak_lo`..`peak_hi` of the vowel, then settles to `fall_hz`. A consonant perturbation
+/// may lead, but it stays under the peak.
+fn push_accent(gestures: &mut Vec<Gesture>, t0: f64, end_t: f64, vowel_span: f64, target: f64, cf0: f64, ramp: f64, fall_hz: f64, peak_lo: f64, peak_hi: f64, fall_at: f64) {
     let span = end_t - t0;
-    if !(span > 0.05) {
+    if !(span > 0.036) {
         push_level(gestures, t0, end_t, ramp, target, cf0);
         return;
     }
-    let body = js_max(vowel_span, 0.05);
+    let body = js_max(vowel_span, 0.04);
     let peak_hz = target * SPOKEN_ACCENT_PEAK;
-    let fall_hz = target * ACCENT_FALL;
     let onset_hz = target * ACCENT_ONSET;
-    let peak0 = t0 + js_min(0.24 * body, span * 0.38);
-    let peak1 = t0 + js_min(js_max(0.56 * body, (peak0 - t0) + 0.022), span * 0.72);
-    let fall0 = t0 + js_min(js_max(0.68 * body, (peak1 - t0) + 0.012), span * 0.86);
-    let micro = 0.018;
     let bumped = (cf0 - 1.0).abs() > 1e-6;
-    if bumped && peak0 - t0 > CF0_HOLD + 0.012 {
-        push_f0(gestures, t0, t0 + CF0_HOLD, 0.010, 0.012, target * cf0);
+    let min_peak = if bumped { CF0_HOLD + 0.014 } else { 0.016 };
+    let peak0 = t0 + js_min(js_max(peak_lo * body, min_peak), span * 0.66);
+    let peak1 = t0 + js_min(js_max(peak_hi * body, (peak0 - t0) + 0.016), span * 0.84);
+    let fall0 = t0 + js_min(js_max(fall_at * body, (peak1 - t0) + 0.008), span * 0.93);
+    let micro = 0.020;
+    let bump_hz = (target * cf0).min(peak_hz * 0.985);
+    if bumped && peak0 - t0 > CF0_HOLD + 0.010 {
+        push_f0(gestures, t0, t0 + CF0_HOLD, 0.012, 0.014, bump_hz);
         let relax = t0 + CF0_HOLD + 0.004;
-        if peak0 > relax + 0.010 {
-            push_f0(gestures, relax, peak0 - 0.006, 0.012, micro, peak_hz);
+        if peak0 > relax + 0.008 {
+            push_f0(gestures, relax, peak0 - 0.004, 0.016, micro, peak_hz);
         }
     } else {
-        let onset_end = js_max(t0 + 0.016, peak0 - 0.008);
-        push_f0(gestures, t0, onset_end, micro, micro, if bumped { target * cf0 } else { onset_hz });
+        let onset_end = js_min(js_max(t0 + 0.014, peak0 - 0.006), peak0);
+        if onset_end > t0 + 1e-4 {
+            push_f0(gestures, t0, onset_end, micro, micro, if bumped { bump_hz } else { onset_hz });
+        }
     }
     if peak1 > peak0 + 1e-4 {
         push_f0(gestures, peak0, peak1, micro, micro, peak_hz);
     }
-    let fall_from = js_min(fall0, end_t - 0.012);
-    push_f0(gestures, js_max(t0, fall_from), end_t, micro, js_min(ramp, 0.030), fall_hz);
+    let fall_from = js_min(js_max(fall0, peak1), end_t - 0.008);
+    push_f0(gestures, js_max(t0, fall_from), end_t, 0.030, js_min(ramp, 0.036), fall_hz);
+}
+
+/// True when an unstressed vowel follows in the same word ("every", "music").
+/// The late L+H* peak then sits on the reduced syllable and splits the word.
+/// The word that ends at `i` (a glottal stop inserted after it) has no stressed vowel.
+fn prev_word_reduced(segs: &[Seg<'_>], i: usize) -> bool {
+    let mut k = i;
+    loop {
+        if k == 0 {
+            return true;
+        }
+        k -= 1;
+        if segs[k].vowel.is_some() && segs[k].stress.unwrap_or(0) >= 1 {
+            return false;
+        }
+        if k == 0 || segs[k - 1].word_end {
+            return true;
+        }
+    }
+}
+
+/// Tense /i u/ kept an early peak so a late rise was not heard as a diphthong.
+fn early_window(segs: &[Seg<'_>], v_idx: &[usize], n: usize) -> bool {
+    reduced_tail(segs, v_idx, n) || matches!(base_of(segs[v_idx[n]].ipa), "i" | "u")
+}
+
+fn reduced_tail(segs: &[Seg<'_>], v_idx: &[usize], n: usize) -> bool {
+    let i = v_idx[n];
+    let mut k = n + 1;
+    while k < v_idx.len() && segs[v_idx[k]].glide_from {
+        k += 1;
+    }
+    if k >= v_idx.len() {
+        return false;
+    }
+    let j = v_idx[k];
+    if (i..j).any(|t| segs[t].word_end) {
+        return false;
+    }
+    segs[j].stress.unwrap_or(0) == 0
 }
 
 /// Spoken-English contour (experiment 226, stack of 228, micro shape of 233): onset / medial / nuclear tiers,
@@ -2112,12 +2277,25 @@ fn push_spoken_contour(
     // exclamations, and continuation rises keep the experiment 226/228 contour.
     let stmt = tone == Intonation::Statement || (tone == Intonation::Flat && o.medial_phrase);
     let decl_rate = if stmt { STMT_DECL } else { SPOKEN_DECL };
+    // Accent 1 keeps the 18% step. From accent 2 the step is 34%, which is what
+    // pulls Q3 down. "every" is protected by an earlier peak, not by a tier floor:
+    // a floor lifted the whole third quintile.
+    let stmt_trend = |k: usize| -> f64 {
+        let mut trend = STMT_ONSET;
+        let mut i = 0usize;
+        while i < k {
+            i += 1;
+            let step = if i >= 2 { STMT_STEP_LATE } else { STMT_STEP };
+            trend *= 1.0 - step;
+        }
+        trend
+    };
     let stmt_accent = |k: usize, nuclear_here: bool| -> f64 {
-        let trend = STMT_ONSET * (1.0 - STMT_STEP).powi(k as i32);
+        let trend = stmt_trend(k);
         if nuclear_here && k == 0 {
             STMT_ONSET
         } else if nuclear_here {
-            trend.min(STMT_NUCLEAR)
+            STMT_NUCLEAR
         } else {
             trend
         }
@@ -2215,7 +2393,9 @@ fn push_spoken_contour(
         let light = s.pitch_role == 3 && !is_nuclear;
         let after_nuclear = nuclear_i != usize::MAX && i > nuclear_i;
         let k_primary = prom.primaries.iter().position(|&j| j == i).map(|k| k + o.primary_k0);
-        let tier = if s.pitch_role == 4 || post || (after_nuclear && s.pitch_role != 1) {
+        let tier = if s.pitch_role == 2 {
+            CONTRAST_TIER
+        } else if s.pitch_role == 4 || post || (after_nuclear && s.pitch_role != 1) {
             0.0
         } else if s.pitch_role == 1 {
             if exclaim { 1.90 } else { 1.75 }
@@ -2254,10 +2434,17 @@ fn push_spoken_contour(
         if o.onset_reset && n == 0 && !post {
             target *= 1.020;
         }
+        // Middle of a statement sits high against the speakers. Accents after the onset,
+        // past the first third, sag about a semitone. The nuclear vowel keeps its peak.
+        // A reduced tail ("every") keeps its tier: sagging it made "there very".
+        if stmt && !is_nuclear && prog > 0.36 && k_primary.is_some_and(|k| k >= 1) && !reduced_tail(segs, v_idx, n) {
+            target *= 0.94;
+        }
         let last = n + 1 == v_idx.len();
         if q_mode {
             // L* on the nuclear vowel, then a smooth rise across every following vowel
             // (or across the second half of a phrase-final nuclear vowel) to H-H%.
+            // Starting that rise inside a short nucleus dropped yes/no UTMOS (experiment 234).
             let low_hz = QUESTION_LSTAR * f0 * nuclear_decl * reg;
             let high_hz = QUESTION_HIGH * f0 * reg;
             let span = hold - t0;
@@ -2296,39 +2483,45 @@ fn push_spoken_contour(
         }
         if last && cont {
             let line = f0 * decl * reg;
-            // Above the declination line, not above the accent. A stressed vowel keeps
-            // its accent through the first half so the word stays intelligible (H* L-H%).
+            // H% on the last 40% of the nucleus, including a diphthong offglide and a
+            // one-word item. The old last-22% window under a 40 ms ramp never arrived.
+            let end_t = cover_through(segs, times, v_idx, n);
+            let span = js_max(end_t - t0, dur);
             let hi = line * 1.055;
-            if dur > 0.08 && (s.stress == Some(1) || s.pitch_role == 1) {
-                push(gestures, t0, t0 + 0.46 * dur, 0.050, 0.040, 1.15, target);
-                push(
-                    gestures,
-                    t0 + 0.55 * dur,
-                    t0 + 0.72 * dur,
-                    0.040,
-                    0.035,
-                    1.0,
-                    line * 0.98,
-                );
-                push(gestures, t0 + 0.78 * dur, t1, 0.040, 0.050, 1.1, hi);
-            } else if dur > 0.07 {
-                push(
-                    gestures,
-                    t0,
-                    t0 + 0.42 * dur,
-                    0.050,
-                    0.040,
-                    1.0,
-                    line * 0.97,
-                );
-                push(gestures, t0 + 0.55 * dur, t1, 0.050, 0.050, 1.15, hi);
+            let stressed = s.stress == Some(1) || s.pitch_role == 1 || s.pitch_role == 2;
+            let boundary_ramp = 0.020;
+            if stressed && span > 0.05 {
+                let hi_b = line * 1.09;
+                push(gestures, t0, t0 + 0.42 * span, 0.022, 0.016, 1.15, target);
+                push(gestures, t0 + 0.48 * span, t0 + 0.58 * span, 0.016, 0.014, 1.0, line * 0.99);
+                push(gestures, t0 + 0.60 * span, end_t, boundary_ramp, boundary_ramp, 1.15, hi_b.max(line * 1.06));
+            } else if span > 0.04 {
+                push(gestures, t0, t0 + 0.52 * span, 0.018, 0.016, 1.0, line);
+                push(gestures, t0 + 0.58 * span, end_t, boundary_ramp, boundary_ramp, 1.15, hi.max(line * 1.08));
             } else {
-                push(gestures, t0, hold, ramp, ramp, 1.0, hi);
+                push(gestures, t0, end_t, boundary_ramp, boundary_ramp, 1.1, hi.max(target));
             }
+            covered_until = end_t;
             continue;
         }
         if last && (tone == Intonation::Statement || tone == Intonation::Exclamation) {
-            if is_nuclear && dur > 0.08 && !post {
+            let end_t = cover_through(segs, times, v_idx, n);
+            let span = js_max(end_t - t0, dur);
+            if s.pitch_role == 2 && !post && span > 0.032 {
+                let cf0 = cf0_scale(segs, i);
+                push_accent(gestures, t0, end_t, span, target, cf0, ramp, target * 0.97, 0.48, 0.70, 0.78);
+                covered_until = end_t;
+                continue;
+            }
+            // Nuclear peak, then a smooth fall. Short nuclei ("there") used to sit on the floor.
+            if is_nuclear && !post && span > 0.032 && s.pitch_role != 1 {
+                let cf0 = cf0_scale(segs, i);
+                let (lo, hi, fall_at) = if early_window(segs, v_idx, n) { (LH_TAIL_LO, LH_TAIL_HI, LH_TAIL_FALL) } else { (0.40, 0.58, 0.66) };
+                push_accent(gestures, t0, end_t, span, target, cf0, ramp, fall_hz, lo, hi, fall_at);
+                covered_until = end_t;
+                continue;
+            }
+            if is_nuclear && !post && dur > 0.08 {
                 push(gestures, t0, t0 + 0.35 * dur, 0.05, 0.05, 1.0, target);
                 push(gestures, t0 + 0.55 * dur, t1, ramp, ramp, 1.0, fall_hz);
                 continue;
@@ -2350,16 +2543,21 @@ fn push_spoken_contour(
             k += 1;
         }
         let vowel_span = body_end - t0;
-        let align = MICRO_ALIGN && accented && !boundary_low && vowel_span > 0.075;
+        let align = MICRO_ALIGN && accented && !boundary_low && vowel_span > 0.042;
         if align {
             let end_t = js_max(body_end, cover_through(segs, times, v_idx, n));
-            push_accent(gestures, t0, end_t, vowel_span, target, cf0, ramp);
+            let settle = target * ACCENT_FALL;
+            let (lo, hi, fall_at) = if early_window(segs, v_idx, n) { (LH_TAIL_LO, LH_TAIL_HI, LH_TAIL_FALL) } else { (LH_PEAK_LO, LH_PEAK_HI, LH_FALL_AT) };
+            push_accent(gestures, t0, end_t, vowel_span, target, cf0, ramp, settle, lo, hi, fall_at);
             covered_until = end_t;
         } else {
-            let between = v_idx[..n].iter().any(|&j| is_pitch_accent(&segs[j])) && v_idx[n + 1..].iter().any(|&j| is_pitch_accent(&segs[j]));
+            let prev_accents = v_idx[..n].iter().filter(|&&j| is_pitch_accent(&segs[j])).count();
+            let next_accent = v_idx[n + 1..].iter().any(|&j| is_pitch_accent(&segs[j]));
+            let between = prev_accents >= 1 && next_accent;
             let mut hz = target;
             if MICRO_TROUGH && between && !boundary_low && !post && s.pitch_role != 1 && s.pitch_role != 4 && s.stress.unwrap_or(0) == 0 {
-                hz = line * UNSTRESSED_TROUGH;
+                let trough = if prev_accents == 1 { POST_ONSET_TROUGH } else { UNSTRESSED_TROUGH };
+                hz = line * trough;
             }
             push_level(gestures, t0, hold, ramp, hz, cf0);
         }
@@ -2373,12 +2571,13 @@ fn push_spoken_contour(
 /// accents; `*focus*` still gets the full breath. An exclamation adds +0.04 on top of any
 /// positive delta.
 const FOCUS_BREATH: f64 = 0.20;
-const NUCLEAR_BREATH: f64 = 0.05;
-/// 0.09 with declination 0.11 and the forward release raised training word error to 3.97%
-/// (experiment 228, before the convex fade). 0.065 lets the phrase curve show through.
-/// Zeroing it (tried against the convex fade) did not loosen r(F0, intensity) and pushed the
-/// male phrase-final HNR drop past the TSP mean.
-const PRIMARY_BREATH: f64 = 0.065;
+const NUCLEAR_BREATH: f64 = 0.09;
+/// 0.065 still tracked the accent arc. 0 leaves the phrase curve, and vowel openness, to move intensity.
+const PRIMARY_BREATH: f64 = 0.0;
+/// Open-vowel breath minus close-vowel breath, scaled by `(height − 0.45)`. Orthogonal to F0.
+const OPEN_BREATH_SPAN: f64 = 0.48;
+/// Extra breath on a final obstruent that is not already held by burst-breath.
+const CODA_BREATH: f64 = 0.07;
 const LIGHT_BREATH: f64 = 0.04;
 /// Yes/no question: L* on the nuclear vowel, then H-H% (experiment 228).
 const QUESTION_LSTAR: f64 = 0.90;
@@ -2388,24 +2587,37 @@ const DOWNSTEP: f64 = 0.03;
 
 /// Statement declination (experiment 233). Questions, continuations, and exclamations keep
 /// [`SPOKEN_DECL`]. A line near 0.11 left the nuclear accent above Q2–Q3.
-const STMT_DECL: f64 = 0.24;
-/// First pitch accent of a statement, as a multiple of the stress excursion. The sole accent
-/// of a one-accent statement uses this too, then the final fall.
-const STMT_ONSET: f64 = 1.58;
-/// Neutral declarative nuclear accent once a phrase has an earlier primary. It sits on the
-/// downstepped trend instead of towering over the onset.
+const STMT_DECL: f64 = 0.195;
+/// First pitch accent of a statement, as a multiple of the stress excursion.
+/// 1.58 left Q1 about 0.4 st under the speakers; 1.88 overshot the slope.
+/// 1.72 keeps the accent contrast. Flattening it to 1.52 cut MacroF0 but
+/// cost subset-A WER and UTMOS, so the steeper onset stays.
+const STMT_ONSET: f64 = 1.72;
+/// Neutral declarative nuclear accent once a phrase has an earlier primary.
 const STMT_NUCLEAR: f64 = 0.80;
-/// Fractional drop of each later primary's accent tier (0.18 → 18% per accent).
+/// First downstep, accent index 1 (18%).
 const STMT_STEP: f64 = 0.18;
+/// Downstep from accent index 2 on, so a long phrase's third quarter is not a plateau.
+const STMT_STEP_LATE: f64 = 0.34;
 /// Statement final fall, as a fraction of f0. Exclamations stay at 0.78.
 const STMT_FALL: f64 = 0.79;
 
-/// Spoken-English statement breath, as a multiplier delta on the flat gesture of 1 (experiment 233).
-/// Onset +0.18 holds, then the last quarter lands on −0.34. −0.38 on top of statement
-/// declination 0.24 dropped final codas (parked, faced, edge). On 7.2 cmH₂O, −0.34 is
-/// about −2.4 cmH₂O. Questions and continuations keep the experiment 225 support line.
-const PHRASE_BREATH_0: f64 = 0.18;
-const PHRASE_BREATH_1: f64 = -0.34;
+/// Spoken-English statement breath (experiment 234). Onset +0.22. Most of the fall is in
+/// by the third quarter, and the last quarter holds so F0 can fall without intensity.
+/// Men hold at −0.26. Women hold in −0.34..−0.38: −0.40 clipped the limiter and cost NLP.
+/// A connected /t/ or voiceless affricate still gets burst-breath on top of this floor;
+/// other final obstruents get the small coda bump. The mixer averages, it does not add.
+const PHRASE_BREATH_0: f64 = 0.16;
+const PHRASE_BREATH_1: f64 = -0.26;
+const FEMALE_PHRASE_BREATH_1: f64 = -0.32;
+/// Breath multiplier restored under a final voiceless burst. Blended at [`BURST_BREATH_W`]
+/// over the 0.66 plateau, the release sits near full pressure and ends with the burst.
+const BURST_BREATH: f64 = 1.18;
+const BURST_BREATH_W: f64 = 8.0;
+/// How early (s) before the last-quarter boundary a word-final stop's release still
+/// counts as inside the fade. The last plateau ramps in over 90 ms, so a /t/ whose
+/// phonological end is just before the quarter ("faced us") already opens into it.
+const BURST_BREATH_LEAD: f64 = 0.10;
 const PHRASE_BREATH_SUPPORT_0: f64 = 0.12;
 const PHRASE_BREATH_SUPPORT_1: f64 = -0.18;
 
@@ -2413,7 +2625,7 @@ const PHRASE_BREATH_SUPPORT_1: f64 = -0.18;
 /// midpoint (experiment 225). Steep holds the first half and puts the whole drop on the last quarter.
 fn breath_plateau_w(bin: usize, steep: bool) -> f64 {
     const LINEAR: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
-    const STEEP: [f64; 4] = [0.08, 0.20, 0.42, 1.0];
+    const STEEP: [f64; 4] = [0.06, 0.48, 0.82, 1.0];
     if steep { STEEP[bin] } else { LINEAR[bin] }
 }
 
@@ -2728,7 +2940,12 @@ fn owning_segment(g: &Gesture, times: &[Span]) -> Option<usize> {
 /// a fraction of their own span and are left alone. Aspiration, pitch, breath,
 /// the exhale, and the postalveolar dome are left alone. Closure latency
 /// (the gesture's `t0` lead) stays: it is what lands the seal on the span boundary.
-fn fit_short_english_ramps(gestures: &mut [Gesture], segs: &[Seg<'_>], times: &[Span]) {
+///
+/// Connected speech (experiment 234) keeps [`SHORT_RAMP_FRAC`] on consonants so
+/// closures stay crisp, and uses [`VOWEL_RAMP_FRAC`] for vowel gestures so a
+/// short nucleus is not a 15 ms snap. Citation words pass `connected = false`
+/// and stay on the closure fraction.
+fn fit_short_english_ramps(gestures: &mut [Gesture], segs: &[Seg<'_>], times: &[Span], connected: bool) {
     for g in gestures.iter_mut() {
         if g.targets.has(ControlKey::F0) || g.targets.has(ControlKey::BREATH) || short_ramp_protected(g.label_str()) {
             continue;
@@ -2738,8 +2955,12 @@ fn fit_short_english_ramps(gestures: &mut [Gesture], segs: &[Seg<'_>], times: &[
         if dur >= SHORT_SEG_S || dur < 1e-4 {
             continue;
         }
-        let cap = js_max(SHORT_RAMP_FLOOR, SHORT_RAMP_FRAC * dur);
         let vowel_g = segs[i].vowel.is_some() && g.strength <= 1.5;
+        // Closures and consonant tongue-body gestures stay on [`SHORT_RAMP_FRAC`].
+        // Loosening those snapped F2 the other way and softened /ɹ/ before "round".
+        let gentle = connected && vowel_g;
+        let frac = if gentle { VOWEL_RAMP_FRAC } else { SHORT_RAMP_FRAC };
+        let cap = js_max(SHORT_RAMP_FLOOR, frac * dur);
         let glide_in = vowel_g && segs[i].glide_from;
         let glide_out = vowel_g && segs.get(i + 1).is_some_and(|s| s.glide_from);
         if !glide_in && g.ramp_in > cap {
@@ -2748,13 +2969,65 @@ fn fit_short_english_ramps(gestures: &mut [Gesture], segs: &[Seg<'_>], times: &[
         if !glide_out && g.ramp_out > cap {
             g.ramp_out = cap;
         }
+        // A plain vowel still needs a hold. Diphthong offglides set their own fraction.
+        if vowel_g && !glide_in && !glide_out {
+            let sum = g.ramp_in + g.ramp_out;
+            let room = dur + 0.004;
+            if sum > room && sum > 1e-6 {
+                let k = room / sum;
+                g.ramp_in *= k;
+                g.ramp_out *= k;
+            }
+        }
         if let Some(h) = g.release_hold {
             let h_floor = if g.strength >= 8.0 { SHORT_HOLD_FLOOR } else { SHORT_RAMP_FLOOR };
-            let hcap = js_max(h_floor, cap);
+            // Closures keep the tight hold cap even when a neighbouring tongue gesture is gentle.
+            let hold_cap = if g.strength >= 8.0 { js_max(SHORT_RAMP_FLOOR, SHORT_RAMP_FRAC * dur) } else { cap };
+            let hcap = js_max(h_floor, hold_cap);
             if h > hcap {
                 g.release_hold = Some(hcap);
             }
         }
+    }
+}
+
+/// Hold lung pressure through a connected-speech voiceless stop or affricate that would
+/// otherwise release into the steep phrase-final breath fade. The gesture ends with the
+/// burst; the declination plateau underneath still drops the voiced quarter.
+fn push_final_burst_breath(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[Span], breath_a: f64, breath_end: f64) {
+    let span = breath_end - breath_a;
+    if span < 0.05 {
+        return;
+    }
+    let last_vowel = segs.iter().rposition(|s| s.vowel.is_some());
+    for (i, s) in segs.iter().enumerate() {
+        let Some(def) = s.def.as_ref() else { continue };
+        if def.ipa == "ʔ" {
+            continue;
+        }
+        // /t/ and voiceless affricates only. A strong hold on final /p/ turned
+        // "rope" into "robe"; /k/ closures were not the codas Whisper dropped.
+        let burst = def.ipa == "t" || (def.manner == Manner::Affricate && def.voicing == Voicing::Voiceless);
+        if !burst {
+            continue;
+        }
+        let Span { t0, t1 } = times[i];
+        let quarter = breath_a + 0.75 * span;
+        let in_final_cluster = last_vowel.is_none_or(|v| i > v);
+        // Word-final, and the release opens into the steep fade. Early codas stay
+        // on the high plateau and must not be pulled down toward [`BURST_BREATH`].
+        if !in_final_cluster && !(s.word_end && t1 >= quarter - BURST_BREATH_LEAD) {
+            continue;
+        }
+        // Cover the closure and the 25 ms release window the burst is measured in.
+        // Ending at the phonological boundary left that window on the 0.66 plateau
+        // ("faced us" 2–8 kHz stayed ~0.44 against 0.69 before the fade).
+        let bt0 = js_max(breath_a + 0.008, t0);
+        let bt1 = js_min(breath_end - 0.008, t1 + 0.028);
+        if bt1 <= bt0 + 0.012 {
+            continue;
+        }
+        gestures.push(Gesture::new(bt0, bt1, 0.010, 0.016, BURST_BREATH_W, one(ControlKey::BREATH, BURST_BREATH)).label("burst-breath"));
     }
 }
 
@@ -3080,6 +3353,9 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
             opts.primary_k0 = k0;
             opts.medial_phrase = i < b;
             opts.onset_reset = false;
+        }
+        if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && phrases[i - 1].pause.unwrap_or(0.25) < 0.05 {
+            opts.short_juncture = true;
         }
         let plan = plan_utterance(&p.segments, &opts);
         all.gestures.extend_from_slice(&plan.gestures);
