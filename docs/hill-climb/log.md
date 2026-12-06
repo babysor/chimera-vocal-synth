@@ -5126,3 +5126,69 @@ were sample-identical. The original 50 CSD score inputs remained unavailable.
 The listening pack contains 12 full, level-matched, randomly ordered trials.
 No human votes were collected. The experiment, guard results and browser
 pack are under `out/hill/exp249/titles`.
+
+### 250–255. Spoken-word and boundary candidates with conflicting measurements
+
+- The initial vowel after /sp, st, sk/ showed no repeatable excess pitch rise
+  in the same-text recordings. Two pitch estimators agreed in 31 male and 29
+  female cluster vowels. Keep the current onset. See `out/hill/exp250/post-s`.
+- Giving stranded *for* its full vowel helped both formants and recognition.
+  A second candidate reassigned 29 ms from its rhotic to its nucleus. Across
+  48 separate train-other-500 readers the male timing error improved by
+  8.3 ms, below the registered 10 ms. Independent full-sentence errors rose
+  from 116 to 119/1730. Neither candidate was retained.
+  See `out/hill/exp247/edges/rep` and `out/hill/exp251/rhotic`.
+- Written ordinals such as *23rd* can match their supplied spelled-out
+  readings exactly. The resulting 168 renders matched those spellings and
+  24 negative renders matched the original. On the separate train-clean-360
+  readings, number-normalized ASR errors fell from 157 to 141/1321, and both
+  voices moved towards the recorded duration and spectrum. Male duration
+  error in train-clean-100 rose from 141.2 to 161.6 ms, beyond the 10 ms
+  limit. The tested number reader stays outside the engine.
+  See `out/hill/exp252/numbers`.
+- Shortening coda /t/ in a nonfinal word helped 40→36/490 ASR
+  errors, but worsened male closure and female rhyme proportions in
+  development. Unpunctuated repeated discourse markers lacked enough male
+  examples. Direct quotations before *she said* and similar tags lacked a
+  common final pitch or duration discrepancy in 64 readers. Changing the
+  velum transition of *and* before a fricative preserved segment timing but
+  did little for the recorded amplitude of the nasal. These candidates are
+  archived under `out/hill/exp253` and `out/hill/exp254`.
+- In words like *button*, the tap often differs from the transcribed closure
+  before a syllabic nasal. Female evidence for interrupted periodic voicing
+  was larger than male evidence. The male speaker-balanced difference in
+  Buckeye was 2.4 ms, below the 7 ms threshold. See `out/hill/exp255/syllabic`.
+
+### 256. Separate complete words across a written dash in Speak (retained)
+
+Readers often paused where two ASCII hyphens joined words into one engine
+token. A Unicode em dash lost the same boundary. In 64 train-clean-100
+readings, the median interval between neighboring vowel centers was 715 ms
+in both bodies, against 242.5 and 237.5 ms in the synth. The ordinary comma
+supplied a register reset but overestimated the female quiet span at the
+stricter 30 dB threshold. Use a 120 ms continuation at qualifying dashes
+inside longer clauses. Keep the earlier rendering of isolated formatting
+marks, ranges, stutters and compounds. The check on both sides is required
+by the existing two-word “hello -- world” example.
+
+Of 64 independently reserved readers, 63 gave matched word edges. Male
+mean absolute interval error fell from 370.2 to 225.2 ms, female error
+from 357.3 to 216.7 ms. Paired text-bootstrap 95% intervals on the change
+were −187 to −97 ms and −180 to −96 ms. Twenty-seven examples improved in
+each body. The longest adverse examples added 230 and 275 ms of error.
+Quiet-span error at 25 dB fell from 321.0 to 224.0 ms and 251.3 to
+198.0 ms. Mean register-jump error also fell in both bodies. One site
+failed alignment and four of 128 actual text/body recordings were unaffected.
+
+Whisper errors were 96→83/914 in development, 74→61/911 in replication,
+and 25→17/356 in short new sentences. Predicted MOS on replication was
+3.519→3.556. The 36 control WAVs, 24 cross-mode WAVs and 36 additional
+sung scores matched the preceding engine. Formal Subset A and NLP
+retained 23/602 and 4/360 errors, respectively, and the four-pillar gap
+remained .436. The original 50 CSD score inputs were still unavailable.
+In the production browser, either spelling gave the same schedule for
+“The room fell quiet—then the door swung open.” The audible schedule grew
+from 2.847 to 3.034 s in both bodies. The 204 selected native release
+renders matched the frozen candidate sample-for-sample. The 12 full
+same-text listening trials and their assets are in `out/hill/exp256/dash/listen`.
+No listener preference has been measured.
