@@ -515,6 +515,21 @@ fn numbers_are_spelled_out_and_unknown_words_fall_back_to_rules() {
 }
 
 #[test]
+fn a_written_dash_separates_full_words_in_connected_speech() {
+    let g = g2p();
+    let phrases = g.to_phrases("They had left—before our arrival.");
+    assert_eq!(phrases, g.to_phrases("They had left--before our arrival."));
+    assert_eq!(phrases, g.to_phrases("They had left -- before our arrival."));
+    assert_eq!(phrases[0].words, ["they", "had", "left"]);
+    assert_eq!(phrases[0].intonation, Intonation::Continuation);
+    assert!((phrases[0].pause - 0.12).abs() < 1e-8);
+    for text in ["A well-known story.", "He said le--leave me.", "She—", "A—B",
+                 "Twenty 2—4.", "The model AX1—BX2.", "We saw them---again.", "You--you do."] {
+        assert!(!g.to_phrases(text).iter().any(|phrase| (phrase.pause - 0.12).abs() < 1e-8), "{text}");
+    }
+}
+
+#[test]
 fn a_phrase_lists_the_words_said_one_per_word_end() {
     // "--" and a lone apostrophe have no sound: they are not words of the phrase
     for text in ["hello -- world", "rock ' roll", "it's - fine"] {

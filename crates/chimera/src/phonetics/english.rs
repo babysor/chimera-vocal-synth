@@ -860,6 +860,56 @@ pub(crate) fn is_phrase_punct(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | ';' | ':' | ',')
 }
 
+fn english_phrase_punct(c: char) -> bool {
+    is_phrase_punct(c) || c == '—'
+}
+
+/// A dash between complete words is a written break. Leave compounds, partial
+/// words and number ranges on their usual tokenization path.
+fn spoken_dashes<'a>(text: &'a str, dict: Option<&HashMap<String, String>>) -> std::borrow::Cow<'a, str> {
+    fn has_word_before_break(mut chars: impl Iterator<Item = char>) -> bool {
+        chars.find(|c| c.is_alphabetic() || matches!(c, '.' | '?' | '!' | ';' | ':'))
+            .is_some_and(char::is_alphabetic)
+    }
+    if !text.contains("--") && !text.contains('—') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(start) = text[pos..].find(['-', '—']).map(|n| pos + n) {
+        let from_mark = &text[start..];
+        let after = from_mark.trim_start_matches(['-', '—']);
+        let mark = &from_mark[..from_mark.len() - after.len()];
+        out.push_str(&text[pos..start]);
+        let before = text[..start].trim_end();
+        let word_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'');
+        let left = before.rsplit(|c| !word_char(c)).next().unwrap_or("");
+        let right = after.trim_start().split(|c| !word_char(c)).next().unwrap_or("");
+        let complete = |word: &str| {
+            word.len() >= 2 && word.chars().all(|c| c.is_ascii_alphabetic() || c == '\'')
+                && dict.is_none_or(|d| d.contains_key(&word.to_ascii_lowercase()))
+        };
+        // "Hello -- world" also uses a standalone silent formatting token.
+        // This reading is supported for a dash inside a longer utterance.
+        let before_left = &before[..before.len() - left.len()];
+        let after_right = &after.trim_start()[right.len()..];
+        let has_context = has_word_before_break(before_left.chars().rev()) && has_word_before_break(after_right.chars());
+        if matches!(mark, "--" | "—") && complete(left) && complete(right) && has_context
+            && !right.to_ascii_lowercase().starts_with(&left.to_ascii_lowercase())
+        {
+            out.push('—');
+        } else {
+            // The pre-existing tokenizer treated the Unicode mark as a word separator.
+            for c in mark.chars() {
+                out.push(if c == '—' { ' ' } else { c });
+            }
+        }
+        pos = text.len() - after.len();
+    }
+    out.push_str(&text[pos..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// Words of one punctuation chunk. `*word*` marks an explicit focus word for spoken-English pitch.
 fn split_words(part: &str) -> Vec<(String, bool)> {
     let lower = part.to_lowercase();
@@ -1133,9 +1183,11 @@ impl EnglishG2P {
     /// Text → phrases of segments.
     pub fn to_phrases(&self, text: &str) -> Vec<Phrase> {
         let mut phrases: Vec<Phrase> = Vec::new();
-        let normalized = expand_numbers(&expand_personal_titles(&text.replace('’', "'")));
+        let straight = text.replace('’', "'");
+        let dashes = spoken_dashes(&straight, self.dict.as_ref());
+        let normalized = expand_numbers(&expand_personal_titles(&dashes));
         // split on phrase punctuation, keeping the delimiter
-        let parts = split_keeping(&normalized, is_phrase_punct);
+        let parts = split_keeping(&normalized, english_phrase_punct);
         let mut words: Vec<(String, bool)> = Vec::new();
         // Content-word stems already said in this sentence. Reset on . ! ? so a new sentence
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
@@ -1212,6 +1264,8 @@ impl EnglishG2P {
             let q = delim.contains('?');
             let pause = if delim.contains(['.', '!', '?']) {
                 0.35
+            } else if delim == "—" {
+                0.12
             } else if !delim.is_empty() {
                 0.18
             } else {
@@ -1240,7 +1294,7 @@ impl EnglishG2P {
                 Intonation::Question
             } else if delim.contains('!') {
                 Intonation::Exclamation
-            } else if comma {
+            } else if comma || delim == "—" {
                 Intonation::Continuation
             } else {
                 Intonation::Statement
@@ -1316,7 +1370,7 @@ impl EnglishG2P {
         };
         let mut sentence_start = 0;
         for (idx, part) in parts.iter().enumerate() {
-            if !part.is_empty() && part.chars().all(is_phrase_punct) {
+            if !part.is_empty() && part.chars().all(english_phrase_punct) {
                 flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx));
                 if ends_sentence(part) {
                     apply_contrast(&mut phrases[sentence_start..]);
