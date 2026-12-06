@@ -4737,27 +4737,27 @@ change. Counts and paired RMS measurements are in `out/hill/exp239/d-on/`.
   something other than tail voice quality. A "there" fix has to move the fall or the
   breath floor, not only the 116 ms peak, and must not retune Harvard nuclei.
 
-### 240. Track 2 — sex-scaled statement onset and declination (reverted)
+### 240. Track 2 — sex-scaled statement onset and declination (not kept)
 
 - Hypothesis: Exp 235 raised MacroF0 from 0.092 to 0.151 mainly through a female slope that
   is 0.98 st too steep (`−6.22` vs TSP `−5.24`) and a Q3→Q4 cliff (`−1.44/−1.56` vs
   `−0.48/−0.55`). Sex-calibrated `STMT_DECL` / `STMT_ONSET` / `STMT_FALL` on multi-word
   speech, leaving citation words on the Exp 233 constants, should cut MacroF0 without the
   Exp 237 `p(2−p)` failure mode.
-- Candidates on `train_harvard_00..09` only (MacroF0-style local score, Exp 238 engine 0.151):
-  - A (female onset 1.50, decl 0.15/0.12, late step 0.26): MacroF0 **0.270** (worse). Female
-    slope overshot to `−4.42` (past TSP `−5.24`); Q2 emptied.
-  - B (onset M/F 1.68/1.58, decl 0.188/0.178, late step still 0.34): MacroF0 **0.159**.
-    Slopes improved (`−5.64/−5.11`) and cliffs softened (`−1.00/−1.12`), but same-sentence
-    correlation fell (M `0.525→0.472`) and MacroF0 stayed above the Exp 238 baseline.
-  - C (B plus a deeper mid-line sag): MacroF0 **0.172**. Cliffs worsened again.
-- Finding: the Q3→Q4 cliff is not the accent-2 late step. Smoothing `STMT_STEP` vs
-  `STMT_STEP_LATE` did not move it; the unstressed trough after the nuclear region does.
-  Sex-scaled onset/decl alone trades slope error for correlation and MacroF0.
-- Verdict: reverted. Engine stays `8391565`. Do not ship sex-scaled `STMT_*` at these
-  settings. Do not reopen Exp 237's whole-line `p(2−p)`. A later pass must score
-  correlation and independent TSP list 13 together with slope, and must attack the
-  post-nuclear trough rather than the late downstep constant.
+- Side-branch candidate `9de8d21` (not merged): connected speech lerps by open phase —
+  male declination `0.195→0.188`, onset `1.72→1.68`; female declination `0.195→0.172`,
+  onset `1.72→1.58`, fall `0.79→0.805`. Steps stay `0.18/0.34`.
+- **Train scorecard vs Exp 238**: MacroF0 **0.151→0.086**, TOTAL **0.435→0.425** (missed
+  `<0.415`), EndVQ **0.438→0.482** (female HNR drop `1.82→0.31 dB`). Slopes
+  `−6.27/−6.22 → −6.08/−5.65`. Cliffs barely moved (`−1.44/−1.54 → −1.39/−1.44`).
+- **Guards**: train Whisper **4/302→8/302**, Subset-A **23/602→28/602**. Expr/NLP WER held.
+  Female-only follow-up also failed (MacroF0 0.098, TOTAL 0.437, train 6/302).
+- **TSP list 13**: correlation fell (`0.487→0.473` M, `0.468→0.455` F).
+- Finding: on *canoe | on the*, the cliff is the held tail into the unstressed trough, not
+  accent-2's late step. Smoothing `0.18/0.34` left that sentence's cliff at `−3.40→−3.39`
+  and cut same-sentence correlation (same failure mode as Exp 237 `p(2−p)`).
+- Verdict: **not kept**. Do not ship sex-scaled `STMT_*`. Do not reopen late-step smoothing
+  or whole-line `p(2−p)`. Next cut is the post-nuclear trough (Exp 241 T1).
 
 ### 240. Track 3 — affricate binding and `d # ɑ` (no engine change)
 
