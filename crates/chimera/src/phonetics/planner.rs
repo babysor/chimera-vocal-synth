@@ -798,6 +798,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let tongue_shift = |key, offset| {
             if backed_goose && matches!(key, ArticKey::TbX | ArticKey::TbY) { 0.5 * offset } else { offset }
         };
+        // The end of a stressed oral MOUTH diphthong stays farther back than
+        // the standalone FOOT target on the adult male tract.
+        let mouth_offglide = connected_en && !o.ipa_input && o.open_end != Some(true)
+            && segs[vi].glide_from && segs[vi].stress == Some(1)
+            && vi > 1 && segs[vi - 1].ipa == "a\u{0320}"
+            && segs.get(vi + 1).is_some_and(|n|
+                !matches!(base_of(n.ipa), "m" | "n" | "ŋ" | "ɹ" | "ɫ" | "l" | "ɚ" | "ɝ"));
         let s = &mut segs[vi];
         let v = vowel_artic(s.ipa, body);
         if let Some(mut v) = v {
@@ -842,8 +849,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + 0.35); }
                     }
                     "ʊ\u{031F}" => {
-                        if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + 0.175); }
-                        if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - 0.175); }
+                        let foot_shift = if mouth_offglide { 0.175 * (1.0 - body.weights()[0].1) } else { 0.175 };
+                        if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + foot_shift); }
+                        if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - foot_shift); }
                         if let Some(x) = v.get(ArticKey::LipProt) { v.set(ArticKey::LipProt, x + 0.175); }
                         if let Some(x) = v.get(ArticKey::LipAp) { v.set(ArticKey::LipAp, x - 0.175); }
                     }
