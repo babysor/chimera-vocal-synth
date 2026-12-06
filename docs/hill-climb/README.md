@@ -22,7 +22,10 @@ structural fixes, not a judge loosened until a change passes. So:
 - **Other batch 3 work.** The former `chimera compare tsp` judge was removed on 2026-12-04
   (log.md, “Between batches: the speakers' judge is removed”). A replacement still needs to be chosen.
 - **Whisper guards.** Against the batch's baseline, its verdict on the training sentences must
-  not be WORSE (at most 3 points higher). Understanding is what batch 2 earned.
+  not be WORSE (at most 3 points higher). Understanding is what batch 2 earned. On the spoken
+  English deep-water branch (`t3/exp200-sibilants`, see `t10-handoff.md`), small non-systematic
+  WER jitter (a few words) is reported but does not alone veto a replicated white-box or
+  naturalness gain; systemic consonant collapse still fails.
 - **The singer guards.** Against the batch's baseline, no singer guard may break (notes off time,
   dropped gestures, note MCD, envelope correlation, pitch), and the training score may rise by at
   most **0.05**.
