@@ -1159,9 +1159,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                             js_max(0.008, x - tuck)
                         } else {
                             // Spoken /v/ at the calibrated aperture (0.031 M / 0.028 F) is a
-                            // voice bar: almost no labiodental jet. A 0.01 cm tuck tightens
-                            // the slit enough to fricate and leaves it wider than /f/.
-                            js_max(0.014, x - 0.016)
+                            // voice bar: almost no labiodental jet. A tuck tightens the slit
+                            // enough to fricate and leaves it wider than /f/. Her smaller
+                            // tract (k = 0.9) chokes the same coordinate, so she tucks less.
+                            let (tuck, floor) = if body.preset() == Some(BodyName::Female) { (0.008, 0.020) } else { (0.016, 0.014) };
+                            js_max(floor, x - tuck)
                         };
                         d.targets.set(ArticKey::LipAp, next);
                     }
@@ -1475,8 +1477,35 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 } else if spoken && def.ipa == "f" {
                     // Spoken /f/ labial tuck anticipation (Bell-Berti & Harris 1979, exp 227).
                     a = js_min(a, t0 - LABIODENTAL_ANTICIPATION);
+                } else if spoken && o.english_speech && def.ipa == "v"
+                    && prev_seg.is_some_and(|p| p.vowel.is_some() || p.def.as_ref().is_some_and(|d| matches!(d.manner, Manner::Approximant | Manner::Nasal)))
+                {
+                    // Same 10 Hz tuck as /f/: from a vowel it is still at the voice-bar
+                    // aperture halfway through /v/ ("every"). Land it 20 ms early.
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - 0.020);
+                    fric_speed = 1.45;
                 }
-                add_oral(&def.targets, js_min(a, b - 0.02), b, fric_speed * fast, def.ipa);
+                let from = js_min(a, b - 0.02);
+                add_oral(&def.targets, from, b, fric_speed * fast, def.ipa);
+                if spoken && o.english_speech && def.ipa == "v" {
+                    if let Some(lip) = def.targets.get(ArticKey::LipAp) {
+                        gestures.push(
+                            Gesture::new(from - 0.008, b, 0.025, 0.016, V_SLIT_LIP_STRENGTH, one(ArticKey::LipAp, lip))
+                                .speed(fric_speed * fast)
+                                .label("v-slit"),
+                        );
+                    }
+                }
+                if spoken && o.english_speech && def.ipa == "ɹ" {
+                    let next_bilabial = segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| {
+                        d.place == "bilabial" && matches!(d.manner, Manner::Nasal | Manner::Stop)
+                    });
+                    if next_bilabial {
+                        gestures.push(
+                            Gesture::new(t0, t1, 0.018, 0.012, R_OPEN_LIP_STRENGTH, one(ArticKey::LipAp, R_OPEN_LIP)).label("ɹ-open"),
+                        );
+                    }
+                }
             }
             Manner::Glottal | Manner::Vowel => {}
         }
@@ -2893,6 +2922,15 @@ const HOMORGANIC_FRIC_LEAD: f64 = 0.030;
 const CROSS_FRIC_F_LEAD: f64 = 0.025;
 /// Extra anticipation of a spoken /f/ (s), on top of the 8 ms articulator early and 30 ms ramp.
 const LABIODENTAL_ANTICIPATION: f64 = 0.012;
+/// Extra LipAp weight on spoken English /v/. The strength-40 slit is a weighted mean
+/// with the flanking vowels' aperture (~0.7): one vowel pulls the 0.015 cm tuck back to
+/// ~0.032 cm, the voice-bar opening, so "every" is an /ɛ/–/ɝ/ transition. 260 keeps the
+/// blend under 0.02 cm. Singing and other languages never schedule this gesture.
+const V_SLIT_LIP_STRENGTH: f64 = 260.0;
+/// Lip aperture held through a spoken-English /ɹ/ whose following bilabial would otherwise
+/// close during the rhotic ("air moving" → no /ɹ/). Above the bilabial's strength 40.
+const R_OPEN_LIP: f64 = 0.80;
+const R_OPEN_LIP_STRENGTH: f64 = 160.0;
 
 fn voiceless_fric_before_f(d: &PhonemeDef) -> bool {
     d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless && matches!(d.ipa, "s" | "ʃ" | "θ")

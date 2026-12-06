@@ -742,6 +742,192 @@ fn every_keeps_audible_rhotic_nucleus_before_prevocalic_r() {
     assert!(hurry.segments[idx].t1 - hurry.segments[idx].t0 >= 0.100, "hurry stressed ɝ should stay long");
 }
 
+/// Spoken English /v/ between vowels, and the coda /ɹ/ of "air" before /m/.
+///
+/// The strength-40 labiodental was a weighted mean with the vowels' LipAp, so the
+/// 0.015 cm tuck landed at ~0.032 cm (a voice bar) and "every" lost its /v/.
+/// A following bilabial closed during the only /ɹ/ of "air", so "air moving" had
+/// no open-tract rhotic while the misspelling "airr" (two /ɹ/) did.
+#[test]
+fn every_v_slit_and_air_before_moving_stay_audible() {
+    use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix};
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::phonetics::Plan;
+    use chimera::voice::human_voice::{HumanVoice, SourcePatch};
+
+    const FS: f64 = 48000.0;
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions {
+                body: "male".into(),
+                t0: 0.05,
+                f0: Some(84.5),
+                rate: Some(0.86),
+                english_speech,
+                sung,
+                ..Default::default()
+            },
+        )
+    };
+    let sentence = "Every sound here is air moving through a throat.";
+    let spoken = plan_of(sentence, true, None);
+    assert!(spoken.gestures.iter().any(|g| g.label_str() == "v-slit"), "spoken every needs the lip slit");
+    assert!(spoken.gestures.iter().any(|g| g.label_str() == "ɹ-open"), "spoken air+/m/ needs an open rhotic");
+    let plain = plan_of(sentence, false, None);
+    assert!(plain.gestures.iter().all(|g| g.label_str() != "v-slit" && g.label_str() != "ɹ-open"));
+    let sung = plan_of(sentence, true, Some(true));
+    assert!(sung.gestures.iter().all(|g| g.label_str() != "v-slit" && g.label_str() != "ɹ-open"), "singing stays on the shared slit");
+
+    fn render(g: &EnglishG2P, text: &str, body: &str) -> (Plan, Vec<f32>) {
+        let phrases = g.to_phrases(text);
+        let inputs: Vec<PhraseInput> = phrases
+            .iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let plan = plan_phrases(
+            &inputs,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mix: BodyMix = body.into();
+        let mut v = HumanVoice::new(FS, mix.body(), 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.8);
+        v.set_articulation(&rest, None);
+        v.artic.snap(&rest);
+        let x = v.artic.x;
+        v.airway.apply(&x, 0.0);
+        v.airway.net.snap_to_targets();
+        v.schedule(&plan.gestures);
+        let n = (FS * (plan.end + 0.2)).round() as usize;
+        let mut pcm = Vec::with_capacity(n);
+        let mut buf = [0.0f32; 128];
+        let mut done = 0usize;
+        while done < n {
+            let take = 128.min(n - done);
+            v.render(&mut buf[..take]);
+            pcm.extend_from_slice(&buf[..take]);
+            done += take;
+        }
+        (plan, pcm)
+    }
+
+    fn rms(pcm: &[f32], t0: f64, t1: f64) -> f64 {
+        let i0 = ((t0 * FS) as usize).min(pcm.len());
+        let i1 = ((t1 * FS) as usize).min(pcm.len());
+        let s = &pcm[i0.min(i1)..i1];
+        if s.is_empty() {
+            return 0.0;
+        }
+        (s.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / s.len() as f64).sqrt()
+    }
+
+    /// Min LipAp, min oral area, max tip curl, and the brightest constriction lowpass
+    /// while `t` is inside `[t0, t1]`.
+    fn probe(g: &EnglishG2P, text: &str, body: &str, t0: f64, t1: f64) -> (f64, f64, f64, f64) {
+        let phrases = g.to_phrases(text);
+        let inputs: Vec<PhraseInput> = phrases
+            .iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let plan = plan_phrases(
+            &inputs,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mix: BodyMix = body.into();
+        let mut voice = HumanVoice::new(FS, mix.body(), 2);
+        voice.set_spoken_english(true);
+        voice.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.8);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+        voice.schedule(&plan.gestures);
+        let n = (FS * (plan.end + 0.2)).round() as usize;
+        let mut buf = [0.0f32; 64];
+        let mut done = 0usize;
+        let mut min_lip = f64::INFINITY;
+        let mut min_a = f64::INFINITY;
+        let mut max_curl = 0.0f64;
+        let mut max_lp = 0.0f64;
+        while done < n {
+            let take = 64.min(n - done);
+            voice.render(&mut buf[..take]);
+            done += take;
+            let t = voice.clock;
+            if t < t0 || t >= t1 {
+                continue;
+            }
+            min_lip = min_lip.min(voice.artic.x.get(ArticKey::LipAp));
+            let a = voice.airway.or_min.iter().copied().filter(|a| *a > 0.0).fold(f64::INFINITY, f64::min);
+            if a.is_finite() {
+                min_a = min_a.min(a);
+            }
+            max_curl = max_curl.max(voice.artic.x.get(ArticKey::TtCurl));
+            for src in voice.airway.net.noise_sources() {
+                if src.gain > 0.0 {
+                    max_lp = max_lp.max(src.lowpass_hz);
+                }
+            }
+        }
+        (min_lip, if min_a.is_finite() { min_a } else { -1.0 }, max_curl, max_lp)
+    }
+
+    for body in ["male", "female"] {
+        for text in ["Every.", "heavy.", "never.", "The bill was paid every third week.", sentence] {
+            let (plan, pcm) = render(g, text, body);
+            let i = plan
+                .segments
+                .windows(3)
+                .position(|w| w[0].ipa.starts_with('ɛ') && w[1].ipa == "v" && w[2].ipa.starts_with('ɝ') || w[0].ipa.starts_with('ɛ') && w[1].ipa == "v" && w[2].ipa.starts_with('i'))
+                .unwrap_or_else(|| panic!("{body} {text}: no /ɛ v/"));
+            let vowel = &plan.segments[i];
+            let vseg = &plan.segments[i + 1];
+            let span = vseg.t1 - vseg.t0;
+            let core0 = vseg.t0 + 0.30 * span;
+            let core1 = vseg.t0 + 0.82 * span;
+            let (lip, area, _, lp) = probe(g, text, body, core0, core1);
+            let rel = 20.0 * (rms(&pcm, core0, core1) / rms(&pcm, vowel.t0 + 0.02, (vowel.t1 - 0.01).max(vowel.t0 + 0.03)).max(1e-8)).log10();
+            assert!(
+                lip <= 0.026 && area > 0.0 && area <= 0.145,
+                "{body} {text}: /v/ core is not a slit (lip {lip:.3} cm, minA {area:.3} cm², noise lp {lp:.0} Hz)"
+            );
+            assert!(lp >= 3200.0, "{body} {text}: /v/ core noise stayed on the dark band (lp {lp:.0} Hz, lip {lip:.3})");
+            // The slit (checks above) is what makes /v/ a fricative. Full-band level sits
+            // under the vowel: about −14 dB in a sentence, about −25 dB for a female
+            // citation vowel that is itself ~6 dB louder. Silence is far below −30 dB.
+            assert!(rel > -26.0, "{body} {text}: /v/ core too quiet ({rel:.1} dB re /ɛ/)");
+        }
+        let (plan, pcm) = render(g, sentence, body);
+        let i = plan.segments.windows(3).position(|w| w[0].ipa.starts_with('ɛ') && w[1].ipa == "ɹ" && w[2].ipa == "m").expect("air moving");
+        let eh = &plan.segments[i];
+        let r = &plan.segments[i + 1];
+        let m = &plan.segments[i + 2];
+        let (lip, _, curl, _) = probe(g, sentence, body, r.t0, r.t1);
+        let (m_lip, _, _, _) = probe(g, sentence, body, m.t0 + 0.03, m.t1);
+        let rel = 20.0 * (rms(&pcm, r.t0, r.t1) / rms(&pcm, eh.t0, eh.t1).max(1e-8)).log10();
+        assert!(
+            lip >= 0.45 && curl >= 0.85,
+            "{body}: air /ɹ/ closed by /m/ (lip {lip:.3}, curl {curl:.2})"
+        );
+        assert!(m_lip < 0.20, "{body}: /m/ of moving did not close (lip {m_lip:.3})");
+        assert!(rel > -12.0, "{body}: air /ɹ/ too quiet ({rel:.1} dB re /ɛ/)");
+    }
+}
+
 #[test]
 fn pale_before_dark_l_keeps_mid_nucleus() {
     use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
