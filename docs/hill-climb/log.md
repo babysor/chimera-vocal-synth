@@ -5123,3 +5123,52 @@ are under the local `out/hill/paired-phone-ff27/`. From the repository root,
 `python3 out/hill/paired-phone-ff27/recheck.py /path/to/chimera NEW_RUN_NAME` repeats
 the broad screen against the frozen human outputs. Use new readers and texts for the next
 acceptance decision. The recorded speech stays outside Git.
+
+### The release of English /dʒ/ in matched recordings at `9920f43`
+
+The earlier phone screen measured a window near the middle of the affricate, which can
+include closure. To test whether weak high-frequency friction accounts for the recurring
+JH errors, we aligned the same word and phone occurrence in each human and synthetic
+reading with MFA. We also measured CH as a place-matched control. Experiments 203 and 229
+had already changed the tongue dome, lip protrusion and coda glottal opening.
+
+At 16 kHz, 15 ms Hann frames stepped every 3 ms. A release required three frames above both
+the early-quarter median +6 dB and the phone peak −12 dB in the 1.5–7.5 kHz band. Its first
+crossing had to fall between 12% and 80% of the phone, with at least four release frames
+and a 6 dB rise over the preceding closure. We averaged up to 45 ms of released spectrum.
+A second measurement at 65–90% of the phone included tokens whose release was unresolved.
+Separating closure from frication follows the acoustic comparison of English postalveolars.
+[Study of English postalveolar fricatives and affricates](https://www.dbpia.co.kr/journal/articleDetail?nodeId=NODE07231704)
+
+| Panel | Male JH release pairs | Male high/mid gap | Female JH release pairs | Female high/mid gap |
+| --- | ---: | ---: | ---: | ---: |
+| ARCTIC BDL/SLT | 22/27 | −10.1 dB | 20/27 | −15.0 dB |
+| ARCTIC RMS/CLB | 17/21 | −6.3 dB | 18/21 | −19.6 dB |
+| LibriSpeech test-clean | 34/38 | −6.3 dB | 34/38 | −10.6 dB |
+
+The gaps are median paired differences (synth minus human) in 3–7.5 kHz power relative
+to 1–3 kHz. ARCTIC included only utterances whose synthetic audio still matched `9920f43`
+byte for byte. LibriSpeech contributed 64 texts containing 70 different JH words, two texts
+each from 16 male and 16 female readers disjoint from the earlier *or* study. Selection used
+only the transcript and reader metadata. All 128 recordings aligned. Of the 34 measurable
+LibriSpeech releases per body, 33 had less high-band energy than their paired reader for each
+body. The spectral centroid fell by 543/889 Hz (male/female medians). The late-window gaps
+were −7.0/−9.5 dB over all 76 JHs. CH also had deficits in both ARCTIC panels, respectively
+−9.2/−18.5 dB and −3.9/−15.9 dB for the two bodies.
+
+HuBERT missed 16/96 synthetic ARCTIC JHs and Meta missed 5/96. Both recognized all 96
+human targets. On LibriSpeech, HuBERT missed three synthetic targets and one human target
+out of 76. Meta missed one synthetic and zero human targets. The four synthetic misses
+were distinct and all male. Whisper still recovered *Joyce*, *passage*, *conjurer* and
+*urged*. It made 67 synthetic and 25 human word edits over all 893 words. For the three
+male misses with a measurable release the median gap was −6.2 dB, alongside −6.4 dB for
+31 correctly decoded male examples. Both phone models recognized all 38 female synthetic
+targets despite their larger gap. The release deficit replicated, but neither the
+recognition split nor the CH control supports changing JH in isolation.
+
+Local raw measurements, the frozen selection protocol and the reader manifest are in
+`out/hill/paired-jh-9920/` in the dataset checkout. There, rerun
+`measure.py scan`, `measure.py confirm`, `measure.py libri` and `summary.py` with the
+speech-analysis Python environment to rebuild the token tables from audio and model outputs.
+Typechecking passed. The native leg of `bun run test` stopped on the previously recorded
+male /s/ constriction-band assertion at 6,463 Hz. This stage only measured the current engine.
