@@ -1264,7 +1264,28 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         } else {
             (times[i].t0, r_in)
         };
-        gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, artic_targets(segs[i].vowel.as_ref().unwrap())).label(segs[i].ipa));
+        let mut vowel_targets = artic_targets(segs[i].vowel.as_ref().unwrap());
+        // An intervocalic /s/ keeps its tongue groove while the lips begin rounding for GOAT.
+        // The acoustic release lags the planned segment boundary by about 25 ms. Reaching the
+        // fully rounded outlet sooner pulls the noise peak down more than a kilohertz in both bodies.
+        let labial_goat = spoken && o.english_speech && o.open_end != Some(true)
+            && i >= 2 && segs[i].ipa == "o\u{0320}" && segs[i - 1].ipa == "s"
+            && matches!(base_of(segs[i - 2].ipa), "i" | "ɪ" | "e" | "ɛ" | "æ" | "a" | "ɑ" | "ʌ" | "ə" | "ɐ")
+            && segs.get(i + 1).is_some_and(|next| next.glide_from && next.ipa == "u\u{031F}")
+            && o.overlap.is_none() && o.phone_overlap.as_ref().is_none_or(|m| !m.contains_key(segs[i].ipa))
+            && segs[i].glide.is_none() && !segs[i - 1].short_ramp.unwrap_or(false);
+        if labial_goat {
+            let mut lips = Targets::default();
+            for key in [ArticKey::LipAp, ArticKey::LipWidth, ArticKey::LipProt] {
+                if let Some(value) = vowel_targets.get(key) {
+                    lips.set(key, value);
+                    vowel_targets.set(key, f64::NAN);
+                }
+            }
+            let onset = hold0 + js_min(0.025, (times[i].t1 - hold0) * 0.5);
+            gestures.push(Gesture::new(onset, times[i].t1, js_min(hold_in, 0.045), r_out, 1.0, lips).label("GOAT lips after s"));
+        }
+        gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, vowel_targets).label(segs[i].ipa));
         // after /w/: short lip rounding into the nucleus (experiment 211; softened from
         // experiment 142's strength 12 / 50 ms so the on-glide doesn't overpower the vowel).
         if spoken && i > 0 && base_of(segs[i - 1].ipa) == "w" && !segs[i].glide_from {

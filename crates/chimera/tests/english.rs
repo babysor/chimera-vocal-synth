@@ -2399,3 +2399,38 @@ fn spoken_primary_nasal_and_stop_share_their_medial_oral_closure() {
         assert!((spoken - plain).abs() < 1e-6, "{text}: {spoken} / {plain}");
     }
 }
+
+#[test]
+fn goat_after_intervocalic_s_rounds_as_the_noise_releases() {
+    use chimera::anatomy::human::ArticKey::{LipAp, LipProt, LipWidth, TbX};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    for body in ["male", "female"] {
+        let opts = PlanOptions { body: body.into(), english_speech: true, rate: Some(0.86), ..Default::default() };
+        let render = |text: &str, options: &PlanOptions| {
+            let phrases = g2p().to_phrases(text);
+            plan_utterance(&phrases[0].segments, options)
+        };
+        let label = "GOAT lips after s";
+        let p = render("They sold it.", &opts);
+        let vowel = p.gestures.iter().find(|g| g.label_str() == "o\u{0320}").unwrap();
+        let lips = p.gestures.iter().find(|g| g.label_str() == label).unwrap();
+        assert!(vowel.targets.has(TbX) && !lips.targets.has(TbX));
+        for key in [LipAp, LipProt, LipWidth] {
+            assert!(lips.targets.has(key) && !vowel.targets.has(key));
+        }
+        assert!(lips.t0 - vowel.t0 > 0.015 && lips.t0 - vowel.t0 <= 0.025001);
+        assert_eq!(lips.t1, vowel.t1);
+        for text in ["They sat there.", "They soon left.", "Sold at last.", "The bus sold out.", "They showed it."] {
+            assert!(render(text, &opts).gestures.iter().all(|g| g.label_str() != label), "{text}");
+        }
+        for alt in [
+            PlanOptions { sung: Some(true), ..opts.clone() },
+            PlanOptions { open_end: Some(true), ..opts.clone() },
+            PlanOptions { english_speech: false, ..opts.clone() },
+            PlanOptions { overlap: Some(0.8), ..opts.clone() },
+        ] {
+            assert!(render("They sold it.", &alt).gestures.iter().all(|g| g.label_str() != label));
+        }
+    }
+}
