@@ -1262,8 +1262,9 @@ impl EnglishG2P {
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates
         // and the stop releases as a consonant ("river | eats" → beats).
+        let weak_article = self.dict.as_ref().and_then(|d| d.get("the")).is_some_and(|entry| entry == "DH AH0");
         for phrase in &mut phrases {
-            apply_vowel_junctures(phrase);
+            apply_vowel_junctures(phrase, weak_article);
         }
         phrases
     }
@@ -1539,7 +1540,7 @@ fn previous_word_all_unstressed(segs: &[Segment], i: usize) -> bool {
     }
 }
 
-fn apply_vowel_junctures(phrase: &mut Phrase) {
+fn apply_vowel_junctures(phrase: &mut Phrase, weak_article: bool) {
     let segs = &mut phrase.segments;
     let mut words = phrase.words.iter();
     let mut start = 0;
@@ -1552,7 +1553,7 @@ fn apply_vowel_junctures(phrase: &mut Phrase) {
         let before_vowel = is_vowel(&segs[i].ipa);
         // The weak definite article is usually /ði/ before a vowel sound.
         // Use the actual onset: "the hour" and "the union" differ.
-        if before_vowel && word.is_some_and(|w| w == "the")
+        if weak_article && before_vowel && word.is_some_and(|w| w == "the")
             && let [onset, vowel] = &mut segs[start..i]
             && onset.ipa == "ð" && base_of(&vowel.ipa) == "ə"
             && vowel.stress == Some(0) && vowel.pitch_role != 1

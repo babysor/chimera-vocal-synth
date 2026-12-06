@@ -63,6 +63,11 @@ fn the_unstressed_article_follows_the_next_sound_in_its_phrase() {
     let mut custom = EnglishG2P::new();
     custom.load_dict("the\tZ AH0\nend\tEH1 N D\n");
     assert!(base_ipa(&custom.to_phrases("The end.")[0].segments).starts_with("zə"));
+    custom.load_dict("the\tDH AE1\nend\tEH1 N D\n");
+    assert!(base_ipa(&custom.to_phrases("The end.")[0].segments).starts_with("ðə"));
+    let marked = g.to_phrases("Choose *the* apple.");
+    let focus = marked.iter().flat_map(|p| &p.segments).find(|s| s.pitch_role == 1).unwrap();
+    assert_eq!((base_of(&focus.ipa), focus.stress), ("i", Some(1)));
 }
 
 #[test]
