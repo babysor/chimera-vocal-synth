@@ -5300,3 +5300,47 @@ after the stale beatbox fixture resolved on the second pass. Paired os=2
 median overhead was +2.96% and active-text runtime −0.88%. Complete
 audio, individual adverse results and the browser checks are in
 `out/hill/exp260/geminates/rounding`, `exp261/habitual` and `exp266/joint-q`.
+
+
+### 269–272. Which connected sounds should survive in Speak
+
+**Typed IPA.** The English nasal-stop shortening also reached literal IPA
+because the raw Speak pathway enables English aspiration. Passing the input
+kind through the CLI, browser and plugin restored the original gestures
+without disabling aspiration. In 32 male/female raw recordings with contexts
+that would trigger the word rules, 10 differed from 84fea0e before the repair
+and every repaired recording matched. All 302 ordinary English recordings
+matched the text engine immediately before the repair. On the production
+browser's worklet the literal /ˈbæmp tə/ plan returned from 0.672926 to
+0.698488 s in both bodies. The same browser still applied the new lip timing in
+“We used to sew beside the river.” A native plugin test and the actual plugin
+UI also exercised typed clusters. Across ten automatically regenerable golden
+fixtures, the seven binary files and all three parsed JSON values matched
+independent regeneration from 84fea0e. Full recordings, schedules and the
+worklet signal check are in `out/hill/exp270/raw-ipa`.
+
+**Sentence-final can.** Speak now restores the full vowel when a pronoun
+directly precedes *can* and the sentence ends there, as in “We do what we
+can.” Modals with an overt complement, commas, ellipses, noun *can* and custom
+dictionary entries keep their earlier reading. Each of 13 male and 21 female
+book readers supplied a same-reader comparison. Error in the two vowel
+formants fell 0.893/0.786 Bark and error in the 16-band spectrum fell
+3.154/1.690 dB. An independent waveform measure reduced duration error by
+102/77 ms. The female alternate-order LPC estimator had only four usable
+readers, with an interval spanning zero. Word errors in these full recordings
+fell 20→17/402, and in two new text panels 10→4/412. All previously recognized
+target words survived. All 32 negative waveforms and 12 other-mode waveforms
+matched. The 12 listening trials include both bodies and adverse examples.
+The source comparison, intervals and audio are in `out/hill/exp272/stranded`.
+
+**Rejected sound changes.** A partial glottal closure at a written juncture
+reduced broadband level-valley error 7.53/9.16 dB in 41/40 natural readings.
+Its error in detecting missing voicing pulses grew 32.5 percentage points in
+the female body. Lowering the extra drive on non-nuclear open vowels repeatedly
+improved their level, but two new female *cot* tokens became *cop* and *cat*.
+Shortening the velar closure after a weak vowel reduced timing error in the
+fixed-window analysis. With independent alignment the female improvement was
+only 5.5/5.1 ms, and her new contrast-set errors rose 11→16. *Coal* became
+*code* and *cape* became *keep*. Each experiment retained the previous engine
+and its adverse recordings. See `out/hill/exp269/written-juncture`,
+`out/hill/exp269/open-accent` and `out/hill/exp270/velar-release`.
