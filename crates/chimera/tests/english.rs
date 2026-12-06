@@ -978,6 +978,22 @@ fn a_correction_keeps_its_contrast_inside_its_own_sentence() {
 }
 
 #[test]
+fn a_stranded_can_keeps_its_full_vowel_after_a_subject_pronoun() {
+    assert_eq!(readings_of("We can do what we can.", "can"), ["kə0n", "kæ1n"]);
+    assert_eq!(readings_of("Do you think I can?", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("I can", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("I can!!", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("If you can, bring a tin can.", "can")[0], "kə0n");
+    assert_eq!(readings_of("We can... perhaps tomorrow.", "can"), ["kə0n"]);
+    assert_eq!(readings_of("We can…", "can"), ["kə0n"]);
+    assert_eq!(readings_of("Our crew *can* sail.", "can"), ["kæ1n"]);
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("can\tK EH1 N\n");
+    let custom_ipa = custom.to_phrases("I can.").into_iter().flat_map(|p| p.segments).collect::<Vec<_>>();
+    assert_eq!(base_ipa(&custom_ipa), base_ipa(&custom.to_phrases("I can sail.")[0].segments[..custom_ipa.len()]));
+}
+
+#[test]
 fn explicitly_focused_function_words_take_their_strong_vowel() {
     let focused = |g: &EnglishG2P, text: &str| {
         let mark = g.to_phrases(text).into_iter().flat_map(|p| p.segments).find(|s| s.pitch_role == 1).unwrap();

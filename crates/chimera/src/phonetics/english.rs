@@ -1225,12 +1225,22 @@ impl EnglishG2P {
             for (i, (w, focused)) in words.iter().enumerate() {
                 let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
                 let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
+                // With its complement omitted, a sentence-final modal takes
+                // its full vowel: "We do what we can." A comma or an
+                // unfinished "We can..." still introduces more speech.
+                let final_can = w == "can"
+                    && i + 1 == words.len()
+                    && listed("i you he she we they it", prev)
+                    && (delim == "." || !delim.is_empty() && delim.chars().all(|c| matches!(c, '!' | '?'))
+                        || delim.is_empty()
+                            && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
+                    && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "K AE1 N");
                 let emphasized = *focused && is_function_word(w);
                 let mut ws = if w == "used" && !focused && habitual_used(words, &tags_all, i)
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "Y UW1 Z D")
                 {
                     arpabet_to_segments("Y UW1 S")
-                } else if emphasized {
+                } else if emphasized || final_can {
                     self.focused_function_word(w, tags_all[i], prev, next)
                 } else {
                     self.word_pos(w, true, Some(tags_all[i]), prev, next)
