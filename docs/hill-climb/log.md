@@ -4665,6 +4665,14 @@ status on that full run; the final screenshots and report were recorded.
 The default Speak text produced identical serialized WASM phrases and gesture
 plans with the two engines in both adult voices at the UI's reading rate.
 
+
+The web layout check covered 270 views at nine sizes. Its four gesture-chart
+label errors at 375×812 and 2560×1440 reproduced with the same labels and
+coordinates on Exp 238. The two warnings concerned the deliberately long duet
+title. The additional plugin layout check timed out while closing the 3D view.
+Its two 2048×800 gesture-chart overlaps also reproduced on Exp 238. Logs and
+viewport controls are in `validation/ui/`.
+
 Local evidence is under `out/hill/exp239/`. The formal report is
 `final/prosody_report.json`, the split-by-split acoustic and recognition
 results are in `combined-targets/scoped/summary.json`, and the rejected
