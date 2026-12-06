@@ -166,6 +166,18 @@ fn legacy_homograph(w: &str) -> Option<&'static str> {
     })
 }
 
+/// The habitual in "we used to swim" has a voiceless groove before the /t/.
+/// Require a subject at the start of a clause, so "the tool I used to fix it"
+/// still has the lexical past of use.
+fn habitual_used(words: &[(String, bool)], tags: &[Pos], i: usize) -> bool {
+    i >= 1 && i + 2 < words.len()
+        && listed("i you he she it we they there", &words[i - 1].0)
+        && (i == 1 || listed("and but when while because although though if", &words[i - 2].0))
+        && words[i + 1].0 == "to" && !words[i + 1].1
+        // "dance" and other bare infinitives can receive the noun tag after "to".
+        && (matches!(tags[i + 2], Pos::VerbBase | Pos::Noun) || matches!(words[i + 2].0.as_str(), "be" | "have"))
+}
+
 fn pos_verb(pos: Pos) -> bool {
     matches!(pos, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng)
 }
@@ -1211,7 +1223,11 @@ impl EnglishG2P {
                 let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
                 let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
                 let emphasized = *focused && is_function_word(w);
-                let mut ws = if emphasized {
+                let mut ws = if w == "used" && !focused && habitual_used(words, &tags_all, i)
+                    && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "Y UW1 Z D")
+                {
+                    arpabet_to_segments("Y UW1 S")
+                } else if emphasized {
                     self.focused_function_word(w, tags_all[i], prev, next)
                 } else {
                     self.word_pos(w, true, Some(tags_all[i]), prev, next)

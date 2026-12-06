@@ -530,6 +530,27 @@ fn a_written_dash_separates_full_words_in_connected_speech() {
 }
 
 #[test]
+fn habitual_used_to_keeps_one_unvoiced_groove_before_to() {
+    let used = |g: &EnglishG2P, text: &str| {
+        let phrases = g.to_phrases(text);
+        let mut words = phrases.iter().flat_map(|p| p.words.iter().zip(p.segments.split_inclusive(|s| s.word_end == Some(true))));
+        base_ipa(words.find(|(word, _)| word.as_str() == "used").unwrap().1)
+    };
+    let g = g2p();
+    for text in ["We used to run.", "When she used to dance, everyone watched.", "There used to be a road."] {
+        assert!(used(g, text).ends_with('s'), "{text}");
+    }
+    for text in ["We used two ropes.", "It was used to open the gate.", "The tool I used to fix it broke.",
+                 "They are used to rain.", "I *used* to live here.", "They used the car.", "They used to their advantage a hidden trap."] {
+        assert!(used(g, text).ends_with("zd"), "{text}");
+    }
+    assert!(base_ipa(&g.word("used", false)).ends_with("zd"));
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("used\tY UW1 Z\n");
+    assert_eq!(used(&custom, "We used to run."), "juz");
+}
+
+#[test]
 fn a_phrase_lists_the_words_said_one_per_word_end() {
     // "--" and a lone apostrophe have no sound: they are not words of the phrase
     for text in ["hello -- world", "rock ' roll", "it's - fine"] {
