@@ -4939,3 +4939,44 @@ table, listening samples, CLIs and validation logs are under `out/hill/exp242/`.
 audio. The table in `summary.csv` reports the ordinary and enriched texts
 separately as well as pooled, including absolute errors and the pre-stop gap
 sensitivity. The recordings stay outside Git.
+
+### 243. Grouping a short object with its preposition and the tongue position in GOOSE (kept)
+
+Two independent changes to English Speak were measured against `84fea0e` and combined in
+`ef09255`. One changes when the next word starts. The other changes the sound of a stressed
+vowel. All waveform comparisons use the engine, including both bodies.
+
+- **Short postverbal groups.** Counting every word before a preposition made the planner give
+  *She found the broken clock | in the corner* the pause for a heavy subject. `877d795` counts
+  the words after the finite verb. On 10 development and 12 different replication texts, the
+  interval from the host word's last vowel end to the next vowel onset moved toward the same
+  TSP recording. Replication male/female MAE fell **203/229 → 86/119 ms**, with 10/12 texts
+  closer in each body. Adjusting for the recording's speaking rate retained the effect. On 12
+  new targets Whisper stayed at **3/192** errors; on the TSP replication it went **10→11/220**.
+  The 16 fresh negative controls matched the original WAVs exactly. Browser Speak with the
+  original and rebuilt WebAssembly modules produced an audible signal and plan ends of
+  **2.730→2.570 s** for the clock sentence on both bodies.
+- **GOOSE.** Six development and eight replication texts with a labial, dorsal or glottal
+  onset had an overly fronted stressed /u/. Retracting the tongue without lowering it could
+  close the airway. Halving both existing tongue-body offsets kept the vowel voiced and retained
+  the duration and lip gesture. In the combined build, matching speaker-adapted alignment gave
+  five-landmark F2 MAE **1.474→1.113 Bark** male and **1.446→1.176** female on the eight
+  replication words (8/8 and 7/8 improved). A second spectral-envelope measure agreed on
+  average. Female *food* had a worse balance between its low shoulder and main peak; women's
+  F2 results were sensitive to LPC order. In the isolated trial fresh target WER went **8→9/150**
+  (female *boxes* → *boxers*) and predicted MOS went **3.603→3.617**. A general change to all
+  long vowels, an /t/-release change and a forward shift after coronal onsets missed their gates.
+- **Frozen combined guards.** Subset A train **4→4/302**, held **18→17/300**, expressive
+  **0→0/184**, NLP **4→6/360**. Both new NLP edits came from Whisper joining *Strong wind* as
+  *Strongwind* in one female reading. Predicted MOS was **3.8340→3.8390**, **3.7603→3.7596**,
+  and **3.6540→3.6593** respectively. The ten-sentence four-pillar score rounded to **0.435**
+  on both builds. The 50 CSD waveforms and note reports matched, train/held cost **0.560/0.720**.
+  Another 24 cross-mode WAVs matched. After two isolated blessings the baseline and joint native
+  suites had the same 12 failing tests and three ignored; the joint tree passed two additional
+  English regressions. Original fixtures were restored. The earlier pause-only WASM test run
+  passed 128/129, with the existing IPA weak-vowel/coda failure.
+- **Listening material.** The local `out/hill/exp243/joint/listen/listen.html` has 16
+  loudness-matched full sentences with the recorded human, hidden A/B ordering, ties and vote
+  export. The pool includes the difficult female *food*. No listener votes were available at
+  this checkpoint. Source charts, named failures and paired rows are under
+  `out/hill/exp243/{phrasing,motion,joint}`. Reference speech stays outside Git.
