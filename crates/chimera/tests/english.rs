@@ -79,7 +79,7 @@ fn a_phrase_pause_is_not_a_vowel_hiatus() {
     assert!(cut.len() >= 2, "{}", cut.iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | "));
     assert_eq!(cut[0].words.last().map(String::as_str), Some("river"));
     assert_eq!(cut[1].words.first().map(String::as_str), Some("eats"));
-    assert_eq!(cut[0].pause, 0.14, "a vowel-final light cut keeps a real break");
+    assert_eq!(cut[0].pause, 0.04, "a simple subject keeps a short vowel-final break");
     // A coordinate list tightens only that vowel-final flat cut. The same cut
     // with no list, and "canoe | slid", stay at 140 ms.
     let listed = g.to_phrases("The old oak tree gave us shade, comfort, and quiet.");
@@ -93,6 +93,23 @@ fn a_phrase_pause_is_not_a_vowel_hiatus() {
     let one = g.to_phrases("River eats.");
     assert_eq!(one.len(), 1);
     assert!(one[0].segments.iter().any(|s| s.ipa == "ʔ"), "{}", ipa(&one[0].segments));
+}
+
+#[test]
+fn a_simple_subject_keeps_its_pitch_boundary_and_shortens_only_a_requested_pause() {
+    let g = g2p();
+    for (text, last, tone, pause) in [
+        ("The blue sofa was by the stove.", "sofa", Intonation::Flat, 0.04),
+        ("A bright lantern was hanging from a nail beside the barn door.", "lantern", Intonation::Continuation, 0.04),
+        ("His green clock was broken.", "clock", Intonation::Flat, 0.0),
+        ("The *blue* sofa was by the window.", "sofa", Intonation::Flat, 0.14),
+    ] {
+        let phrases = g.to_phrases(text);
+        assert_eq!(phrases[0].words.last().unwrap(), last, "{text}");
+        assert_eq!(phrases[0].intonation, tone, "{text}");
+        assert_eq!(phrases[0].pause, pause, "{text}");
+        assert_eq!(phrases.last().unwrap().intonation, Intonation::Statement, "{text}");
+    }
 }
 
 #[test]

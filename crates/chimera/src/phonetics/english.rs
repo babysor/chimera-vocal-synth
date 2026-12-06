@@ -351,6 +351,8 @@ fn is_wh_question(words: &[String]) -> bool {
 }
 
 const SUBJECT_PAUSE: f64 = 0.14;
+// A simple modified subject keeps its phrase-final stretch and the verb onset lead.
+const COMPACT_SUBJECT_PAUSE: f64 = 0.040;
 /// Unpunctuated clauses of at most this many words take a flat juncture instead of
 /// a continuation rise, unless they contain a clause subordinator. Longer clauses
 /// keep the continuation break. Commas are already their own phrases.
@@ -1294,6 +1296,18 @@ impl EnglishG2P {
                 } else {
                     phrases.push(Phrase { segments: segs, intonation, pause, words: said });
                 }
+            }
+            // A short subject can have its own accent without a full continuation
+            // pause. Preserve all phrase boundaries, including a later preposition.
+            if let [subject, _, ..] = &mut phrases[n0..]
+                && subject.words.len() == 3 && subject.pause > 0.0
+                && verb_at == Some(3) && intonation == Intonation::Statement
+                && !wh && !list_after && !focus_said.iter().any(|&focused| focused)
+                && matches!(tags.as_slice(), [first, Pos::Adj | Pos::Noun | Pos::Num, Pos::Noun,
+                    Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::Aux, ..]
+                    if *first == Pos::Det || (*first == Pos::Pron && listed("my your his her its our their", &subject.words[0])))
+            {
+                subject.pause = COMPACT_SUBJECT_PAUSE;
             }
             apply_track3(&mut phrases[n0..], &mut seen);
             if ends_sentence(delim) {
