@@ -3355,18 +3355,23 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
     };
     let mut all = Plan { gestures: Vec::new(), segments: Vec::new(), end: o.t0 };
     let mut t = o.t0;
+    let mut chain_origin = t;
     let mut reset = false;
     for (i, p) in phrases.iter().enumerate() {
         let tone = p.intonation.unwrap_or(Intonation::Statement);
         let mut opts = PlanOptions { t0: t, intonation: Some(tone), onset_reset: reset && o.english_speech, ..o.clone() };
         if let Some((a, b)) = chain_of(i) {
-            let origin = starts[a];
-            let span = (starts[b] + durations[b] - origin).max(0.2);
+            // The preview estimates the pitch span. Anchor each new chain to the
+            // emitted timeline so earlier juncture leads cannot advance its origin.
+            if i == a {
+                chain_origin = t;
+            }
+            let span = (starts[b] + durations[b] - starts[a]).max(0.2);
             let mut k0 = 0usize;
             for phrase in phrases.iter().take(i).skip(a) {
                 k0 += primary_vowel_count(&phrase.segments, o.body);
             }
-            opts.decl_origin = Some(origin);
+            opts.decl_origin = Some(chain_origin);
             opts.decl_span = Some(span);
             opts.primary_k0 = k0;
             opts.medial_phrase = i < b;

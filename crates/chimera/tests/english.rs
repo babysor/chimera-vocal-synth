@@ -158,6 +158,37 @@ fn a_flat_t_to_t_cut_shares_preparation_and_keeps_both_releases() {
 }
 
 #[test]
+fn a_new_sentence_starts_on_the_same_clock_after_a_flat_chain() {
+    use chimera::phonetics::planner::{plan_phrases, PlanOptions};
+    let next = phrase_inputs("A gentle wind swept the leaves away.");
+    assert!(next.iter().any(|p| p.intonation == Some(Intonation::Flat)));
+    for first in ["Glue the sheet to the dark blue background.", "The paper boat floated on the lake."] {
+        let first = phrase_inputs(first);
+        let opts = PlanOptions { t0: 0.27, english_speech: true, rate: Some(0.86), ..Default::default() };
+        let prev = plan_phrases(&first, &opts);
+        let solo = plan_phrases(&next, &PlanOptions { t0: prev.end + first.last().unwrap().pause.unwrap(), ..opts.clone() });
+        let mut both = first;
+        both.extend(next.clone());
+        let paragraph = plan_phrases(&both, &opts);
+        let suffix = &paragraph.segments[prev.segments.len()..];
+        assert_eq!(suffix.len(), solo.segments.len());
+        for (actual, expected) in suffix.iter().zip(solo.segments) {
+            assert_eq!(actual.ipa, expected.ipa);
+            assert!((actual.t0 - expected.t0).abs() < 1e-9 && (actual.t1 - expected.t1).abs() < 1e-9);
+        }
+        let gestures = &paragraph.gestures[prev.gestures.len()..];
+        assert_eq!(gestures.len(), solo.gestures.len());
+        for (actual, expected) in gestures.iter().zip(&solo.gestures) {
+            assert_eq!(actual.label, expected.label);
+            assert!((actual.t0 - expected.t0).abs() < 1e-9 && (actual.t1 - expected.t1).abs() < 1e-9);
+            for (key, target) in expected.targets.iter() {
+                assert!((actual.targets.get(key).unwrap() - target).abs() < 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
 fn each_adjacent_flat_t_cut_shares_only_its_own_preparation() {
     use chimera::phonetics::planner::{PlanOptions, plan_phrases};
     let mut phrases = phrase_inputs("Glue the sheet to the dark blue background.");
