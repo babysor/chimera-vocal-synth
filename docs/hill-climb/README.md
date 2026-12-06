@@ -3,8 +3,7 @@
 An agent improves CHIMERA's voice in small steps. Each run is one experiment: one hypothesis and
 one change, measured and guarded so that nothing else gets worse. The judges are a real singer
 ([csd-comparison.md](../csd-comparison.md)) and Whisper's word error rate. A change is kept only
-if the batch's deciding judge calls it better. Nothing reaches main until the owner has listened to the result and
-merged it.
+if the batch's deciding judge calls it better. The owner controls merges to main.
 
 The log of every experiment is [log.md](log.md). Read it before you start.
 
@@ -18,6 +17,10 @@ structural fixes, not a judge loosened until a change passes. So:
 - **No judge decides yet.** The real speakers' comparison (`chimera compare tsp`) decided until
   2026-12-04, when it was removed (log.md, "Between batches: the speakers' judge is removed").
   Until the owner names its replacement, an experiment can measure and log, but nothing is kept.
+- **Reading experiments.** Record the acoustic prediction, the test material and the failure
+  criteria before changing the engine. Decide whether to pursue a candidate from those
+  measurements, independent replication and the guards. Listener votes are optional.
+  See [experiment 237](log.md#237-three-independent-english-reading-experiments).
 - **Whisper guards.** Against the batch's baseline, its verdict on the training sentences must
   not be WORSE (at most 3 points higher). Understanding is what batch 2 earned.
 - **The singer guards.** Against the batch's baseline, no singer guard may break (notes off time,
@@ -39,7 +42,9 @@ structural fixes, not a judge loosened until a change passes. So:
 
 ## Before you start
 
-- **Where.** Work in this worktree, on the batch's branch (above). Never commit to main.
+- **Where.** Start independent hypotheses from the same batch revision in separate worktrees.
+  Give each worktree its own Cargo target directory. Evaluate each candidate against the common
+  control before measuring a combination. Keep experiment commits on the batch or trial branches.
 - **Data.** The singer's dataset is in `~/datasets/csd/CSD` (`tools/fetch-csd.sh`). Whisper needs
   `tools/asr/setup.sh` once.
 - **The best run so far** is in `out/hill/best/`: `score.json` and `report.md` (singer),

@@ -175,6 +175,8 @@ opens a new one, update this list and give the experiment's number.
    kept experiment 18's patch under the artifact keep rule (`an_f_does_not_click` passes, +0.3
    to +4.6 dB). The first-word errors stay open; see experiment 18's "Next".
 
+Experiment 237 found excess closure time at automatic English `/t | t/` cuts in 14 paired recordings. A duration-matched PCM edit preserved word error counts. The engine retiming weakened the second release and lost words. Isolate that release when revisiting the join.
+
 ## Experiments
 
 ### 1. A trained singer's jitter, not a clinical one (kept)
@@ -4401,3 +4403,54 @@ consonant closure. The same transcript can also produce different aligned pronun
   `stop-pair/flat-cut-listen/listen.html`. The three fresh A/B pages are in `fresh/`,
   `motion/fresh/`, and `stop-pair/fresh/`. The duration audit, matched acoustic windows,
   and patches are saved alongside the renders.
+
+### 237. Three independent English reading experiments
+
+Three worktrees started at `7382d20`, with the Exp 235 engine (`cf68e14`). Each tested one setting. The acoustic
+endpoints, new texts and recognition guards were written down before the candidate renders. A Grok CLI subagent
+independently checked the comparison method. WER below uses Whisper `medium.en`, beam 5, on both voices. All
+three candidates were rejected.
+
+**Adjacent /t/ across an automatic flat cut.** The Exp 236 recordings suggested that separately planning the two
+stops and the second onset lead made the quiet interval too long. The trial capped the coda at 40 ms before rate
+scaling and removed the second lead. The onset kept its original phone duration. On *sheet to* the quiet
+interval fell from 249 ms to 146/148 ms (male/female, human 121/57 ms). The male release peak lost 3.25 dB,
+beyond the 3 dB limit. The control and candidate got 4/302 errors on training. On eight new texts the count rose
+from 2/110 to 5/110. All three additional errors occurred on the female reading of *Give the ticket to the new
+driver*. The ten negative-control WAVs matched byte for byte.
+
+A separate check selected every paired adult TSP text outside Subset-A with aligned word-edge /t t/ at the same
+40 ms automatic cut in the baseline plan. Seven texts qualified, with 14 recordings from 12 speakers. At −25 dB
+relative to flanking speech, mean absolute quiet-duration error fell from 116.0 to 33.9 ms in the male voice and
+158.3 to 62.6 ms in the female voice. All 14 comparisons improved at −20, −25 and −30 dB. WER rose from 5/122 to
+7/122. A subsequent control deleted exactly the candidate's saved sample count from the interior quiet in each
+baseline WAV and preserved all other samples. That control matched the engine candidate's total duration and
+kept the baseline error counts on both sets (2/110 and 5/122). It isolates the duration change. The full engine
+edit also changes the sound around the join.
+
+**Pressure at a medial /tʃ/ release.** The trial applied the existing burst pressure target in a short window
+around the closure-to-frication transition before a primary-stressed vowel, in the middle half of a declining
+phrase. The phone timelines and eight negative-control WAVs matched the baseline. In the 18 affected fresh
+renders, mean 2–8 kHz release level relative to the following vowel rose 0.87 dB. Fresh errors fell from 21/200
+to 19/200, both on the male *chalky* sentence. With 12 new target words, both settings got 17/176 errors and
+missed 4/24 target words. Training stayed at 4/302.
+
+In a separate paired TSP check, 11 texts activated the rule in both voices. Male mean absolute error in peak 25
+ms frication level relative to the following vowel moved from 2.81 to 2.88 dB. Female error moved from 3.18 to
+2.94 dB. Both settings got 11/166 word errors. Human windows came from the corpus alignments and synth windows
+from each phone plan. The lexical gain did not replicate. The isolated trial is `b63b2d9`.
+
+**Earlier declarative pitch descent.** Linear progress `p` became `p(2−p)` on the statement declination line,
+preserving its endpoints. Q3 fell 0.26/0.21 st and Q4 fell 0.26/0.29 st. The Q4−Q3 gap moved from −1.44/−1.56 to
+−1.44/−1.63 st (human −0.48/−0.55). MacroF0 rose from 0.151 to 0.216, MicroF0 fell from 0.147 to 0.117, and
+total gap rose from 0.437 to 0.453. The MacroF0 bounce penalty is already zero below −0.4 st. Whole-utterance
+slope and end drop are scored separately. On ten matched texts from TSP list 13, F0 correlation rose from 0.487
+to 0.493 for the male voice and fell from 0.468 to 0.449 for the female voice. Training WER rose from 4/302 to
+6/302. A 12-text fresh set improved from 19/170 to 13/170, while list 13 rose from 7/158 to 8/158.
+
+**Checks.** The cut and affricate candidates passed 82 and 31 targeted checks respectively. The F0 candidate
+failed two existing pitch-law checks, and all 66 checks passed again on the restored control. All candidates
+failed speech criteria before a combined or held-out run. Typecheck passed. The default workspace test stopped
+at the previously recorded beatbox fixture, with the first divergence at sample 12 and maximum error 0.346106.
+The CSD singer comparison was unmeasured. Per-track settings, patches, acoustic windows and machine scores are
+in `out/hill/exp237/{cut,affricate,f0,transfer}/` locally. The default remains Exp 235.
