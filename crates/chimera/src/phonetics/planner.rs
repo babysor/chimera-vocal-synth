@@ -652,6 +652,14 @@ fn english_stop_aspirates(input: &[Segment], i: usize, body: BodyMix) -> bool {
 }
 
 pub fn plan_utterance(input: &[Segment], o: &PlanOptions) -> Plan {
+    let mut plan = Plan::default();
+    plan.end = plan_utterance_into(input, o, Some(&mut plan)).end;
+    plan
+}
+
+/// With no output, stop once the segment clock is known. The pitch-span preview and
+/// the emitted plan then apply exactly the same timing rules, including split vowels.
+fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut Plan>) -> Timing {
     let body = o.body;
     let spoken = o.sung != Some(true);
     let english_speech = o.english_speech && spoken && o.open_end != Some(true);
@@ -706,24 +714,23 @@ pub fn plan_utterance(input: &[Segment], o: &PlanOptions) -> Plan {
             pitch_role: s.pitch_role,
         }
     });
-    let mut gestures = Vec::new();
-    let mut segments = Vec::with_capacity(input.len());
-    let timing = plan_timed_inner(timed, o, &mut gestures, Some(&mut segments), false);
-    Plan { gestures, segments, end: timing.end }
+    let (gestures, segments) = output.map(|p| {
+        p.segments.reserve(input.len());
+        (&mut p.gestures, &mut p.segments)
+    }).unzip();
+    plan_timed_inner(timed, o, gestures, segments, false)
 }
 
 /// [`plan_utterance`] after the durations are known: appends the gestures to `gestures` and, if
 /// given, the timeline to `planned` (which allocates, for its strings).
 pub fn plan_timed<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: &mut Vec<Gesture>, planned: Option<&mut Vec<PlannedSegment>>) -> Timing {
-    plan_timed_inner(input, o, gestures, planned, true)
+    plan_timed_inner(input, o, Some(gestures), planned, true)
 }
 
-fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: &mut Vec<Gesture>, mut planned: Option<&mut Vec<PlannedSegment>>, is_live: bool) -> Timing {
+fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: Option<&mut Vec<Gesture>>, mut planned: Option<&mut Vec<PlannedSegment>>, is_live: bool) -> Timing {
     let rate = o.rate.unwrap_or(1.0);
     let body = o.body;
     let spoken = !is_live && o.sung != Some(true);
-    // what this call adds, for the speaking rate's shortening below
-    let first_gesture = gestures.len();
     // expand diphthongs into two vowel targets sharing the duration
     let mut segs: SmallVec<[Seg; INLINE_SEGMENTS]> = SmallVec::new();
     for s in input {
@@ -1172,6 +1179,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         t += d;
     }
     let end = t;
+    let last = times.last().map_or((end, end), |x| (x.t0, x.t1));
+    let timing = Timing { end, last };
+    let Some(gestures) = gestures else { return timing };
+    let first_gesture = gestures.len();
     let overlap = o.overlap.filter(|_| spoken).unwrap_or(if connected_en {
         CONNECTED_OVERLAP
     } else if o.english_speech && spoken {
@@ -2057,8 +2068,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     } else if rate > 1.0 {
         shorten_timing(&mut gestures[first_gesture..], rate);
     }
-    let last = times.last().map_or((end, end), |x| (x.t0, x.t1));
-    Timing { end, last }
+    timing
 }
 
 /// Breath offset from vowel openness (height 0 close … 1 open). Mid vowels are nearly flat.
@@ -3354,7 +3364,7 @@ const SHORT_JUNCTURE_LEAD: f64 = 0.040;
 
 /// At an automatic /t | t/ cut the next breath can start preparing during the preceding closure.
 /// Keep both segment durations and the second stop's complete breath-to-release sequence.
-fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, plan: &Plan, o: &PlanOptions) -> f64 {
+fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing, o: &PlanOptions) -> f64 {
     let pause = p.pause.unwrap_or(0.25);
     if !o.english_speech || o.sung == Some(true) || o.open_end == Some(true) || p.intonation != Some(Intonation::Flat) || pause != 0.0 {
         return pause;
@@ -3371,9 +3381,8 @@ fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, plan: &Plan, o:
     if !t_timing_override
         && p.segments.last().is_some_and(|s| s.word_end == Some(true) && plain_t(s))
         && next.and_then(|p| p.segments.first()).is_some_and(plain_t)
-        && let Some(coda) = plan.segments.last()
     {
-        return -SHORT_JUNCTURE_LEAD.min(coda.t1 - coda.t0);
+        return -SHORT_JUNCTURE_LEAD.min(timing.last.1 - timing.last.0);
     }
     pause
 }
@@ -3390,10 +3399,10 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
         let mut t = o.t0;
         for (i, p) in phrases.iter().enumerate() {
             let tone = p.intonation.unwrap_or(Intonation::Statement);
-            let plan = plan_utterance(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() });
+            let preview = plan_utterance_into(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() }, None);
             starts.push(t);
-            durations.push(plan.end);
-            t += plan.end + gap_after_phrase(p, phrases.get(i + 1), &plan, o);
+            durations.push(preview.end);
+            t += preview.end + gap_after_phrase(p, phrases.get(i + 1), preview, o);
         }
     }
     let chain_of = |i: usize| -> Option<(usize, usize)> {
@@ -3437,11 +3446,9 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
         if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && phrases[i - 1].pause.unwrap_or(0.25) < 0.05 {
             opts.short_juncture = true;
         }
-        let plan = plan_utterance(&p.segments, &opts);
-        t = plan.end + gap_after_phrase(p, phrases.get(i + 1), &plan, o);
-        all.gestures.extend_from_slice(&plan.gestures);
-        all.segments.extend(plan.segments);
-        all.end = plan.end;
+        let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all));
+        t = timing.end + gap_after_phrase(p, phrases.get(i + 1), timing, o);
+        all.end = timing.end;
         reset = tone == Intonation::Continuation;
     }
     all
