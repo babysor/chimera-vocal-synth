@@ -2500,3 +2500,37 @@ fn oral_mouth_offglide_keeps_its_own_tongue_and_jaw_in_running_english() {
         assert_eq!(typed.get(Jaw), citation.get(Jaw));
     }
 }
+
+#[test]
+fn goose_after_intervocalic_s_keeps_its_rounded_vowel_and_releases_the_fricative() {
+    use chimera::anatomy::human::ArticKey::{LipAp, LipProt, LipWidth, TbX};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    for body in ["male", "female"] {
+        let opts = PlanOptions { body: body.into(), english_speech: true, ..Default::default() };
+        let render = |text: &str, o: &PlanOptions| plan_utterance(&g2p().to_phrases(text)[0].segments, o);
+        let label = "GOOSE lips after s";
+        for text in ["They soon left.", "We assume it."] {
+            let p = render(text, &opts);
+            let vowel = p.gestures.iter().find(|g| g.label_str() == "u\u{031F}").unwrap();
+            let lips = p.gestures.iter().find(|g| g.label_str() == label).unwrap();
+            assert!(vowel.targets.has(TbX) && !lips.targets.has(TbX));
+            assert!(lips.t0 > vowel.t0 && lips.t0 <= vowel.t0 + 0.025001);
+            assert_eq!(lips.t1, vowel.t1);
+            for key in [LipAp, LipProt, LipWidth] {
+                assert!(lips.targets.has(key) && !vowel.targets.has(key));
+            }
+        }
+        for text in ["Soon we left.", "They sold it.", "They stood up.", "We moved it."] {
+            assert!(render(text, &opts).gestures.iter().all(|g| g.label_str() != label), "{text}");
+        }
+        for alt in [
+            PlanOptions { ipa_input: true, ..opts.clone() },
+            PlanOptions { sung: Some(true), ..opts.clone() },
+            PlanOptions { open_end: Some(true), ..opts.clone() },
+            PlanOptions { overlap: Some(0.12), ..opts.clone() },
+        ] {
+            assert!(render("They soon left.", &alt).gestures.iter().all(|g| g.label_str() != label));
+        }
+    }
+}
