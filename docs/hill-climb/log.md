@@ -5344,3 +5344,37 @@ only 5.5/5.1 ms, and her new contrast-set errors rose 11→16. *Coal* became
 *code* and *cape* became *keep*. Each experiment retained the previous engine
 and its adverse recordings. See `out/hill/exp269/written-juncture`,
 `out/hill/exp269/open-accent` and `out/hill/exp270/velar-release`.
+
+### 279. Speech motor changes in sentences the original engine already read correctly
+
+The independent test material for four retained adjustments contains 168
+sentence and body pairs. Whisper medium.en gave the original rendering zero
+word edits in 88. We kept all 88 in the denominator. Both renders transcribed
+perfectly in 85. These comparisons use the build immediately before and
+after each adjustment. Each measurement compares the same word and speaker
+with both renders. Counts below give originally correct sentences followed
+by the number still correct, and errors are mean absolute distances.
+
+| Measured difference from the real reading | Male count and error before → after | Female count and error before → after |
+|---|---|---|
+| Long /u/ second formant along five vowel landmarks | 6/6, 1.686 → 1.296 Bark | 6/6, 1.629 → 1.351 Bark |
+| Duration of a nasal plus its following stop, corrected for local speaking rate | 12/12, 62.1 → 45.8 ms | 14/13, 49.9 → 41.0 ms |
+| Three-word subject to following verb, corrected for local speaking rate | 13/13, 197.2 → 152.5 ms | 16/14, 177.4 → 140.0 ms |
+| Late /s/ noise centroid before GOAT | 10/10, 1128 → 487 Hz | 11/11, 1789 → 1174 Hz |
+
+The female nasal-duration reduction has a reader-bootstrap interval of
+−8.5 to +30.3 ms. Three original sentences lost a word distinction in the
+recognizer. It heard *tumbles* as *tumble*, *is decreased* as *has decreased*,
+and *linseed mashes* as *linseed meshes*. The other originally correct
+recordings retained their word sequence. This result measures acoustics in
+recognizable speech. A listener has yet to judge naturalness. Sixteen
+loudness-matched whole-sentence trials draw from cases read correctly by
+both engines, including the least improved measured item in each group.
+The audio, exact transcripts, sample selection and intervals are in
+`out/hill/overnight-speak/correct`.
+
+A narrower glottal opening for intervocalic /h/ overshot the actual
+phonation in the female body. In the recordings that changed, the real
+/h/ carried periodic pulses for 46 ms on average, the previous rendering
+for 6 ms, and the trial for 123 ms. Whole-sentence predicted MOS fell on
+both independent authored panels. The trial remains outside Speak.
