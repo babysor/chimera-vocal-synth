@@ -4795,6 +4795,24 @@ change. Counts and paired RMS measurements are in `out/hill/exp239/d-on/`.
 - Not run: Whisper, UTMOS, the fresh 12-sentence set, and `prosody_score.py --suites subset_a,expr,nlp`. There is no winner under the freeze rule (MacroF0 `< 0.10`, correlation held on list 13, guards within `+1` WER pp and `−0.05` UTMOS). Release tests were not re-run; the engine is unchanged.
 - Verdict: reverted. Do not scale a mid-phrase accent toward `UNSTRESSED_TROUGH`, and do not drop that accent's fall onto the trough floor. Sex-scaled `STMT_*` and whole-line `p(2−p)` stay closed. The MacroF0 remainder is the endpoints, which this trough does not move.
 
+### 241. Post-nuclear sonorant H% and a list-only vowel cut (track 2)
+
+- Question: three leftovers after Exp 239/240. `ynq2` parks H-H% on a reduced syllable, `list1` is a vowel-final Flat subject cut, and locative *there* lands on the breath floor. Spoken English only.
+- Diagnosis on the Exp 239 engine (`6665375`), before any edit:
+  - **Yes/no.** *Did you see it on the table?* puts L* on `/eɪ/` (male about 70 Hz) and the high target on `/ə/` (109 ms) only. The coda `/ɫ/` (102 ms) has no high target and sits near the utterance median, so the last fifth does not rise. Female already rises on that `/ɫ/` (+4.5 st) because the gesture's ramp still reaches it. Starting the rise inside the nuclear vowel stays ruled out (Exp 234).
+  - **Lists.** *tree |* is a Flat cut: 236 ms `/i/` plus a 200 ms hole (140 ms pause + 60 ms onset lead) and the soft glottal in *the old*. Six fresh single-word lists are not this pattern. *canoe | slid* and *The old oak tree gave us shade.* (no list) use the same 200 ms hole and must keep it.
+  - **There.** Nuclear `/ɛ/` is 116 ms. Male peak stays about 82 Hz and the `/ɹ/` falls to about 70 Hz. Female `/ɛ/` is 158 Hz and `/ɹ/` 135 Hz. Whisper is already clean. Harvard finals do not end in `/ðɛɹ/`.
+- Kept, one gate at a time, on a frozen probe set (8+8+8 fresh, plus statements, wh-questions, full-nucleus yes/no questions, and compound lists):
+  - **H% through the post-nuclear coda sonorant.** The rise percentages still use the vowel. Only the final high target continues through `/l n ɹ/` in that word. L* does not move. Fresh yes/no UTMOS 3.433 → 3.533 (every item up, male +0.076, female +0.124), WER 0/94 both. Known *table* +0.125 / +0.140. Controls byte-identical.
+  - **List-only vowel cut, 100 ms pause.** 60 ms (120 ms hole) raised known *list1* but the fresh mean was +0.003 and male *sea | brought* gained two Whisper errors. 100 ms (160 ms hole) is the one that transferred: fresh UTMOS 3.752 → 3.760, WER 11/142 → 6/142, known *list1* +0.111 / +0.219. *canoe*, the unlist *tree*, wh-questions, statements, and compound lists byte-identical.
+- Dropped:
+  - Holding the 0.79 fall across *there*'s `/ɹ/` pulled the landing down (male 70 → 64 Hz).
+  - A strength-6 breath floor on that `/ɛɹ/` (+0.22 on the local plateau) left F0 flat and fresh UTMOS 3.522 → 3.478, every item down, WER unchanged.
+  - Landing the coda at 1.02×f0 did move the `/ɹ/` up (male 70 → 82 Hz, female 135 → 164) without moving the 116 ms peak, and fresh UTMOS still fell 3.522 → 3.437. Known *there1* −0.063 / −0.099.
+- Formal score against Exp 239 (`out/hill/exp239/final/prosody_report.json`), one frozen run: white-box total gap 0.435 unchanged on every pillar. Subset A 3.8338 and 23/602 unchanged. NLP 3.6540 and 4/360 unchanged, including *there* 3.258 and the compound list 3.895. Expressive probe 3.739 → 3.760, WER still 0/184. Inside it, yes/no 3.495 → 3.539 and the list 3.464 → 3.629. Contrast, focus, wh-questions, and statements in that probe match Exp 239 to the reported precision. Plan-pause share stays 30%.
+- Tests: `english`, `prosody_vq`, `voice_source`, `affricates`, `aspiration`, `stop_spans`, `consonant_artifacts` passed in release. `engine` voice-hold and block-size passed. The beatbox bar still diverges at sample 12, the same fixture Exp 239 recorded. `chimera-cli` 12 passed, 1 ignored. `chimera-wasm` checks for `wasm32-unknown-unknown`. Singing, live, Mandarin, and Russian CLI renders were in that CLI run.
+- Commit: this entry. The engine change is the two gates above. Stacked after the Exp 241 T3 keep on this branch.
+
 ### 241. Track 3 — a short seal on diphthong offglide `# tʃ` (kept); local `d #` open-vowel loudness (reverted)
 
 - Question: can a local loudness balance on `d #` stress-0 open vowel, and a tighter closure→frication binding only for a diphthong offglide `# tʃ`, cut fresh errors without touching the clean controls.

@@ -80,6 +80,15 @@ fn a_phrase_pause_is_not_a_vowel_hiatus() {
     assert_eq!(cut[0].words.last().map(String::as_str), Some("river"));
     assert_eq!(cut[1].words.first().map(String::as_str), Some("eats"));
     assert_eq!(cut[0].pause, 0.14, "a vowel-final light cut keeps a real break");
+    // A coordinate list tightens only that vowel-final flat cut. The same cut
+    // with no list, and "canoe | slid", stay at 140 ms.
+    let listed = g.to_phrases("The old oak tree gave us shade, comfort, and quiet.");
+    assert_eq!(listed[0].words.last().map(String::as_str), Some("tree"));
+    assert_eq!(listed[0].intonation, Intonation::Flat);
+    assert_eq!(listed[0].pause, 0.10, "list subject cut");
+    let bare = g.to_phrases("The old oak tree gave us shade.");
+    assert_eq!(bare[0].pause, 0.14, "the same cut without a list stays wide");
+    assert_eq!(g.to_phrases("The birch canoe slid on the smooth planks.")[0].pause, 0.14);
     assert_ne!(cut[1].segments.first().map(|s| s.ipa.as_str()), Some("ʔ"));
     let one = g.to_phrases("River eats.");
     assert_eq!(one.len(), 1);

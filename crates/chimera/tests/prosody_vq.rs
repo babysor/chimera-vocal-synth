@@ -80,6 +80,43 @@ fn a_yes_no_question_dips_the_nucleus_then_rises() {
     assert!(f0s(&other).iter().all(|p| *p > 96.0), "other languages have no L*, got {:?}", f0s(&other));
 }
 
+/// H-H% after L* reaches the coda sonorant (`table` /əɫ/). The nuclear vowel stays low:
+/// the rise does not start inside it.
+#[test]
+fn yes_no_high_reaches_the_postnuclear_sonorant() {
+    let opts = PlanOptions {
+        body: BodyMix::MALE,
+        t0: 0.05,
+        f0: Some(100.0),
+        intonation: Some(Intonation::Question),
+        english_speech: true,
+        ..Default::default()
+    };
+    let segs = vec![
+        Segment { ipa: "e".into(), stress: Some(1), dur: Some(0.12), ..Default::default() },
+        Segment { ipa: "b".into(), dur: Some(0.06), ..Default::default() },
+        Segment { ipa: "ə".into(), stress: Some(0), dur: Some(0.09), ..Default::default() },
+        Segment { ipa: "l".into(), dur: Some(0.08), word_end: Some(true), ..Default::default() },
+    ];
+    let plan = plan_utterance(&segs, &opts);
+    let nuc = plan.segments.iter().find(|s| s.ipa.starts_with('e')).unwrap();
+    let lat = plan.segments.iter().find(|s| s.ipa == "l" || s.ipa == "ɫ").expect("coda l");
+    let high_through_l = plan.gestures.iter().any(|g| {
+        g.label_str() == "pitch" && g.targets.get(ControlKey::F0).is_some_and(|hz| hz > 130.0) && g.t1 >= lat.t1 - 1e-6
+    });
+    assert!(high_through_l, "H% should cover the coda l ending at {:.3}", lat.t1);
+    let nuclear_high = plan.gestures.iter().any(|g| {
+        g.label_str() == "pitch"
+            && g.t0 >= nuc.t0 - 1e-6
+            && g.t0 < nuc.t1 - 0.02
+            && g.targets.get(ControlKey::F0).is_some_and(|hz| hz > 110.0)
+    });
+    assert!(!nuclear_high, "the rise stays off the nuclear vowel");
+    // A statement with the same phones still falls, and does not borrow the question hold.
+    let statement = plan_utterance(&segs, &PlanOptions { intonation: Some(Intonation::Statement), ..opts });
+    assert!(f0s(&statement).iter().any(|p| (*p - 79.0).abs() < 0.05), "statement fall unchanged, got {:?}", f0s(&statement));
+}
+
 #[test]
 fn stress_breath_follows_focus_and_the_nuclear_accent() {
     let segs = vec![

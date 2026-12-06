@@ -365,6 +365,12 @@ const LIGHT_JUNCTURE_PAUSE: f64 = 0.0;
 /// fused the words. The same 140 ms break as a heavy subject, with no exhale,
 /// keeps them apart. Consonant-final light cuts stay at [`LIGHT_JUNCTURE_PAUSE`].
 const VOWEL_JUNCTURE_PAUSE: f64 = 0.140;
+/// Same cut when the rest of the sentence is a coordinate list ("tree | gave us
+/// shade, comfort, and quiet"). 140 ms plus the 60 ms onset lead is a 200 ms hole
+/// after an already lengthened vowel. The list's own commas still separate the
+/// items. 100 ms pause plus that lead is 160 ms, between the 200 ms hole and a
+/// 120 ms gap that fused "sea | brought" for Whisper. Not used for "canoe | slid".
+const LIST_VOWEL_JUNCTURE_PAUSE: f64 = 0.100;
 
 fn has_clause_subordinator(words: &[String], tags: &[Pos]) -> bool {
     words.iter().zip(tags.iter()).any(|(w, tag)| word_in_cut_list(PHRASE_CLAUSE, w, *tag))
@@ -374,6 +380,33 @@ fn has_clause_subordinator(words: &[String], tags: &[Pos]) -> bool {
 /// still takes the continuation break.
 fn suppress_internal_cuts(words: &[String], tags: &[Pos]) -> bool {
     words.len() <= SHORT_CLAUSE_MAX && !has_clause_subordinator(words, tags)
+}
+
+/// The punctuation at `punct_idx` opens a coordinate list: at least two commas
+/// before the sentence ends, and an `and` / `or`. One comma plus a new clause
+/// ("planks, and then it stopped") is not a list.
+fn following_is_item_list(parts: &[String], punct_idx: usize) -> bool {
+    let mut commas = 0u32;
+    let mut saw_coord = false;
+    for p in parts.iter().skip(punct_idx) {
+        let punct = p.chars().any(is_phrase_punct) && p.chars().all(|c| c.is_whitespace() || is_phrase_punct(c));
+        if punct {
+            if p.contains(',') || p.contains(';') {
+                commas += 1;
+            }
+            if p.chars().any(|c| matches!(c, '.' | '!' | '?')) {
+                break;
+            }
+        } else {
+            for w in p.split_whitespace() {
+                let clean = w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
+                if clean == "and" || clean == "or" {
+                    saw_coord = true;
+                }
+            }
+        }
+    }
+    commas >= 2 && saw_coord
 }
 const FINITE_AUX: &str = "is am are was were be been do does did has have had will would shall should must might could";
 const VERB_LEMMA: &str = "make lack sell face slide break come go drink hear push sing paint eat read fix help catch shake wash teach shove choose jump pull take give get know think look want use find tell ask seem feel try leave need become keep let begin believe hold bring happen write lose pay meet learn change lead understand speak spend grow open win remember love appear buy wait serve die send expect build stay reach kill remain suggest raise pass require decide move live include continue provide consider carry turn start put sit see kick glue like swim follow stop wonder";
@@ -1106,7 +1139,7 @@ impl EnglishG2P {
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
         let mut seen: HashSet<String> = HashSet::new();
         let mut wh_list = false;
-        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>| {
+        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>, list_after: bool| {
             let follows_wh_colon = std::mem::take(&mut wh_list);
             if words.is_empty() {
                 return;
@@ -1225,6 +1258,8 @@ impl EnglishG2P {
                     let vowel_edge = cut_ends_vowel(&segs, c.0);
                     c.1 = if heavy {
                         JUNCTURE_PAUSE
+                    } else if vowel_edge && list_after {
+                        LIST_VOWEL_JUNCTURE_PAUSE
                     } else if vowel_edge {
                         VOWEL_JUNCTURE_PAUSE
                     } else {
@@ -1242,6 +1277,8 @@ impl EnglishG2P {
                         SUBJECT_PAUSE
                     } else if at >= 5 && said.len() - at >= 3 {
                         JUNCTURE_PAUSE
+                    } else if cut_ends_vowel(&segs, at) && list_after {
+                        LIST_VOWEL_JUNCTURE_PAUSE
                     } else if cut_ends_vowel(&segs, at) {
                         VOWEL_JUNCTURE_PAUSE
                     } else {
@@ -1259,9 +1296,9 @@ impl EnglishG2P {
             }
         };
         let mut sentence_start = 0;
-        for part in &parts {
+        for (idx, part) in parts.iter().enumerate() {
             if !part.is_empty() && part.chars().all(is_phrase_punct) {
-                flush(part, &mut words, &mut phrases);
+                flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx));
                 if ends_sentence(part) {
                     apply_contrast(&mut phrases[sentence_start..]);
                     sentence_start = phrases.len();
@@ -1270,7 +1307,7 @@ impl EnglishG2P {
                 words.extend(split_words(part));
             }
         }
-        flush("", &mut words, &mut phrases);
+        flush("", &mut words, &mut phrases, false);
         apply_contrast(&mut phrases[sentence_start..]);
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates

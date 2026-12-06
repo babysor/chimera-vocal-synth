@@ -2138,6 +2138,27 @@ fn tier_breath(s: &Seg<'_>, i: usize, prom: &SpokenProminence, exclaim: bool, pr
     db
 }
 
+/// End of a coda sonorant run after this vowel (`table` /əɫ/, `garden` /ən/), still inside
+/// the word. A stop or the next vowel ends it. Yes/no H% uses this so the rise is heard on
+/// the sonorant, not only on a quiet schwa. The nuclear L* does not call it: starting the
+/// rise inside a short nucleus dropped yes/no UTMOS (experiment 234).
+fn coda_sonorant_end(segs: &[Seg<'_>], times: &[Span], vowel_i: usize) -> f64 {
+    let mut end = times[vowel_i].t1;
+    let mut k = vowel_i + 1;
+    while k < segs.len() {
+        if segs[k - 1].word_end || segs[k].vowel.is_some() {
+            break;
+        }
+        let sonorant = segs[k].def.is_some_and(|d| matches!(d.manner, Manner::Nasal | Manner::Approximant | Manner::Lateral));
+        if !sonorant {
+            break;
+        }
+        end = times[k].t1;
+        k += 1;
+    }
+    end
+}
+
 /// End of this vowel, through the offglide halves that belong to it. A stressed vowel stops
 /// there instead of bridging into a following unstressed vowel.
 fn cover_through(segs: &[Seg<'_>], times: &[Span], v_idx: &[usize], n: usize) -> f64 {
@@ -2413,6 +2434,12 @@ fn push_spoken_contour(
         }
         if q_mode {
             hold = cover_through(segs, times, v_idx, n);
+            // H-H% on a reduced syllable (`table` /əɫ/) was ending at the schwa, so the
+            // audible sonorant carried no high target and the last fifth stayed flat.
+            // Keep L* on the nuclear vowel; only a post-nuclear vowel reaches into its coda.
+            if nuclear_i != usize::MAX && i > nuclear_i && !s.glide_from {
+                hold = js_max(hold, coda_sonorant_end(segs, times, i));
+            }
         }
         let origin = o.decl_origin.unwrap_or(o.t0);
         let span = o.decl_span.filter(|s| *s > 1e-3).unwrap_or(total);
