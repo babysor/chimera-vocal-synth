@@ -1432,9 +1432,13 @@ fn spoken_english_female_coda_f_eases_only_the_word_final_tuck() {
     };
     let coda = lip("a leaf", "female", true);
     let onset = lip("a fin", "female", true);
-    assert!((coda - onset - 0.010).abs() < 1e-6, "coda {coda} onset {onset}");
-    assert!((onset - lip("a fin", "female", false)).abs() < 1e-6, "onset tuck stays 0.02");
-    assert!((lip("a leaf", "male", true) - lip("a leaf", "male", false)).abs() < 1e-6, "male tuck stays 0.02");
+    // Female word-final tuck is 0.003 cm less than the shared 0.006 cm tuck, and neither
+    // aperture goes negative (the old 0.02 cm tuck did).
+    assert!(onset >= 0.008 && coda + 1e-9 >= onset, "coda {coda} onset {onset}");
+    assert!((coda - onset - 0.005).abs() < 1e-6, "coda {coda} onset {onset}");
+    assert!((onset - lip("a fin", "female", false)).abs() < 1e-6, "onset tuck matches the non-English slit");
+    assert!((lip("a leaf", "male", true) - lip("a leaf", "male", false)).abs() < 1e-6, "male tuck matches the non-English slit");
+    assert!(lip("a leaf", "male", true) >= 0.008, "male /f/ lipAp stays open");
 }
 
 #[test]
@@ -1883,7 +1887,7 @@ fn spoken_english_th_slit_and_male_ae_height() {
     let th_tty = |p: &chimera::phonetics::Plan| {
         p.gestures.iter().find(|g| g.label_str() == "θ").and_then(|g| g.targets.get(ArticKey::TtY)).unwrap()
     };
-    assert!((th_tty(&thin_en) - th_tty(&thin_plain) - 0.20).abs() < 1e-6);
+    assert!((th_tty(&thin_en) - th_tty(&thin_plain)).abs() < 1e-6, "spoken /θ/ keeps the calibrated tip height");
 
     // Male /æ̠/ must not carry positive TbY raising (which previously dropped male F1 below /ɛ/).
     let (_, male_tby) = spoken_shift("æ\u{0320}", BodyMix::new(0.0, 0.0)).expect("æ̠ shift");

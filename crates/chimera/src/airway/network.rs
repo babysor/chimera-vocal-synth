@@ -220,6 +220,9 @@ pub struct NoiseSource {
     pub fwd: usize,
     pub bwd: usize,
     pub gain: f64,
+    /// Band corners requested for this source (Hz). The filter state below follows them.
+    pub lowpass_hz: f64,
+    pub highpass_hz: f64,
     // band-shaping filter state
     hp: f64,
     lp1: f64,
@@ -957,6 +960,8 @@ impl AirwayNetwork {
                 fwd: s.fwd,
                 bwd: s.bwd,
                 gain: s.gain,
+                lowpass_hz: s.lowpass_hz,
+                highpass_hz: s.highpass_hz,
                 hp: prev.map_or(0.0, |p| p.hp),
                 lp1: prev.map_or(0.0, |p| p.lp1),
                 lp2: prev.map_or(0.0, |p| p.lp2),

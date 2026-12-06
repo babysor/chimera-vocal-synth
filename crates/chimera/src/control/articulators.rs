@@ -103,6 +103,16 @@ impl ArticulatorBank {
         self.zeta = [zeta; N_ARTIC];
     }
 
+    /// Set one articulator's damping ratio (1.0 = critical).
+    pub fn set_zeta(&mut self, k: ArticKey, zeta: f64) {
+        self.zeta[k.index()] = zeta;
+    }
+
+    /// Damping ratio last set for `k`.
+    pub fn zeta(&self, k: ArticKey) -> f64 {
+        self.zeta[k.index()]
+    }
+
     /// Jump immediately (no dynamics), e.g. on voice creation.
     pub fn snap(&mut self, values: &ArticPatch) {
         self.set_target(values);

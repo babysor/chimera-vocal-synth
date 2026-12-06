@@ -47,8 +47,10 @@ const BREATH_SUNG_AT: f64 = 0.06;
 const VOICED_FRICATIVE_OPENING: f64 = 0.06;
 /// /z/ keeps 0.09: at 0.07 its voice is louder than `voiced_fricatives` allows (experiment 115).
 const Z_OPENING: f64 = 0.09;
-/// /ð/'s small opening: first after a nasal (experiment 24); everywhere since experiment 115.
-const DH_OPENING: f64 = 0.035;
+/// /ð/'s opening (cm², scaled with the body). 0.035 after experiment 115 left almost no
+/// 4–8 kHz dental friction (a voice bar). 0.075 restores flow through the slit and stays
+/// under the 0.22 cm² devoicing gate.
+const DH_OPENING: f64 = 0.075;
 /// Tip height for a stop-like /ð/: 8.5, a slit short of contact so its voice bar sounds through (experiment 123).
 const DH_SLIT_TT_Y: f64 = 8.5;
 /// How far a spoken English vowel reaches into its neighbours, relative to the historical lead of 1 (experiment 220).
@@ -1024,11 +1026,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     if let Some(d) = s.def.as_mut() {
                         d.targets.set(ArticKey::TtCurl, 0.0);
                         d.dominant = DH_CURL_DOM;
-                        // Calibrated /θ/ (0.15 cm²) loses dental turbulence in open-vowel contexts
-                        // (*depth*, *thin* → /f/); tightening the dental slit restores 3–6 kHz energy.
-                        if s.ipa == "θ" {
+                        // The old +0.20 tip raise, on a 9.5 kHz slit cap, parked /θ/ above 8 kHz
+                        // (heard as /s/). The flat-slit band carries that energy now, so /θ/
+                        // keeps its calibrated height. /ð/ is closed by the following vowel
+                        // down to a leak; a slightly lower tip leaves a fricative slit.
+                        if s.ipa == "ð" {
                             if let Some(y) = d.targets.get(ArticKey::TtY) {
-                                d.targets.set(ArticKey::TtY, y + 0.20);
+                                d.targets.set(ArticKey::TtY, y - 0.12);
                             }
                         }
                     }
@@ -1140,19 +1144,26 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         d.targets.set(ArticKey::TtY, y + 0.25);
                     }
                 }
-            } else if segs[i].ipa == "f" {
-                // The 0.02 cm tuck holds a male coda slit near 0.16 cm², which both
-                // recognizers hear as /f/. The same tuck on the female tract lands near
-                // 0.13 cm²: the self-branch is already at the self_comp cap, radiation
-                // chokes, and Meta hears the weaker diffuse fricative as /θ/ (Jongman,
-                // Wayland & Wong 2000). Ease only her tuck to 0.010 cm so the slit opens
-                // toward his. Only a word-final /f/: easing an onset (*from*, *fair*,
-                // *floor*) moved a following coda /ɹ/ into a deletion. Other bodies,
-                // onsets, and languages keep 0.02 cm.
-                let tuck = if o.english_speech && segs[i].word_end && body.preset() == Some(BodyName::Female) { 0.010 } else { 0.02 };
+            } else if segs[i].ipa == "f" || (o.english_speech && segs[i].ipa == "v") {
+                let is_f = segs[i].ipa == "f";
+                let female_coda = o.english_speech && segs[i].word_end && body.preset() == Some(BodyName::Female);
                 if let Some(d) = segs[i].def.as_mut() {
                     if let Some(x) = d.targets.get(ArticKey::LipAp) {
-                        d.targets.set(ArticKey::LipAp, x - tuck);
+                        let next = if is_f {
+                            // Calibrated lipAp is already the slit (0.016 M / 0.013 F). A fixed
+                            // 0.02 cm tuck drives it negative, pins minA under the self-branch
+                            // cap, and chokes the middle of /f/ by about 4 dB. Keep a small
+                            // tuck, never below a radiating aperture. A word-final female /f/
+                            // tucks less: her tract was the one the full tuck pinched shut.
+                            let tuck = if female_coda { 0.0 } else { 0.008 };
+                            js_max(0.008, x - tuck)
+                        } else {
+                            // Spoken /v/ at the calibrated aperture (0.031 M / 0.028 F) is a
+                            // voice bar: almost no labiodental jet. A 0.01 cm tuck tightens
+                            // the slit enough to fricate and leaves it wider than /f/.
+                            js_max(0.014, x - 0.016)
+                        };
+                        d.targets.set(ArticKey::LipAp, next);
                     }
                 }
             }
@@ -1665,10 +1676,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 gestures.push(Gesture::new(from, end, ramp_in, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
             }
         } else if def.ipa == "ð" && def.manner == Manner::Stop {
-            gestures.push(Gesture::new(t0 - 0.015, t1, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, DH_OPENING)).label("stop-like ð"));
+            let open = if spoken && o.english_speech { DH_OPENING } else { 0.035 };
+            gestures.push(Gesture::new(t0 - 0.015, t1, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, open)).label("stop-like ð"));
         } else if def.manner == Manner::Fricative {
             let opening = match def.ipa {
-                "ð" => DH_OPENING,
+                // Spoken English only. Other languages and singing keep the smaller
+                // openings the click test and the voiced-fricative level were tuned on.
+                "ð" if spoken && o.english_speech => DH_OPENING,
+                "ð" => 0.035,
                 "z" => Z_OPENING,
                 // Medial /ʒ/ at 0.075 left the female glottis at 0.061 cm²: fully periodic,
                 // centroid ~1.8 kHz, and Meta deleted it (*usual*, *vision*, *leisure*).
@@ -1679,11 +1694,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 "ʒ" if spoken && o.english_speech && !s.word_end => 0.090,
                 _ => VOICED_FRICATIVE_OPENING,
             };
-            // /z/ waits 60 ms (experiment 181), /v/ waits 60 ms (experiment 192). Spoken only.
+            // /z/ waits 60 ms (experiment 181). Spoken English /v/ waits 18 ms rather than
+            // 60 (experiment 192): the long wait held frication off for half the phone.
+            // 0.12 cm² of abduction on top of that devoiced running /v/ to /f/.
             let mut delay = if spoken {
                 match def.ipa {
                     "z" => o.z_open_delay.unwrap_or(0.06),
-                    "v" => o.v_open_delay.unwrap_or(0.06),
+                    "v" => o.v_open_delay.unwrap_or(if o.english_speech { 0.018 } else { 0.06 }),
                     _ => 0.0,
                 }
             } else {
@@ -1794,7 +1811,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // ---- breath: on through the utterance. A sung phrase's onset is planned (its first vowel
     // lands on the beat), so a singer times the breath to it: the pressure reaches full drive as
     // the first segment starts, and builds into adducted folds or behind the first constriction
-    // rather than voicing ahead of the note. Speech and live notes keep their 20 ms lead.
+    // rather than voicing ahead of the note. Citation speech and live notes keep a 40 ms aim.
+    // Citation speech and a connected utterance's first piece both aim the breath
+    // at +40 ms. An earlier plateau (tried at +20 ms, so the ramp would finish
+    // before a +30 ms onset) turned "Four hours of steady work faced us" into
+    // "4 hours of schedule work" for Whisper. The onset stays on the ramp.
     let breath_at = if sung { BREATH_SUNG_AT } else { 0.04 };
     let last = segs.last();
     let sonorant = last.is_some_and(|l| l.vowel.is_some()) || last.and_then(|l| l.def).is_some_and(|d| matches!(d.manner, Manner::Nasal | Manner::Approximant | Manner::Lateral | Manner::Tap | Manner::Trill));

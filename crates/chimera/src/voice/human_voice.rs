@@ -559,10 +559,12 @@ impl HumanVoice {
     ///
     /// On: jitter and shimmer floor 0 (roughness still adds both; a 0.5% jitter floor moved
     /// female HNR toward TSP but erased the male phrase-final HNR drop, experiment 233),
-    /// voicing gate 45 Hz, seal rate 4 cm²/s, chink scale 0 (a posterior gap of 0.002–0.017 cm²
+    /// voicing gate 45 Hz, seal rate 5 cm²/s (the constructor rate; 4 cm²/s let a coda /t/
+    /// hiss through the approaching seal), chink scale 0 (a posterior gap of 0.002–0.017 cm²
     /// raised Praat harmonicity instead of lowering it), open-quotient offset +0.08 on a female
     /// or child body and 0 on the adult male (`open_phase` near 0), constriction and teeth noise
-    /// at 2× and 1.1× the constructor gains (from `body.scale`, so a second call does not stack),
+    /// at 1.5× and 1.25× the constructor gains (from `body.scale`, so a second call does not stack;
+    /// 2× and 1.1× dropped the teeth/constriction ratio by 5 dB and filled /ʃ z/ with low-band noise),
     /// breathiness 0.08, resting epilarynx 0.8, symmetric effort `(0.40, −0.25)` with the male
     /// downward slope frozen and a +0.15 closure offset, passive pressure→F0 coupling
     /// `0.45 st/cmH₂O`, and a 22 ms scored-F0 glide. A closed-phase sheen (not the chink) and a
@@ -582,11 +584,11 @@ impl HumanVoice {
         }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
-        self.airway.seal_rate = if on { 4.0 } else { 5.0 };
+        self.airway.seal_rate = 5.0;
         let mut gain = constructor_noise_gain(self.airway.body.scale);
         if on {
-            gain.constriction *= 2.0;
-            gain.teeth *= 1.1;
+            gain.constriction *= 1.5;
+            gain.teeth *= 1.25;
         }
         self.airway.noise_gain = gain;
         self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };
@@ -596,8 +598,14 @@ impl HumanVoice {
         self.scored_f0_glide = if on { SPOKEN_SCORED_F0_GLIDE } else { SCORED_F0_GLIDE };
         // Experiment 227: slightly overdamped articulators (ζ = 1.15) and 1.5× Flanagan lip
         // radiation aperture on the sealed-chink spoken English tract. Singing keeps ζ = 1.0
-        // and geometric lip radiation (1.0).
+        // and geometric lip radiation (1.0). The labiodental tuck stays critical (ζ = 1):
+        // at 1.15 the 10 Hz lip arrives late, so /f/ is still an open /h/ when the glottis
+        // is already apart. The tongue tip stays at 1.15 with the other articulators;
+        // critical damping there deleted running /ɹ/.
         self.artic.set_zeta_all(if on { 1.15 } else { 1.0 });
+        if on {
+            self.artic.set_zeta(ArticKey::Labiodental, 1.0);
+        }
         let rl = self.airway.rad_lips;
         self.airway.net.set_lip_radiation(rl, if on { 1.5 } else { 1.0 });
         // Experiment 225 sealed the closed phase. A posterior gap (experiment 233 probes at
