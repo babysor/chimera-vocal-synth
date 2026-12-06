@@ -4779,6 +4779,22 @@ change. Counts and paired RMS measurements are in `out/hill/exp239/d-on/`.
   - Starting the postalveolar dome at the closure for a cross-word high-front vowel, while *pitcher* still waits until the frication: affricate audio moved on the four `aɪ/eɪ # tʃ` sentences and nowhere else (40/40 control, `d # V` and `V # n` WAVs byte-identical). Recognition stayed **44/384**.
 - `prosody_score.py` was not run. There is no frozen candidate, and the instruction is one scored run of a winner. The branch engine is still `8391565`.
 
+### 241. Track 1 — post-nuclear unstressed trough (reverted)
+
+- Hypothesis: the Q3→Q4 cliff is the unstressed trough after a late accent, not `STMT_STEP_LATE` and not a sex-scaled onset. Lowering that accent toward the trough, only in the middle of a spoken statement, should drop Q3 without pulling Q4 down, and should cut MacroF0 below 0.10 without the Exp 237 `p(2−p)` or Exp 240 T2 correlation loss.
+- Mechanism tried, spoken English statements only (`push_spoken_contour`). A non-nuclear pitch accent with declination progress in `(0.36, 0.55)`, followed by an unstressed inter-accent trough — or the last accent of a flat-linked medial phrase — had its target multiplied by `TROUGH_APPROACH` and clamped at the trough (`line × 0.950`). The weak vowel stayed at `UNSTRESSED_TROUGH`. The accent still settled only to `ACCENT_FALL`. Onset accents, reduced tails ("every"), questions, singing and other languages were unchanged. Landing the accent's own fall on the trough floor was scored on the plan only: mean planned quintiles went from `+3.88 +0.95 +0.87 −0.59 −1.15` to `+4.01 +1.07 +0.67 −0.84 −1.03`, and the planned cliff got worse. That settle was not rendered.
+- Train `harvard 00..09`, same MacroF0 formulas as `prosody_score.py`. The restored engine reproduces the Exp 239 report exactly (MacroF0 **0.151**, quintiles M `+3.69 +1.08 +0.58 −0.86 −1.37`, F `+3.62 +1.24 +0.77 −0.77 −1.37`).
+  - `TROUGH_APPROACH = 0.86`: MacroF0 **0.124**. M/F corr `0.526/0.553 → 0.544/0.567`, RMSE `2.788/2.927 → 2.743/2.890`, slope `−6.272/−6.221 → −6.164/−6.129`. Quintiles M `+3.95 +1.24 +0.40 −0.65 −1.13` (cliff `−1.44 → −1.05`), F `+3.82 +1.37 +0.55 −0.62 −1.17` (cliff `−1.54 → −1.16`). Q4 rose; it was not dragged down.
+  - `TROUGH_APPROACH = 0.78`: MacroF0 **0.120**. Corr `0.544/0.570`, RMSE `2.740/2.883`, slope `−6.102/−6.081`. Quintiles M `+3.99 +1.25 +0.34 −0.60 −1.08` (cliff `−0.94`), F `+3.85 +1.36 +0.48 −0.56 −1.14` (cliff `−1.05`).
+- Why 0.10 is out of reach here. The bounce term is already zero below `−0.4 st`, so a softer cliff does not score. What is left is female slope (`−6.22` vs TSP `−5.24`) and the Q1–Q4 end drop. A 2.6–4 st cut on a mid-phrase accent moved slope only `0.11–0.14 st`. Q3 is still about a semitone above the speakers (`+0.34/+0.48` vs `−0.53/+0.25`).
+- TSP list 13 (the ten `MC13`/`FC13` texts Exp 237 used), paired with that speaker's own recording:
+  - Baseline: M `r 0.487` RMSE `3.396` slope `−6.84` cliff `−1.65`; F `r 0.468` RMSE `3.207` slope `−6.94` cliff `−1.75`.
+  - `0.86`: M `r 0.479` RMSE `3.489` slope `−6.76` cliff `−0.83`; F `r 0.455` RMSE `3.276` slope `−6.89` cliff `−0.96`.
+  - `0.78`: M `r 0.474` RMSE `3.527` slope `−6.75` cliff `−0.55`; F `r 0.447` RMSE `3.300` slope `−6.83` cliff `−0.76`.
+  - Human cliffs on these ten texts are about `−0.80/−0.99`. The cliff moved toward the speakers and train correlation rose, but list 13 correlation fell and RMSE rose. The train fit did not transfer.
+- Not run: Whisper, UTMOS, the fresh 12-sentence set, and `prosody_score.py --suites subset_a,expr,nlp`. There is no winner under the freeze rule (MacroF0 `< 0.10`, correlation held on list 13, guards within `+1` WER pp and `−0.05` UTMOS). Release tests were not re-run; the engine is unchanged.
+- Verdict: reverted. Do not scale a mid-phrase accent toward `UNSTRESSED_TROUGH`, and do not drop that accent's fall onto the trough floor. Sex-scaled `STMT_*` and whole-line `p(2−p)` stay closed. The MacroF0 remainder is the endpoints, which this trough does not move.
+
 ### 241. Track 3 — a short seal on diphthong offglide `# tʃ` (kept); local `d #` open-vowel loudness (reverted)
 
 - Question: can a local loudness balance on `d #` stress-0 open vowel, and a tighter closure→frication binding only for a diphthong offglide `# tʃ`, cut fresh errors without touching the clean controls.
