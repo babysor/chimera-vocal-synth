@@ -5257,3 +5257,46 @@ are local in `out/hill/exp261/habitual`. No listening votes were collected.
   45% and 54%. No global acceleration follows from these recordings. Exact
   adjacent vowel triples for an independent energy-peak comparison were sparse.
   See `out/hill/exp264/phrase-rate`.
+
+### 260 and 261 follow-up. Late /s/ rounding and habitual bare verbs
+
+In a word like *soul*, the next vowel's lip gesture arrived while the tongue
+still made the /s/ groove. Timing the lips to the fricative release, while
+keeping the lingual gesture, reduced late spectral-centroid error from
+1,068 to 466 Hz in 26 new male readers and from 1,650 to 1,000 Hz in 26 new
+female readers. Twenty-four of 26 improved in each group. A second spectral
+peak and an independent waveform detector agreed. The women's fixed-band
+ratio error increased 10.3→11.4 dB. Mean acoustic release shifted less than
+0.4 ms. On 27 fresh active sentences, medium.en errors fell 20→14/195 for
+the male body and 16→11/195 for the female. The six randomized whole-sentence
+trials include *antisocial* and *so*, the largest adverse centroid changes.
+
+The habitual construction also takes bare verbs such as *sing* which the
+tagger classified as participles after *to*. A native regression and the
+actual browser Speak path now cover *We used to sing beside the river*.
+Its duration moved 2.154→2.094 s in each adult body. In the real new *You
+used to sing it so well*, the timing interval went 355→315 ms against 210 ms
+in the recording. The other 59 development and 57 replication recordings
+matched the first habitual candidate. Two fresh sentence panels improved
+28→22/270 and 17→12/292 word errors. The original 96-item authored test was
+rerendered into separate directories per corpus after an output-stem
+collision was found in the first validation script.
+
+In combination (112643e), all 108 source and replication renders from the
+rounding experiment matched the isolated rounding engine. Five of 136 habitual
+sentences had changes elsewhere. All five local target intervals were
+sample-identical to their habitual-only versions. On 16 overlapping new
+sentences, two bodies, word errors were 18/276 before both, 13 with the
+habitual fix, 17 with the rounding fix, and 12 with both. Corresponding UTMOS
+was 3.6792, 3.7243, 3.6952 and 3.7410. The real worklet spoke both bodies,
+including *We used to sew beside the river*. All 74 native English tests,
+production build and typecheck passed. Twenty-four cross-mode waveforms
+matched 84fea0e and 36 English song/tempo/body combinations matched the
+preceding engine. Joint formal Subset A stayed 23/602, NLP 4/360, and
+four-pillar training distance .436. The separate replacement expressive
+panel stayed 5/404. The original expressive fixture is unavailable.
+The isolated Q re-blessed workspace retained the parent's twelve failures
+after the stale beatbox fixture resolved on the second pass. Paired os=2
+median overhead was +2.96% and active-text runtime −0.88%. Complete
+audio, individual adverse results and the browser checks are in
+`out/hill/exp260/geminates/rounding`, `exp261/habitual` and `exp266/joint-q`.
