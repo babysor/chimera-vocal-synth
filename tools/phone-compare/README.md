@@ -102,3 +102,23 @@ python3 tools/phone-compare/probe_gaps.py out/hill/try-oy --group oy \
 `probe_gaps.py` renders via `chimera render texts --phones`, scores target-phone
 error rates and confusions on both HuBERT and Meta wav2vec2, and runs Whisper
 `medium.en` (`beam=5`). It is a diagnostic probe, never a hill-climb judge.
+
+## Released affricates against the same reader
+
+`affricate_release.py` uses paired WAVs and English ARPA MFA JSON alignments.
+Give it a tab-separated manifest with a header and one row per matched utterance.
+The columns are `panel`, `body`, `reader`, `stem`, `human_wav`, `human_alignment`,
+`synth_wav` and `synth_alignment`. Paths can be absolute or relative to the manifest.
+The script uses NumPy, SciPy and SoundFile.
+
+```sh
+python3 tools/phone-compare/affricate_release.py pairs.tsv > bands.tsv
+```
+
+Each row identifies a JH, CH or SH and the nearest matched S or Z in the same utterance.
+Word and within-word phone indices start at zero. `relative_gap_db` is the synthetic
+target-minus-control band ratio less the human target-minus-control ratio. Negative values
+mean less 3–7.5 kHz energy relative to 1–3 kHz at the target after accounting for the control.
+A blank records a missing control or unmeasurable spectrum. The `release` and `late` rows
+are separate measurements of the same affricate. Join recognition results by phone occurrence,
+and keep a reader's tokens together when estimating uncertainty across speakers.

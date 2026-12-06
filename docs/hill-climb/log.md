@@ -5172,3 +5172,43 @@ Local raw measurements, the frozen selection protocol and the reader manifest ar
 speech-analysis Python environment to rebuild the token tables from audio and model outputs.
 Typechecking passed. The native leg of `bun run test` stopped on the previously recorded
 male /s/ constriction-band assertion at 6,463 Hz. This stage only measured the current engine.
+
+### Postalveolar friction relative to /s/ within each matched utterance
+
+A common difference in recording colour could contribute to the absolute release gaps.
+For the preceding study's 310 utterance pairs (118 discovery, 128 replication, 64 LibriSpeech),
+we measured the same JH release and the central 30–70% of the nearest matched S in the
+same sentence. We subtracted the S band ratio from the target band ratio separately in each
+recording, then compared synth with human. This removes a common offset in the two log ratios.
+It still includes differences in how each speaker and synthetic voice makes S. Each pair
+used the same control occurrence on both sides, selected before looking at its spectrum.
+
+| Synth minus human, JH relative to S | Male pairs | Median difference | Female pairs | Median difference |
+| --- | ---: | ---: | ---: | ---: |
+| ARCTIC BDL/SLT | 18/27 | −3.3 dB | 17/27 | −9.1 dB |
+| ARCTIC RMS/CLB | 14/21 | −3.5 dB | 16/21 | −18.3 dB |
+| LibriSpeech test-clean | 32/38 | −5.5 dB | 33/38 | −16.6 dB |
+
+In LibriSpeech, 34/38 releases per body were measurable. Two male targets and one female
+target with measurable releases lacked a scorable S. The lower contrast occurred in 22/32
+male and 30/33 female pairs. All 32 readers contributed. Giving each reader equal weight,
+the median difference was −4.2 dB for men and −16.6 dB for women. The 95% percentile
+intervals from 10,000 reader-level bootstrap draws were [−9.3, −0.5] and [−21.7, −8.8] dB.
+The fixed late-window check yielded −6.2/−13.9 dB per token. Relative to voiced Z, the
+release medians were −3.6/−9.0 dB, with both reader-level intervals crossing zero.
+
+The SH-to-S contrast was also lower in all six panel/body groups. LibriSpeech had
+11 male and 18 female SH pairs (−4.8/−15.6 dB). The CH-to-S comparison had only five
+male and one female scorable release in LibriSpeech. Together with the preceding recognition
+results, this localizes a reproducible difference in postalveolar versus alveolar friction,
+especially in the female voice. Its size depends on the reference consonant. The same
+recordings supply both stages, so the second measurement adds a within-utterance control
+without adding new readers.
+
+The paired reader manifest, frozen protocol and token and reader summaries are in local
+`out/hill/paired-place-9920/`. The reusable measurement is
+`tools/phone-compare/affricate_release.py`; its manifest format is in the adjacent README.
+Its 1,011 shared raw release and late-window band measurements matched the previous calculation
+within 0.000001 dB. Identical-input controls returned exactly zero on all 149 scorable
+comparisons. Typechecking passed. The native suite again stopped at the known male /s/
+assertion. This stage changed the diagnostic and left the voice at `9920f43`.
