@@ -782,7 +782,18 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     } else {
         None
     };
-    for (vi, s) in segs.iter_mut().enumerate() {
+    for vi in 0..segs.len() {
+        // A backed GOOSE after a labial or dorsal consonant lowers as it
+        // retracts. Horizontal retraction alone can close the soft palate.
+        let backed_goose = connected_en && segs[vi].ipa == "u\u{031F}"
+            && segs[vi].stress == Some(1) && !segs[vi].glide_from && segs[vi].dur / rate >= 0.120
+            && vi > 0 && !segs[vi - 1].word_end
+            && matches!(segs[vi - 1].ipa, "p" | "b" | "f" | "v" | "m" | "k" | "g" | "ɡ" | "h")
+            && (segs[vi].word_end || !segs.get(vi + 1).is_some_and(|s| matches!(s.ipa, "l" | "ɫ" | "ɹ")));
+        let tongue_shift = |key, offset| {
+            if backed_goose && matches!(key, ArticKey::TbX | ArticKey::TbY) { 0.5 * offset } else { offset }
+        };
+        let s = &mut segs[vi];
         let v = vowel_artic(s.ipa, body);
         if let Some(mut v) = v {
             if let Some(n) = schwa.as_ref() {
@@ -803,10 +814,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             if spoken && !s.glide_from {
                 if let Some((dx, dy)) = spoken_shift(s.ipa, body) {
                     if let Some(x) = v.get(ArticKey::TbX) {
-                        v.set(ArticKey::TbX, x + dx);
+                        v.set(ArticKey::TbX, x + tongue_shift(ArticKey::TbX, dx));
                     }
                     if let Some(y) = v.get(ArticKey::TbY) {
-                        v.set(ArticKey::TbY, y + dy);
+                        v.set(ArticKey::TbY, y + tongue_shift(ArticKey::TbY, dy));
                     }
                 }
             }
@@ -815,7 +826,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     for (name, dx) in rows {
                         if let Some(k) = ArticKey::from_name(name) {
                             if let Some(x) = v.get(k) {
-                                v.set(k, x + dx);
+                                v.set(k, x + tongue_shift(k, *dx));
                             }
                         }
                     }

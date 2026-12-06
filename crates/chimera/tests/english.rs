@@ -2261,3 +2261,36 @@ fn diphthong_offglide_affricate_binds_across_the_word() {
     assert!(plan_of("Two shy chairs.", true, Some(true)).gestures.iter().all(|g| g.label_str() != "diph-affricate-hold"));
     assert!(plan_of("Two shy chairs.", false, None).gestures.iter().all(|g| g.label_str() != "diph-affricate-hold"));
 }
+
+#[test]
+fn stressed_goose_after_a_labial_backs_and_lowers_together() {
+    use chimera::anatomy::human::ArticKey::{LipAp, TbX, TbY};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    for body in ["male", "female"] {
+        let posture = |text: &str, shift| {
+            let phrases = g2p().to_phrases(text);
+            assert_eq!(phrases.len(), 1);
+            let opts = PlanOptions {
+                body: body.into(), english_speech: true, rate: Some(0.86),
+                phone_shift: shift, ..Default::default()
+            };
+            let plan = plan_utterance(&phrases[0].segments, &opts);
+            plan.gestures.iter().find(|g| g.label_str() == "u\u{031F}").unwrap().targets
+        };
+        let labial = posture("They moved it.", None);
+        let coronal = posture("They took two.", None);
+        assert!(labial.get(TbX).unwrap() < coronal.get(TbX).unwrap());
+        assert!(labial.get(TbY).unwrap() < coronal.get(TbY).unwrap());
+        assert_eq!(labial.get(LipAp), coronal.get(LipAp));
+
+        for text in ["Move.", "They saw the pool."] {
+            let ordinary = posture(text, None);
+            assert_eq!(ordinary.get(TbX), coronal.get(TbX), "{text}");
+            assert_eq!(ordinary.get(TbY), coronal.get(TbY), "{text}");
+        }
+        let shifted = posture("They moved it.", Some([("u\u{031F}".into(),
+            [("tbX".into(), 0.1)].into())].into()));
+        assert!((shifted.get(TbX).unwrap() - labial.get(TbX).unwrap() - 0.1).abs() < 1e-12);
+    }
+}
