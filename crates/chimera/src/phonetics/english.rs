@@ -175,7 +175,10 @@ fn habitual_used(words: &[(String, bool)], tags: &[Pos], i: usize) -> bool {
         && (i == 1 || listed("and but when while because although though if", &words[i - 2].0))
         && words[i + 1].0 == "to" && !words[i + 1].1
         // "dance" and other bare infinitives can receive the noun tag after "to".
-        && (matches!(tags[i + 2], Pos::VerbBase | Pos::Noun) || matches!(words[i + 2].0.as_str(), "be" | "have"))
+        && (matches!(tags[i + 2], Pos::VerbBase | Pos::Noun)
+            || matches!(words[i + 2].0.as_str(), "be" | "have")
+            // In "used to sing" the tagger reads the bare verb as a participle.
+            || (tags[i + 2] == Pos::VerbIng && listed("bring cling ding fling ping ring sing sling spring sting string swing wing wring zing", &words[i + 2].0)))
 }
 
 fn pos_verb(pos: Pos) -> bool {

@@ -537,11 +537,13 @@ fn habitual_used_to_keeps_one_unvoiced_groove_before_to() {
         base_ipa(words.find(|(word, _)| word.as_str() == "used").unwrap().1)
     };
     let g = g2p();
-    for text in ["We used to run.", "When she used to dance, everyone watched.", "There used to be a road."] {
+    for text in ["We used to run.", "When she used to dance, everyone watched.", "There used to be a road.",
+                 "We used to sing beside the river.", "He used to ring the bell.", "She used to wring out the cloth."] {
         assert!(used(g, text).ends_with('s'), "{text}");
     }
     for text in ["We used two ropes.", "It was used to open the gate.", "The tool I used to fix it broke.",
-                 "They are used to rain.", "I *used* to live here.", "They used the car.", "They used to their advantage a hidden trap."] {
+                 "They are used to rain.", "I *used* to live here.", "They used the car.", "They used to their advantage a hidden trap.",
+                 "The boys got used to running.", "They are used to being here.", "The line I used to string the beads broke."] {
         assert!(used(g, text).ends_with("zd"), "{text}");
     }
     assert!(base_ipa(&g.word("used", false)).ends_with("zd"));
