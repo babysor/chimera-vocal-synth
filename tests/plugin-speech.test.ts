@@ -12,7 +12,7 @@ await initEngine();
 let clock = 0;
 mock.module("../src/audio/AudioEngine.ts", () => ({ engine: { onPlanned: () => () => undefined, voiceClock: () => clock, schedule: () => 1, setSpokenEnglish: () => undefined } }));
 const { EnglishG2P, planPhrases } = await import("../src/wasm/engine.ts");
-const { followSpoken, spokenWordNow, currentPlan, speakText } = await import("../src/ui/speech.ts");
+const { followSpoken, spokenWordNow, currentPlan, speakText, transcribe } = await import("../src/ui/speech.ts");
 const { wordSpans } = await import("../src/ui/words.ts");
 
 const g2p = new EnglishG2P();
@@ -20,6 +20,13 @@ g2p.setDictionaryText(gunzipSync(readFileSync(new URL("../public/data/cmudict.tx
 const phrases = g2p.toPhrases("Hello there.");
 const plan = planPhrases(phrases, { body: { female: 0, child: 0 }, t0: 0 });
 const T0 = 10;
+
+test("a closed choice still displays a question mark in the spoken transcription", () => {
+  const choices = g2p.toPhrases("Which would you like: tea, coffee, or juice?");
+  expect(choices.at(-1)?.intonation).toBe("alternative");
+  expect(transcribe(choices).endsWith("?")).toBe(true);
+});
+
 /** The voice clock in the middle of the first word. */
 const first = wordSpans(phrases, plan)[0];
 const DURING_FIRST_WORD = T0 + (first.t0 + first.t1) / 2;
