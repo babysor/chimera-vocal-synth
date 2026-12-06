@@ -2469,3 +2469,34 @@ fn raw_ipa_keeps_the_spoken_style_and_its_nasal_cluster_durations() {
         }
     }
 }
+
+#[test]
+fn oral_mouth_offglide_keeps_its_own_tongue_and_jaw_in_running_english() {
+    use chimera::anatomy::human::{ArticKey::{Jaw, LipAp, LipProt, TbX}, BodyMix};
+    use chimera::phonetics::planner::{plan_utterance, PlanOptions};
+
+    let posture = |text: &str, body: BodyMix, ipa_input: bool| {
+        let phrases = g2p().to_phrases(text);
+        let opts = PlanOptions { body, english_speech: true, ipa_input, ..Default::default() };
+        let plan = plan_utterance(&phrases[0].segments, &opts);
+        plan.gestures.iter().find(|g| g.label_str() == "ʊ\u{031F}").unwrap().targets
+    };
+    for (body, weight) in [(BodyMix::MALE, 1.0), (BodyMix::new(0.5, 0.0), 0.5),
+        (BodyMix::FEMALE, 0.0), (BodyMix::CHILD, 0.0)] {
+        let oral = posture("They shout today.", body, false);
+        let citation = posture("Shout.", body, false);
+        assert!((citation.get(TbX).unwrap() - oral.get(TbX).unwrap() - 0.175 * weight).abs() < 1e-10);
+        assert!((oral.get(Jaw).unwrap() - citation.get(Jaw).unwrap() - 0.175 * weight).abs() < 1e-10);
+        assert_eq!(oral.get(LipAp), citation.get(LipAp));
+        assert_eq!(oral.get(LipProt), citation.get(LipProt));
+        for text in ["They count today.", "They took a book.", "They say now."] {
+            let other = posture(text, body, false);
+            let literal = posture(text, body, true);
+            assert_eq!(other.get(TbX), literal.get(TbX), "{text}");
+            assert_eq!(other.get(Jaw), literal.get(Jaw), "{text}");
+        }
+        let typed = posture("They shout today.", body, true);
+        assert_eq!(typed.get(TbX), citation.get(TbX));
+        assert_eq!(typed.get(Jaw), citation.get(Jaw));
+    }
+}
