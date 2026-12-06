@@ -4980,3 +4980,68 @@ vowel. All waveform comparisons use the engine, including both bodies.
   export. The pool includes the difficult female *food*. No listener votes were available at
   this checkpoint. Source charts, named failures and paired rows are under
   `out/hill/exp243/{phrasing,motion,joint}`. Reference speech stays outside Git.
+
+### 244. Frication at the end of a spoken English word (screened)
+
+Six EUSTACE readers provided 122 hand-labelled coda tokens. The final-versus-medial
+frication difference for *fish* was 78/69 ms for the two sex groups, against 35/60 ms
+in the synth using the common aligner. For *mace* the figures were 66/78 and 20/45 ms.
+The female *fish* difference was only 9 ms, below the 20 ms minimum. The waveform's
+high-band measurement gave a different estimate. TSP stop–sibilant clusters also
+failed to show the same shortage in both voices. Neither finding justified extending
+the source's frication.
+
+### 245. Word grouping, weak-syllable pitch and pressure, and short vowels (trials reverted)
+
+- Keeping the vowel before a weak preposition joined to the next word reduced the
+  timing error against four additional ARCTIC readers, from 144 to 43 ms for the
+  male voice and 141 to 38 ms for the female voice. The new sentence WER rose from
+  2 to 7 errors in 256 words. Keeping the cut and removing 40 ms of idle time
+  improved a separate set of 28 LibriSpeech utterances by 19 ms male and 15 ms
+  female. Only 7 of 15 female intervals improved. The shorter cut after a
+  consonant-final object from experiment 243 remains the supported case.
+- The final /i/ in words such as *happy* was too quiet compared with the primary
+  vowel in the same recorded word. Removing the planned close-vowel pressure dip
+  reduced level error on different TSP readers from 5.97 to 4.19 dB male and
+  5.29 to 3.63 dB female. The reduced syllable overtook its primary in several
+  female readings. Fresh WER rose from 9 to 12/246, and both voices lost *muddy*.
+  An independently measured five-point envelope gave no consistent shared pressure-timing
+  correction. Removing a voiced-coda length factor before the next syllable of
+  *heavy* and similar words gave only 2.9 ms gain for male LibriSpeech and 4.0 ms
+  for female TSP. These trials stayed out of the engine.
+- Raising a reduced posttonic vowel to the secondary pitch tier often closed
+  an excessive within-word pitch gap. In 80 additional ARCTIC sentences, the
+  fixed-window mean error fell from 4.31 to 2.79 semitones on 24 eligible male
+  texts and from 5.76 to 3.68 on 28 female texts. Re-aligning the waveforms also
+  showed a reduction. On 24 further lexical contexts, WER rose from 16 to 20/296,
+  above the two-edit limit. *Shone* became *shown* twice, and the female *pilot*
+  changed to *pay just*. Training held at 4/302, expressive at 0/184 and held
+  WER went from 17 to 19/300 against the experiment 243 joint build. All 50 CSD
+  waveforms, note reports and 24 cross-mode waveforms matched. The source and
+  regression test are preserved in isolated commit `aa739b1`.
+- The combined experiment 243 runtime benchmark was rebuilt for both revisions
+  in the same source path. The two complete executables matched byte for byte.
+  Their six alternating os=2 medians were 38.35% and 38.30% of a core. In the
+  rebuilt WASM suite both revisions had the same pre-existing plain-IPA failure.
+  Detailed measurements and full-sentence local listening trials are in
+  `out/hill/exp243/joint` and `out/hill/exp245`.
+
+### 246. The pitch peak in a final monosyllable with a voiced coda (trial reverted)
+
+For ordinary declaratives ending in words such as *bell* or *room*, moving the
+accent and fall earlier brought the high region closer to 26 reserved US texts
+and 30 Canadian texts. On complete matched US recordings the normalized peak-time
+errors fell from .420 to .326 and .330 to .226 of a vowel for male/female voices.
+In Canada they fell from .290 to .194 and .242 to .175. The Canadian female
+gain missed the .07 requirement, and the US female onset-to-tail pitch-fall error
+grew by .72 semitones. New sentence WER held at 7/354. A separate look through
+the following sonorant found too few reliably voiced late-coda frames in the
+men's recordings to support moving the boundary tone. The trial remains local
+in `out/hill/exp246/nuclear`.
+
+The widely quoted 0.37% of synth phones shorter than 45 ms came from planned
+phones. With the same aligner on both sides, 3,552 male and 3,811 female matched
+ordinary word-internal or word-edge phones gave **16.0% and 16.2%** below 45 ms
+in the synth. The respective human pairs gave 15.5%/10.1% and 18.2%/11.4%.
+No phone family passing the text and vocabulary minima had a consistent 15-point
+shortage against all four readers and excess duration at the same local rate.
