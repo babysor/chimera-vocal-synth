@@ -784,6 +784,28 @@ fn a_correction_keeps_its_contrast_inside_its_own_sentence() {
 }
 
 #[test]
+fn explicitly_focused_function_words_take_their_strong_vowel() {
+    let focused = |g: &EnglishG2P, text: &str| {
+        let mark = g.to_phrases(text).into_iter().flat_map(|p| p.segments).find(|s| s.pitch_role == 1).unwrap();
+        (base_of(&mark.ipa).to_string(), mark.stress)
+    };
+    for (text, vowel) in [
+        ("We *can* fix it.", "æ"), ("Give it *to* Ruth.", "u"),
+        ("It is *a* choice.", "eɪ"), ("This is *the* place.", "i"),
+        ("Bread *and* milk.", "æ"), ("Put it *in* storage.", "ɪ"),
+        ("*There* is a key.", "ɛ"),
+    ] {
+        assert_eq!(focused(g2p(), text), (vowel.into(), Some(1)), "{text}");
+    }
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("the\tDH EY1\ncan\tK EH1 N\n");
+    assert_eq!(focused(&custom, "*The*"), ("eɪ".into(), Some(1)));
+    assert_eq!(focused(&custom, "*Can*"), ("ɛ".into(), Some(1)));
+    assert_eq!(base_ipa(&g2p().word("the", false)), "ðə");
+    assert_eq!(base_ipa(&g2p().word("can", true)), "kən");
+}
+
+#[test]
 fn a_repeated_content_word_yields_its_accent() {
     let given = "The dark blue car hit the blue truck.";
     assert_eq!(role_of(given, "blue", 0), 0, "first blue is new");

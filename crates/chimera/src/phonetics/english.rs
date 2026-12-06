@@ -1121,7 +1121,12 @@ impl EnglishG2P {
             for (i, (w, focused)) in words.iter().enumerate() {
                 let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
                 let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
-                let mut ws = self.word_pos(w, true, Some(tags_all[i]), prev, next);
+                let emphasized = *focused && is_function_word(w);
+                let mut ws = if emphasized {
+                    self.focused_function_word(w, tags_all[i], prev, next)
+                } else {
+                    self.word_pos(w, true, Some(tags_all[i]), prev, next)
+                };
                 let Some(last) = ws.last_mut() else { continue };
                 last.word_end = Some(true);
                 spoken.push(ws);
@@ -1133,11 +1138,11 @@ impl EnglishG2P {
             // Existential "there" loses stress while keeping /ɛ/ (matching TSP EH1 + R and "their");
             // locative/adverbial and phrase-final "there" keeps primary stress like "here"/"where".
             for k in 0..spoken.len() {
-                if said[k] == "to" && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa)) {
+                if said[k] == "to" && !focus_said[k] && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa)) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.ipa = variant_of("ə").to_string();
                     }
-                } else if said[k] == "there" && there_unstressed(&said, &tags, k) {
+                } else if said[k] == "there" && !focus_said[k] && there_unstressed(&said, &tags, k) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(0);
                     }
@@ -1266,6 +1271,20 @@ impl EnglishG2P {
     /// One word → segments with lexical stress. `reduce`: weak forms of function words (speech).
     pub fn word(&self, w: &str, reduce: bool) -> Vec<Segment> {
         self.word_pos(w, reduce, None, "", "")
+    }
+
+    /// A focused function word uses its stressed pronunciation. The bundled dictionary's
+    /// first entries for these four words are weak. A caller's different entry takes priority.
+    fn focused_function_word(&self, w: &str, pos: Pos, prev: &str, next: &str) -> Vec<Segment> {
+        let entry = self.dict.as_ref().and_then(|dict| dict.get(w)).map(String::as_str);
+        let strong = match (w, entry) {
+            ("a", Some("AH0")) => "EY1",
+            ("the", Some("DH AH0")) => "DH IY1",
+            ("and", Some("AH0 N D")) => "AE1 N D",
+            ("in", Some("IH0 N")) => "IH1 N",
+            _ => return self.word_pos(w, false, Some(pos), prev, next),
+        };
+        arpabet_to_segments(strong)
     }
 
     /// `pos` selects homograph readings in sentence context. `None` is citation form.
