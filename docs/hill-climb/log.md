@@ -4672,6 +4672,16 @@ source interaction is in `combined-targets/stage/contrast/per-item-recognition.j
 The frozen CLI hash, benchmark trials, CSD report and native test comparisons
 are in `validation/`.
 
+A follow-up screen checked the local level hypothesis raised by parallel Exp 240
+against the frozen Exp 239 engine. There were 27 natural examples with a stressed
+vowel followed by word-final /d/ and a vowel-initial *on, of, at, a* or *an*.
+Seven recordings across five texts retained an exact aligned V–D–V sequence in
+both human and synthetic speech, all before *on*. The signed difference in
+the relative level of the second vowel (synthetic minus human) was +4.32/+4.56 dB
+on the two male splits and +4.92/−4.64 dB on the two female splits. Three of
+the four cells had only one text. This evidence did not support a general gain
+change. Counts and paired RMS measurements are in `out/hill/exp239/d-on/`.
+
 ### 240. Rising-terminal decay and a short final nucleus (reverted, track 1)
 
 - Hypothesis: Marked intonation sits 0.5–0.8 UTMOS under statements because phrase-final
