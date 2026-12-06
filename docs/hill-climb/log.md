@@ -4529,3 +4529,145 @@ The local protocol, scoring script and prospective sentences are in `out/hill/ex
 The official report is `final/prosody_report.json`. Paired acoustic measurements are in
 `transfer/`, and the CSD verdict, test inventories, benchmark trials and WAV hashes in
 `validation/`.
+
+## 239. Weak articles, marked focus, closed choices and paragraph timing
+
+Exp 238 (`4bbcfa9`) supplied the control. Independent worktrees used TSP phone
+alignments, paired acoustic measurements, Whisper medium.en beam 5 and UTMOS22.
+The development and replication texts were fixed before each candidate. The
+common screen used 40 training, 28 expressive, 36 NLP and 48 new general readings.
+Its limits were +1 percentage point WER and −0.05 UTMOS per group, +0.03 total
+prosody gap, +0.10 for any pillar and +10% compute. The formal held set was
+reserved for one evaluation after the combined engine was selected.
+
+**Retained English changes**
+
+- Within a phrase, unstressed *the* uses /i/ before a pronounced vowel,
+  including *the hour*. A /j/ or /w/ onset keeps the consonant reading. The
+  rule respects a custom dictionary entry and explicit focus. Of 84 aligned
+  TSP recordings, 77 had IY0. The measure compares F1 and F2 at the article
+  center to the same human recording, using Bark distance.
+- An explicit accent such as `*can*` or `*to*` now selects the stressed
+  dictionary form. Built-in weak entries for *a, the, and, in* have strong
+  counterparts. Tests also cover dictionary overrides and unmarked speech.
+- Implicit contrast in *X, not Y* and *not X, Y* stops at the sentence
+  terminator. A neutral sentence next to the correction recovers its own
+  nuclear pitch. The reference is a separate rendition of the same sentence.
+- In a closed choice such as *Which would you like: tea, coffee, or juice?*,
+  the final option falls and retains the question's respiratory gestures.
+  A fresh polar question after the colon keeps its rise. A whole-statement
+  substitution had missed the preregistered recognition margin by one word
+  on the 72-word development split.
+- Each new linked chain starts on the emitted paragraph clock. Its calibrated
+  pitch span stays intact. In isolation this corrected the 30 ms displacement
+  of all 50 affected second sentences in 64 two-sentence renders. The other
+  14 paragraphs and 128 constituent sentences were byte-identical. A broader
+  duration-preview rewrite also changed 34/40 ordinary training WAVs and
+  moved their EndVQ gap from 0.438 to 0.484.
+
+**Combined target scores.** The frozen engine was `ad582bd`. Five
+target suites contained 416 renders, including standalone sentences used as
+references. Identical WAVs and phone timelines reproduced the isolated
+scores on all 84 article, 36 focus and 52 choice renders. Different WAVs were
+rescored. Each of the 15 target groups kept or lowered its Whisper error count.
+The largest UTMOS decline was 0.032 on the focus development subset.
+
+| Target suite | Whisper errors, Exp 238 → 239 | UTMOS22, Exp 238 → 239 |
+|---|---:|---:|
+| Weak article before a vowel | 51 → 38 / 731 | 3.445 → 3.596 |
+| Explicit function-word focus | 30 → 27 / 166 | 3.666 → 3.679 |
+| Sentence-scoped contrast | 24 → 23 / 332 | 3.683 → 3.701 |
+| Closed wh-choices and polar controls | 21 → 21 / 454 | 3.630 → 3.707 |
+| Paragraph restart timing | 64 → 63 / 960 | 3.685 → 3.719 |
+
+For the article, male/female formant-distance means were 2.468/2.662 →
+0.822/1.225 Bark on development and 2.425/2.748 → 0.844/1.123 on replication.
+All 24 marked-function-word vowel targets moved closer to the reference.
+Neutral nuclear F0 next to a correction was within 0.045–0.062 st of the
+standalone sentence across all four sex/split means, from 1.98–2.11 st.
+Choice-question UTMOS improved by 0.185, 0.126 and 0.064 on development,
+replication and eight further texts. The 50 displaced sentence boundaries
+went from 30 to 0 ms on the emitted plan. The measured silent-gap MAE went
+from 23.70 to 2.48 ms and first-vowel registration MAE from 23.64 to 0.64 ms.
+
+**Other experiments**
+
+- Removing the 20 ms vowel allowance after unaspirated /sp st sk/ improved
+  TSP acoustic duration MAE by 3.57 ms on development and 15.71 ms on
+  replication. The development female error grew by 1.43 ms and training
+  Whisper errors rose from 4 to 10/302. Reducing the final weak vowel of a
+  polysyllable at a flat cut improved development MAE by 2.22 ms and replication
+  by 11.88 ms. Only 10/17 texts were as good or better.
+- Across 174 human recordings, 193 of 406 vowel-to-stop locations had an exact
+  admissible acoustic match. The eight medians for tongue-tip /t d/ and lip
+  /p b/ closure, split by sex and by independent text list, ranged from
+  −5.88 to +4.14 ms relative to their human matches. None reached the +5 ms
+  latency needed to justify a critical-damping trial. Of 39 additional
+  same-stop word boundaries, only the two voices of *back kept* triggered the
+  actual automatic-cut path. This supplies one text for transfer beyond /t t/.
+- A Grok CLI subagent proposed weak *and* before a different-place stop. All
+  41 eligible renders changed after eliding /d/. The absolute high-frequency
+  transient error got worse in both sexes on both splits. On new sentences
+  Whisper errors rose from 10 to 17/218. The source of the transient remains
+  unresolved.
+- The expected excessive glottal dip after prevocalic *the* had opposite signs
+  across the replication voices (+3.40/−0.69 dB). Delaying a weak final vowel's
+  abduction left WER unchanged and gained only 0.002/0.003 UTMOS on two sets.
+
+**Interaction that changed the decision.** A sixth candidate partitioned shimmer
+and sheen at the scored exhale. In isolation all 40 TSP first sentences then
+matched their separately rendered audio sample for sample when another sentence
+was appended. HNR-drop MAE improved from 4.829 to 3.942 dB on 19 development
+recordings and from 4.009 to 3.807 dB on all 20 replication recordings. Whisper
+errors fell from 24 to 22/326. When combined with sentence-scoped contrast the
+female *Maya bought a blue gown* paragraph added two errors. Each intervention
+alone produced three edits on that recording, and the pair produced five. Its
+first 74,017 samples exactly matched the independent reading. The paragraph
+still missed the +1 pp development WER margin (9→11/94). The five-change
+combination restores 9/94 and preserves the contrast F0 gain. The source
+experiment and regression tests remain on the local `exp/239-tail` branch.
+
+**Formal speech and cross-mode verification.** In the single frozen held run
+the Subset-A WER stayed at 23/602 (4/302 train and 19/300 held). The total
+UTMOS rose from 3.8312 to 3.8338 and held UTMOS from 3.7994 to 3.8045. All
+40 training WAVs and 38 of 40 held WAVs were byte-identical to Exp 238.
+Expressive WER held at 0/184 and NLP at 4/360. Their UTMOS rose from
+3.7318 to 3.7390 and 3.6508 to 3.6540. The 24 new general texts in both
+voices had one extra word error (6→7/450) and UTMOS rose from 3.6654 to
+3.6973. The formal gap stayed at 0.435, with MacroF0 0.151, MicroF0 0.151,
+Rhythm 0.998 and EndVQ 0.438. All 50 English CSD `a` WAVs and the per-note
+report matched Exp 238 byte for byte (train 0.560, held 0.720). All 24
+auxiliary float WAVs for singing, live, four non-English languages and IPA
+matched as well.
+
+**Engineering verification.** Four alternating single-core benchmark pairs
+gave median `os=2` loads of 38.25% on Exp 238 and 38.15% on the retained
+engine. An earlier pass that shared the CPU quota with Chromium and the native
+test workers ranged from 38% to 133%. The four-pair comparison put the browser
+and test workers on separate cores. Typecheck and the production build passed.
+The rebuilt WASM suite passed 128/129, including the new Speak transcription
+regression. The remaining IPA weak-vowel/coda assertion also failed on Exp 238.
+The standard `bun run test` stopped at the existing beatbox fixture whose first
+mismatch is sample 12. With the fixtures in Git the native suite had 493 passes,
+24 failures and three ignored; the same 24 tests failed in the control. After
+two consecutive golden updates the 21 fixture hashes matched the blessed Exp
+238 snapshots. Ten of those fixtures already differed from the versions in Git.
+The second blessing and subsequent unblessed run both gave 505 passes, 12
+failures and three ignored. Exp 238 had 499 passes with the identical failure
+inventory. The experimental worktree restored its original fixtures. Rerendering
+the same four-sentence paragraph with both voices took a median 11.05 versus
+11.18 seconds of CPU time across three interleaved pairs.
+
+The plugin harness passed all 126 checks on both engines in headless Chromium.
+The browser harness finished its desktop and mobile scenarios and reported
+zero console errors on the frozen engine. The shell wrapper lost the numeric
+status on that full run; the final screenshots and report were recorded.
+The default Speak text produced identical serialized WASM phrases and gesture
+plans with the two engines in both adult voices at the UI's reading rate.
+
+Local evidence is under `out/hill/exp239/`. The formal report is
+`final/prosody_report.json`, the split-by-split acoustic and recognition
+results are in `combined-targets/scoped/summary.json`, and the rejected
+source interaction is in `combined-targets/stage/contrast/per-item-recognition.json`.
+The frozen CLI hash, benchmark trials, CSD report and native test comparisons
+are in `validation/`.
