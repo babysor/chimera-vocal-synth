@@ -287,8 +287,9 @@ fn a_closed_choice_keeps_question_breath_and_falling_pitch() {
     let question = plan(Intonation::Question);
     let statement = plan(Intonation::Statement);
     assert_eq!(choice.segments, question.segments);
+    // Unused target channels are NaN sentinels; compare the observable serialized gestures.
     let subset = |p: &chimera::phonetics::Plan, pitch| p.gestures.iter()
-        .filter(|g| (g.label_str() == "pitch") == pitch).copied().collect::<Vec<_>>();
+        .filter(|g| (g.label_str() == "pitch") == pitch).map(|g| serde_json::to_value(g).unwrap()).collect::<Vec<_>>();
     assert_eq!(subset(&choice, true), subset(&statement, true));
     assert_eq!(subset(&choice, false), subset(&question, false));
 }
