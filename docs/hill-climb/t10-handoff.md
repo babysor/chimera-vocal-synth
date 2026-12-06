@@ -112,7 +112,8 @@ Exp 233 + Exp 235 已把四柱白盒韵律总差从 Exp 232 的 **`1.175` 压到
 - **词界位置**。Exp 235 的 *slid on* 和 *a narrow* 都在同一短语，音素计划间隔均为 0 ms。实际切口在 *canoe | slid*（200 ms）和 *traveler | discovered*（170 ms）。实验按规划器标出的切口选例，留出集 WER 用于候选冻结后的汇报。
 - **词首 /tʃ/ 的局部供气**。Exp 237 在中段重读元音前加强释爆供气，首批新句错词 21/200 → 19/200，收益集中在一个词。换 12 个目标词后两版均为 17/176，另 11 句 TSP 配对文本均为 11/166。当前参数淘汰。三路证据见[实验 237](log.md#237-three-independent-english-reading-experiments)。
 - **Exp 240 T3 已否决（不要重开）**：*slid on* / `V # tʃ` 的音素计划与 Exp 234 相同；回归来自 Exp 235 的陡降肺压、开元音 breath 与闭相 sheen 的**响度/声源**交互（男声 *slid* `/ɪ/` 掉 6 dB，功能词 *on* 反而成响音节；`/ɑ/` 的 F2 在两版引擎里本就是滑音）。32 句前瞻套件基线 **44/384**；截断弱读开元音 breath + 鼻腔 sheen 门控 + 塞擦 jet、减轻 jet + 取消跨词 `/n/` 软腭提前、以及跨词高前元音把后龈 dome 提前到闭塞，均未降低错词（50 / 49 / 44）。详见[实验 240 T3](log.md#240-track-3--affricate-binding-and-d--ɑ-no-engine-change)。
-- **仍可做的 P0**：不要再拧全局 breath/sheen 或 `/tʃ/` 释爆肺压。下一刀应是**局部响度平衡**（例如仅在 `d # 弱读开元音` 上压低功能词相对响度 / 托住前一闭音节，或单独处理 `aɪ/eɪ # tʃ` 的擦音段绑定），并在与 T3 相同的 32 句前瞻套件上验收；`fed/glad/read/kid on` 与 `grey/fresh cheese` 等已干净，不要为它们改全局。
+- **Exp 241 T3**：局部响度（弱读开元音 breath ×0.55，再给闭音节 strength-2 的 +0.11 肺压）把男声 *slid* `/ɪ/` 从 −23.9 拉回 −21.4 dB，但前瞻转写不动（*slid down* 仍在；Exp 234 本来就是 *slid down*）。已回退。跨词双元音尾 `# tʃ` 的短闭塞（约 28 ms，擦音从闭塞处接上，叶尖在边界上托住）留下：前瞻 **49/366 → 47/366**，只动了 *pay cheap*（男声 *paid* → *pay*）。*pitcher* 与 *fresh/left/rich/each* 字节不变。白盒总差仍 0.435，Subset-A 23/602 → 22/602。详见[实验 241 T3](log.md#241-track-3--a-short-seal-on-diphthong-offglide--tʃ-kept-local-d--open-vowel-loudness-reverted)。
+- **仍可做的 P0**：不要再拧全局 breath/sheen、`/tʃ/` 释爆肺压，也不要再为 *slid on* 做弱读开元音的局部响度。`d # ɑ` 听成 *down* 不是这一档响度能翻的（F2 在两版引擎里本就是滑音）。`aɪ/eɪ # tʃ` 里除 *pay cheap* 外（*shy chairs*、*high chin*、*chalk*）这刀也没翻。`fed/glad/read/kid on` 与 `grey/fresh cheese` 等仍干净，不要为它们改全局。
 
 ### P1（白盒最大残余红利 #1）：平滑 Q3→Q4 音高悬崖 + 补齐弱项特殊句型自然度（MacroF0 `0.151 → <0.08`）
 - **实测五分位 F0 弧（相对中位 st）**：

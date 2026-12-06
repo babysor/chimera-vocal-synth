@@ -2189,3 +2189,35 @@ fn connected_english_protects_bursts_links_and_reduces_only_medial_lax_vowels() 
     assert!(old_s < saw_s && old_c < saw_c, "the old closure {old_s}/{old_c} vs {saw_s}/{saw_c}");
     assert!(plan_of("A narrow trail.", true, None).segments.iter().all(|s| s.ipa != "ʔ"), "a narrow is not a hiatus");
 }
+
+#[test]
+fn diphthong_offglide_affricate_binds_across_the_word() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: "male".into(), t0: 0.05, f0: Some(115.0), rate: Some(0.86), english_speech, sung, ..Default::default() },
+        )
+    };
+    let holds = |text: &str, label: &str| plan_of(text, true, None).gestures.iter().filter(|g| g.label_str() == label).count();
+
+    // Offglide # /tʃ/ binds across the word. Same-word *pitcher* and *fresh cheese* do not.
+    // The seal is the short one (~28 ms): a ~50 ms seal was heard as a coda stop.
+    assert_eq!(holds("Two shy chairs faced the wall.", "diph-affricate-hold"), 1);
+    let shy = plan_of("Two shy chairs faced the wall.", true, None);
+    let tsh = shy.segments.iter().find(|s| s.ipa == "tʃ").expect("tʃ");
+    let bind = shy.gestures.iter().find(|g| g.label_str() == "diph-affricate-hold").unwrap();
+    let seal = bind.t1 - tsh.t0;
+    assert!(seal > 0.020 && seal < 0.050, "short seal into the groove, got {seal:.3} s");
+    assert_eq!(holds("The grey cheese smells fine.", "diph-affricate-hold"), 1);
+    assert_eq!(holds("The plain pitcher needs a wash.", "diph-affricate-hold"), 0);
+    assert_eq!(holds("Fresh cheese needs a plate.", "diph-affricate-hold"), 0);
+    assert!(plan_of("Two shy chairs.", true, Some(true)).gestures.iter().all(|g| g.label_str() != "diph-affricate-hold"));
+    assert!(plan_of("Two shy chairs.", false, None).gestures.iter().all(|g| g.label_str() != "diph-affricate-hold"));
+}

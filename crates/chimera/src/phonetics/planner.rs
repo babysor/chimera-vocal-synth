@@ -1341,18 +1341,45 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             Manner::Affricate => {
                 let split = t0 + dur * AFFRICATE_CLOSURE;
                 let spoken_vl = spoken && o.english_speech && def.voicing == Voicing::Voiceless;
-                let c = if spoken_vl {
+                // Diphthong offglide across a word boundary into /tʃ/ (*shy chairs*,
+                // *pay cheap*): a ~50 ms seal, delayed only 15 ms, is heard as its own
+                // coda stop. Keep a short seal (~28 ms) and open it straight into the
+                // groove. Same-word /ɪ tʃ/ (*pitcher*) is not an offglide.
+                let offglide_tsh = spoken_vl
+                    && def.ipa == "tʃ"
+                    && prev_seg.is_some_and(|p| p.glide_from && p.word_end && p.vowel.is_some());
+                let mut c = if spoken_vl {
                     t0 + js_min(affricate_closure_delay(prev_seg), js_max(0.0, split - t0 - 0.025))
                 } else {
                     t0
                 };
+                if offglide_tsh {
+                    c = js_max(t0 + 0.012, split - 0.028);
+                }
                 add_oral(&def.targets, c, split, 2.0 * fast, def.ipa);
+                if offglide_tsh {
+                    // Blade at the postalveolar place for the last 25 ms of the offglide,
+                    // so the short seal is the continuation of that tongue, not a new stop.
+                    gestures.push(
+                        Gesture::new(
+                            t0 - 0.025,
+                            c,
+                            0.018,
+                            0.012,
+                            18.0,
+                            Targets::default().with(ArticKey::TtX, 5.75).with(ArticKey::TtY, 9.55),
+                        )
+                        .label("diph-affricate-hold"),
+                    );
+                }
                 if let Some(mut rel) = def.release.and_then(|r| phoneme(r, body)) {
                     if spoken && o.english_speech && def.voicing == Voicing::Voiced {
                         rel.targets.set(ArticKey::LipProt, 0.45);
                     }
                     let rel_end = if spoken_vl && next_vowel { js_max(split + 0.015, t1 - 0.016) } else { t1 };
-                    oral_gestures_into(&rel, &rel.targets, js_max(t0, split - 0.015), rel_end, 1.4 * fast, def.ipa, gestures);
+                    // Groove is the release target through the short seal.
+                    let fric_at = if offglide_tsh { c } else { split - 0.015 };
+                    oral_gestures_into(&rel, &rel.targets, js_max(t0, fric_at), rel_end, 1.4 * fast, def.ipa, gestures);
                 }
             }
             // Lateral before a tip closure releases its side opening early (experiment 111).
