@@ -1254,7 +1254,12 @@ impl EnglishG2P {
             if soft {
                 for c in &mut cuts {
                     let tail = said.len() - c.0;
-                    let heavy = c.0 >= 5 && tail >= 3;
+                    // Before a weak preposition, count the group after the verb.
+                    // "She found the broken clock | in the corner" has a three-word object.
+                    let short_postverbal_group = !list_after && !focus_said[c.0]
+                        && is_function_word(&said[c.0]) && listed(PHRASE_PREP, &said[c.0])
+                        && verb_at.is_some_and(|v| v < c.0 && c.0 - v - 1 < 5);
+                    let heavy = c.0 >= 5 && tail >= 3 && !short_postverbal_group;
                     let vowel_edge = cut_ends_vowel(&segs, c.0);
                     c.1 = if heavy {
                         JUNCTURE_PAUSE

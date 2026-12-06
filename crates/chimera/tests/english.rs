@@ -369,6 +369,22 @@ fn a_subject_breaks_before_its_finite_verb() {
 }
 
 #[test]
+fn a_weak_preposition_after_a_short_object_takes_a_light_cut() {
+    let g = g2p();
+    for (text, cut_word, pause) in [
+        ("She found the broken clock in the corner.", "clock", 0.0),
+        ("She found the broken clock *in* the corner.", "clock", 0.14),
+        ("Hold the hammer near the end to drive the nail.", "end", 0.14),
+    ] {
+        let phrases = g.to_phrases(text);
+        assert_eq!(phrases.len(), 2, "{text}");
+        assert_eq!(phrases[0].words.last().unwrap(), cut_word);
+        assert_eq!(phrases[0].intonation, Intonation::Flat);
+        assert_eq!(phrases[0].pause, pause, "{text}");
+    }
+}
+
+#[test]
 fn a_second_break_before_a_preposition_or_a_conjunction() {
     let g = g2p();
     let words = |text: &str| g.to_phrases(text).iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | ");
