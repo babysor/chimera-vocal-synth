@@ -5212,3 +5212,46 @@ Its 1,011 shared raw release and late-window band measurements matched the previ
 within 0.000001 dB. Identical-input controls returned exactly zero on all 149 scorable
 comparisons. Typechecking passed. The native suite again stopped at the known male /s/
 assertion. This stage changed the diagnostic and left the voice at `9920f43`.
+
+### Separating the constriction and incisor noise in the /dʒ/ release
+
+The preceding place contrast could come from excess narrow-band constriction noise
+masking the incisor jet. We tested that explanation with the existing
+`CHIMERA_SPEECH_STYLE` switches on `9920f43`. Each of the 116 utterances with a
+measurable JH release and matched S was rendered once with `noiseConstriction=0` and
+once with `noiseTeeth=0`, both supplied as JSON fields. This gave 130 paired sites.
+The predicted effect of muting the constriction was a rise in the JH high/mid ratio
+relative to S, and a smaller absolute gap to the human reading in each panel and body.
+
+Both interventions preserved all 116 phone-timing files and sample counts. Six additional
+renders with the default settings, one per panel and body, matched the archived WAVs
+byte for byte. The experiment used the baseline release and control frames for every
+intervention. All 130 baseline target and control ratios reproduced within 0.000001 dB.
+
+| LibriSpeech, change from the full synthetic voice | Male JH ratio | Male S ratio | Female JH ratio | Female S ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Constriction source muted | −0.04 dB | +0.11 dB | −0.04 dB | +0.17 dB |
+| Incisor source muted | +0.62 dB | −10.29 dB | −1.69 dB | −6.01 dB |
+
+The within-site JH-minus-S contrast moved by −0.06 to −0.28 dB across the six panel/body
+groups when the constriction source was muted. All six changes went against the prediction.
+Muting the incisor source gave an apparent relative improvement in the LibriSpeech women
+(+5.1 dB), while their JH high-band power fell 19.5 dB and their S band ratio fell 6.0 dB.
+The male JH high-band power also fell 19.5 dB. The control consonant accounts for much of
+the relative movement. These independent readings do not support a common adjustment to
+the two noise gains. The spectral shape radiated from the incisor jet through the front
+cavity remains a separate mechanism; experiment 11 previously tested a front-cavity area
+change and experiment 212 tested a female tongue shift, both with regressions.
+
+| 116 utterances | HuBERT JH misses / 130 | Meta JH misses / 130 | Whisper word edits / 1,454 |
+| --- | ---: | ---: | ---: |
+| Full voice | 9 | 4 | 85 |
+| Constriction source muted | 9 | 4 | 97 |
+| Incisor source muted | 25 | 10 | 113 |
+
+On the 124 distinct S controls the two phone models missed 2/1 with the full voice,
+2/1 with constriction muted and 3/4 with the incisors muted. The word edits cover the
+whole sentence. Both interventions used the ordinary CLI as a diagnostic and were discarded.
+The local `out/hill/paired-friction-source-9920/` contains the prewritten protocol,
+render manifest, timing checks, model outputs and per-site measurements. Typechecking passed.
+`bun run test` again stopped on the existing male /s/ constriction-band assertion.
