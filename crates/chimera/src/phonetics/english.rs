@@ -1364,7 +1364,9 @@ impl EnglishG2P {
                 for s in segs.iter_mut() {
                     s.stress = Some(0);
                     // short function words reduce toward schwa ("of" → əv, "and" → ənd), except /i ɪ eɪ aɪ oʊ/
+                    // A medial choice can keep its rounded nucleus without acquiring an accent.
                     if nv == 1
+                        && !(clean == "or" && !prev.is_empty() && !next.is_empty())
                         && let Some(r) = reduce_vowel(&s.ipa)
                         && !["you", "do", "to", "who", "not", "no"].contains(&clean)
                     {

@@ -66,6 +66,8 @@ and the CLI) under a React UI. See the README.
 - **English paragraph plans respect sentence boundaries.** A correction accents words in its
   own sentence. After an automatic phrase cut, the next sentence starts on the emitted clock
   at the requested pause. Check both with `cargo test -p chimera --test english sentence`.
+- **English alternatives keep an audible vowel in medial `or`.** Check its rounded nucleus and
+  zero stress with `cargo test -p chimera --test english medial_or`.
 
 ## Checks
 

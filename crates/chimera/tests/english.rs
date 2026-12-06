@@ -431,6 +431,21 @@ fn prepositions_without_a_weak_form_keep_their_vowel() {
 }
 
 #[test]
+fn medial_or_keeps_its_rounded_vowel_without_an_accent() {
+    let g = g2p();
+    for text in ["A fine or an official warning.", "They stood or fell."] {
+        let phrases = g.to_phrases(text);
+        let (_, segments) = phrases.iter()
+            .flat_map(|p| p.words.iter().zip(p.segments.split_inclusive(|s| s.word_end == Some(true))))
+            .find(|(word, _)| word.as_str() == "or").unwrap();
+        assert_eq!(base_ipa(segments), "ɔɹ", "{text}");
+        assert_eq!(segments[0].stress, Some(0), "{text}");
+    }
+    assert_eq!(base_ipa(&g.word("or", true)), "əɹ");
+    assert_eq!(g.word("or", false)[0].stress, Some(1));
+}
+
+#[test]
 fn a_cross_word_flap_needs_a_reduced_following_vowel() {
     let g = g2p();
     let said = |text: &str| base_ipa(&g.to_phrases(text).into_iter().flat_map(|p| p.segments).collect::<Vec<_>>());
