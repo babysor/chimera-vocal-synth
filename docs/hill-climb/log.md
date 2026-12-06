@@ -5075,3 +5075,54 @@ Native tests gained the nasal regression and retained the baseline's 12 failing
 tests. The wasm suite retained its existing IPA weak/coda failure. Type checking
 and the production build passed. Records and before/after recordings are in
 `out/hill/exp247/a14` and `out/hill/exp243/motion/cluster-listen`.
+
+### 248. Shorten the pause after a simple three-word subject (retained on the overnight branch)
+
+A short subject such as *The red paper* received the same .14 s pause as a
+heavy subject. Joining its phrase to the verb moved the end of the subject's
+vowel too early and reduced UTMOS on new texts by .056. Keep the two phrases
+and use a .04 s pause only at an existing nonzero cut after a determiner, one
+modifier and a noun. The before/after group represents 0.6–1.4% of ordinary
+sentences across four samples.
+
+On 72 unselected-for-audio texts from 67 new train-clean-360 readers, the
+integrated engine matched the relevant vowel nuclei, coda and onset for 35
+male and 32 female tokens. Mean error in the two-nucleus interval went from
+184.5 to 135.9 ms and 176.5 to 126.5 ms. The 30 dB quiet-run error went from
+99.2 to 39.1 ms and 113.0 to 62.0 ms. The new 30-sentence trigger panel moved
+12→11/676 ASR errors; both sets of 16 unaffected recordings matched exactly.
+The earlier 84 phrase-timing, 70 GOOSE and 52 nasal-panel recordings stayed
+sample-identical. Formal train/held/NLP WER held at 4/302, 19/300 and 4/360.
+The white-box gap was .436 in both versions. The 28-sentence expressive panel
+remained 5/404. The real-time benchmark binary matched the previous one.
+Waveforms, matched sites and blind trials are in
+`out/hill/exp248/grouping/pause` and `out/hill/exp248/integrated`.
+
+### 249. Read dotted personal titles with their names (retained on the overnight branch)
+
+The English text front end split *Mr. Smith* into two sentences and read the
+dictionary's street sense of *Dr.* before a person's name. Expand the four
+title-case forms Mr., Mrs., Ms. and Dr. before a capitalized name. Address
+markers preserve *Dr.* at the end of a street address. Keep the sentence
+break after the name.
+
+Original orthography and paired LibriTTS recordings yielded 118 development
+and 126 independent test sentences from 34 speakers. Mr., Mrs. and Dr. occur
+in the recordings; Ms. is covered by the entry-point regression only. All
+488 native renders matched the sentence with its title spelled out, across
+both bodies. All 34 negative-control WAVs matched the old renderer. In
+independently aligned, sex-matched test examples with an old erroneous cut,
+the mean edge error fell from 328 to 15 ms at 10 male sites and from 355 to
+16.7 ms at 121 female sites. At the −25 dB waveform threshold it fell from
+328 to 27.5 and 344.6 to 17.3 ms. One source sentence failed alignment.
+Whisper recognized *drive* in six of the nine baseline Dr. sentences, and
+*doctor* in all nine new ones. Whole-sentence test WER was 183→162/2707
+(176→160 with symmetric title spelling). Predicted MOS was 3.607→3.583.
+
+The browser's production Speak worklet scheduled “Mr. Smith went to see Dr.
+Brown on Friday” for 4.208→3.358 seconds in each body. The new schedule was
+identical to spelling it out. All 24 cross-mode renders and 36 sung melodies
+were sample-identical. The original 50 CSD score inputs remained unavailable.
+The listening pack contains 12 full, level-matched, randomly ordered trials.
+No human votes were collected. The experiment, guard results and browser
+pack are under `out/hill/exp249/titles`.
