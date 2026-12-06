@@ -15,6 +15,9 @@ The rules are in [README.md](README.md). Entries are in order, newest last.
 The largest costs at the baseline, and what they point at. When an experiment closes a lead or
 opens a new one, update this list and give the experiment's number.
 
+In spoken English, choices with full *or* and phrases with weak *or* need different
+coverage. Keep the weak readings when verifying later trials. [Matched phone audit](#matched-english-phone-coverage-after-ff27bd4-and-the-vowel-in-medial-or)
+
 1. **Spectral tilt and the fundamental.** Costs: level 4–8 kHz 5.4, H1−H2 2.1, level 2–4 kHz
    1.4, level 0–0.5 kHz 1.4.
    - Too much energy above 2 kHz and too little below 500 Hz, on every vowel.
@@ -5045,3 +5048,78 @@ ordinary word-internal or word-edge phones gave **16.0% and 16.2%** below 45 ms
 in the synth. The respective human pairs gave 15.5%/10.1% and 18.2%/11.4%.
 No phone family passing the text and vocabulary minima had a consistent 15-point
 shortage against all four readers and excess duration at the same local rate.
+
+### Matched English phone coverage after `ff27bd4` and the vowel in medial *or*
+
+Two 64-prompt panels from CMU ARCTIC covered the 39 CMUdict phones. Discovery used BDL/SLT
+and replication used RMS/CLB on different texts. Prompt selection favored rare phones in
+different words and excluded the existing word-error and gap probes. Ten discovery and five
+replication texts had appeared in experiment 245. Each reader was paired
+with the same text in the corresponding synthetic voice. The reference for both phone models
+was the same first dictionary entry. Reduced forms and accent variants can count as errors
+even in human speech. The table describes these coverage-selected sentences.
+
+| Baseline errors | Human | Synth |
+| --- | ---: | ---: |
+| HuBERT phone edits / 11,074 reference phones | 675 | 1,498 |
+| Meta wav2vec2 phone edits / 11,074 reference phones | 1,063 | 1,449 |
+| Whisper medium.en word edits / 2,816 reference words | 43 | 163 |
+
+HuBERT missed 196 of 516 dictionary R tokens in synthesis and 49 in the recordings. Meta
+missed 86 and 49. In matched content-word codas with both vowel and rhotic at least 30 ms,
+the median synth-minus-human F3–F2 separation was −0.18/+1.15 semitones for the two voices
+on discovery (44/41 pairs), and +0.57/+1.05 on replication (32/32). A global rhotic
+adjustment would act on quite different gaps. For OY, HuBERT recognized all 56 synthetic
+targets. Meta missed 43 synthetic targets and 17 of the 56 human targets.
+For TH, HuBERT missed 27/90 synthetic and 3/90 human targets. The high-to-mid-band deficit
+that distinguished HuBERT misses from correct synthetic THs in discovery failed to distinguish
+them on replication. These outcomes leave the tract and frication settings open.
+
+In the six discovery sentences containing *or*, the planner supplied a central vowel every
+time. MFA on the two human readers selected AO R eleven times and a weak ER once. The trial
+keeps the dictionary vowel unstressed when *or* has a word on either side within the same
+punctuation group. The word has both full and reduced US pronunciations. [Cambridge pronunciation](https://dictionary.cambridge.org/pronunciation/english/or)
+
+The broad replication panel contained zero instances of *or*. Before looking at trial results,
+we added all 13 remaining shared ARCTIC texts containing it, read by RMS and CLB, and 19
+LibriSpeech dev-clean sentences, one per speaker (11 men, 8 women). The latter were selected by
+text and a salted hash. MFA located the whole word on both sides. Its second formant was sampled
+at 25%, 35% and 45% of the word regardless of which pronunciation MFA assigned.
+
+| Same-text readings | Absolute F2 error, semitones, male | Female | Whisper edits on *or* | Whole-sentence word edits |
+| --- | ---: | ---: | ---: | ---: |
+| Discovery (12) | 6.90 → 5.79 | 5.60 → 5.52 | 7 → 1 | 21 → 14 / 138 |
+| Additional ARCTIC (26) | 8.79 → 7.28 | 5.27 → 4.20 | 3 → 2 | 16 → 15 / 276 |
+| LibriSpeech (19) | 7.39 → 5.77 | 4.11 → 3.56 | 4 → 3 | 28 → 30 / 279 |
+
+Across the 45 additional readings, the number of vowels matching the recognizer's own
+human decode rose from 7 to 11 of 44 scorable pairs for HuBERT and from 9 to 16 of 44
+for Meta. Of the eight LibriSpeech women, four moved closer in F2 and four moved farther
+away. Repeating the measurement with the Burg ceiling 5% lower preserved the direction in all
+four independent sex/corpus cells. At a 5% higher ceiling it reversed for the eight LibriSpeech
+women (1.22 → 2.69 st), so their formant improvement is uncertain. Across both additional
+sets, the human full forms improved in median absolute F2 error
+(8.79 → 7.28 st, 31 examples), while the weak forms worsened (1.45 → 1.83 st, 14).
+Whisper recovered *or* in *favor or help* and *on or near*. One previously correct
+*little or no danger* became *later learned of danger*. The main regression set remained
+7/302 train and 16/300 held word edits. All 80 WAVs matched the control byte for byte.
+Re-rendering the 128-prompt audit changed ten of 256 synth WAVs, all in discovery. Across
+the full audit, HuBERT edits fell from 1,498 to 1,493, Meta from 1,449 to 1,442, and
+Whisper from 163 to 156. All 128 broad replication WAVs matched the control.
+
+The trial is commit `9920f43` on `exp/paired-phone-audit`. All 50 CSD WAVs, 7,220
+note measurements and the score matched byte for byte (train 0.560, held 0.720). Four
+alternating same-core os=2 runs per revision on the busy machine gave median wall-time
+loads of 236.5% for control and 227.8% for trial. The first golden blessing reproduced
+the control's 15 failing native tests. After the second blessing the trial had 512 passes,
+14 failures already observed on the control and three ignored tests. The English suite
+passed all 70 tests. TypeScript typechecking passed. The rebuilt WASM suite had the same
+127 passes and two failures on both revisions (typed IPA and the 256-step beat). The
+golden fixtures were restored. The weak-form counterexamples and female formant sensitivity keep
+this candidate on its trial branch.
+
+The run manifest, full per-phone denominators, per-reading measurements and score scripts
+are under the local `out/hill/paired-phone-ff27/`. From the repository root,
+`python3 out/hill/paired-phone-ff27/recheck.py /path/to/chimera NEW_RUN_NAME` repeats
+the broad screen against the frozen human outputs. Use new readers and texts for the next
+acceptance decision. The recorded speech stays outside Git.
