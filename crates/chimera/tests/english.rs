@@ -2434,3 +2434,22 @@ fn goat_after_intervocalic_s_rounds_as_the_noise_releases() {
         }
     }
 }
+
+#[test]
+fn raw_ipa_keeps_the_spoken_style_and_its_nasal_cluster_durations() {
+    use chimera::phonetics::{ipa::tokenize_ipa, planner::{PlanOptions, plan_utterance}};
+    let options = PlanOptions { english_speech: true, ipa_input: true, ..Default::default() };
+    for (text, nasal) in [("ˈbæmp tə", "m"), ("ə ˈwɛnt bə", "n"), ("ˈbæŋk tə", "ŋ")] {
+        let phones = tokenize_ipa(text);
+        let typed = plan_utterance(&phones, &options);
+        let words = plan_utterance(&phones, &PlanOptions { ipa_input: false, ..options.clone() });
+        let duration = |plan: &chimera::phonetics::Plan| {
+            let segment = plan.segments.iter().find(|s| s.ipa == nasal).unwrap();
+            segment.t1 - segment.t0
+        };
+        assert!((duration(&words) - duration(&typed) * (2.0 / 3.0)).abs() < 1e-9, "{text}");
+        for (a, b) in typed.segments.iter().zip(&words.segments).filter(|(a, _)| a.ipa != nasal) {
+            assert!(((a.t1 - a.t0) - (b.t1 - b.t0)).abs() < 1e-9, "{text}: {}", a.ipa);
+        }
+    }
+}

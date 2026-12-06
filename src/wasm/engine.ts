@@ -270,6 +270,8 @@ export interface PlanOptions {
   sung?: boolean;
   /** contextual aspiration and weak-vowel timing for English speech or plain IPA Speak input */
   englishSpeech?: boolean;
+  /** The performer supplied the phonemes directly in Speak. */
+  ipaInput?: boolean;
 }
 
 export function planUtterance(segments: Segment[], options: PlanOptions): Plan {

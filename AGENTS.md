@@ -63,6 +63,8 @@ and the CLI) under a React UI. See the README.
 - **Nothing copyrighted goes in git.** `public/shows/` is gitignored; never ship CSD audio or
   anything derived from it.
 - **Voice tuning follows `docs/hill-climb/README.md`** and never edits its judges.
+- **Typed IPA in Speak uses English aspiration and weak-vowel timing.** Keep English word-reading
+  changes out of typed transcriptions. Check `cargo test -p chimera --test english raw_ipa`.
 - **English paragraph plans respect sentence boundaries.** A correction accents words in its
   own sentence. After an automatic phrase cut, the next sentence starts on the emitted clock
   at the requested pause. Check both with `cargo test -p chimera --test english sentence`.

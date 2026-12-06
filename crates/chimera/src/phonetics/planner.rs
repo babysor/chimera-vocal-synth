@@ -382,6 +382,10 @@ pub struct PlanOptions {
     /// English speech or plain IPA Speak input: contextual aspiration and weak-vowel timing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub english_speech: bool,
+    /// The user supplied a phonetic transcription to Speak. Keep its existing spoken style
+    /// while applying English word-reading adjustments only to words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipa_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vowel_final: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,6 +680,7 @@ fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut P
         english_speech,
         KlattScale { phrase_final: o.vowel_final, unstressed: o.vowel_unstressed, voiceless_coda: o.vowel_coda },
         !(english_speech && o.intonation == Some(Intonation::Flat)),
+        english_speech && !o.ipa_input,
     );
     if spoken {
         for (d, s) in durs.iter_mut().zip(input) {
@@ -785,7 +790,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     for vi in 0..segs.len() {
         // A backed GOOSE after a labial or dorsal consonant lowers as it
         // retracts. Horizontal retraction alone can close the soft palate.
-        let backed_goose = connected_en && segs[vi].ipa == "u\u{031F}"
+        let backed_goose = connected_en && !o.ipa_input && segs[vi].ipa == "u\u{031F}"
             && segs[vi].stress == Some(1) && !segs[vi].glide_from && segs[vi].dur / rate >= 0.120
             && vi > 0 && !segs[vi - 1].word_end
             && matches!(segs[vi - 1].ipa, "p" | "b" | "f" | "v" | "m" | "k" | "g" | "ɡ" | "h")
@@ -1268,7 +1273,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         // An intervocalic /s/ keeps its tongue groove while the lips begin rounding for GOAT.
         // The acoustic release lags the planned segment boundary by about 25 ms. Reaching the
         // fully rounded outlet sooner pulls the noise peak down more than a kilohertz in both bodies.
-        let labial_goat = spoken && o.english_speech && o.open_end != Some(true)
+        let labial_goat = spoken && o.english_speech && !o.ipa_input && o.open_end != Some(true)
             && i >= 2 && segs[i].ipa == "o\u{0320}" && segs[i - 1].ipa == "s"
             && matches!(base_of(segs[i - 2].ipa), "i" | "ɪ" | "e" | "ɛ" | "æ" | "a" | "ɑ" | "ʌ" | "ə" | "ɐ")
             && segs.get(i + 1).is_some_and(|next| next.glide_from && next.ipa == "u\u{031F}")
