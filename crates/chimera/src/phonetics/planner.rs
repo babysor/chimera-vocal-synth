@@ -1148,7 +1148,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // "strong". Citation words and singing keep 60 ms.
     let first_piece = o.decl_origin.is_none_or(|origin| (o.t0 - origin).abs() < 1e-3);
     let onset_lead = if !first_piece && o.english_speech && o.short_juncture {
-        0.040
+        SHORT_JUNCTURE_LEAD
     } else if connected_en && first_piece {
         0.030
     } else {
@@ -3292,33 +3292,51 @@ fn primary_vowel_count(segs: &[Segment], body: crate::anatomy::human::BodyMix) -
     segs.iter().filter(|s| s.stress == Some(1) && s.pitch_role != 4 && is_vowel(&s.ipa, body)).count()
 }
 
+/// In a short English phrase juncture the next piece normally spends this long preparing its breath.
+const SHORT_JUNCTURE_LEAD: f64 = 0.040;
+
+/// At an automatic /t | t/ cut the next breath can start preparing during the preceding closure.
+/// Keep both segment durations and the second stop's complete breath-to-release sequence.
+fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, plan: &Plan, o: &PlanOptions) -> f64 {
+    let pause = p.pause.unwrap_or(0.25);
+    if !o.english_speech || o.sung == Some(true) || o.open_end == Some(true) || p.intonation != Some(Intonation::Flat) || pause != 0.0 {
+        return pause;
+    }
+    let plain_t = |s: &Segment| {
+        s.ipa == "t" && s.dur.is_none() && s.length.is_none() && s.f0.is_none()
+            && s.vot.is_none() && s.aspirated.is_none() && !s.short_ramp.unwrap_or(false)
+            && !s.breathy.unwrap_or(false) && !s.palatalized.unwrap_or(false)
+            && !s.nasalized.unwrap_or(false) && s.glide.is_none()
+    };
+    let t_timing_override = o.vot.is_some()
+        || o.phone_len.as_ref().is_some_and(|m| m.contains_key("t"))
+        || o.phone_overlap.as_ref().is_some_and(|m| m.contains_key("t"));
+    if !t_timing_override
+        && p.segments.last().is_some_and(|s| s.word_end == Some(true) && plain_t(s))
+        && next.and_then(|p| p.segments.first()).is_some_and(plain_t)
+        && let Some(coda) = plan.segments.last()
+    {
+        return -SHORT_JUNCTURE_LEAD.min(coda.t1 - coda.t0);
+    }
+    pause
+}
+
 /// Plan consecutive phrases (each with its own breath group and intonation) from t0.
 /// `o.intonation` is ignored (each phrase brings its own). A spoken-English [`Intonation::Flat`]
 /// phrase is a soft juncture: it shares one declination and one downstep with the phrase that
 /// follows, and does not take a continuation rise or a nuclear fall.
 pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
     let linked = o.english_speech && phrases.iter().any(|p| p.intonation == Some(Intonation::Flat));
-    let durations: Vec<f64> = if linked {
-        phrases
-            .iter()
-            .map(|p| {
-                let tone = p.intonation.unwrap_or(Intonation::Statement);
-                plan_utterance(
-                    &p.segments,
-                    &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() },
-                )
-                .end
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut starts = vec![o.t0; phrases.len()];
+    let mut durations = Vec::new();
+    let mut starts = Vec::new();
     if linked {
         let mut t = o.t0;
         for (i, p) in phrases.iter().enumerate() {
-            starts[i] = t;
-            t += durations[i] + p.pause.unwrap_or(0.25);
+            let tone = p.intonation.unwrap_or(Intonation::Statement);
+            let plan = plan_utterance(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() });
+            starts.push(t);
+            durations.push(plan.end);
+            t += plan.end + gap_after_phrase(p, phrases.get(i + 1), &plan, o);
         }
     }
     let chain_of = |i: usize| -> Option<(usize, usize)> {
@@ -3358,9 +3376,9 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
             opts.short_juncture = true;
         }
         let plan = plan_utterance(&p.segments, &opts);
+        t = plan.end + gap_after_phrase(p, phrases.get(i + 1), &plan, o);
         all.gestures.extend_from_slice(&plan.gestures);
         all.segments.extend(plan.segments);
-        t = plan.end + p.pause.unwrap_or(0.25);
         all.end = plan.end;
         reset = tone == Intonation::Continuation;
     }

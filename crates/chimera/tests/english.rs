@@ -91,6 +91,101 @@ fn a_flat_sonorant_juncture_does_not_exhale_onto_the_next_word() {
     assert!(gaps.iter().any(|g| *g > 0.16 && *g < 0.24), "vowel-final gap keeps the 140 ms break, got {gaps:?}");
 }
 
+fn phrase_inputs(text: &str) -> Vec<chimera::phonetics::planner::PhraseInput> {
+    use chimera::phonetics::planner::PhraseInput;
+    g2p().to_phrases(text).into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect()
+}
+
+#[test]
+fn a_flat_t_to_t_cut_shares_preparation_and_keeps_both_releases() {
+    use chimera::phonetics::planner::{PlanOptions, plan_phrases};
+    let phrases = phrase_inputs("Glue the sheet to the dark blue background.");
+    assert_eq!(phrases.len(), 2);
+    assert_eq!(phrases[0].pause, Some(0.0));
+    // An explicit, neutral length keeps the ordinary standalone onset lead for comparison.
+    let mut separate = phrases.clone();
+    separate[0].segments.last_mut().unwrap().length = Some(1.0);
+    for rate in [0.86, 4.0] {
+        let opts = PlanOptions { t0: 0.05, rate: Some(rate), english_speech: true, ..Default::default() };
+        let plan = plan_phrases(&phrases, &opts);
+        let control = plan_phrases(&separate, &opts);
+        let i = plan.segments.windows(2).position(|w| w[0].ipa == "t" && w[1].ipa == "t").unwrap();
+        let coda = &control.segments[i];
+        let shift = (coda.t1 - coda.t0).min(0.040);
+        assert!((control.segments[i + 1].t0 - coda.t1 - 0.040).abs() < 1e-9);
+        for (k, (actual, before)) in plan.segments.iter().zip(&control.segments).enumerate() {
+            let advance = if k > i { shift } else { 0.0 };
+            assert!((before.t0 - actual.t0 - advance).abs() < 1e-9);
+            assert!((before.t1 - actual.t1 - advance).abs() < 1e-9);
+        }
+        assert!((control.end - plan.end - shift).abs() < 1e-9);
+        // The second phrase's pressure ramps up for 40 ms before /t/ in both plans.
+        for p in [&plan, &control] {
+            let onset = &p.segments[i + 1];
+            let breath = p.gestures.iter().find(|g| g.label_str() == "breath" && (g.t0 - onset.t0).abs() < 1e-9).unwrap();
+            assert_eq!(breath.ramp_in, 0.040);
+            assert!(onset.t0 >= p.segments[i].t1 - 1e-9);
+        }
+    }
+}
+
+#[test]
+fn each_adjacent_flat_t_cut_shares_only_its_own_preparation() {
+    use chimera::phonetics::planner::{PlanOptions, plan_phrases};
+    let mut phrases = phrase_inputs("Glue the sheet to the dark blue background.");
+    let mut middle = phrase_inputs("Take the seat.").remove(0);
+    middle.intonation = Some(Intonation::Flat);
+    middle.pause = Some(0.0);
+    phrases.insert(1, middle);
+    let mut separate = phrases.clone();
+    for p in &mut separate[..2] {
+        p.segments.last_mut().unwrap().length = Some(1.0);
+    }
+    let opts = PlanOptions { english_speech: true, ..Default::default() };
+    let plan = plan_phrases(&phrases, &opts);
+    let control = plan_phrases(&separate, &opts);
+    let gaps: Vec<_> = plan.segments.windows(2).filter(|w| w[0].ipa == "t" && w[1].ipa == "t")
+        .map(|w| w[1].t0 - w[0].t1).collect();
+    assert_eq!(gaps.len(), 2);
+    assert!(gaps.iter().all(|gap| gap.abs() < 1e-9), "{gaps:?}");
+    assert!((control.end - plan.end - 0.080).abs() < 1e-9);
+}
+
+#[test]
+fn t_cut_sharing_respects_explicit_timing_and_the_spoken_english_context() {
+    use chimera::phonetics::planner::{PlanOptions, plan_phrases};
+    let phrases = phrase_inputs("Glue the sheet to the dark blue background.");
+    let en = PlanOptions { english_speech: true, ..Default::default() };
+    let ordinary_gap = |p: &[chimera::phonetics::planner::PhraseInput], opts: &PlanOptions| {
+        let mut separate = p.to_vec();
+        separate[0].segments.last_mut().unwrap().length = Some(1.0);
+        let plan = plan_phrases(p, opts);
+        let control = plan_phrases(&separate, opts);
+        assert_eq!(plan.segments, control.segments);
+        assert_eq!(plan.end, control.end);
+    };
+    for opts in [
+        PlanOptions::default(), PlanOptions { sung: Some(true), ..en.clone() },
+        PlanOptions { open_end: Some(true), ..en.clone() },
+        PlanOptions { phone_len: Some([("t".to_string(), 0.85)].into()), ..en.clone() },
+        PlanOptions { phone_overlap: Some([("t".to_string(), 0.9)].into()), ..en.clone() },
+        PlanOptions { vot: Some(0.055), ..en.clone() },
+    ] {
+        ordinary_gap(&phrases, &opts);
+    }
+    let mut explicit = phrases.clone();
+    explicit[1].segments[0].vot = Some(0.055);
+    ordinary_gap(&explicit, &en);
+    let mut pause = phrases.clone();
+    pause[0].pause = Some(0.025);
+    ordinary_gap(&pause, &en);
+    let mut tone = phrases;
+    tone[0].intonation = Some(Intonation::Continuation);
+    ordinary_gap(&tone, &en);
+}
+
 #[test]
 fn dictionary_words_with_stress_and_allophones() {
     let p = &g2p().to_phrases("Hello world")[0];
