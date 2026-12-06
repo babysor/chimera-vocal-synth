@@ -14,13 +14,13 @@ decide: its word error rate fell 4 points, and the owner could hardly hear it (n
 can't tell 4). Whisper's one noisy number doesn't say which sound is wrong. The owner wants
 structural fixes, not a judge loosened until a change passes. So:
 
-- **No judge decides yet.** The real speakers' comparison (`chimera compare tsp`) decided until
-  2026-12-04, when it was removed (log.md, "Between batches: the speakers' judge is removed").
-  Until the owner names its replacement, an experiment can measure and log, but nothing is kept.
-- **Reading experiments.** Record the acoustic prediction, the test material and the failure
-  criteria before changing the engine. Decide whether to pursue a candidate from those
-  measurements, independent replication and the guards. Listener votes are optional.
-  See [experiment 237](log.md#237-three-independent-english-reading-experiments).
+- **English reading on `t3/exp200-sibilants`.** Record the acoustic prediction, test material
+  and practical regression limits before changing the engine. The owner accepts a replicated
+  acoustic gain when independent speech material and the other guards show no material regression.
+  Compare candidates with the same control, freeze the choice, then report held-out results.
+  The decision uses automated measurements. See [experiment 238](log.md#238-preparing-the-second-t-during-the-first-closure).
+- **Other batch 3 work.** The former `chimera compare tsp` judge was removed on 2026-12-04
+  (log.md, “Between batches: the speakers' judge is removed”). A replacement still needs to be chosen.
 - **Whisper guards.** Against the batch's baseline, its verdict on the training sentences must
   not be WORSE (at most 3 points higher). Understanding is what batch 2 earned.
 - **The singer guards.** Against the batch's baseline, no singer guard may break (notes off time,
@@ -129,8 +129,8 @@ minutes each). A singing batch judges the singer against the best run instead.
 
 Keep the change only if all of these hold (batch 3):
 
-1. The deciding judge's verdict against the best run is **BETTER** (batch 3 has none yet; see
-   above).
+1. English reading meets the replicated acoustic and regression criteria above. For another
+   batch with a deciding judge, its verdict against the best run is **BETTER**.
 2. Against the batch's baseline, Whisper's verdict is not WORSE, the singer breaks no guard, and
    the singer's training score rises by at most 0.05.
 3. The bench is no more than **10 % slower** than the batch's baseline.

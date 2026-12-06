@@ -4454,3 +4454,78 @@ failed speech criteria before a combined or held-out run. Typecheck passed. The 
 at the previously recorded beatbox fixture, with the first divergence at sample 12 and maximum error 0.346106.
 The CSD singer comparison was unmeasured. Per-track settings, patches, acoustic windows and machine scores are
 in `out/hill/exp237/{cut,affricate,f0,transfer}/` locally. The default remains Exp 235.
+
+### 238. Preparing the second t during the first closure
+
+Kept `4bbcfa9` on the English reading branch. At an automatic flat, zero-pause word
+boundary between two plain /t/ segments, the next phrase can start up to 40 ms earlier.
+Its breath ramp then overlaps the first closure. Both consonants keep their planned
+durations. The overlap is capped at the first closure's duration at fast rates.
+Explicit /t/ timing overrides, punctuation and voiced speech between stops keep their
+existing timing.
+
+Two worktrees tested independent interventions against the Exp 235 engine. The protocol
+fixed seven matched TSP texts (14 recordings, 12 speakers), the release window on *sheet to*,
+24 additional sentences in both voices, and practical limits before rendering.
+A Grok CLI subagent identified a potential confound. Either shortening the first phone
+or advancing the entire second phrase shortens the measured quiet interval. Regression
+tests therefore compare every phone's start and end, the second pressure ramp, and the
+accumulated advance across two consecutive cuts. A gesture reaches full activation at
+`t0` after ramping from `t0 - ramp_in`.
+
+| Measure | Exp 235 | Cap first /t/ at 40 ms before rate scaling | Overlap the next onset (kept) |
+|---|---:|---:|---:|
+| Quiet-duration MAE vs TSP, male / female (ms, −25 dB) | 116.0 / 158.3 | 44.6 / 102.6 | 75.9 / 118.3 |
+| *Sheet to* quiet interval, male / female (ms) | 249 / 249 | 106 / 188 | 209 / 209 |
+| *Sheet to* release peak relative to surrounding speech, male / female (dB) | −8.83 / −7.59 | −10.10 / −10.08 | −10.11 / −7.74 |
+| Whisper errors, eight prior fresh texts | 2/110 | 5/110 | 2/110 |
+| Whisper errors, matched TSP texts | 5/122 | 9/122 | 6/122 |
+| Whisper errors, 24 prospective texts | 19/330 | 20/330 | 19/330 |
+| Prospective UTMOS22 | 3.7453 | 3.7481 | 3.7481 |
+| Subset-A train, Whisper errors / UTMOS22 | 4/302 / 3.8544 | 4/302 / 3.8566 | 4/302 / 3.8630 |
+| Four-pillar gap | 0.437 | 0.432 | 0.435 |
+
+Both candidates improved all 14 paired durations at −20, −25 and −30 dB relative to
+flanking speech. The coda cap had the larger timing gain, but its extra errors recurred
+on all three replication sets. The kept version moved the release peak on *sheet to*
+by −1/0 ms (male/female) relative to the second stop's end. On the 24 prospective
+texts, 24 of the 48 WAVs changed. All ten negative controls matched the baseline.
+A secondary check on all 14 TSP renders measured the strongest 1.5 kHz high-pass peak
+from 8 ms before to 25 ms after the planned stop end relative to the following speech.
+Median changes were −1.54/−0.79 dB. Two male renders lost 4.38 and 4.72 dB on this measure.
+Both of these sentences (*scoot to third base*, *set to strike*) were transcribed correctly
+with both engines. The extra word error occurred on the female reading of *a fond note to
+the friend*.
+
+**Formal speech verification.** The engine choice was frozen before the held run.
+The 40 held WAVs matched the Exp 235 reference byte for byte. WER stayed at 19/300
+(6.33%) held and 4/302 (1.32%) train. Overall Subset-A UTMOS22 rose from 3.8269
+to 3.8312. All 28 expressive and 36 NLP WAVs also matched, with scores of 3.7318
+and 3.6508 and errors of 0/184 and 4/360. MacroF0 stayed at 0.151, MicroF0 went
+from 0.147 to 0.151, Rhythm from 1.011 to 0.998 and EndVQ from 0.439 to 0.438.
+
+**Singing and other modes.** The unchanged CSD judge compared Exp 235 and the frozen
+candidate on all 50 English `a` takes. The 50 synthetic WAVs and per-note reports were
+byte-identical. Train and held costs were 0.560 and 0.720 for both. All 5,793 training
+notes met the timing guard, dropped gestures were zero, note MCD was 8.556 dB and
+envelope correlation was 0.825. A separate set of 24 float WAVs covering six songs,
+live notes, four non-English languages and direct IPA across both bodies also matched.
+Three interleaved benchmarks pinned to one core gave median `os=2` loads of 38.6%
+for Exp 235 and 38.4% for Exp 238.
+
+**Engineering checks.** The adopted change passed 83 targeted native checks. The CLI built
+from the retained commit reproduced all 198 non-held trial WAVs and 198 phone timelines
+byte for byte. Typecheck passed. With the original fixtures, the full native workspace
+had the same 24 failures on each engine (484 control passes, 487 on the retained change).
+Two consecutive golden updates in each worktree produced identical hashes for all 21
+tracked fixtures across engines. Ten fixtures already differed from the versions in Git.
+The second pass and a final run with blessing disabled both had the same 12 failures
+on both engines (496/499 passes). Both worktrees restored the original fixtures. The standard
+`bun run test` stopped at the existing beatbox fixture, first divergent sample 12. Running
+the rebuilt WASM suite separately with a 60 s per-test timeout gave 127/128 on both
+engines, with the same IPA weak-vowel and coda assertion. Original fixtures are kept in Git.
+
+The local protocol, scoring script and prospective sentences are in `out/hill/exp238/`.
+The official report is `final/prosody_report.json`. Paired acoustic measurements are in
+`transfer/`, and the CSD verdict, test inventories, benchmark trials and WAV hashes in
+`validation/`.
