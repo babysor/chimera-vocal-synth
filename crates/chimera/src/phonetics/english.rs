@@ -1105,7 +1105,7 @@ impl EnglishG2P {
         // Content-word stems already said in this sentence. Reset on . ! ? so a new sentence
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
         let mut seen: HashSet<String> = HashSet::new();
-        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>| {
+        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>| {
             if words.is_empty() {
                 return;
             }
@@ -1214,7 +1214,7 @@ impl EnglishG2P {
                     };
                 }
             }
-            if !push_cut_phrases(&mut phrases, &segs, &said, &cuts, intonation, pause, soft) {
+            if !push_cut_phrases(phrases, &segs, &said, &cuts, intonation, pause, soft) {
                 if let Some(at) = heavy_subject(&said, verb_at)
                     && let Some(cut) = word_cut(&segs, at)
                     && cut < segs.len()
@@ -1240,15 +1240,20 @@ impl EnglishG2P {
                 seen.clear();
             }
         };
+        let mut sentence_start = 0;
         for part in &parts {
             if !part.is_empty() && part.chars().all(is_phrase_punct) {
-                flush(part, &mut words);
+                flush(part, &mut words, &mut phrases);
+                if ends_sentence(part) {
+                    apply_contrast(&mut phrases[sentence_start..]);
+                    sentence_start = phrases.len();
+                }
             } else {
                 words.extend(split_words(part));
             }
         }
-        flush("", &mut words);
-        apply_contrast(&mut phrases);
+        flush("", &mut words, &mut phrases);
+        apply_contrast(&mut phrases[sentence_start..]);
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates
         // and the stop releases as a consonant ("river | eats" → beats).

@@ -768,6 +768,22 @@ fn contrastive_poles_stay_above_the_statement_floor() {
 }
 
 #[test]
+fn a_correction_keeps_its_contrast_inside_its_own_sentence() {
+    let g = g2p();
+    for (before, after) in [
+        ("Maya bought a blue gown.", "Not a thick coat, a light cape."),
+        ("Pick the black hat, not the white cap.", "I chose the green bowl."),
+        ("Where are the keys?", "Not the brass lock, the gold chain."),
+        ("Choose the red scarf!", "Not the green cap, the blue hat"),
+        ("Not a pan, a dish.", "Not the tin cup, the glass jar."),
+    ] {
+        let mut separate = g.to_phrases(before);
+        separate.extend(g.to_phrases(after));
+        assert_eq!(g.to_phrases(&format!("{before} {after}")), separate, "{before} {after}");
+    }
+}
+
+#[test]
 fn a_repeated_content_word_yields_its_accent() {
     let given = "The dark blue car hit the blue truck.";
     assert_eq!(role_of(given, "blue", 0), 0, "first blue is new");
