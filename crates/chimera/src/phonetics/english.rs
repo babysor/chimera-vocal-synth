@@ -1133,7 +1133,7 @@ impl EnglishG2P {
     /// Text → phrases of segments.
     pub fn to_phrases(&self, text: &str) -> Vec<Phrase> {
         let mut phrases: Vec<Phrase> = Vec::new();
-        let normalized = expand_numbers(&text.replace('’', "'"));
+        let normalized = expand_numbers(&expand_personal_titles(&text.replace('’', "'")));
         // split on phrase punctuation, keeping the delimiter
         let parts = split_keeping(&normalized, is_phrase_punct);
         let mut words: Vec<(String, bool)> = Vec::new();
@@ -1672,6 +1672,51 @@ fn js_integer_to_string(n: f64) -> String {
     }
     format!("{n:e}").replacen('e', "e+", 1)
 }
+// A dotted title and its name belong to one phrase. Keep the period in an
+// address such as "on Maple Dr. Turn right", where the dictionary reads drive.
+fn expand_personal_titles(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (dot, _) in text.match_indices('.') {
+        let before = &text[..dot];
+        let title = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').next().unwrap_or("");
+        let spoken = match title {
+            "Mr" => "mister",
+            "Mrs" => "missus",
+            "Ms" => "Ms",
+            "Dr" => "doctor",
+            _ => continue,
+        };
+        let after = &text[dot + 1..];
+        let name = after.trim_start_matches([' ', '\t']);
+        if after.len() == name.len() || !name.starts_with(char::is_uppercase) {
+            continue;
+        }
+        let start = dot - title.len();
+        if title == "Dr" {
+            let mut preceding = text[..start].split_whitespace().rev();
+            let street_marker = |word: &str| {
+                word.ends_with(|c: char| c.is_ascii_digit())
+                    || ["on", "at", "along", "down", "into", "onto", "near", "off"].iter().any(|p| word.eq_ignore_ascii_case(p))
+            };
+            // "On North Maple Dr." has a capitalized address marker too.
+            if preceding.next().is_some_and(|word| word.starts_with(char::is_uppercase) && !street_marker(word))
+                && preceding.find(|word| !word.starts_with(char::is_uppercase) || street_marker(word)).is_some_and(street_marker)
+            {
+                continue;
+            }
+        }
+        out.push_str(&text[copied..start]);
+        out.push_str(spoken);
+        copied = dot + 1;
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
 fn expand_numbers(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     let mut digits = String::new();

@@ -26,6 +26,27 @@ fn base_ipa(s: &[Segment]) -> String {
 }
 
 #[test]
+fn personal_titles_share_the_name_phrase_and_doctor_keeps_its_vowels() {
+    let g = g2p();
+    for (short, spoken) in [
+        ("Mr. Smith went to see Dr. Brown on Friday.", "mister Smith went to see doctor Brown on Friday."),
+        ("I asked Mrs. West. Ms. Gray answered.", "I asked missus West. Ms Gray answered."),
+        ("“Dr. Álvarez,” said Mr. Jones.", "“doctor Álvarez,” said mister Jones."),
+    ] {
+        assert_eq!(g.to_phrases(short), g.to_phrases(spoken), "{short}");
+    }
+
+    for text in ["Turn onto Elm Dr. Then stop.", "Meet at 12 North Maple Dr. Turn right.", "On North Maple Dr. Turn left."] {
+        let phrases = g.to_phrases(text);
+        assert!(phrases.iter().any(|phrase| phrase.words.last().is_some_and(|w| w == "dr")), "{text}");
+        assert_eq!(phrases.last().unwrap().words.len(), 2);
+    }
+    for text in ["We printed Dr.", "Type MS. Next line.", "From Mr.\nSmith answered."] {
+        assert!(!g.to_phrases(text).iter().flat_map(|p| &p.words).any(|w| w == "doctor" || w == "mister"));
+    }
+}
+
+#[test]
 fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
     let mut g = EnglishG2P::new();
     g.load_dict("she\tSH IY1\nsaw\tS AO1\napples\tAE1 P AH0 L Z\ntake\tT EY1 K\na\tAH0\ncat\tK AE1 T\n");

@@ -66,6 +66,9 @@ and the CLI) under a React UI. See the README.
 - **English paragraph plans respect sentence boundaries.** A correction accents words in its
   own sentence. After an automatic phrase cut, the next sentence starts on the emitted clock
   at the requested pause. Check both with `cargo test -p chimera --test english sentence`.
+- **A dotted English personal title shares its phrase with the following name.** A street
+  address ending in Dr. keeps its sentence break. Check with
+  `cargo test -p chimera --test english personal_titles`.
 
 ## Checks
 
