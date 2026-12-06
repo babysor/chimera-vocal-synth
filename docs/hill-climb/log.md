@@ -5192,3 +5192,68 @@ from 2.847 to 3.034 s in both bodies. The 204 selected native release
 renders matched the frozen candidate sample-for-sample. The 12 full
 same-text listening trials and their assets are in `out/hill/exp256/dash/listen`.
 No listener preference has been measured.
+
+### 257–260. Connected speech contrasts with a measurable cost elsewhere
+
+Removing the weak onset of *him* after a vowel shortened an artificial interruption
+in 45 new readings. The separate intelligibility panel went from 1 to 6 errors
+in 270 words, including *we can hear* becoming *we can't hear*. Keep the earlier
+onset. For a repeated /s/ at a word boundary, shorter frication fit reader timing
+but lost the word boundary in *bus soon*. Joining a personal middle initial to
+its surname helped the vowel interval in 44 new readings by 242/209 ms in the
+two bodies. The new male-name panel went from 30 to 35 errors in 170 words,
+and predicted MOS fell .079 across bodies. The hearing material is in
+`out/hill/exp260/initials/listen`. None of these changes entered Speak.
+
+### 261. The habitual *used to* in connected English
+
+In *we used to run*, the default dictionary put a voiced groove and a second
+closure before the /t/ of *to*. In Buckeye, 30 of 48 male and 31 of 38 female
+habitual tokens had a transcribed /s/. Only one lexical *used* per body did.
+Speak now assigns /s/ at the end of the habitual in unmarked pronoun-subject
+clauses with a following infinitive. It preserves lexical *used*, the instrumental
+relative in *the tool I used to fix it*, custom dictionary entries and speech
+with explicit emphasis.
+
+On 57 independent LibriTTS readings by 21 male and 32 female readers, mean
+absolute error in adjacent vowel-center timing fell 205.2→178.6 ms in the male
+body and 228.0→207.0 ms in the female body. The waveform-based interval improved
+166.2→152.3 ms and 163.8→155.4 ms in 13/25 measurable male/female recordings.
+The high-frequency energy error fell 3.7/2.7 dB. Praat showed less spurious
+voicing during frication. A second low-band autocorrelation estimator gave
+little change in men and .03 higher mean absolute error in women.
+
+All 57 target *used to* sequences were recognized in both versions. Whole-sentence
+Whisper errors went 56→52/976, comprising 23→18 in the male and 33→34 in the
+female body. Predicted MOS went 3.622→3.633. In two new sentence panels the
+word errors went 15→7/276 and 11→4/284. The 32 negative word-use WAVs, 24
+cross-mode renders and 36 scored songs with actual English lyrics matched.
+Formal Subset A remained 23/602 and the restored NLP probes 4/360. Four-pillar
+training gap .436. All 73 English tests passed. Rebuilding the browser gave the
+same historical weak-coda test failure as the control. After isolated double
+golden regeneration the whole Rust workspace had the same twelve failing test
+names as the similarly regenerated 84fea0e. The original tracked fixtures
+were restored. Twelve randomized whole-sentence trials and the raw measurements
+are local in `out/hill/exp261/habitual`. No listening votes were collected.
+
+### 262–264. Complement boundaries, oral TRAP and phrase length
+
+- Before a finite *that* clause, simply shortening the pause kept the matrix
+  verb's phrase-final lengthening. Although boundary timing improved, two
+  fresh panels went 4→7/288 and 2→6/296 word errors. In 64 additional
+  readers, the preceding word was still 51/91 ms long after rate adjustment,
+  but the male excess fall was only .12 dB or .65 semitones. The evidence
+  did not meet the conditions for removing both the pause and its contour.
+- A female-weighted vocal-tract shift reduced oral TRAP center F1/F2 error in
+  19 new clean and 31 new other readers from 1.640→1.458 and 1.864→1.679 Bark.
+  Fixed-clock analysis and an independent frequency estimator agreed. Spectral
+  envelope error fell .55/.52 dB. *Cat* became *pet* on one new panel and
+  *hat* on another. The latter panel improved aggregate WER 85→84/1110 but
+  failed the predeclared repeat-word safeguard. The posture stays out.
+  See `out/hill/exp263/female-trap`.
+- In the same reader and the same word early in long versus short phrases,
+  human/synth ratios of the relative word durations were 1.039 (55 male
+  readers) and .970 (69 female). The expected extra shortening occurred in
+  45% and 54%. No global acceleration follows from these recordings. Exact
+  adjacent vowel triples for an independent energy-peak comparison were sparse.
+  See `out/hill/exp264/phrase-rate`.
