@@ -1,14 +1,14 @@
 /** Messages between the main thread and the CHIMERA AudioWorklet. */
 import type { HumanArtic } from "../wasm/types.ts";
 import type { VoiceSource, VoiceTelemetry } from "../wasm/types.ts";
-import type { Segment, PlannedSegment } from "../wasm/types.ts";
+import type { Intonation, Segment, PlannedSegment } from "../wasm/types.ts";
 import type { Gesture } from "../wasm/types.ts";
 import type { CreatureTelemetry } from "../wasm/types.ts";
 import type { BeatStep, BodyMix } from "../wasm/types.ts";
 
 export interface PhraseMsg {
   segments: Segment[];
-  intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation";
+  intonation?: Intonation;
   pause?: number;
 }
 

@@ -1003,7 +1003,7 @@ fn apply_track3(phrases: &mut [Phrase], seen: &mut HashSet<String>) {
             }
         }
         // Deaccenting "tomorrow" in a yes/no question dropped ynq UTMOS (experiment 234).
-        if phrase.intonation != Intonation::Question {
+        if !phrase.intonation.is_question() {
             let mut v = phrase.words.len();
             while v > 0 && is_vague_adverb(&phrase.words[v - 1]) {
                 v -= 1;
@@ -1055,18 +1055,18 @@ fn mark_contrast_pole(phrase: &mut Phrase, words_from: usize) {
 /// "X, not Y" and "not X, Y": both contrasted heads stay prominent.
 fn apply_contrast(phrases: &mut [Phrase]) {
     for i in 0..phrases.len() {
-        if phrases[i].intonation == Intonation::Question {
+        if phrases[i].intonation.is_question() {
             continue;
         }
         let starts_not = phrases[i].words.first().is_some_and(|w| w == "not");
         if !starts_not {
             continue;
         }
-        if i > 0 && phrases[i - 1].intonation != Intonation::Question {
+        if i > 0 && !phrases[i - 1].intonation.is_question() {
             mark_contrast_pole(&mut phrases[i - 1], 0);
             mark_contrast_pole(&mut phrases[i], 0);
         }
-        if i + 1 < phrases.len() && phrases[i + 1].intonation != Intonation::Question {
+        if i + 1 < phrases.len() && !phrases[i + 1].intonation.is_question() {
             mark_contrast_pole(&mut phrases[i], 0);
             mark_contrast_pole(&mut phrases[i + 1], 0);
         }
@@ -1105,7 +1105,9 @@ impl EnglishG2P {
         // Content-word stems already said in this sentence. Reset on . ! ? so a new sentence
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
         let mut seen: HashSet<String> = HashSet::new();
+        let mut wh_list = false;
         let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>| {
+            let follows_wh_colon = std::mem::take(&mut wh_list);
             if words.is_empty() {
                 return;
             }
@@ -1188,7 +1190,18 @@ impl EnglishG2P {
                 return;
             }
             let comma = delim.contains(',') && !delim.contains(['.', '!', '?', ';', ':']);
-            let intonation = if q && !is_wh_question(&said) {
+            let wh = (q || delim == ":") && is_wh_question(&said);
+            // "Which one: red, green, or blue?" ends on the final choice. A fresh
+            // polar clause after the colon ("did you buy red or blue?") gets its own rise.
+            let head = usize::from(said[0] == "or");
+            let list_item = follows_wh_colon
+                && !said.get(head).is_some_and(|w| is_wh_word(w) || is_aux_word(w))
+                && tags.get(head) != Some(&Pos::Aux);
+            wh_list = (delim == ":" && wh) || (comma && list_item);
+            let final_choice = list_item && said.iter().any(|w| w == "or");
+            let intonation = if q && final_choice {
+                Intonation::Alternative
+            } else if q && !wh {
                 Intonation::Question
             } else if delim.contains('!') {
                 Intonation::Exclamation

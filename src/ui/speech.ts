@@ -4,7 +4,7 @@
  */
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
-import type { BodyMix } from "../wasm/types.ts";
+import type { BodyMix, Intonation } from "../wasm/types.ts";
 import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
 import { tokenizeIpa } from "../wasm/engine.ts";
 import { planPhrases, type Plan, type Segment } from "../wasm/engine.ts";
@@ -89,10 +89,10 @@ export function ipaToPhrases(text: string): Phrase[] {
 }
 
 export function transcribe(phrases: { segments: Segment[]; intonation?: string }[]): string {
-  return phrases.map((p) => p.segments.map((s) => (s.stress === 1 ? "ˈ" : s.stress === 2 ? "ˌ" : "") + s.ipa + (s.wordEnd ? " " : "")).join("").trim() + (p.intonation === "question" ? "?" : "")).join(" | ");
+  return phrases.map((p) => p.segments.map((s) => (s.stress === 1 ? "ˈ" : s.stress === 2 ? "ˌ" : "") + s.ipa + (s.wordEnd ? " " : "")).join("").trim() + (p.intonation === "question" || p.intonation === "alternative" ? "?" : "")).join(" | ");
 }
 
-export function speakPhrases(phrases: { segments: Segment[]; intonation?: "statement" | "question" | "flat" | "continuation" | "exclamation"; pause?: number; words?: string[] }[], o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean }): SpokenPlan {
+export function speakPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean }): SpokenPlan {
   engine.setSpokenEnglish(o.englishSpeech === true);
   const plan = planPhrases(phrases, { ...o, t0: 0 });
   const id = engine.schedule({ gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })), segments: plan.segments, end: plan.end });

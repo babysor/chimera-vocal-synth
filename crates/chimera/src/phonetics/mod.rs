@@ -102,11 +102,19 @@ pub enum Intonation {
     Statement,
     /// final rise
     Question,
+    /// closed wh-choice with falling pitch and the respiratory envelope of a question
+    Alternative,
     Flat,
     /// non-final boundary: keeps its accent, then settles +5.5% above the declination line
     Continuation,
     /// wider register, a stronger nuclear accent, and a fuller breath
     Exclamation,
+}
+
+impl Intonation {
+    pub fn is_question(self) -> bool {
+        matches!(self, Self::Question | Self::Alternative)
+    }
 }
 
 /// A segment as the planner timed it.

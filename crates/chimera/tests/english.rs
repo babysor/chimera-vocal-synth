@@ -253,6 +253,47 @@ fn dictionary_words_with_stress_and_allophones() {
 }
 
 #[test]
+fn a_wh_choice_list_closes_on_its_final_alternative() {
+    let g = g2p();
+    for text in [
+        "What did he choose: flat shoes or high boots?",
+        "Which one will you buy: a pen, a book, or a bell?",
+        "When can we meet: at noon, at dusk, or at dawn?",
+    ] {
+        assert_eq!(g.to_phrases(text).last().unwrap().intonation, Intonation::Alternative, "{text}");
+    }
+    for text in [
+        "Are the pens red or blue?",
+        "What do you think: did Pat bring a coat or a scarf?",
+        "What do you think: did Pat bring a coat, a vest, or both?",
+        "Which one: a short pen or a long one? Are the lids red or blue?",
+        "What do we need: a pen, a pad, or should we pack a brush?",
+        "Which pen: the blue one, or do you prefer a green one?",
+        "Which pen: the blue one, or what was your other idea?",
+        "Which one: a pen or a book; would you like a cup or a bowl?",
+    ] {
+        assert_eq!(g.to_phrases(text).last().unwrap().intonation, Intonation::Question, "{text}");
+    }
+}
+
+#[test]
+fn a_closed_choice_keeps_question_breath_and_falling_pitch() {
+    use chimera::phonetics::planner::{plan_utterance, PlanOptions};
+    let phrase = g2p().to_phrases("Or a blue bell.").remove(0);
+    let plan = |tone| plan_utterance(&phrase.segments, &PlanOptions {
+        english_speech: true, intonation: Some(tone), ..Default::default()
+    });
+    let choice = plan(Intonation::Alternative);
+    let question = plan(Intonation::Question);
+    let statement = plan(Intonation::Statement);
+    assert_eq!(choice.segments, question.segments);
+    let subset = |p: &chimera::phonetics::Plan, pitch| p.gestures.iter()
+        .filter(|g| (g.label_str() == "pitch") == pitch).copied().collect::<Vec<_>>();
+    assert_eq!(subset(&choice, true), subset(&statement, true));
+    assert_eq!(subset(&choice, false), subset(&question, false));
+}
+
+#[test]
 fn wh_questions_fall_while_yes_no_and_echo_questions_rise() {
     let g = g2p();
     let end_intone = |text: &str| g.to_phrases(text).last().unwrap().intonation;

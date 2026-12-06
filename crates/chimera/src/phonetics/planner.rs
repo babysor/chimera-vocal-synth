@@ -1988,7 +1988,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 };
                 target = f0 * decl * acc;
                 let last = n == v_idx.len() - 1;
-                if last && o.intonation == Some(Intonation::Question) {
+                if last && o.intonation.is_some_and(Intonation::is_question) {
                     target = f0 * 1.35;
                 }
                 if last && o.intonation.unwrap_or(Intonation::Statement) == Intonation::Statement {
@@ -2270,7 +2270,10 @@ fn push_spoken_contour(
 ) {
     const LIGHT: f64 = 0.58;
     const SECONDARY: f64 = 0.40;
-    let tone = o.intonation.unwrap_or(Intonation::Statement);
+    let tone = match o.intonation.unwrap_or(Intonation::Statement) {
+        Intonation::Alternative => Intonation::Statement,
+        other => other,
+    };
     let exclaim = tone == Intonation::Exclamation;
     let cont = tone == Intonation::Continuation;
     // Declarative high-onset + progressive downstep (experiment 233). Focus, questions,

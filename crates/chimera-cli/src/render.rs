@@ -27,7 +27,7 @@ use chimera::phonetics::mandarin::{self, MandarinLexicon, is_han};
 use chimera::phonetics::syllables::{Lang, lyrics_in, lyrics_to_syllables};
 use chimera::phonetics::finnish;
 use chimera::phonetics::turkish;
-use chimera::phonetics::{Intonation, Plan, Syllable};
+use chimera::phonetics::{Plan, Syllable};
 use chimera::voice::human_voice::{HumanVoice, SCOPE_POINTS, SourcePatch, VoiceTelemetry};
 use std::io::Read;
 use std::time::Instant;
@@ -321,7 +321,7 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
                 .iter()
                 .map(|s| format!("{}{}", if s.stress == Some(1) { "ˈ" } else { "" }, s.ipa))
                 .collect();
-            s + if p.intonation == Intonation::Question {
+            s + if p.intonation.is_question() {
                 "?"
             } else {
                 ""

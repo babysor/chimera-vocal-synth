@@ -209,7 +209,7 @@ export interface Plan {
  *  Finnish apart, so the player chooses (Rust's `syllables::Lang`). Hangul and Cyrillic go to their own front ends. */
 export type Lang = "en" | "tr" | "fi";
 
-export type Intonation = "statement" | "question" | "flat" | "continuation" | "exclamation";
+export type Intonation = "statement" | "question" | "alternative" | "flat" | "continuation" | "exclamation";
 
 export interface Phrase {
   segments: Segment[];
