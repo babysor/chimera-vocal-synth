@@ -5045,3 +5045,33 @@ ordinary word-internal or word-edge phones gave **16.0% and 16.2%** below 45 ms
 in the synth. The respective human pairs gave 15.5%/10.1% and 18.2%/11.4%.
 No phone family passing the text and vocabulary minima had a consistent 15-point
 shortage against all four readers and excess duration at the same local rate.
+
+### 247. Share the English nasal-stop closure (retained on the overnight branch)
+
+Before a same-place stop in a stressed, nonfinal English word, shorten the
+nasal part of the closure by a third. In 17 new Canadian words the error in
+the nasal and stop together, corrected for local rate, fell from 52.6 to
+39.4 ms in the male body and from 49.3 to 39.5 ms in the female body.
+Twelve and eleven words improved respectively. Independent energy landmarks
+gained 19.8 and 14.0 ms. Stop-only error grew by 1.8 and 0.6 ms. All four US
+readers followed the same direction. On 20 shared US texts the paired
+difference was −13.0 ms (95% sentence bootstrap −22.4 to −2.4 ms).
+
+The integrated engine kept both earlier gains against 84fea0e. On the 12
+independent short-object phrase cuts, edge timing error was 202.5→84.2 and
+226.7→119.2 ms. On eight independent stressed noncoronal GOOSE words, mean
+F2 error was 1.480→1.119 and 1.420→1.143 Bark. Seven female words and all
+eight male words improved. The target ASR panel held at 5/166 and normalized
+UTMOS moved by −.012. Subset A train held at 4/302 errors, held moved 17→19/300,
+and NLP moved 6→4/360. A new 28-sentence expressive panel moved 4→5/404.
+The original 14 expressive sentences could not be recovered in this checkout.
+
+Production Speak schedules shortened by 21.7 ms for “Send the stuff in a thick
+paper bag” in both bodies. All 24 cross-mode renders and 36 targeted sung
+melodies remained sample-identical. The original 50 CSD score inputs became
+unavailable after the earlier integrated run; this candidate has no new
+50-song result. The same-path speed benchmark executable was byte-identical.
+Native tests gained the nasal regression and retained the baseline's 12 failing
+tests. The wasm suite retained its existing IPA weak/coda failure. Type checking
+and the production build passed. Records and before/after recordings are in
+`out/hill/exp247/a14` and `out/hill/exp243/motion/cluster-listen`.
