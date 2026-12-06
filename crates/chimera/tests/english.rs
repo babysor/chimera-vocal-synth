@@ -45,6 +45,27 @@ fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
 }
 
 #[test]
+fn the_unstressed_article_follows_the_next_sound_in_its_phrase() {
+    let g = g2p();
+    let article = |text: &str| {
+        let phrases = g.to_phrases(text);
+        let mut words = phrases.iter().flat_map(|p| p.words.iter().zip(p.segments.split_inclusive(|s| s.word_end == Some(true))));
+        base_ipa(words.find(|(w, _)| w.as_str() == "the").unwrap().1)
+    };
+    for text in ["The egg fell.", "Watch the hour pass.", "She took the orange."] {
+        assert_eq!(article(text), "ði", "{text}");
+    }
+    for text in ["The uniform fits.", "The one you need.", "The red egg.", "We said the, and stopped."] {
+        assert_eq!(article(text), "ðə", "{text}");
+    }
+    let letter = g.word("the", false);
+    assert_eq!(base_ipa(&letter), "ðə");
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("the\tZ AH0\nend\tEH1 N D\n");
+    assert!(base_ipa(&custom.to_phrases("The end.")[0].segments).starts_with("zə"));
+}
+
+#[test]
 fn a_phrase_pause_is_not_a_vowel_hiatus() {
     let g = g2p();
     // The pause between the phrases is the boundary. A glottal stop there rides

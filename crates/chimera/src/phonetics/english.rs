@@ -1253,7 +1253,7 @@ impl EnglishG2P {
         // inside a phrase: across a cut, the next phrase's breath lead phonates
         // and the stop releases as a consonant ("river | eats" → beats).
         for phrase in &mut phrases {
-            insert_vowel_hiatus(&mut phrase.segments);
+            apply_vowel_junctures(phrase);
         }
         phrases
     }
@@ -1515,15 +1515,30 @@ fn previous_word_all_unstressed(segs: &[Segment], i: usize) -> bool {
     }
 }
 
-fn insert_vowel_hiatus(segs: &mut Vec<Segment>) {
+fn apply_vowel_junctures(phrase: &mut Phrase) {
+    let segs = &mut phrase.segments;
+    let mut words = phrase.words.iter();
+    let mut start = 0;
     let mut at = Vec::new();
     for i in 1..segs.len() {
-        let prev = &segs[i - 1];
-        let stressed = matches!(segs[i].stress, Some(1) | Some(2));
-        if prev.word_end == Some(true) && is_vowel(&prev.ipa) && is_vowel(&segs[i].ipa) && stressed {
-            // A function word ("the old", "to open") is a lighter stop. A content word
-            // that merely ends unstressed ("river eats") keeps the full glottal attack,
-            // as does "saw apples".
+        if segs[i - 1].word_end != Some(true) {
+            continue;
+        }
+        let word = words.next();
+        let before_vowel = is_vowel(&segs[i].ipa);
+        // The weak definite article is usually /ði/ before a vowel sound.
+        // Use the actual onset: "the hour" and "the union" differ.
+        if before_vowel && word.is_some_and(|w| w == "the")
+            && let [onset, vowel] = &mut segs[start..i]
+            && onset.ipa == "ð" && base_of(&vowel.ipa) == "ə"
+            && vowel.stress == Some(0) && vowel.pitch_role != 1
+        {
+            vowel.ipa = variant_of("i").to_owned();
+        }
+        start = i;
+        if before_vowel && is_vowel(&segs[i - 1].ipa) && matches!(segs[i].stress, Some(1) | Some(2)) {
+            // A word ending in an unstressed vowel can still carry an earlier
+            // stress ("river eats"). Keep its full glottal attack.
             at.push((i, previous_word_all_unstressed(segs, i)));
         }
     }
