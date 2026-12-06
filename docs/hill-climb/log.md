@@ -158,6 +158,9 @@ opens a new one, update this list and give the experiment's number.
      "eats" undershoots: the /w/ and /ɝ/ before it hold the tongue body to their ends. Length is
      the lever: an aspiration allowance of 50 ms (the VOT), given only where the stop is
      aspirated, fixes "paints" in both voices, but the total stays at 36.09 %. See its "Next".
+   - Exp 242 found an overlong F1/F2 plateau in 61 of 64 paired long monophthongs.
+     The weak-vowel share of the excess between stresses varied by voice and text
+     after accounting for speaking rate. The paired readings did not support a general cut.
 
 8. **The pop on "sharp" (target 3).** Closed by experiment 16: the /t/, its tip already raised
    by the /ɹ/, sealed 19 ms early behind the closed lips and the tongue and jaw pumped the
@@ -4822,3 +4825,117 @@ change. Counts and paired RMS measurements are in `out/hill/exp239/d-on/`.
 - Prospective suite, frozen first, 32 new sentences (183 words × two voices = 366), disjoint from subset A, the expressive probe, and the NLP probe. Lists in `out/t3/prospective/suite.tsv` (not in git). Exp 239 **49/366**. Kept gate **47/366**. The only transcript that moved is *They pay cheap rent downtown*: male *paid cheap* → *pay cheap* (1→0), female *The pitchy print* → *They pitchy print* (4→3). Unchanged and still wrong: *shy chairs* audio moved but the words did not, *high chin* → *chain*, *spy cheap*, *dry chalk* → *shock*, *slid down*, *hid on*, *a narrow* → *an arrow*. Controls stayed put: affricate controls 4/72 (including *grey cheese*, whose audio did move, and *pitcher* → *picture*), `d #` controls 0/58 (*fed/glad/read/kid on*, *shade off*), `V # n` 8/44, other controls 2/50.
 - `prosody_score.py --with-guards` against `out/hill/exp239/final/prosody_report.json`: total gap **0.435 → 0.435** (MacroF0 0.151, MicroF0 0.151, Rhythm 0.998, EndVQ 0.438). Subset A Whisper **23/602 → 22/602** (train 4/302 unchanged, held 19/300 → 18/300), UTMOS 3.8338 → 3.8340. Expressive 0/184 and UTMOS 3.7390. NLP 4/360 and UTMOS 3.6540.
 - Tests (release): `english` 65/65 including `diphthong_offglide_affricate_binds_across_the_word`, `affricates` 5/5, `consonant_artifacts` 3/3. `chimera-wasm` release build produced a wasm module. Golden fixtures were not re-blessed; they are blessed once per batch.
+
+### 242. Matched intervals between stresses and the cost of previewing English phrases
+
+**Decision.** Keep the cheaper phrase planner in `5d75f1b`. The timing experiment
+did not clear its threshold for changing weak vowels. All recordings in this
+diagnosis came from the merged control `c08b40c` and same-text TSP references.
+
+**Timing experiment.** We measured 44 texts in both voices. Development used
+List 01 and 12 texts from Lists 07–12, replication used List 13 and 12 texts
+from Lists 19–24. The 12 extra texts per split were selected for likely consecutive
+weak syllables using text alone. The two splits use different TSP speakers.
+All 176 waveforms went through the same English MFA run. Words matched in every
+pair. We joined nuclei by word and ordinal before the planner splits diphthongs.
+The target was the human interval for the same words at the same speaking rate.
+English corpus measurements also show that adding syllables can lengthen a
+stress interval. [Wang, Xu & Zhang (2023)](https://pubmed.ncbi.nlm.nih.gov/36743611/)
+
+We found 300 matched candidate intervals. We set aside 87 crossing a planned
+phrase cut or containing an unassigned gap of at least 80 ms on either side.
+The strict comparison requires primary lexical stress at both ends in all three
+annotations (plan and two alignments), and weak nuclei in between. For each
+interior nucleus we checked for a pitch dip of at least 1 st or an RMS dip of
+at least 2 dB below the interpolated endpoints, on **both** waveforms. This is
+an acoustic proxy for prominence. Adjacent primaries have no interior dip to
+check. We have no listener stress labels or preference votes.
+
+The table gives median signed errors in ms, positive when the synth spends
+longer. Parentheses give interval counts. The first three columns exclude
+alignment gaps and scale synthesis time by human/synth speech duration in that
+sentence. The final column gives elapsed onset-to-onset differences before
+either adjustment. Counts pool the ordinary and enriched texts.
+
+| Split and voice | 0 weak | 1 weak | 2+ weak | 2+ raw |
+|---|---:|---:|---:|---:|
+| Development male | −25 (24) | +15 (14) | +27 (5) | +40 |
+| Development female | −36 (24) | +2 (12) | +56 (9) | +140 |
+| Replication male | −33 (12) | +5 (20) | +19 (2) | +45 |
+| Replication female | −9 (12) | +27 (17) | +48 (4) | +150 |
+
+The protocol required at least five 2+ texts in **each** cell and weak nuclei
+to make the largest positive contribution throughout. Replication had only
+two male and four female texts. On female development, consonants contributed
+a median +59 ms and weak vowels +45 ms. Within the male development set,
+*depth of a well* was +27 ms, while *sum to the product* was −114 ms. In a
+sensitivity check allowing citation stress on a planned weak word when both
+waveforms passed the dip check, the 2+ male medians were −19/−16 ms across
+splits, female +35/+38 ms. These results ruled out the proposed blanket cut.
+
+**What the interval totals hide.** In 64 same-word pairs with a long planned
+primary monophthong, the middle-third F1/F2 plateau at the Exp 236 threshold
+(20 Bark/s) averaged 107 ms in synthesis and 41 ms in TSP. Synthesis was
+longer in 61 pairs and tied in three. Even among nine pairs whose entire vowel
+durations agreed within 10 ms, the median plateau excess was 65 ms on development
+and 40 ms on replication. Female *add* in List 11 item 05 had a 210 ms vowel in
+both recordings, with an 80 ms stable run in TSP and 165 ms in synthesis.
+None of the 35 plateau observations that also qualified
+as strict, within-phrase left anchors belonged to a 2+ interval.
+
+On *thrown | beside*, a 40 ms planned cut produced zero continuous low-energy
+time at the word boundary in both synth voices at −25 dB. On *show | with* the
+200 ms planned gap produced 121/125 ms (male/female), against 0/0 ms in the
+recordings. The glide onset remained voiced in both humans. A text-only scan
+of 606 paired texts found one and two qualifying vowel-to-weak-preposition cuts
+in the two new list groups. They also split across heavy and light cut rules.
+This supplies too few independent examples for a change to that pause.
+
+**Planner cost.** Every linked English passage used to construct and discard a
+full set of gestures to get the pitch-span preview. The preview now stops on
+the existing segment clock as soon as it knows the end time and final phone
+span. The emission pass appends the gestures and phones directly to the output.
+The preview clock and the emitted phrase origin retain the Exp 239 behavior.
+
+Seven alternating single-core release runs, 350 plans per input per run, gave
+median native planning times of 66.23 → 53.96 µs for a two-piece flat sentence,
+258.61 → 198.69 µs for a mixed paragraph, and 871.35 → 679.13 µs for a 20-piece
+paragraph. The one-piece control took 19.88 → 19.39 µs. These times cover
+planning from phrases. All 378 serialized plans in the independent equivalence
+check matched byte for byte, as did the 88 paired-study synthetic WAVs and all
+88 emitted phone timelines. All 65 English tests and three consonant artifact
+tests passed. An additional regression in `2877b2e` checks that appending a fast
+sentence leaves the first sentence's ramps intact. It passed on the production
+code and failed when the second sentence rescaled the whole gesture buffer.
+
+Through the Speak UI's `planPhrases` WASM facade in Bun/JavaScriptCore, the same
+5- and 20-piece paragraphs took 1.430 → 1.376 ms (−3.8%) and 4.756 → 4.350 ms
+(−8.5%). This includes JS encoding and decoding. Each module and text had 400
+warm-ups and nine alternating groups of 75 calls. Both returned identical plans.
+Six alternating same-core `os=2` rendering pairs after the tests gave median
+real-time loads of 59.45% and 59.40% (control/candidate). An earlier six-pair
+run during testing gave 38.05% and 38.10%. Absolute load varied between runs.
+
+**Frozen speech guards.** Both engines rendered the three formal suites. All
+144 WAVs, 144 phone timelines and the complete score reports matched. Subset A
+had 4/302 training and 18/300 held word errors, UTMOS 3.8340 overall. Expressive
+had 0/184 errors and 3.7603 UTMOS, NLP 4/360 and 3.6540. The four-pillar gap
+was 0.435 on each engine (Rhythm 0.998, EndVQ 0.438, MacroF0 and MicroF0 0.151).
+The 24 float WAVs for singing, live, four other languages and IPA also matched.
+Both CLIs rendered all 50 English CSD `a` takes. Every WAV and the full per-note
+report matched. Train/held scores were 0.560/0.720, with zero mistimed notes
+or dropped gestures across 5,793 training and 1,427 held notes.
+
+Typecheck passed. Before adding the ramp regression, full native runs on both
+revisions gave the same 495 passes, 24 named failures and three ignored tests.
+The English suite then passed 66/66 with the new regression. On both revisions
+`bun run test` stopped at sample 12 of the beatbox bar golden. Running the
+rebuilt WASM suite separately with a 60 s per-test timeout gave 128/129 on
+both. The remaining failure was the IPA weak-vowel/coda assertion.
+
+The local protocol, stratified counts, all intervals and exclusions, per-sentence
+table, listening samples, CLIs and validation logs are under `out/hill/exp242/`.
+`listen.html` plays three matched examples in both voices with level-adjusted
+audio. The table in `summary.csv` reports the ordinary and enriched texts
+separately as well as pooled, including absolute errors and the pre-stop gap
+sensitivity. The recordings stay outside Git.
