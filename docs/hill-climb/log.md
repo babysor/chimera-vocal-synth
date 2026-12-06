@@ -4671,3 +4671,92 @@ results are in `combined-targets/scoped/summary.json`, and the rejected
 source interaction is in `combined-targets/stage/contrast/per-item-recognition.json`.
 The frozen CLI hash, benchmark trials, CSD report and native test comparisons
 are in `validation/`.
+
+### 240. Rising-terminal decay and a short final nucleus (reverted, track 1)
+
+- Hypothesis: Marked intonation sits 0.5–0.8 UTMOS under statements because phrase-final
+  roughness (`PHRASE_ROUGH = 0.15`) and the sheen tail (`smoothstep(0.72, 0.90)`) still
+  run on a rising yes/no terminal, where the folds should tense and adduct rather than
+  relax (Titze 1989: phonation-threshold pressure rises with F0). Single-word list items
+  and locative "there" were suspected of the same tail. Sources: Exp 235's tail, Exp 238
+  UTMOS (`ynq` 3.495, `list1-female` 3.165 vs `list2` 3.895, `there1` 3.20 / 3.30).
+- Diagnosis, before any edit, on the Exp 238 engine:
+  - **Yes/no.** `ynq1` and `ynq3` do rise (+3.2 to +5.0 st in the last fifth) but `ynq1`
+    is quiet (−32.6 dB RMS) and the male tail HNR drops 2.7 dB. `ynq2` ("on the table")
+    parks L* on the stressed vowel and puts H-H% only on /əɫ/, so the audible vowel does
+    not rise (last-fifth median ≈ 0 st). Experiment 234 already found that starting that
+    rise inside a short nucleus dropped ynq UTMOS (3.64 → 3.40). Not retried.
+  - **Lists.** Not a general single-word-list failure. Six fresh single-word lists on the
+    unchanged engine averaged about 3.70 UTMOS, and one ("sleep, dreams, and rest")
+    scored 4.02 / 3.93. `list1` is the outlier. It is the only item in the set with a
+    vowel-final flat subject cut ("tree |", 236 ms /i/ plus a 200 ms gap) and a glottal
+    stop in "the old". Male "comfort" HNR is 6.6 because that word sits in the
+    utterance-final roughness window, while its continuation H% stays below the
+    early-accent baseline, so a rise-versus-baseline gate never sees it. Shortening
+    `FLAT_PRE_CUT_LEN` below 1.40 was already tried and swallowed "canoe" / "served".
+  - **There.** Both voices put the nuclear /ɛ/ of locative "there" (116 ms) on the
+    declination floor: male peak 81 Hz, about one cycle, then a fall to ~66 Hz. Female
+    peak 159 Hz against a 163 Hz median. Whisper already scores the sentence at 0 errors.
+- Change (tried, then dropped): spoken English only.
+  - Yes/no breath held at +0.08 → +0.04 instead of the support line +0.12 → −0.18, and
+    the 0.025 cm² phrase taper was skipped on questions so H% stayed adducted.
+  - Phrase-final roughness and the sheen boost faded out when F0 cleared the body
+    baseline by 0.7–1.5 semitones. Falls kept the full decay.
+  - A final nuclear vowel shorter than 128 ms was lifted ~2 st (`2^(2/12)`) and its
+    peak was held longer. The fall target stayed 0.79×f0. Longer nuclei, including the
+    Harvard finals, were unchanged.
+- Result (UTMOS22 norm, candidate minus the Exp 238 engine; no full `prosody_score`,
+  because the probe already lost):
+  - Known ynq −0.059 (ynq2-male −0.199, ynq3-male −0.109). Six fresh yes/no questions
+    −0.042. Level did rise (+1 to +2 dB RMS; ynq1 −32.6 → −30.6) and the H% peak moved
+    up a few hertz. Louder, more adducted terminals scored worse.
+  - `list1` +0.001. Six fresh single-word lists −0.001. The rise gate does not fire on
+    a continuation that ends under the early accents, and the final item is a statement fall.
+  - `there1` +0.010, with the vowel peak 81 → 93 Hz (male) and 159 → 185 Hz (female).
+    Six fresh existential+locative "over there" sentences −0.012. A higher peak inside
+    116 ms is not what the judge wanted; the fall still lands on the floor.
+  - Negative controls (known wh-question, statement, compound, comma, plus three fresh
+    statements and three fresh wh-questions) +0.000 to +0.002. The gates held. They
+    did not help the targets.
+- Verdict: reverted. Do not hold yes/no breath up, do not remove the question taper,
+  do not gate roughness on an above-baseline rise, and do not lift nuclei shorter than
+  128 ms. The ynq2 rise-on-a-reduced-syllable and the vowel-final flat subject cut in
+  `list1` are still open, and both have a failed neighbor (Exp 234; `FLAT_PRE_CUT_LEN`).
+- Commit: none for the engine. The log is the record.
+- Next: leave question breath and the statement taper alone. A list fix has to be
+  something other than tail voice quality. A "there" fix has to move the fall or the
+  breath floor, not only the 116 ms peak, and must not retune Harvard nuclei.
+
+### 240. Track 2 — sex-scaled statement onset and declination (reverted)
+
+- Hypothesis: Exp 235 raised MacroF0 from 0.092 to 0.151 mainly through a female slope that
+  is 0.98 st too steep (`−6.22` vs TSP `−5.24`) and a Q3→Q4 cliff (`−1.44/−1.56` vs
+  `−0.48/−0.55`). Sex-calibrated `STMT_DECL` / `STMT_ONSET` / `STMT_FALL` on multi-word
+  speech, leaving citation words on the Exp 233 constants, should cut MacroF0 without the
+  Exp 237 `p(2−p)` failure mode.
+- Candidates on `train_harvard_00..09` only (MacroF0-style local score, Exp 238 engine 0.151):
+  - A (female onset 1.50, decl 0.15/0.12, late step 0.26): MacroF0 **0.270** (worse). Female
+    slope overshot to `−4.42` (past TSP `−5.24`); Q2 emptied.
+  - B (onset M/F 1.68/1.58, decl 0.188/0.178, late step still 0.34): MacroF0 **0.159**.
+    Slopes improved (`−5.64/−5.11`) and cliffs softened (`−1.00/−1.12`), but same-sentence
+    correlation fell (M `0.525→0.472`) and MacroF0 stayed above the Exp 238 baseline.
+  - C (B plus a deeper mid-line sag): MacroF0 **0.172**. Cliffs worsened again.
+- Finding: the Q3→Q4 cliff is not the accent-2 late step. Smoothing `STMT_STEP` vs
+  `STMT_STEP_LATE` did not move it; the unstressed trough after the nuclear region does.
+  Sex-scaled onset/decl alone trades slope error for correlation and MacroF0.
+- Verdict: reverted. Engine stays `8391565`. Do not ship sex-scaled `STMT_*` at these
+  settings. Do not reopen Exp 237's whole-line `p(2−p)`. A later pass must score
+  correlation and independent TSP list 13 together with slope, and must attack the
+  post-nuclear trough rather than the late downstep constant.
+
+### 240. Track 3 — affricate binding and `d # ɑ` (no engine change)
+
+- Question: which edit between Exp 234 (`36b0711`) and Exp 238 (`8391565`) split spoken-English `V # tʃ` and turned `d # ɑ` into `d aʊ`, and does a gated fix survive a prospective suite.
+- Phone plans are not the change. On *The birch canoe slid on the smooth planks* the `slid on` phones are the same length in the Exp 234 baseline and in Exp 235/238: /ɪ/ 95 ms, /d/ 83 ms, /ɑ/ 128 ms, /n/ 65 ms. `affricate_closure_delay` (+15 ms after a vowel, +25 ms after a fricative) is already in Exp 234. `VOWEL_RAMP_FRAC` only refits phones under 65 ms, so it does not touch this /ɑ/.
+- What did change is level and source, from Exp 235's steep breath, open-vowel breath and closed-phase sheen. Male /ɪ/ of *slid* went −17.8 → −23.9 dB RMS while /ɑ/ of *on* stayed −22.1 → −22.5 dB, so the open function word became the loud syllable. Female whole-vowel ratio barely moved (−17.8/−20.0 vs −21.3/−23.2) and both voices still transcribe *slid down*. F2 through /ɑ/ is already a glide in both engines (male about 1520 → 1280 Hz, never the 1102 Hz target). Whisper medium.en beam 5 on the archived renders: *shy chairs* → *shite-shares* (both), *fresh chin* → *gin* (female only), *soft church* → *shirt* (both), *green chair* unchanged, *a narrow trail* → *an arrow* (male only). Male /tʃ/ frication at 2–8 kHz, relative to the next vowel, dropped about 2 dB (shy chairs 30.1 → 27.7, fresh chin 30.7 → 28.8, green chair 30.2 → 28.1). The closure minimum stays near −80 dB around +32 ms: the designed closure, not a new gap. Female relative level was flat or up except shy chairs (−2.2 dB).
+- Prospective suite, fixed before any candidate, 32 sentences disjoint from subset A, the expressive probe and the NLP probe, both voices (384 words). Baseline `8391565`: **44/384 (11.5%)** — affricates 22/142, `d # V` 8/126, `V # n` 12/48, controls 2/68. Replicated: *chalk* → *shock* (both), *high chin* lost (both), *soft chalk* → *shark* (female), *rush charge* → *shards* (male), *bright cheese* → *trees* (both), *clean chair* → *clincher* (both), *hid on* → *hit down* (female), *keep a narrow gate* → *an arrow* (both). Not general: *fed on*, *glad on*, *read on* and *kid on* stayed *on*; *grey cheese*, *fresh cheese*, *left cheek*, *rich chest* and *each child* were clean.
+- Ruled out on that suite, then reverted (no engine change kept):
+  - Withholding open-vowel breath from stress-0 vowels, cutting sheen by 80% while the velum is open, and a weight-8 breath of 1.32 through the affricate into the next vowel: **50/384**. *Rush charge* cleared. *Covered* and *hid on* got worse. *An arrow* stayed.
+  - A lighter jet (1.22, weight 5, frication only) plus a cross-word /n/ with no 20 ms velum lead: **49/384**. Female *soft chalk* cleared. Male *dry chalk* became *cover devery bored*. *An arrow* stayed.
+  - Starting the postalveolar dome at the closure for a cross-word high-front vowel, while *pitcher* still waits until the frication: affricate audio moved on the four `aɪ/eɪ # tʃ` sentences and nowhere else (40/40 control, `d # V` and `V # n` WAVs byte-identical). Recognition stayed **44/384**.
+- `prosody_score.py` was not run. There is no frozen candidate, and the instruction is one scored run of a winner. The branch engine is still `8391565`.
