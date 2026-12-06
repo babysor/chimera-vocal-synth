@@ -455,6 +455,17 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 p *= 0.65;
             }
             let mut d = min + (inh - min) * p;
+            // A nasal and a stop at the same place share their oral closure.
+            // The ordinary cluster factor barely shortens /m n/ because it
+            // scales only the few milliseconds above their Klatt minima.
+            if english_speech && i > 0 && i + 1 < n
+                && word[i - 1] == word[i] && word[i] == word[i + 1] && word[i] + 1 < word_start.len()
+                && inf[i - 1].vowel && segs[i - 1].stress == Some(1)
+                && matches!((s.ipa.as_str(), segs[i + 1].ipa.as_str()),
+                    ("m", "p" | "b") | ("n", "t" | "d") | ("ŋ", "k" | "ɡ" | "g"))
+            {
+                d *= 2.0 / 3.0;
+            }
             if english_speech && s.ipa == "ʒ" && s.word_end == Some(true) {
                 d *= 1.40;
             }

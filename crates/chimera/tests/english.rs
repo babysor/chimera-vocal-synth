@@ -2294,3 +2294,32 @@ fn stressed_goose_after_a_labial_backs_and_lowers_together() {
         assert!((shifted.get(TbX).unwrap() - labial.get(TbX).unwrap() - 0.1).abs() < 1e-12);
     }
 }
+
+#[test]
+fn spoken_primary_nasal_and_stop_share_their_medial_oral_closure() {
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    let duration = |text: &str, nasal: &str, english_speech, sung, prescribed| {
+        let mut phrases = g2p().to_phrases(text);
+        assert_eq!(phrases.len(), 1);
+        let segments = &mut phrases[0].segments;
+        segments.iter_mut().find(|s| s.ipa == nasal).unwrap().dur = prescribed;
+        let plan = plan_utterance(segments, &PlanOptions {
+            english_speech, sung: Some(sung), rate: Some(1.0), ..Default::default()
+        });
+        let span = plan.segments.iter().find(|s| s.ipa == nasal).unwrap();
+        span.t1 - span.t0
+    };
+    for (text, nasal) in [("She sent it.", "n"), ("The lamp fell.", "m"), ("They sank it.", "ŋ")] {
+        let plain = duration(text, nasal, false, false, None);
+        let spoken = duration(text, nasal, true, false, None);
+        assert!((spoken - 2.0 * plain / 3.0).abs() < 1e-6, "{text}: {spoken} / {plain}");
+        assert!((duration(text, nasal, true, true, None) - duration(text, nasal, false, true, None)).abs() < 1e-6);
+        assert!((duration(text, nasal, true, false, Some(0.1)) - duration(text, nasal, false, false, Some(0.1))).abs() < 1e-6);
+    }
+    for (text, nasal) in [("She lit the lamp.", "m"), ("One dog fell.", "n"), ("The wing fell.", "ŋ")] {
+        let spoken = duration(text, nasal, true, false, None);
+        let plain = duration(text, nasal, false, false, None);
+        assert!((spoken - plain).abs() < 1e-6, "{text}: {spoken} / {plain}");
+    }
+}
