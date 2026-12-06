@@ -134,6 +134,21 @@ fn phrase_inputs(text: &str) -> Vec<chimera::phonetics::planner::PhraseInput> {
 }
 
 #[test]
+fn appending_a_sentence_scales_only_its_own_gesture_ramps() {
+    use chimera::phonetics::planner::{PlanOptions, plan_phrases};
+    let mut phrases = phrase_inputs("Glue the sheet to the dark blue background.");
+    let opts = PlanOptions { rate: Some(1.4), english_speech: true, ..Default::default() };
+    let first = plan_phrases(&phrases, &opts);
+    phrases.extend(phrase_inputs("The dog ran."));
+    let paragraph = plan_phrases(&phrases, &opts);
+
+    assert!(paragraph.gestures.len() > first.gestures.len());
+    for (stored, solo) in paragraph.gestures.iter().zip(&first.gestures) {
+        assert_eq!((stored.ramp_in, stored.ramp_out), (solo.ramp_in, solo.ramp_out));
+    }
+}
+
+#[test]
 fn a_flat_t_to_t_cut_shares_preparation_and_keeps_both_releases() {
     use chimera::phonetics::planner::{PlanOptions, plan_phrases};
     let phrases = phrase_inputs("Glue the sheet to the dark blue background.");
