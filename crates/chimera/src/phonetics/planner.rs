@@ -2055,7 +2055,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             };
             // Open vowels carry more breath than close ones, independent of the F0 accent.
             let open_db = if phrase_breath { vowel_open_breath(s.ipa) } else { 0.0 };
-            let lift = db + open_db;
+            // After /h/ the folds must return from aspiration to carry the nuclear vowel.
+            // On the statement fade, a close vowel's height correction can reverse the
+            // nuclear pressure rise and leave its periodic core quieter than the plateau.
+            let nuclear_after_h = connected_en && !o.ipa_input && steep_fade && !o.medial_phrase
+                && i > 0 && segs[i - 1].ipa == "h" && prom.as_ref().is_some_and(|p| p.nuclear_i == i)
+                && s.stress == Some(1) && s.pitch_role != 1;
+            let lift = if nuclear_after_h && db + open_db < 0.0 { db } else { db + open_db };
             if lift.abs() < 0.004 {
                 continue;
             }

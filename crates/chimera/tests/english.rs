@@ -1673,6 +1673,35 @@ fn spoken_contour_marks_boundaries_exclamations_and_focus() {
 }
 
 #[test]
+fn a_nuclear_close_vowel_after_h_keeps_breath_on_the_statement_fade() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let drive = |text: &str, body: &str, transcribed: bool| {
+        let phrases = g2p().to_phrases(text).into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect::<Vec<_>>();
+        let plan = plan_phrases(&phrases, &PlanOptions {
+            body: body.into(), t0: 0.05, rate: Some(0.86), english_speech: true,
+            ipa_input: transcribed, ..Default::default()
+        });
+        let vowel = plan.segments.iter().rfind(|s| s.stress == Some(1)).unwrap();
+        let t = 0.5 * (vowel.t0 + vowel.t1);
+        let target = |label| plan.gestures.iter().rev()
+            .find(|g| g.label_str() == label && g.t0 <= t && t <= g.t1)
+            .and_then(|g| g.targets.get(ControlKey::BREATH)).unwrap();
+        target("stress-breath") - target("breath")
+    };
+    for body in ["female", "male"] {
+        for text in ["The long fork reads a soft hill.", "Smoky fires lack flame and heat."] {
+            assert!(drive(text, body, false) > 0.0, "{body}: weak nuclear vowel in {text}");
+            assert!(drive(text, body, true) < 0.0, "{body}: transcribed vowel changed in {text}");
+        }
+        assert!(drive("The long fork reads a soft bill.", body, false) < 0.0);
+    }
+}
+
+#[test]
 fn a_vague_tail_shares_the_nuclear_choice_of_breath_and_the_yes_no_rise() {
     use chimera::control::score::ControlKey;
     use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance};
