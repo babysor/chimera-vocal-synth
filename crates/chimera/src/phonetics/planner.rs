@@ -1034,12 +1034,22 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // 205 ms), causing both voices to read *shop* as *sharp*. Utterance-final words
                 // (*chalk.*) keep true sentence-final lengthening; medial/internal pre-fortis /ɑ̘/
                 // is capped at 155 ms pre-rate (~180 ms spoken). A soft juncture is medial too.
-                let utt_final_coda = i + 2 >= n && !intonation_is_medial(o.intonation);
-                if segs[i].ipa == "ɑ\u{0318}"
-                    && !utt_final_coda
-                    && segs.get(i + 1).and_then(|nx| nx.def.as_ref()).is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiceless)
-                {
-                    segs[i].dur = js_min(segs[i].dur, 0.155);
+                if segs[i].ipa == "ɑ\u{0318}" {
+                    // A fricative can stand between the nucleus and the final stop (*soft*, *cost*).
+                    // Follow it only inside this word, and retain lengthening at the utterance end.
+                    let cluster = segs[i].stress.unwrap_or(0) > 0
+                        && !segs[i].word_end
+                        && segs.get(i + 1).is_some_and(|s| {
+                            !s.word_end && s.def.is_some_and(|d| d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless)
+                        })
+                        && segs.get(i + 2).is_some_and(|s| s.word_end);
+                    let stop = i + if cluster { 2 } else { 1 };
+                    let medial = stop + 1 < n || intonation_is_medial(o.intonation);
+                    let voiceless_stop = segs.get(stop).and_then(|s| s.def)
+                        .is_some_and(|d| d.manner == Manner::Stop && d.voicing == Voicing::Voiceless);
+                    if medial && voiceless_stop {
+                        segs[i].dur = js_min(segs[i].dur, 0.155);
+                    }
                 }
             }
             for s in segs.iter_mut() {

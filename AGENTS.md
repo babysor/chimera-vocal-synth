@@ -76,6 +76,8 @@ and the CLI) under a React UI. See the README.
 - **A dotted English personal title shares its phrase with the following name.** A street
   address ending in Dr. keeps its sentence break. Check with
   `cargo test -p chimera --test english personal_titles`.
+- **A medial English /ɑ/ clips before a same-word voiceless fricative and final stop.** Check
+  the word boundary and sentence ending with `cargo test -p chimera --test english reading_clips_medial_aa`.
 
 ## Checks
 

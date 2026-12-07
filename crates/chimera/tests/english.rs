@@ -2364,6 +2364,29 @@ fn spoken_english_pre_fortis_aa_caps_medial_shop_not_final_chalk() {
 }
 
 #[test]
+fn reading_clips_medial_aa_in_a_fricative_stop_coda() {
+    use chimera::phonetics::planner::{plan_phrases, PlanOptions};
+    for body in ["male", "female"] {
+        let options = PlanOptions {
+            body: body.into(), rate: Some(0.86), english_speech: true, ..Default::default()
+        };
+        let aa_ms = |text: &str| {
+            let plan = plan_phrases(&phrase_inputs(text), &options);
+            let vowel = plan.segments.iter().find(|s| s.ipa == "ɑ\u{0318}").unwrap();
+            (vowel.t1 - vowel.t0) * 1000.0
+        };
+        for text in ["The long fork reads a soft hill.", "The cost fell."] {
+            let ms = aa_ms(text);
+            assert!((179.0..182.0).contains(&ms), "{body} {text} /ɑ/ {ms} ms");
+        }
+        for text in ["The room is soft.", "They cough twice."] {
+            let ms = aa_ms(text);
+            assert!(ms > 190.0, "{body} {text} /ɑ/ {ms} ms");
+        }
+    }
+}
+
+#[test]
 fn spoken_english_short_phones_are_not_swallowed_by_the_ramp() {
     use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
     let g = g2p();
