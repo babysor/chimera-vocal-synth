@@ -5801,3 +5801,30 @@ and 1.61/4.31 dB for SH (16/9 scorable). Whisper made 26 → 27 synthetic errors
 went from 16 to 14/300. At this point a separate merge had changed the engine baseline,
 so adoption required a fresh comparison on the integrated branch. The artifacts are
 under local `out/hill/paired-feedback-validate/` and `out/hill/paired-feedback-review/`.
+
+### The voiceless affricate rules out the family-wide lip change
+
+We replayed the broad 0.50 width against the integrated English reading engine at
+`8085535`. Of 138 paired replication readings, 84 baseline and candidate pairs both
+matched their earlier WAVs byte for byte. We realigned and rescored the changed pairs.
+JH target-error reductions were 1.74/3.37 dB for the two ARCTIC bodies and
+1.66/4.02 dB on LibriSpeech. The formal training WER stayed at 7/302 and held
+improved 19 → 17/300. The 16 reserved dev-clean readers improved in spectral match
+for both JH and SH, while Whisper made 25 → 27 word errors out of 418. One new error
+was *shadowy* becoming *shallowy*. In the targeted CH probes *wooden chair* became
+*wheelchair* in the female reading.
+
+The 0.50 candidate introduced a regression failure in
+`female_sh_does_not_lose_the_teeth_when_its_section_changes`. In /tʃɛɹ/ the held
+groove no longer crossed the oral-section boundary that exercises the existing
+incisor-noise continuity check. This is a change in the tested trajectory. The test
+did not observe a drop in gain at a crossing. The smaller 0.35 width restored the
+crossing in /tʃɛɹ/ but still lost it in /tʃɑ/. The baseline passed both cases.
+
+We rejected both family-wide settings and restricted the next trial to the two primary
+phones with replicated human evidence, standalone /ʃ/ and the /dʒ/ release. It keeps
+the original /tʃ/ closure and release and standalone /ʒ/ targets. With that restriction the
+two boundary crossings returned, with consecutive-frame incisor gain ratios 0.989 and
+0.980. All six affricate checks and the existing boundary test passed. We froze this
+scope before rechecking the 138 paired readings, the 32 dev-clean readings, and a new
+32-reading TSP panel selected by transcript for mixed and collateral-only contexts.
