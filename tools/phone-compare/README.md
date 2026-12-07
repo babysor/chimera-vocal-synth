@@ -122,3 +122,13 @@ mean less 3–7.5 kHz energy relative to 1–3 kHz at the target after accountin
 A blank records a missing control or unmeasurable spectrum. The `release` and `late` rows
 are separate measurements of the same affricate. Join recognition results by phone occurrence,
 and keep a reader's tokens together when estimating uncertainty across speakers.
+
+The lip-width experiment's [244 reference readings](probes/en_postalveolar_readers.tsv)
+are identified by the public corpus, reader and utterance ID. Use the supplied transcript
+for both engines, pair each reading with the indicated synthetic body, then align the
+two renders and the human recording. For CMU ARCTIC, `utterance` is the filename stem
+under the reader's `wav/` directory. For LibriSpeech, it is the utterance ID in the
+reader/chapter transcript and the FLAC stem. The 74 discovery readings selected the
+geometry setting. The 138 replication and 32 reserved readings were subsequently scored.
+They now serve as regression material. When choosing another setting on these recordings,
+use additional readers for its independent validation.
