@@ -65,6 +65,9 @@ and the CLI) under a React UI. See the README.
 - **Voice tuning follows `docs/hill-climb/README.md`** and never edits its judges.
 - **Typed IPA in Speak uses English aspiration and weak-vowel timing.** Keep English word-reading
   changes out of typed transcriptions. Check `cargo test -p chimera --test english raw_ipa`.
+- **A short English /k | ɹ/ phrase cut counts the rhotic preparation once.** The stop keeps its
+  release and the next vowel follows the audible rhotic. Check the rate floor and explicit timing
+  with `cargo test -p chimera --test english a_flat_k_to_r`.
 - **English paragraph plans respect sentence boundaries.** A correction accents words in its
   own sentence. After an automatic phrase cut, the next sentence starts on the emitted clock
   at the requested pause. Check both with `cargo test -p chimera --test english sentence`.

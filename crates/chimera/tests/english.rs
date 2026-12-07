@@ -220,6 +220,46 @@ fn a_flat_t_to_t_cut_shares_preparation_and_keeps_both_releases() {
 }
 
 #[test]
+fn a_flat_k_to_r_cut_counts_the_rhotic_preparation_once() {
+    use chimera::phonetics::planner::{PlanOptions, plan_phrases};
+    let phrases = phrase_inputs("The long fork reads a soft hill.");
+    assert_eq!((phrases[0].intonation, phrases[0].pause), (Some(Intonation::Flat), Some(0.0)));
+    let mut explicit = phrases.clone();
+    explicit[1].segments[0].length = Some(1.0);
+    let i = phrases[0].segments.len();
+    for rate in [0.86, 1.0, 4.0] {
+        let opts = PlanOptions { rate: Some(rate), english_speech: true, ..Default::default() };
+        let plan = plan_phrases(&phrases, &opts);
+        let unshared = plan_phrases(&explicit, &opts);
+        let (k, r, unshared_r) = (&plan.segments[i - 1], &plan.segments[i], &unshared.segments[i]);
+        assert_eq!((k.ipa.as_str(), r.ipa.as_str()), ("k", "ɹ"));
+        assert!((r.t0 - k.t1 - 0.040).abs() < 1e-9);
+        assert_eq!(r.t0, unshared_r.t0);
+        let length = unshared_r.t1 - unshared_r.t0;
+        let shared = (length - 0.030 / rate).clamp(0.0, 0.040);
+        assert!((unshared_r.t1 - r.t1 - shared).abs() < 1e-9);
+        assert!((unshared.end - plan.end - shared).abs() < 1e-9);
+    }
+    for opts in [
+        PlanOptions { english_speech: true, ipa_input: true, ..Default::default() },
+        PlanOptions { english_speech: true, sung: Some(true), ..Default::default() },
+        PlanOptions { english_speech: true, phone_len: Some([("ɹ".to_string(), 1.1)].into()), ..Default::default() },
+    ] {
+        assert_eq!(plan_phrases(&phrases, &opts).segments, plan_phrases(&explicit, &opts).segments);
+    }
+    let opts = PlanOptions { english_speech: true, ..Default::default() };
+    let mut paused = phrases.clone();
+    paused[0].pause = Some(0.14);
+    let normal = plan_phrases(&paused, &opts);
+    paused[1].segments[0].length = Some(1.0);
+    assert_eq!(normal.segments, plan_phrases(&paused, &opts).segments);
+    let mut timed = phrases;
+    timed[1].segments[0].dur = Some(0.096);
+    let plan = plan_phrases(&timed, &opts);
+    assert!((plan.segments[i].t1 - plan.segments[i].t0 - 0.096).abs() < 1e-9);
+}
+
+#[test]
 fn a_new_sentence_starts_on_the_same_clock_after_a_flat_chain() {
     use chimera::phonetics::planner::{plan_phrases, PlanOptions};
     let next = phrase_inputs("A gentle wind swept the leaves away.");

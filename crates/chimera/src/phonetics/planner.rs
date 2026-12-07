@@ -6,7 +6,7 @@
 //! [`oral_gestures_into`] (the beat sequencer) build into a caller's `Vec` and allocate nothing
 //! once it has capacity, for up to [`INLINE_SEGMENTS`] segments.
 
-use super::durations::{KlattScale, SegInfo, speech_durations};
+use super::durations::{KlattScale, SegInfo, inherent_ms, speech_durations};
 use super::english::{base_of, kept_len, kept_shift, spoken_shift};
 use super::inventory::{Glottal, Manner, PhonemeDef, Voicing, dental_closure, phoneme};
 use super::syllables::is_english_onset;
@@ -662,13 +662,13 @@ fn english_stop_aspirates(input: &[Segment], i: usize, body: BodyMix) -> bool {
 
 pub fn plan_utterance(input: &[Segment], o: &PlanOptions) -> Plan {
     let mut plan = Plan::default();
-    plan.end = plan_utterance_into(input, o, Some(&mut plan)).end;
+    plan.end = plan_utterance_into(input, o, Some(&mut plan), false).end;
     plan
 }
 
 /// With no output, stop once the segment clock is known. The pitch-span preview and
 /// the emitted plan then apply exactly the same timing rules, including split vowels.
-fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut Plan>) -> Timing {
+fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut Plan>, share_r_lead: bool) -> Timing {
     let body = o.body;
     let spoken = o.sung != Some(true);
     let english_speech = o.english_speech && spoken && o.open_end != Some(true);
@@ -697,6 +697,13 @@ fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut P
                 *d *= k;
             }
         }
+    }
+    if share_r_lead {
+        // The tongue starts shaping /ɹ/ in the automatic breath lead. Count that
+        // preparation once, leaving at least the Klatt minimum for the rhotic.
+        let min_r = inherent_ms("ɹ").expect("English rhotic duration").1 * 0.001;
+        let room = (durs[0] - min_r).max(0.0);
+        durs[0] -= room.min(SHORT_JUNCTURE_LEAD * o.rate.unwrap_or(1.0));
     }
     let timed = input.iter().zip(&durs).enumerate().map(|(i, (s, d))| {
         // Resolve English's contextual default before expanding diphthongs. Timed singing
@@ -3601,6 +3608,19 @@ fn primary_vowel_count(segs: &[Segment], body: crate::anatomy::human::BodyMix) -
 /// In a short English phrase juncture the next piece normally spends this long preparing its breath.
 const SHORT_JUNCTURE_LEAD: f64 = 0.040;
 
+/// At a light English /k | ɹV/ juncture the upcoming rhotic already shapes the
+/// tract during the breath lead. An added full rhotic hold delays the vowel.
+fn rhotic_shares_juncture_lead(left: Option<&PhraseInput>, right: &PhraseInput, o: &PlanOptions) -> bool {
+    let Some(left) = left else { return false };
+    let [r, vowel, ..] = right.segments.as_slice() else { return false };
+    o.english_speech && !o.ipa_input && o.sung != Some(true) && o.open_end != Some(true)
+        && o.dur_scale.is_none() && !o.phone_len.as_ref().is_some_and(|m| m.contains_key("ɹ"))
+        && left.intonation == Some(Intonation::Flat) && left.pause == Some(0.0)
+        && left.segments.last().is_some_and(|s| s.ipa == "k" && s.word_end == Some(true) && s.dur.is_none() && s.length.is_none())
+        && r.ipa == "ɹ" && r.dur.is_none() && r.length.is_none() && r.f0.is_none()
+        && is_vowel(&vowel.ipa, o.body)
+}
+
 /// At an automatic /t | t/ cut the next breath can start preparing during the preceding closure.
 /// Keep both segment durations and the second stop's complete breath-to-release sequence.
 fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing, o: &PlanOptions) -> f64 {
@@ -3632,13 +3652,14 @@ fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing,
 /// follows, and does not take a continuation rise or a nuclear fall.
 pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
     let linked = o.english_speech && phrases.iter().any(|p| p.intonation == Some(Intonation::Flat));
+    let share_r_lead = |i: usize| rhotic_shares_juncture_lead(i.checked_sub(1).map(|j| &phrases[j]), &phrases[i], o);
     let mut durations = Vec::new();
     let mut starts = Vec::new();
     if linked {
         let mut t = o.t0;
         for (i, p) in phrases.iter().enumerate() {
             let tone = p.intonation.unwrap_or(Intonation::Statement);
-            let preview = plan_utterance_into(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() }, None);
+            let preview = plan_utterance_into(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() }, None, share_r_lead(i));
             starts.push(t);
             durations.push(preview.end);
             t += preview.end + gap_after_phrase(p, phrases.get(i + 1), preview, o);
@@ -3685,7 +3706,7 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
         if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && phrases[i - 1].pause.unwrap_or(0.25) < 0.05 {
             opts.short_juncture = true;
         }
-        let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all));
+        let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all), share_r_lead(i));
         t = timing.end + gap_after_phrase(p, phrases.get(i + 1), timing, o);
         all.end = timing.end;
         reset = tone == Intonation::Continuation;
