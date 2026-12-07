@@ -915,6 +915,11 @@ fn every_v_slit_and_air_before_moving_stay_audible() {
     assert!(plain.gestures.iter().all(|g| g.label_str() != "v-slit" && g.label_str() != "ɹ-open"));
     let sung = plan_of(sentence, true, Some(true));
     assert!(sung.gestures.iter().all(|g| g.label_str() != "v-slit" && g.label_str() != "ɹ-open"), "singing stays on the shared slit");
+    // Word-internal /ɹm/ ("farming") lets /m/ close the lips on time; /ɹp/ ("sharp") keeps ɹ-open.
+    let rm_plan = plan_of("One great drawback to farming in California is our long dry summer.", true, None);
+    assert!(rm_plan.gestures.iter().all(|g| g.label_str() != "ɹ-open"), "word-internal /ɹm/ must not hold the lips open");
+    let rp_plan = plan_of("The sharp spike pierced the curb.", true, None);
+    assert!(rp_plan.gestures.iter().any(|g| g.label_str() == "ɹ-open"), "word-internal /ɹp/ keeps the open-lip hold");
 
     fn render(g: &EnglishG2P, text: &str, body: &str) -> (Plan, Vec<f32>) {
         let phrases = g.to_phrases(text);

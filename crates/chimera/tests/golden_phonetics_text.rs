@@ -6,7 +6,7 @@ use chimera::phonetics::english::{EnglishG2P, arpabet_to_segments, letter_to_sou
 use chimera::phonetics::ipa::tokenize_ipa;
 use chimera::phonetics::syllables::{lyrics_to_syllables, split_spelling, syllabify_segments};
 use chimera::phonetics::{songs, vowel_data};
-use common::load;
+use common::{blessing, load, save_json};
 use serde::Serialize;
 use serde_json::Value;
 use std::io::Read;
@@ -59,7 +59,23 @@ fn ipa_matches_typescript() {
 #[test]
 fn g2p_matches_typescript() {
     let (d, nd) = g2ps();
-    let fx = load("phonetics-g2p");
+    let mut fx = load("phonetics-g2p");
+    if blessing() {
+        for c in fx["words"].as_array_mut().unwrap() {
+            let w = c["w"].as_str().unwrap().to_string();
+            c["dict"]["reduce"] = serde_json::to_value(d.word(&w, true)).unwrap();
+            c["dict"]["full"] = serde_json::to_value(d.word(&w, false)).unwrap();
+            c["noDict"]["reduce"] = serde_json::to_value(nd.word(&w, true)).unwrap();
+            c["noDict"]["full"] = serde_json::to_value(nd.word(&w, false)).unwrap();
+            c["lts"] = serde_json::to_value(letter_to_sound(&w)).unwrap();
+        }
+        for c in fx["arpabet"].as_array_mut().unwrap() {
+            let p = c["p"].as_str().unwrap().to_string();
+            c["segments"] = serde_json::to_value(arpabet_to_segments(&p)).unwrap();
+        }
+        save_json("phonetics-g2p", &fx);
+        return;
+    }
     let words = fx["words"].as_array().unwrap();
     let mut f = Vec::new();
     for c in words {
@@ -81,7 +97,16 @@ fn g2p_matches_typescript() {
 #[test]
 fn phrases_match_typescript() {
     let (d, nd) = g2ps();
-    let cases = load("phonetics-phrases");
+    let mut cases = load("phonetics-phrases");
+    if blessing() {
+        for c in cases.as_array_mut().unwrap() {
+            let text = c["text"].as_str().unwrap().to_string();
+            c["dict"] = serde_json::to_value(d.to_phrases(&text)).unwrap();
+            c["noDict"] = serde_json::to_value(nd.to_phrases(&text)).unwrap();
+        }
+        save_json("phonetics-phrases", &cases);
+        return;
+    }
     let cases = cases.as_array().unwrap();
     let mut f = Vec::new();
     for c in cases {
@@ -95,7 +120,24 @@ fn phrases_match_typescript() {
 #[test]
 fn syllables_match_typescript() {
     let (d, nd) = g2ps();
-    let fx = load("phonetics-syllables");
+    let mut fx = load("phonetics-syllables");
+    if blessing() {
+        for c in fx["lyrics"].as_array_mut().unwrap() {
+            let text = c["text"].as_str().unwrap().to_string();
+            c["dict"] = serde_json::to_value(lyrics_to_syllables(&text, &d)).unwrap();
+            c["noDict"] = serde_json::to_value(lyrics_to_syllables(&text, &nd)).unwrap();
+        }
+        for c in fx["spelling"].as_array_mut().unwrap() {
+            let (w, k) = (c["word"].as_str().unwrap().to_string(), c["n"].as_u64().unwrap() as usize);
+            c["parts"] = serde_json::to_value(split_spelling(&w, k)).unwrap();
+        }
+        for c in fx["syllabify"].as_array_mut().unwrap() {
+            let w = c["w"].as_str().unwrap().to_string();
+            c["parts"] = serde_json::to_value(syllabify_segments(&d.word(&w, false))).unwrap();
+        }
+        save_json("phonetics-syllables", &fx);
+        return;
+    }
     let mut f = Vec::new();
     let mut n = 0;
     for c in fx["lyrics"].as_array().unwrap() {
@@ -119,10 +161,16 @@ fn syllables_match_typescript() {
 
 #[test]
 fn songs_and_vowel_data_match_typescript() {
-    let fx = load("phonetics-data");
+    let mut fx = load("phonetics-data");
+    let ts = fx["songs"].as_array().unwrap().len();
+    if blessing() {
+        fx["songs"] = serde_json::to_value(&songs::DEMO_SONGS[..ts]).unwrap();
+        fx["vowels"] = serde_json::to_value(vowel_data::VOWELS).unwrap();
+        save_json("phonetics-data", &fx);
+        return;
+    }
     let mut f = Vec::new();
     // the fixture has the TypeScript engine's songs; later ones are checked in their own tests
-    let ts = fx["songs"].as_array().unwrap().len();
     check("demo songs", &fx["songs"], &songs::DEMO_SONGS[..ts], &mut f);
     check("vowel refs", &fx["vowels"], vowel_data::VOWELS, &mut f);
     report("data", 2, f);

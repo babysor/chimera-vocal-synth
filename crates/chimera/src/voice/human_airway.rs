@@ -59,9 +59,9 @@ const CONSTRICTION_HIGHPASS_HZ: f64 = 350.0;
 /// 6–10 kHz about a quarter of the power). A 9.5 kHz cap parked /θ/ above 8 kHz
 /// (heard as /s/). The jet's Strouhal frequency is clamped here.
 /// Labiodental slit band top (Hz). The source sits at the lips, so this cap is heard
-/// directly: 5.4 kHz with the lip radiation lands a centroid near 4.5–5 kHz and
-/// about a fifth of the power in 6–10 kHz.
-const LABIO_SLIT_HZ: f64 = 4500.0;
+/// directly: ~5.2 kHz with the lip radiation lands a centroid near 4.5–5 kHz and keeps
+/// female /f/ cleanly brighter than /h/ in 4–8 kHz.
+const LABIO_SLIT_HZ: f64 = 5200.0;
 /// Dental slit band top (Hz). Kept under the labiodental cap: the dental jet also
 /// excites the lip tube, and a higher cap fed that whistle.
 const DENTAL_SLIT_HZ: f64 = 4500.0;
@@ -646,13 +646,14 @@ mod slit_tests {
         v.set_source(&SourcePatch::f0(f0));
         v.schedule(&plan.gestures);
         let mut buf = [0.0f32; 128];
-        let n = (48_000.0 * (seg.t0 + 0.05)).round() as usize;
+        let mid = 0.5 * (seg.t0 + seg.t1);
+        let n = (48_000.0 * (mid + 0.02)).round() as usize;
         let mut done = 0usize;
         let mut best = (0.0, false);
         while done < n {
             v.render(&mut buf);
             done += buf.len();
-            if v.clock > seg.t0 + 0.025 && v.clock < seg.t1 {
+            if v.clock >= mid && v.clock < seg.t1 {
                 let mut hi = 0.0;
                 let mut teeth = false;
                 for src in v.airway.net.noise_sources() {
@@ -660,11 +661,12 @@ mod slit_tests {
                     if src.highpass_hz < 350.0 {
                         continue;
                     }
+                    if src.highpass_hz >= TEETH_HIGHPASS_HZ - 1.0 && src.gain > 1e-8 {
+                        teeth = true;
+                        continue;
+                    }
                     if src.lowpass_hz > hi {
                         hi = src.lowpass_hz;
-                    }
-                    if src.lowpass_hz > 7000.0 && src.gain > 1e-8 {
-                        teeth = true;
                     }
                 }
                 best = (hi, teeth);

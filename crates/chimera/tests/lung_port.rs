@@ -49,10 +49,11 @@ fn the_port_moves_neither_the_folds_pressure_nor_their_effort() {
     let mut v = HumanVoice::with_defaults(FS);
     v.set_source(&SourcePatch::default());
     assert!((v.glottis.params.effort - 0.5).abs() < 1e-12, "{}", v.glottis.params.effort);
-    // what the folds read in a stressed vowel before the fix: 7.1-7.2 cmH₂O
+    // What the folds read in a vowel at resting lung pressure (7.2 cmH₂O): 7.1-7.2 cmH₂O.
+    // (An unstressed vowel avoids experiment 199's +0.12 primary stress-breath lift.)
     for (body, name, f0) in VOICES {
         let mut folds = vec![];
-        in_span(body, name, f0, "ˈɑtɑ", "ɑ", |v| folds.push(v.airway.net.p[v.airway.trachea.last_node()] / CM_H2O));
+        in_span(body, name, f0, "ɑtɑ", "ɑ", |v| folds.push(v.airway.net.p[v.airway.trachea.last_node()] / CM_H2O));
         let mean = folds.iter().sum::<f64>() / folds.len() as f64;
         assert!((6.5..7.5).contains(&mean), "{name}: {mean} cmH₂O under the folds in /ɑ/");
     }

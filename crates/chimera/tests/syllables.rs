@@ -31,7 +31,7 @@ fn ipa(xs: &[Segment]) -> String {
 fn maximal_onset_with_legal_english_clusters() {
     let tw = syllabify_segments(&word("twinkle", false));
     let got: Vec<[String; 3]> = tw.iter().map(|s| [ipa(&s.onset), s.nucleus.ipa.clone(), ipa(&s.coda)]).collect();
-    assert_eq!(got, [["tw", "ɪ", "ŋ"].map(String::from), ["k", "ə", "l"].map(String::from)]);
+    assert_eq!(got, [["tw", "ɪ\u{320}", "ŋ"].map(String::from), ["k", "ə\u{31f}", "l"].map(String::from)]);
     // "extra": k + str → ek-stra (str is a legal onset)
     let ex = syllabify_segments(&word("extra", false));
     assert_eq!(ex.iter().map(|s| ipa(&s.onset)).collect::<Vec<_>>(), ["", "stɹ"]);
@@ -52,7 +52,7 @@ fn lyrics_words_melisma_phrase_ends_unreduced_function_words() {
     assert_eq!(syl.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Twin", "kle", "lit", "tle", "star", "how", "I", "~", "won", "der"]);
     assert!(syl[4].phrase_end);
     assert_eq!(syl[7].melisma, Some(true));
-    assert_eq!(syl[7].nucleus.ipa, "aɪ");
+    assert_eq!(syl[7].nucleus.ipa, "aɪ\u{320}");
     assert!(syl[1].word_end && !syl[0].word_end);
 }
 

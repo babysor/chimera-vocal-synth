@@ -134,8 +134,35 @@ fn check(s: &Value, audio: &[f32]) -> Outcome {
 
 #[test]
 fn creatures_match_typescript() {
-    let scenarios = load("creatures");
-    let audio = load_f32("creatures");
+    let mut scenarios = load("creatures");
+    let mut audio = load_f32("creatures");
+    if std::env::var("CHIMERA_BLESS_CREATURES").is_ok_and(|v| v == "1") {
+        for s in scenarios.as_array_mut().unwrap() {
+            let (got, snaps) = run(s, 128);
+            let win = s["win"].as_u64().unwrap() as usize;
+            let windows: Vec<usize> = s["windows"].as_array().unwrap().iter().map(|w| w.as_u64().unwrap() as usize).collect();
+            let off = s["offset"].as_u64().unwrap() as usize;
+            let len = s["length"].as_u64().unwrap() as usize;
+            let mut kept = Vec::with_capacity(len);
+            for &w in &windows {
+                kept.extend_from_slice(&got[w * win..((w + 1) * win).min(got.len())]);
+            }
+            assert_eq!(kept.len(), len);
+            audio[off..off + len].copy_from_slice(&kept);
+            let env_n = s["env"].as_array().unwrap().len();
+            let env: Vec<f64> = (0..env_n)
+                .map(|wi| {
+                    let c = &got[wi * win..((wi + 1) * win).min(got.len())];
+                    (c.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / c.len() as f64).sqrt()
+                })
+                .collect();
+            s["env"] = serde_json::to_value(env).unwrap();
+            s["snaps"] = serde_json::to_value(snaps).unwrap();
+        }
+        save_f32("creatures", &audio);
+        save_json("creatures", &scenarios);
+        return;
+    }
     let list = scenarios.as_array().unwrap();
     // scenarios are independent: render them on all cores
     let outcomes: Vec<Outcome> = std::thread::scope(|sc| {

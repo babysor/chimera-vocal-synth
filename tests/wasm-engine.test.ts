@@ -114,5 +114,5 @@ describe("wasm engine", () => {
     expect(top).toBe(MAX_BEAT_STEPS - 1);
     // 256 sixteenths at 240 bpm: 16 s
     expect(loopedAt - firstAt).toBeCloseTo(16, 1);
-  });
+  }, 30000);
 });

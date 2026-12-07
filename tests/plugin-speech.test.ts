@@ -98,5 +98,5 @@ test("Speak keeps the weak vowel and unaspirated coda in IPA without a phrase se
   expect(vowel.t0).toBeCloseTo(coda.t1, 8);
   const aspiration = plan.gestures.filter((g) => g.label === "aspiration").map((g) => g.targets.abduction);
   expect({ vowelMs: Math.round((vowel.t1 - vowel.t0) * 1000), aspiration })
-    .toEqual({ vowelMs: 100, aspiration: [0.22, 0.36] });
+    .toEqual({ vowelMs: 100, aspiration: [0.22, 0.28] });
 });

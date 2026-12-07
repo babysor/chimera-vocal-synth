@@ -19,9 +19,14 @@ When a test fails after an **intended** change to the sound, the plans or the tr
 - **These regenerate from the Rust engine** with `CHIMERA_BLESS=1 cargo test --workspace
   --no-fail-fast`, run twice (`engine.rs` reads a fixture `golden_planning` writes): the
   human-voice audio (`voice-*.f32`, `beatbox-bar.f32`), the plans in `planning.json` (utterances,
-  durations, phrases, songs, live notes, beat sounds, the beat player), `geometry.json`, and the
-  human airway's cases in `analysis.json`. They are snapshots of this engine now.
-- **The rest** still records the TypeScript engine's behaviour: the beat notation, the phonetics
-  text, the creatures, and the analysis code's own cases (networks, FFT, LPC, YIN, Nelder–Mead).
-  Either update the expectation the change affects, or remove the case and add a behavioural test
-  (`tests/*.rs`) for what the change is meant to do.
+  durations, phrases, songs, live notes, beat sounds, the beat player), `geometry.json`, the
+  English phonetics text tables (`phonetics-g2p.json`, `phonetics-phrases.json`,
+  `phonetics-syllables.json`, `phonetics-data.json`), and the human airway's cases in
+  `analysis.json`. They are snapshots of this engine now.
+- **Creatures** (`creatures.json`, `creatures.f32`) stay guarded during normal `CHIMERA_BLESS=1`
+  runs so human-voice edits cannot silently drift them; after an intended shared-airway change,
+  regenerate them explicitly with `CHIMERA_BLESS_CREATURES=1 cargo test --workspace --test golden_creatures creatures_match_typescript`.
+- **The rest** still records the TypeScript engine's behaviour: `phonetics-ipa.json`, the beat
+  notation, `creature-units.json`, and the analysis code's own cases (networks, FFT, LPC, YIN,
+  Nelder–Mead). Either update the expectation the change affects, or remove the case and add a
+  behavioural test (`tests/*.rs`) for what the change is meant to do.

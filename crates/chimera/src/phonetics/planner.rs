@@ -1413,7 +1413,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let c = t0 + js_min(stop_closure_delay(def.place, prev_seg, spoken && o.english_speech), js_max(0.0, dur - 0.03));
                 add_oral(&def.targets, c, stop_end(c), 1.55 * fast, def.ipa)
             }
-            Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
+            Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place, o.english_speech), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
             Manner::Tap => {
                 // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
                 let mut tg = def.targets;
@@ -1611,7 +1611,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     let next_bilabial = segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| {
                         d.place == "bilabial" && matches!(d.manner, Manner::Nasal | Manner::Stop)
                     });
-                    if next_bilabial {
+                    // Word-internal /ɹm/ ("farming", "charmed") needs the lips free to close for
+                    // /m/ on time; cross-word /ɹ # m/ ("air moving") and /ɹ p|b/ keep the hold.
+                    let same_word_m = !s.word_end && segs.get(i + 1).is_some_and(|n| n.ipa == "m");
+                    if next_bilabial && !same_word_m {
                         gestures.push(
                             Gesture::new(t0, t1, 0.018, 0.012, R_OPEN_LIP_STRENGTH, one(ArticKey::LipAp, R_OPEN_LIP)).label("ɹ-open"),
                         );
@@ -1850,13 +1853,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 "v" if v_late => VOICED_FRICATIVE_OPENING * V_SUPPORT_ABD,
                 _ => VOICED_FRICATIVE_OPENING,
             };
-            // /z/ waits 60 ms (experiment 181). Spoken English /v/ waits 18 ms rather than
+            // Spoken English /z/ waits 60 ms (experiment 181); /v/ waits 18 ms rather than
             // 60 (experiment 192): the long wait held frication off for half the phone.
-            // 0.12 cm² of abduction on top of that devoiced running /v/ to /f/.
+            // Plain IPA / non-English keeps immediate fold opening (delay 0) unless overridden.
             let mut delay = if spoken {
                 match def.ipa {
-                    "z" => o.z_open_delay.unwrap_or(0.06),
-                    "v" => o.v_open_delay.unwrap_or(if o.english_speech { 0.018 } else { 0.06 }),
+                    "z" => o.z_open_delay.unwrap_or(if o.english_speech { 0.06 } else { 0.0 }),
+                    "v" => o.v_open_delay.unwrap_or(if o.english_speech { 0.018 } else { 0.0 }),
                     _ => 0.0,
                 }
             } else {
@@ -2967,10 +2970,10 @@ fn affricate_folds_abduction(open: f64, t1: f64, abduction: f64) -> Gesture {
     Gesture::new(open, hold, 0.035, closing, 6.0, one(ControlKey::ABDUCTION, abduction))
 }
 
-fn nasal_closure_delay(place: &str) -> f64 {
+fn nasal_closure_delay(place: &str, english_speech: bool) -> f64 {
     match place {
         "bilabial" | "labiodental" => 0.01,
-        "velar" | "uvular" | "palatal" => 0.04,
+        "velar" | "uvular" | "palatal" => if english_speech { 0.04 } else { 0.02 },
         _ => 0.013,
     }
 }
