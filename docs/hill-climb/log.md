@@ -5767,3 +5767,37 @@ The male relative gain was smaller than the raw target gain, which prompted a di
 check of protrusion. Neither a tongue shift nor altered protrusion was in the frozen setting.
 The discovery manifests, wave measurements and intervention patch are in local
 `out/hill/paired-blade-followup/`, `paired-lip-followup/` and `paired-feedback-review/`.
+
+### Following the measured lip and blade responses
+
+Advancing the blade had attenuated absolute high-band power. We checked what happened
+to the constriction during the original English reading gestures. Advancing it 0.15 cm
+reduced median JH groove area from 0.196 to 0.075 cm² in three male examples and from
+0.159 to 0.058 cm² in three female examples. Lowering the blade by 0.08 cm, independently
+derived from the palate geometry, restored the areas to 0.188/0.154 cm². The compensated
+shift recovered some target spectrum, yet on the 18 male JH/S pairs the median absolute
+contrast error still increased 0.16 dB. Female SH benefited more (1.49 dB raw error
+reduction). Whisper remained at 17/608 word edits. This closed the shared tongue-shift
+trial. In the lip trial a separate 0.15 reduction in protrusion improved JH slightly but
+increased absolute error on every one of the 28 male SHs (median 2.12 dB). We dropped
+the proposed combination and kept protrusion at the existing reading targets.
+
+We tested the frozen 0.50 horizontal lip-width target at `9920f43` against 74 ARCTIC
+replication readings and 64 LibriSpeech test-clean readings. Fresh baseline and candidate
+MFA alignments and two shared-boundary remeasurements were used because timing plans
+can be identical while acoustic landmarks move. Median paired absolute JH-release error
+decreased 1.69/3.37 dB on ARCTIC (male/female) and 1.76/4.03 dB on LibriSpeech.
+JH minus same-utterance S improved 1.60/3.37 and 0.42/3.99 dB. On the 11 male LibriSpeech
+SHs, raw target error increased 0.46 dB even though the normalized error fell 1.30 dB.
+Over all 138 readings HuBERT JH misses fell from 12 to 9 out of 120, Meta from 5 to 2,
+and Whisper word edits from 125 to 121 out of 1,675. Whole-phone edits fell 799 → 790
+for HuBERT and rose 822 → 826 for Meta.
+
+A further 32 LibriSpeech dev-clean sentences were reserved by transcript before seeing
+the dose results, one JH and one SH sentence for each of 16 different readers.
+In this set the male/female absolute target error fell 0.60/3.68 dB for JH (7/9 scorable)
+and 1.61/4.31 dB for SH (16/9 scorable). Whisper made 26 → 27 synthetic errors out of
+418 words; the recordings had eight. The formal training set remained at 7/302 and held
+went from 16 to 14/300. At this point a separate merge had changed the engine baseline,
+so adoption required a fresh comparison on the integrated branch. The artifacts are
+under local `out/hill/paired-feedback-validate/` and `out/hill/paired-feedback-review/`.
