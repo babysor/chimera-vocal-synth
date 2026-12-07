@@ -87,6 +87,15 @@ and the CLI) under a React UI. See the README.
 - **A phrase-final stranded English auxiliary keeps its full stressed vowel before punctuation**
   (while a verb or adjective complement in the same or next clause-internal chunk stays weak).
   Check with `cargo test -p chimera --test english a_phrase_final_stranded_auxiliary`.
+- **Connected English reading coalesces cross-word consonant closures and holds homorganic nasal plosion**
+  (leaving citation words, same-word `/tn/`, typed IPA, singing, and explicit timing untouched). Check with
+  `cargo test -p chimera --test english cross_word_consonant_coalescence_and_nasal_plosion`.
+- **Connected English reading scopes the 100 ms `between_stops` floor to same-word stressed vowels**
+  (keeping cross-word function words like *like it* and *to take* short, while `raw_ipa` stays legacy). Check with
+  `cargo test -p chimera --test english connected_english_reading_scopes_between_stops_floor`.
+- **Connected English reading scales pre-head degree modifiers and sets contextual `not`/`no` stress**
+  (*too*, `LIGHT_DEGREE`, and pre-degree *not* compress gently while reporting verbs, repeated nouns, and `word()` stay untouched). Check with
+  `cargo test -p chimera --test english english_reading_contextual_not_no_and_degree_modifiers`.
 
 ## Checks
 

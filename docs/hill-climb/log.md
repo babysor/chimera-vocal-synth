@@ -6166,3 +6166,31 @@ discovery set and 30-utterance disjoint replication set (`rep30`):
     and EndVQ (0.568 → 0.617); adding a −0.04 tail OQ dip cut SSN to 33.24% but raised male Babble
     +3.5 pp and EndVQ to 0.623.
   Local artifacts in `out/hill/wave3/`.
+
+## Spoken English — cross-word consonant linking, scoped stop floor, and degree prosody (`F1`)
+
+Blind listening on `05f841c` exposed choppy word-by-word timing in connected English phrases (e.g.
+*“I like it, but not too much.”* `2.18 s` total, `but not too much` spanning `1208.5 ms`): cross-word
+geminate stops (`not too` `/t#t/` `192.4 ms`, `black cat` `/k#k/` `169.7 ms`) and homorganic
+`Stop#Nasal` boundaries (`but not` `/t#n/` `160.6 ms`) held full double closures; `between_vl`
+(`BETWEEN_STOPS_MIN_MS = 100 ms`, `116.3 ms` at reading rate `0.86`) inflated unstressed
+function words (`it` `/ɪ/` `116.3 ms`, `219.8 ms` word); `is_light_word` only adjusted
+`pitch_role = 3` without duration trim while pre-head `too` stayed full stressed (`168.7 ms`) and
+`not`/`no` stayed uniformly unstressed.
+
+- **Kept (`F1`, scoped to English text reading; typed IPA, singing, live, non-English, and citation `word()` untouched)**:
+  1. `crates/chimera/src/phonetics/durations.rs`: in connected English reading (`connected_en && reading_english && has_en_variant`), scope `between_vl` to vowels flanked by stops/affricates within the same stressed word (`word[i - 1] == word[i] && word[i + 1] == word[i] && word_has_stress[word[i]]`), and apply `cross_word_coalesce` to multi-word English reading pairs without explicit `dur`/`length` (identical stops `0.38 / 0.85`, identical fricatives/nasals/laterals `0.45 / 0.88`, stop voicing pairs `0.60 / 0.90`, homorganic stop+nasal `0.62 / 0.92`).
+  2. `crates/chimera/src/phonetics/planner.rs`: in English reading (`spoken && o.english_speech && !o.ipa_input`), extend `stop_hold_end` across word boundaries onto homorganic `Manner::Nasal` (`times[i + 1].t1`) for cross-word nasal plosion while keeping same-word `/tn/` (*partner*) releasing normally.
+  3. `crates/chimera/src/phonetics/english.rs`: in `to_phrases` only (skipping focused tokens and leaving `word()` intact), trim non-final pre-head `too` primary vowel (`0.76`) and `LIGHT_DEGREE` (`very just really quite still also even only rather almost`, `0.84`), demote pre-degree `not` (`stress = 0, pitch_role = 3, length = 0.80`), promote phrase-final/pre-`to` `not` and standalone `no` (`1, 0`), and keep `not` before content verbs/modifiers and `no` before modifiers/nouns lighter (`1, 3`).
+  - **Prosody probes**: *“I like it, but not too much.”* (M) speech `2.102 → 1.894 s` (`end_s 2.182 → 1.974 s`), *but not too much* `1208.5 → 1028.9 ms` (`it` `219.8 → 191.6 ms`, `/ɪ/` `116.3 → 88.1 ms`, `/t#t/` `192.4 → 119.2 ms`, `/t#n/` `160.6 → 119.4 ms`, `not /ɑ/` `124.4 → 99.5 ms`, `too /u̟/` `168.7 → 128.2 ms`); *“I want her to know just enough, but not too much.”* (F) `3.692 → 3.492 s`; *“That's not very good.”* (M) `1.397 → 1.353 s` (`very` `390.3 → 371.2 ms`); *“He went back to the black cat right now.”* (M) `2.803 → 2.697 s` (`/k#k/` `169.7 → 104.9 ms`, `/t#n/` `160.6 → 119.4 ms`).
+  - **90 LibriTTS-R utterances (60 discovery + 30 `rep30`, MFA human `stressed/unstressed 103.6/65.9 ms`, nPVI-V `59.97`)**: mean articulation excess `+554.1 → +535.0 ms` (MAE `638.8 → 624.5 ms`), target-20 `+720.3 → +675.3 ms`, nPVI-V `51.96 → 52.68`. TSP 4-pillar prosody gap `0.485 → 0.477` (`rhythm 0.963 → 0.928`, `micro_f0 0.195 → 0.184`).
+  - **Discovery 60 (695 words)**: Clean WER `5.76% → 6.19%` (43/695), +5 dB SSN **29.35% → 29.35%** (204/695), +5 dB Babble `50.79% → 55.40%` (385/695); HuBERT ΔGOP `−1.492` / `−0.931` / `−0.638`.
+  - **Disjoint replication 30 (346 words)**: Clean `4.91% → 5.20%` (18/346), +5 dB SSN `30.35% → 30.64%` (106/346), +5 dB Babble `40.46% → 44.22%` (153/346); HuBERT ΔGOP **−1.161 → −1.133** (clean), `−0.598` (SSN), **−0.255 → −0.224** (babble).
+  - **Guards & speed**: Subset-A UTMOS `3.828 → 3.824` (`3.8239`), Subset-A WER **3.32% → 3.16%** (`20 → 19/602`: train `3/302`, held `16/300`). Synthesis `render()` path is untouched; `bench os=2` read `44.6%` (`1.19 ms` / 128 samples) under concurrent machine load (`39.1%` idle baseline).
+  - **Verification**: Re-blessed `crates/chimera/tests/golden/phonetics-phrases.json` (`Who? You. Do it, not me, no.` trailing `no` `stress 0 → 1`) with double `CHIMERA_BLESS=1`; clean `cargo test --workspace --no-fail-fast` `548 passed, 0 failed, 3 ignored`; `bun run wasm && bun test ./tests --timeout 30000` `129/129 pass`; `bun run build && bun run typecheck` 0 errors. Added three regression tests in `crates/chimera/tests/english.rs` (`cross_word_consonant_coalescence_and_nasal_plosion`, `connected_english_reading_scopes_between_stops_floor_out_of_function_words`, `english_reading_contextual_not_no_and_degree_modifiers`).
+- **Ruled out in parallel prosody ablations (not kept)**:
+  - `T2` (`EN_FUNCTION_P 0.68`, `SHORT_VOWEL_SEG_S 0.080`, consonant `0.78`): broke `affricates` test and raised D60 Clean/SSN/Babble to `8.49% / 33.67% / 83.45%` (function-word deletions and Whisper repetition loop).
+  - `T3` (scaling all `is_light_word` `0.62/0.50` + general stress-clash `0.80/0.68`): hurt Subset-A (`5.48%` 33/602) and Rep30 Babble (`50.87%`) by crushing reporting verbs and adjacent content nouns.
+  - `T4` / `C2` (global stressed vowel compression `0.46` / `0.312`): hurt Subset-A (`7.31%` / `5.81%`), D60 (`7.77–9.21%` clean), and broke `stressed_goose_after_a_labial_backs_and_lowers_together`.
+  - `C3` / `S1` / `S2` (`SHORT_VOWEL_SEG_S = 0.080` and/or `EN_FUNCTION_P = 0.80`): degraded Subset-A (`4.32–5.48%`) and D60/Rep30 SSN (`32.37–37.70%`), proving short function words (`the/of/a/in`) and diphthongs require `EN_FUNCTION_P = 0.90` and `SHORT_VOWEL_SEG_S = 0.065`.
+  - `S0` alone (`T1` + scoped `between_vl`): `Subset-A 3.16% (19/602)`, D60 `5.90% / 29.06% / 53.24%`, Rep30 `5.20% / 29.77% / 41.62%` (ΔGOP `−1.107 / −0.525 / −0.227`), missing degree/negation rhythm improvements fixed in `F1`; `S0p` (unscoped `is_light_word` + pre-function `not`) regressed D60 (`6.76% / 31.37% / 57.84%`) and `EndVQ` (`0.660`).

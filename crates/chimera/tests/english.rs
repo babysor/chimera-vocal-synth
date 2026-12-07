@@ -3235,3 +3235,206 @@ fn goose_after_intervocalic_s_keeps_its_rounded_vowel_and_releases_the_fricative
         }
     }
 }
+
+#[test]
+fn cross_word_consonant_coalescence_and_nasal_plosion() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let opts = PlanOptions {
+        body: "male".into(),
+        t0: 0.08,
+        rate: Some(0.86),
+        english_speech: true,
+        ..Default::default()
+    };
+    let render_text = |text: &str, o: &PlanOptions| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput {
+                segments: p.segments,
+                intonation: Some(p.intonation),
+                pause: Some(p.pause),
+            })
+            .collect();
+        plan_phrases(&inputs, o)
+    };
+
+    // Identical stops across a word boundary share their closure ("not too", "black cat").
+    let not_too = render_text("But not too much.", &opts);
+    let ts: Vec<_> = not_too.segments.iter().filter(|s| s.ipa == "t").collect();
+    assert!(ts.len() >= 3, "expected t segments in 'but not too much': {ts:?}");
+    let t_t = ts[2].t1 - ts[1].t0;
+    assert!(t_t < 0.135, "cross-word /t#t/ should coalesce (< 135 ms), got {:.1} ms", t_t * 1000.0);
+
+    let cat = render_text("The black cat.", &opts);
+    let ks: Vec<_> = cat.segments.iter().filter(|s| s.ipa == "k").collect();
+    assert_eq!(ks.len(), 2);
+    let k_k = ks[1].t1 - ks[0].t0;
+    assert!(k_k < 0.120, "cross-word /k#k/ should coalesce (< 120 ms), got {:.1} ms", k_k * 1000.0);
+
+    // Cross-word homorganic Stop#Nasal ("but not"): shortens and holds oral seal through /n/.
+    let n_seg = not_too.segments.iter().find(|s| s.ipa == "n").unwrap();
+    let t_n = n_seg.t1 - ts[0].t0;
+    assert!(t_n < 0.130, "cross-word /t#n/ should shorten (< 130 ms), got {:.1} ms", t_n * 1000.0);
+    let but_t_hold = not_too
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "t" && g.strength >= 30.0 && (g.t0 - ts[0].t0).abs() < 0.05)
+        .unwrap();
+    assert!(
+        but_t_hold.t1 > n_seg.t0 + 0.020,
+        "cross-word nasal plosion should hold /t/ seal well into /n/ ({} vs /n/ [{}, {}])",
+        but_t_hold.t1,
+        n_seg.t0,
+        n_seg.t1
+    );
+
+    // Same-word /tn/ ("partner") keeps its own oral release before /n/ ends.
+    let partner = render_text("A partner left.", &opts);
+    let pt = partner.segments.iter().find(|s| s.ipa == "t").unwrap();
+    let pn = partner.segments.iter().find(|s| s.ipa == "n").unwrap();
+    let pt_hold = partner
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "t" && g.strength >= 30.0 && (g.t0 - pt.t0).abs() < 0.05)
+        .unwrap();
+    assert!(pt_hold.t1 < pn.t1 - 0.02 && pt_hold.t1 <= pt.t1 + 1e-6, "same-word /tn/ must release early");
+
+    // Typed IPA and singing do not coalesce cross-word pairs or extend nasal plosion.
+    for alt in [
+        PlanOptions { ipa_input: true, ..opts.clone() },
+        PlanOptions { sung: Some(true), ..opts.clone() },
+    ] {
+        let p = render_text("But not too much.", &alt);
+        let alt_ts: Vec<_> = p.segments.iter().filter(|s| s.ipa == "t").collect();
+        let alt_n = p.segments.iter().find(|s| s.ipa == "n").unwrap();
+        let alt_hold = p
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == "t" && g.strength >= 30.0 && (g.t0 - alt_ts[0].t0).abs() < 0.05)
+            .unwrap();
+        assert!(alt_hold.t1 <= alt_ts[0].t1 + 1e-6, "ipa_input/sung should not nasal-plode");
+        assert!(alt_ts[2].t1 - alt_ts[1].t0 > 0.160, "ipa_input/sung should not coalesce /t#t/");
+        assert!(alt_n.t1 - alt_ts[0].t0 > 0.140, "ipa_input/sung should not coalesce /t#n/");
+    }
+}
+
+#[test]
+fn connected_english_reading_scopes_between_stops_floor_out_of_function_words() {
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance};
+
+    let g = g2p();
+    let opts = PlanOptions {
+        body: "male".into(),
+        t0: 0.08,
+        rate: Some(0.86),
+        english_speech: true,
+        ..Default::default()
+    };
+    let render_text = |text: &str| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput {
+                segments: p.segments,
+                intonation: Some(p.intonation),
+                pause: Some(p.pause),
+            })
+            .collect();
+        plan_phrases(&inputs, &opts)
+    };
+
+    // Unstressed function words across a word boundary are no longer forced to 100 ms / 0.86 ≈ 116 ms.
+    let like_it = render_text("I like it better.");
+    let it_ih = like_it.segments.iter().find(|s| base_of(&s.ipa) == "ɪ").unwrap();
+    assert!(
+        it_ih.t1 - it_ih.t0 < 0.080,
+        "non-final function word 'it' should not hit 100 ms stop floor, got {:.1} ms",
+        (it_ih.t1 - it_ih.t0) * 1000.0
+    );
+
+    let to_take = render_text("She went to take two.");
+    let to_schwa = to_take.segments.iter().find(|s| base_of(&s.ipa) == "ə").unwrap();
+    assert!(
+        to_schwa.t1 - to_schwa.t0 < 0.085,
+        "function word 'to' before a stop should not hit 100 ms floor, got {:.1} ms",
+        (to_schwa.t1 - to_schwa.t0) * 1000.0
+    );
+
+    // Same-word stressed context and plain `tokenize_ipa` keep the 100 ms floor.
+    let ipa_opts = PlanOptions { ipa_input: true, ..opts.clone() };
+    let plain = plan_utterance(&tokenize_ipa("ˈbæmp tə ˈpætə"), &ipa_opts);
+    let middle_schwa = &plain.segments[5];
+    assert!(
+        middle_schwa.t1 - middle_schwa.t0 >= 0.110,
+        "plain IPA / typed IPA keeps between-stops floor, got {:.1} ms",
+        (middle_schwa.t1 - middle_schwa.t0) * 1000.0
+    );
+}
+
+#[test]
+fn english_reading_contextual_not_no_and_degree_modifiers() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+
+    // Citation lexicon entries remain unaffected.
+    assert!(g.word("not", true).iter().all(|s| s.stress != Some(1) && s.length.is_none()));
+    assert!(g.word("no", true).iter().all(|s| s.stress != Some(1) && s.length.is_none()));
+    assert!(g.word("too", false).iter().all(|s| s.length.is_none() && s.pitch_role == 0));
+
+    let phrases = g.to_phrases("I like it, but not too much.");
+    let p2 = &phrases[1];
+    let not_v = p2.segments.iter().find(|s| base_of(&s.ipa) == "ɑ").unwrap();
+    let too_v = p2.segments.iter().find(|s| base_of(&s.ipa) == "u").unwrap();
+    let much_v = p2.segments.iter().find(|s| base_of(&s.ipa) == "ʌ").unwrap();
+    assert_eq!((not_v.stress, not_v.pitch_role, not_v.length), (Some(0), 3, Some(0.80)));
+    assert_eq!((too_v.stress, too_v.pitch_role, too_v.length), (Some(1), 3, Some(0.76)));
+    assert_eq!((much_v.stress, much_v.pitch_role, much_v.length), (Some(1), 0, None));
+
+    // Phrase-final "too" stays outside prehead degree demotion.
+    let tail_too = &g.to_phrases("He came too.")[0];
+    let tail_too_v = tail_too.segments.iter().rfind(|s| base_of(&s.ipa) == "u").unwrap();
+    assert_eq!(tail_too_v.length, None);
+
+    // "very" trims only its stressed nucleus while reporting verbs ("said") stay untouched.
+    let very = &g.to_phrases("That's not very good.")[0];
+    let very_e = very.segments.iter().find(|s| base_of(&s.ipa) == "ɛ").unwrap();
+    let very_i = very.segments.iter().find(|s| base_of(&s.ipa) == "i").unwrap();
+    assert_eq!((very_e.stress, very_e.pitch_role, very_e.length), (Some(1), 3, Some(0.84)));
+    assert_eq!(very_i.length, None);
+
+    let said = &g.to_phrases("She said yes.")[0];
+    assert!(said.segments.iter().all(|s| s.length.is_none()), "reporting verbs must keep full vowel duration");
+
+    // Contextual "not" and "no" stress/accent assignments.
+    let did_not = &g.to_phrases("He did not laugh.")[0];
+    let dn_aa = did_not.segments.iter().find(|s| base_of(&s.ipa) == "ɑ").unwrap();
+    assert_eq!((dn_aa.stress, dn_aa.pitch_role), (Some(1), 3));
+
+    let or_not = &g.to_phrases("To be or not to be.")[0];
+    let on_aa = or_not.segments.iter().find(|s| base_of(&s.ipa) == "ɑ").unwrap();
+    assert_eq!((on_aa.stress, on_aa.pitch_role), (Some(1), 0));
+
+    let no_int = &g.to_phrases("They had no money.")[0];
+    let ni_o = no_int.segments.iter().find(|s| base_of(&s.ipa) == "oʊ" || s.ipa.starts_with('o')).unwrap();
+    assert_eq!((ni_o.stress, ni_o.pitch_role), (Some(1), 3));
+
+    let just_no = &g.to_phrases("No.")[0];
+    assert_eq!(just_no.segments.iter().find(|s| base_of(&s.ipa) == "oʊ" || s.ipa.starts_with('o')).unwrap().stress, Some(1));
+
+    // Verify rendered durations of "not" and "too" in "but not too much".
+    let opts = PlanOptions { body: "male".into(), t0: 0.08, rate: Some(0.86), english_speech: true, ..Default::default() };
+    let inputs: Vec<PhraseInput> = phrases
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(&inputs, &opts);
+    let r_not = plan.segments.iter().find(|s| base_of(&s.ipa) == "ɑ").unwrap();
+    let r_too = plan.segments.iter().find(|s| base_of(&s.ipa) == "u").unwrap();
+    assert!(r_not.t1 - r_not.t0 < 0.110, "pre-degree 'not' should shorten (< 110 ms), got {:.1} ms", (r_not.t1 - r_not.t0) * 1000.0);
+    assert!(r_too.t1 - r_too.t0 < 0.140, "pre-head 'too' should shorten (< 140 ms), got {:.1} ms", (r_too.t1 - r_too.t0) * 1000.0);
+}

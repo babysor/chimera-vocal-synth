@@ -977,6 +977,62 @@ fn is_light_word(w: &str) -> bool {
     )
 }
 
+/// Heads that license a pre-head degree "too" ("too late", "too much"). Phrase-final "too"
+/// is absent here so the vague-adverb tail can still take it.
+const DEGREE_HEADS: &str = "much many few little far long soon late early fast hard well badly often";
+/// "not" stays in the background before these and lets the degree word carry the head.
+const NOT_DEGREE: &str = "very too so quite really just even only rather almost enough";
+/// Degree modifiers whose non-final primary vowel gently compresses in context without
+/// touching reporting/light verbs ("said", "made") or repeated given content nouns.
+const LIGHT_DEGREE: &str = "very just really quite still also even only rather almost";
+
+fn prehead_degree_too(said: &[String], tags: &[Pos], k: usize) -> bool {
+    said[k] == "too"
+        && k + 1 < said.len()
+        && (matches!(tags[k + 1], Pos::Adj | Pos::Adv | Pos::Num) || listed(DEGREE_HEADS, &said[k + 1]))
+}
+
+fn set_vowel_prosody(ws: &mut [Segment], stress: u8, role: u8) {
+    if let Some(s) = ws.iter_mut().find(|s| is_vowel(&s.ipa)) {
+        s.stress = Some(stress);
+        s.pitch_role = role;
+    }
+}
+
+fn scale_primary_vowel(ws: &mut [Segment], stressed_only: bool, factor: f64) {
+    for s in ws.iter_mut() {
+        if is_vowel(&s.ipa) && s.length.is_none() && (!stressed_only || s.stress == Some(1)) {
+            s.length = Some(factor);
+        }
+    }
+}
+
+/// "not" stays a function word in `word()`. Running speech promotes it only from the phrase.
+fn contextual_not(ws: &mut [Segment], said: &[String], tags: &[Pos], k: usize) {
+    let next = said.get(k + 1).map(String::as_str);
+    let next_tag = tags.get(k + 1).copied();
+    if next.is_some_and(|w| listed(NOT_DEGREE, w)) {
+        // Before the degree word the vowel stays unstressed and gently shortens.
+        set_vowel_prosody(ws, 0, 3);
+        scale_primary_vowel(ws, false, 0.80);
+    } else if k + 1 == said.len() || next == Some("to") {
+        set_vowel_prosody(ws, 1, 0);
+    } else if next.is_some_and(|w| !is_function_word(w))
+        && next_tag.is_some_and(|t| matches!(t, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng | Pos::Adj | Pos::Adv))
+    {
+        set_vowel_prosody(ws, 1, 3);
+    }
+}
+
+/// Standalone "no" is the accent. "no" before a noun, adjective, or adverb is light.
+fn contextual_no(ws: &mut [Segment], said: &[String], tags: &[Pos], k: usize) {
+    if k + 1 == said.len() {
+        set_vowel_prosody(ws, 1, 0);
+    } else if tags.get(k + 1).is_some_and(|t| matches!(t, Pos::Noun | Pos::Adj | Pos::Adv)) {
+        set_vowel_prosody(ws, 1, 3);
+    }
+}
+
 /// Non-contrastive temporal, locative or discourse tails. "there" is intentionally absent
 /// (experiment 223).
 fn is_vague_adverb(w: &str) -> bool {
@@ -1328,12 +1384,23 @@ impl EnglishG2P {
                     if let Some(at) = at {
                         ws[at].pitch_role = 1;
                     }
-                } else if is_light_word(&said[k]) {
+                } else if is_light_word(&said[k]) || prehead_degree_too(&said, &tags, k) {
                     for s in ws.iter_mut() {
                         if is_vowel(&s.ipa) && s.pitch_role == 0 && s.stress == Some(1) {
                             s.pitch_role = 3;
                         }
                     }
+                    if k + 1 < said.len() {
+                        if prehead_degree_too(&said, &tags, k) {
+                            scale_primary_vowel(ws, true, 0.76);
+                        } else if listed(LIGHT_DEGREE, &said[k]) {
+                            scale_primary_vowel(ws, true, 0.84);
+                        }
+                    }
+                } else if said[k] == "not" {
+                    contextual_not(ws, &said, &tags, k);
+                } else if said[k] == "no" {
+                    contextual_no(ws, &said, &tags, k);
                 }
             }
             apply_compounds(&mut spoken, &said, &tags);

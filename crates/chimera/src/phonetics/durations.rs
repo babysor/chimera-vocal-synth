@@ -252,6 +252,10 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
         }
     }
 
+    let connected_en = english_speech && word_start.len() > 1;
+    let has_en_variant = (0..n).any(|i| inf[i].vowel && super::english::base_of(&segs[i].ipa) != segs[i].ipa);
+    let reading_rhythm = connected_en && reading_english && has_en_variant;
+
     let mut durs: Vec<f64> = segs
         .iter()
         .enumerate()
@@ -291,15 +295,16 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 }
                 // Connected-speech English rhythm rules (experiment 233) apply to multi-word
                 // phrases, leaving isolated single-word citation forms ("ˈhɛloʊ", "clear", "boy")
-                // on Klatt's base durations.
-                let connected_en = english_speech && word_start.len() > 1;
-                // Same predicate as the between-stops floor below: a voiceless stop/affricate
-                // before the vowel and any stop/affricate after it. Those nuclei keep Klatt's
-                // unstressed factors so the 100 ms floor stays exact.
+                // on Klatt's base durations. Reading English scopes `between_vl` to the same
+                // stressed word so function words across a word boundary ("like it", "to take")
+                // are not inflated to 100 ms, while citation words and plain `raw_ipa` stay put.
                 let between_vl = english_speech
                     && stress == 0
-                    && (i > 0 && matches!(inf[i - 1].manner, Some(Manner::Stop | Manner::Affricate)) && inf[i - 1].voiced != Some(true))
-                    && inf.get(i + 1).is_some_and(|nx| matches!(nx.manner, Some(Manner::Stop | Manner::Affricate)));
+                    && i > 0
+                    && matches!(inf[i - 1].manner, Some(Manner::Stop | Manner::Affricate))
+                    && inf[i - 1].voiced != Some(true)
+                    && inf.get(i + 1).is_some_and(|nx| matches!(nx.manner, Some(Manner::Stop | Manner::Affricate)))
+                    && (!reading_rhythm || (word[i - 1] == word[i] && word[i + 1] == word[i] && word_has_stress[word[i]]));
                 let fortis_closed = connected_en && coda_has_voiceless_obstruent(i, n, &word, &inf);
                 // Word-final /ɝ ə/ before a word-initial /ɹ/ ("her round"): the connected
                 // unstressed factors took this nucleus 115 → 100 ms and Whisper lost the link.
@@ -497,6 +502,28 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             durs[i] = (durs[i] - durs[i + 1]).max(floor);
         }
     }
+    // Connected English reading treats a cross-word geminate, a voicing pair, or a
+    // homorganic stop+nasal as one constriction. Two full Klatt holds, at the 0.86
+    // reading rate, put ~192 ms on /t#t/ ("not too") and ~170 ms on /k#k/ ("black
+    // cat"); the factors below bring those to ~119 ms and ~105 ms. Citation words,
+    // typed IPA, singing, and other languages never reach this (no second word, or
+    // `reading_english` is false). An explicit `dur` or `length` keeps its span.
+    let connected_en = english_speech && word_start.len() > 1;
+    if connected_en && reading_english {
+        for i in 0..n.saturating_sub(1) {
+            if word[i] == word[i + 1] || inf[i].vowel || inf[i + 1].vowel {
+                continue;
+            }
+            if segs[i].dur.is_some() || segs[i + 1].dur.is_some() || segs[i].length.is_some() || segs[i + 1].length.is_some() {
+                continue;
+            }
+            let Some((f0, f1)) = cross_word_coalesce(inf[i].manner, inf[i + 1].manner, coalesce_base(&segs[i].ipa), coalesce_base(&segs[i + 1].ipa)) else {
+                continue;
+            };
+            durs[i] *= f0;
+            durs[i + 1] *= f1;
+        }
+    }
     // a long sound: the rules' duration, so many times over
     for (d, s) in durs.iter_mut().zip(segs) {
         if let (None, Some(k)) = (s.dur, s.length) {
@@ -504,4 +531,34 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
         }
     }
     durs
+}
+
+/// `base_of`, with dark /ɫ/ the same lateral as /l/ and both scripts of the velar stop.
+fn coalesce_base(ipa: &str) -> &str {
+    match super::english::base_of(ipa) {
+        "ɫ" => "l",
+        "ɡ" => "g",
+        base => base,
+    }
+}
+
+/// Duration scales for one cross-word consonant pair, coda then onset.
+/// Identical stops share a closure ("not too", "black cat"). Identical fricatives,
+/// nasals, and laterals do too ("this city", "some more", "full length", including
+/// /ɫ#l/). A voicing pair ("good time", "big game") and a homorganic stop released
+/// into a nasal ("bad news", "stop me") shorten less: the second consonant is still
+/// its own segment, but the first hold is no longer a full closure of its own.
+fn cross_word_coalesce(a_manner: Option<Manner>, b_manner: Option<Manner>, a: &str, b: &str) -> Option<(f64, f64)> {
+    let (Some(ma), Some(mb)) = (a_manner, b_manner) else { return None };
+    if ma == Manner::Stop && mb == Manner::Stop && a == b {
+        Some((0.38, 0.85))
+    } else if matches!(ma, Manner::Fricative | Manner::Nasal | Manner::Lateral) && ma == mb && a == b {
+        Some((0.45, 0.88))
+    } else if ma == Manner::Stop && mb == Manner::Stop && matches!((a, b), ("t", "d") | ("d", "t") | ("k", "g") | ("g", "k") | ("p", "b") | ("b", "p")) {
+        Some((0.60, 0.90))
+    } else if ma == Manner::Stop && mb == Manner::Nasal && matches!((a, b), ("t" | "d", "n") | ("p" | "b", "m") | ("k" | "g", "ŋ")) {
+        Some((0.62, 0.92))
+    } else {
+        None
+    }
 }

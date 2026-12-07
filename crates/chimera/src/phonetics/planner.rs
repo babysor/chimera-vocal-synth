@@ -1394,9 +1394,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let prev_seg = if i > 0 { Some(&segs[i - 1]) } else { None };
         let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(|d| sides_close_lead(d, spoken));
         let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
-        // Where a stop's oral hold ends: through a same-organ stop (Exp 208), early onto a
-        // tip affricate (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
-        let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, o.english_speech, closure_at);
+        // Where a stop's oral hold ends: through a same-organ stop (Exp 208), through a
+        // homorganic nasal across a word (nasal plosion), early onto a tip affricate
+        // (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
+        let reading_english = spoken && o.english_speech && !o.ipa_input;
+        let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, o.english_speech, reading_english, closure_at);
         match def.manner {
             Manner::Stop if pre_placed_behind_closure(&segs, i) => {
                 let c = t0 + js_min(PLACED_CLOSURE_DELAY, js_max(0.0, dur - 0.03));
@@ -3489,13 +3491,19 @@ fn pre_placed_behind_closure(segs: &[Seg], i: usize) -> bool {
 }
 
 /// Where a stop's oral hold ends. Speech may hold a same-organ seal through the next stop
-/// ("background"), hand a tip stop to a tip affricate 40 ms early ("fed chopped"), or hand a
-/// voiceless stop to a same-place fricative 30 ms early ("sweet stone"); singing still ends
-/// inside its own note.
-fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f64, spoken: bool, english_speech: bool, closure_at: f64) -> f64 {
+/// ("background"), through a homorganic nasal across a word ("bad news"), hand a tip stop
+/// to a tip affricate 40 ms early ("fed chopped"), or hand a voiceless stop to a same-place
+/// fricative 30 ms early ("sweet stone"); singing still ends inside its own note.
+fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f64, spoken: bool, english_speech: bool, reading_english: bool, closure_at: f64) -> f64 {
     let next = segs.get(i + 1).and_then(|n| n.def.as_ref());
     // Do not merge a same-organ stop's full closure across spoken English /ð/ (*at the*): /t/'s
     // alveolar seal (TtY 9.68) would override /ð/'s dental slit (8.5) and crush /ð/ to silence.
+    // A cross-word geminate coda is only ~36 ms after coalescence ("not too"). That caps
+    // `stop_closure_delay` at `dur - 30 ms`, and `oral_gestures_into` would then end the
+    // seal at `closure + 10 ms` if the hold stopped on this segment. Extending through the
+    // next stop overlaps its early closure (tip 31 ms, lips 22 ms, dorsum 24 ms), which
+    // is longer than the release lead (20 / 19 / 34 ms), so the tract stays shut across
+    // the boundary and opens on the second release.
     if spoken && next.is_some_and(|n| n.manner == Manner::Stop && !(english_speech && n.ipa == "ð") && closing_organ(n.place) == closing_organ(def.place)) {
         return times[i + 1].t1;
     }
@@ -3503,6 +3511,13 @@ fn stop_hold_end(segs: &[Seg], times: &[Span], i: usize, def: &PhonemeDef, t1: f
     // opens a voiceless labial burst into /ð/; holding to `t1 + 0.019` places the release at `t1`.
     if spoken && english_speech && def.place == "bilabial" && def.voicing == Voicing::Voiceless && next.is_some_and(|n| n.ipa == "ð") {
         return t1 + 0.019;
+    }
+    // Nasal plosion (*bad news*, *stop me*): oral articulators stay sealed across the word
+    // boundary while the velum drops. Same-word /tn/ (*partner*) keeps its own release.
+    // The same `times[i + 1].t1` hold as a geminate stop, so a short coda does not open
+    // before the nasal's closure (its lead is the same articulator class).
+    if reading_english && segs[i].word_end && next.is_some_and(|n| n.manner == Manner::Nasal && closing_organ(n.place) == closing_organ(def.place)) {
+        return times[i + 1].t1;
     }
     // Tip stop into a tip affricate (*fed chopped*): the tip was still sliding onto
     // the affricate's place as the closure started, so the first 20 ms hissed
