@@ -5255,3 +5255,45 @@ whole sentence. Both interventions used the ordinary CLI as a diagnostic and wer
 The local `out/hill/paired-friction-source-9920/` contains the prewritten protocol,
 render manifest, timing checks, model outputs and per-site measurements. Typechecking passed.
 `bun run test` again stopped on the existing male /s/ constriction-band assertion.
+
+### Which articulator moves the postalveolar release peak?
+
+The two source mutes at `1dfffb0` left the front cavity as a possible cause. On the
+BDL/SLT discovery readings, the largest smoothed spectral peak between 1.5 and 6 kHz
+was below the paired human peak in 21/22 male and 20/20 female JH releases (median
+paired differences −625 and −1,359 Hz). These measurements used the previous release
+windows and a Gaussian smoothing kernel with a standard deviation of 128 Hz.
+
+We varied the horizontal tongue-blade position and lip width independently. Facial
+recordings show that an English speaker can protrude the lips while maintaining a wide
+opening for /ʃ, ʒ/. This motivates changing the opening independently of protrusion.
+The study does not specify a CHIMERA control value. [Toda et al., ICPhS 2003](https://www.internationalphoneticassociation.org/icphs-proceedings/ICPhS2003/p15_1763.html)
+
+The ordinary `phoneShift` only reaches the initial affricate target. A diagnostic CLI
+applied additive shifts to the separate `ʃ` or `ʒ` release after the voiced lip-protrusion
+override in the English reading planner. Five neutral render WAVs and plans matched the
+archived engine exactly. Both bodies received the same shifts. The two blade trials
+kept the vertical target fixed. Moving it forward 0.15 cm changed the JH high/mid ratio
+by −0.63/−0.25 dB (male/female) on the 18/17 measurable JH-to-S pairs, while absolute
+high-band power fell by 3.92/4.71 dB. Moving it back 0.15 cm also lowered that ratio in
+both bodies. On SH, advancing the blade raised the ratio 0.85/0.53 dB while lowering
+high-band power 2.20/2.59 dB. This triggered a separate area-preserving blade test.
+
+| Discovery, reduction in paired absolute target error | Male JH (22) | Female JH (20) | Male SH (28) | Female SH (28) |
+| --- | ---: | ---: | ---: | ---: |
+| Lip width 0.20 → 0.35 | 0.55 dB | 1.63 dB | 1.00 dB | 1.99 dB |
+| Lip width 0.20 → 0.50 | 1.18 dB | 2.78 dB | 1.92 dB | 4.08 dB |
+
+Widening to 0.50 also increased absolute JH high-band power 3.26/3.48 dB and SH
+3.32/4.49 dB. For the subset with same-utterance S, relative absolute error fell
+0.31/2.33 dB for JH and 0.76/3.92 dB for SH. The median absolute movement of S itself
+was zero in each group. All 74 utterances retained their phone timings and sample
+counts. The discovery transcripts had 32 → 34 Whisper word edits out of 828. On 54 JHs
+the HuBERT and Meta misses moved from 8/1 to 7/2; on 56 SHs they stayed at 1/0.
+
+We froze the width-only 0.50 target for confirmation before evaluating independent
+datasets. The CLI setting was `{"phoneShift":{"ʃ":{"lipWidth":0.30},"ʒ":{"lipWidth":0.30}}}`.
+The male relative gain was smaller than the raw target gain, which prompted a discovery-only
+check of protrusion. Neither a tongue shift nor altered protrusion was in the frozen setting.
+The discovery manifests, wave measurements and intervention patch are in local
+`out/hill/paired-blade-followup/`, `paired-lip-followup/` and `paired-feedback-review/`.
