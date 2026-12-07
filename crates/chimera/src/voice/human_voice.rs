@@ -9,7 +9,7 @@ use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanBody, N_ARTIC}
 use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
 use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, smoothstep, sqrt, tanh};
-use crate::physics::CM_H2O;
+use crate::physics::{CM_H2O, WALL_CHEEK, WallParams};
 use crate::sources::glottis::DEFAULT_VOICE_POLE_HZ;
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +108,12 @@ const SCORED_F0_GLIDE: f64 = 0.03;
 /// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
 /// F0 pulse shorter than itself. `source.glide` (60 ms) is not this path.
 const SPOKEN_SCORED_F0_GLIDE: f64 = 0.022;
+/// Spoken-English pharynx wall: Ishizaka, French & Flanagan 1975 neck (2.4 g/cm², 2320 dyn·s/cm³).
+/// Singing, creatures and the constructor never read this. `set_spoken_english(false)` writes
+/// [`WALL_CHEEK`] back. Stiffness stays with the cheek.
+const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.4, resistance: 2320.0, stiffness: 3.0e5 };
+/// Spoken-English oral wall: Ishizaka, French & Flanagan 1975 tensed cheek (1.5 g/cm², 1060 dyn·s/cm³).
+const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.5, resistance: 1060.0, stiffness: 3.0e5 };
 
 /// Spoken-English closure. Copies only, so it can run while the glottis parameters are borrowed.
 fn shape_spoken_closure(source: VoiceSource, open_phase: f64, oq_offset: f64, slopes: (f64, f64), spoken: bool, male: bool, effort: f64) -> (f64, f64, f64) {
@@ -572,8 +578,9 @@ impl HumanVoice {
     ///
     /// Off restores seal rate 5, chink scale 1, open-quotient offset 0, the jitter/shimmer floor,
     /// the constructor voicing-gate pole, breathiness 0.15, the 1/k³ noise gains, one-sided
-    /// effort closure, zero pressure→F0 coupling, zero sheen, and the 30 ms scored-F0 glide. Epilarynx belongs to the next articulation:
-    /// turning the profile off leaves it.
+    /// effort closure, zero pressure→F0 coupling, zero sheen, the 30 ms scored-F0 glide, and
+    /// [`WALL_CHEEK`] on the pharynx and oral tubes. The piriform fossa is the cheek either way.
+    /// Epilarynx belongs to the next articulation: turning the profile off leaves it.
     pub fn set_spoken_english(&mut self, on: bool) {
         self.spoken = on;
         self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
@@ -608,6 +615,9 @@ impl HumanVoice {
         }
         let rl = self.airway.rad_lips;
         self.airway.net.set_lip_radiation(rl, if on { 1.5 } else { 1.0 });
+        // Spoken damping only. Off, and any voice that never turns this on, keeps WALL_CHEEK,
+        // which is what the tubes were built with, so singing and the default voice stay put.
+        self.airway.set_pharynx_oral_walls(if on { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK }, if on { SPOKEN_ORAL_WALL } else { WALL_CHEEK });
         // Experiment 225 sealed the closed phase. A posterior gap (experiment 233 probes at
         // scale 0.20 and 1.60) raised Praat harmonicity, and 2.4× glottal-jet gain barely moved
         // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08

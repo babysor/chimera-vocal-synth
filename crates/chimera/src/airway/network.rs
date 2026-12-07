@@ -765,6 +765,43 @@ impl AirwayNetwork {
         self.lip_rad_scale = scale;
     }
 
+    /// Replace the yielding-wall mass, resistance and stiffness of one tube.
+    ///
+    /// Nodes built rigid stay rigid. Displacement and velocity are left as they are, so a live
+    /// toggle does not click. The spec is updated in place. No allocation.
+    pub fn set_tube_wall(&mut self, tube: Tube, wall: WallParams) {
+        assert!(self.finalized, "network not finalized");
+        let end = tube.first + tube.n;
+        assert!(end <= self.n_nodes, "tube is outside the network");
+        for k in tube.first..end {
+            if self.has_wall[k] {
+                self.wall_m[k] = wall.mass;
+                self.wall_r[k] = wall.resistance;
+                self.wall_k[k] = wall.stiffness;
+            }
+        }
+        if let Some(spec) = self.tube_specs.get_mut(tube.index) {
+            if spec.wall.is_some() {
+                spec.wall = Some(wall);
+            }
+        }
+    }
+
+    /// The tube's wall, if every section carries the same yielding wall.
+    pub fn tube_wall(&self, tube: Tube) -> Option<WallParams> {
+        if tube.n == 0 || tube.first + tube.n > self.has_wall.len() || !self.has_wall[tube.first] {
+            return None;
+        }
+        let wall = WallParams { mass: self.wall_m[tube.first], resistance: self.wall_r[tube.first], stiffness: self.wall_k[tube.first] };
+        for i in 1..tube.n {
+            let k = tube.first + i;
+            if !self.has_wall[k] || self.wall_m[k] != wall.mass || self.wall_r[k] != wall.resistance || self.wall_k[k] != wall.stiffness {
+                return None;
+            }
+        }
+        Some(wall)
+    }
+
     /// Per-sample scales from the areas this sample is about to take. No allocation.
     fn refresh_volume_gate(&mut self) {
         let mode = self.vol_gate_mode;

@@ -6090,3 +6090,35 @@ threshold (~3.3 cmH₂O) due to `OPEN_BREATH_SPAN = 0.48` stacking onto `STEEP =
   129/129 pass, `bun run typecheck` 0 errors. CSD 50-song rerun was not executed (dataset not
   present on this host; singing path is untouched by the `!sung` and `!o.ipa_input` guards).
   Local artifacts in `out/hill/noise-probe/`.
+
+## Spoken English — anatomical pharynx/oral wall damping (`neck_split`) and Wave 2 source trials
+
+On top of `73ceea8`, three parallel trials tested further acoustic levers under the same 60-utterance
+LibriTTS-R discovery set and 30-utterance disjoint replication set (`rep30`, 346 words, 25 speakers):
+
+- **Kept (`w1_neck_split`)**: Inside `HumanVoice::set_spoken_english(true)` only (singing, live,
+  creatures, piriform fossa, and `set_spoken_english(false)` stay bit-identical on `WALL_CHEEK`),
+  assign Ishizaka, French & Flanagan (1975) / Wakita & Fant (1978) measured neck wall to the
+  pharynx (`mass 2.4 g/cm², resistance 2320 dyn·s/cm³, stiffness 3e5`) and tensed cheek to the
+  oral tube (`mass 1.5, resistance 1060, stiffness 3e5`) via allocation-free `AirwayNetwork::set_tube_wall`.
+  - **Discovery 60 (695 words)**: Clean WER 6.19% → 6.33% (43→44), +5 dB SSN **35.25% → 34.53%**,
+    +5 dB 8-talker Babble **59.28% → 54.53%** (−4.75 pp; M 53.1→50.7%, F 65.3→58.2%), HuBERT
+    ΔGOP **−1.162 → −1.108** (SSN) and **−0.775 → −0.744** (babble).
+  - **Disjoint replication 30 (346 words)**: Clean WER 4.62% unchanged (16/346), +5 dB SSN
+    32.95% → 33.82% (+3 words, while continuous HuBERT SSN ΔGOP improved **−0.914 → −0.800**),
+    +5 dB Babble **50.00% → 43.35%** (−6.65 pp; M 37.9→32.2%, F 62.7→55.0%), HuBERT Babble
+    **−0.436 → −0.419**.
+  - **Guards**: Subset-A UTMOS 3.840 → 3.828, WER 3.49% → 3.65% (21→22/602; train **6→4/302**,
+    held 15→18/300), white-box prosody 0.475 → 0.479 (EndVQ **0.592 → 0.568**).
+- **Ruled out in Wave 2 (not kept)**:
+  - Uniform wall `R = 1200 / 1600 / 2000`: `R = 1600` also improved babble on both sets
+    (55.40% / 45.95%, Subset-A 20/602, male HNR drop +0.20 dB) but trailed `neck_split` on
+    both discovery and replication babble and HuBERT SSN (−0.833 vs −0.800).
+  - Glottal pulse tilt/OQ trials: `MALE_SHARP_ADD = 0.0` (SSN 37.41%, Babble 60.86%),
+    `skew +0.08` soft closure (Babble 63.88%, Subset-A 27/602), dual-sex OQ lift (hurt female
+    SSN and held-out 15→20/300), and male-only `open_quotient_offset = +0.05` (Subset-A 19/602
+    on discovery, but regressed `rep30` Babble 50.00% → 54.05%, male 37.9% → 45.8%).
+  - Parametric phrase-tail creak (`#190`): low-OQ dip alone (`−0.14` on tail2) cut SSN to 33.96%
+    and flipped male HNR drop to +0.14 dB, and mild diplophonia cut SSN to 31.51%, but both
+    dropped Subset-A UTMOS to 3.758–3.775 and diplophonia raised babble to 61.29–62.59%.
+  Local artifacts in `out/hill/wave2/`.

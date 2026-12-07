@@ -61,10 +61,24 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         let mut v = HumanVoice::new(48_000.0, body, 1);
         let base = v.airway.noise_gain;
         assert_eq!(v.airway.seal_rate, 5.0);
+        assert_eq!(v.airway.net.tube_wall(v.airway.pharynx), Some(chimera::physics::WALL_CHEEK));
+        assert_eq!(v.airway.net.tube_wall(v.airway.oral), Some(chimera::physics::WALL_CHEEK));
+        assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK));
 
         // twice, so the noise multipliers are absolute (from body scale), not stacked
         v.set_spoken_english(true);
         v.set_spoken_english(true);
+        let pharynx = v.airway.net.tube_wall(v.airway.pharynx).expect("spoken pharynx wall");
+        let oral = v.airway.net.tube_wall(v.airway.oral).expect("spoken oral wall");
+        assert_eq!(pharynx.mass, 2.4);
+        assert_eq!(pharynx.resistance, 2320.0);
+        assert_eq!(pharynx.stiffness, 3.0e5);
+        assert_eq!(oral.mass, 1.5);
+        assert_eq!(oral.resistance, 1060.0);
+        assert_eq!(oral.stiffness, 3.0e5);
+        assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK), "piriform fossa stays the cheek");
+        assert_eq!(v.airway.net.tube_wall(v.airway.trachea), Some(chimera::physics::WALL_TRACHEA));
+        assert_eq!(v.airway.net.tube_wall(v.airway.nasal), Some(chimera::physics::WALL_NASAL));
         assert_eq!(v.chink_scale(), 0.0);
         let oq = if body.open_phase < 0.02 { 0.0 } else { 0.08 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
@@ -90,6 +104,9 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert!((v.source.glide - 0.06).abs() < 1e-12, "the performer's glide stays 60 ms");
 
         v.set_spoken_english(false);
+        assert_eq!(v.airway.net.tube_wall(v.airway.pharynx), Some(chimera::physics::WALL_CHEEK));
+        assert_eq!(v.airway.net.tube_wall(v.airway.oral), Some(chimera::physics::WALL_CHEEK));
+        assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK));
         assert_eq!(v.airway.seal_rate, 5.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction);
         assert_eq!(v.airway.noise_gain.teeth, base.teeth);

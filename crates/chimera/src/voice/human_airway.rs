@@ -7,7 +7,7 @@
 use crate::airway::network::{AirwayNetwork, Area, NoiseSpec, PortSpec, Tube, TubeSpec};
 use crate::anatomy::human::{HumanArtic, HumanBody, HumanFrame, HumanVocalTract};
 use crate::math::{PI, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
-use crate::physics::{C_SOUND, CM_H2O, RHO, WALL_CHEEK, WALL_NASAL, WALL_TRACHEA};
+use crate::physics::{C_SOUND, CM_H2O, RHO, WALL_CHEEK, WALL_NASAL, WALL_TRACHEA, WallParams};
 
 /// The teeth source's band tops out at f = St·u/δ, the jet's speed and eddy size where it meets the
 /// teeth. St is of order 1 for a near-circular jet such as /s/ or /ʃ/ (Krane 2005, JASA 118, eq. 13),
@@ -345,6 +345,13 @@ impl HumanAirway {
             noise_list: Vec::with_capacity(8),
             scratch_frame: HumanFrame::with_capacity(),
         }
+    }
+
+    /// Pharynx and oral yielding walls. Trachea, piriform fossa, nose and sinus stay as built.
+    /// No allocation. Spoken English calls this; singing never does.
+    pub fn set_pharynx_oral_walls(&mut self, pharynx: WallParams, oral: WallParams) {
+        self.net.set_tube_wall(self.pharynx, pharynx);
+        self.net.set_tube_wall(self.oral, oral);
     }
 
     /// Internal branch index helpers
