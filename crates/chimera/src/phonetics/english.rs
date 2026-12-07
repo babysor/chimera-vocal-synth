@@ -1005,6 +1005,50 @@ fn ends_sentence(delim: &str) -> bool {
     delim.is_empty() || delim.chars().any(|c| matches!(c, '.' | '!' | '?'))
 }
 
+/// Auxiliaries that keep a full vowel and primary stress when they are the last
+/// word before phrase punctuation and the complement is missing ("to be,",
+/// "I will."). A verb or adjective still in the phrase ("to be sure", "will go")
+/// stays weak. Across a comma, semicolon, colon, or dash, a verb or adjective
+/// that opens the next chunk is that complement and stays weak too. The next
+/// sentence after `.` `?` `!` is not the complement.
+const STRANDED_AUX: &str = "be do does did have has had is are was were will would should could";
+
+fn phrase_boundary_delim(delim: &str) -> bool {
+    let marks: Vec<char> = delim.chars().filter(|c| !c.is_whitespace()).collect();
+    if marks.is_empty() {
+        return false;
+    }
+    // "I will..." still introduces more speech, as sentence-final "can" does.
+    if marks.iter().all(|c| *c == '.') && marks.len() >= 3 {
+        return false;
+    }
+    marks.iter().all(|c| matches!(c, ',' | ';' | ':' | '.' | '?' | '!' | '—'))
+}
+
+/// A clause-internal boundary. The next word can still be this auxiliary's complement.
+fn clause_internal_delim(delim: &str) -> bool {
+    delim.chars().any(|c| matches!(c, ',' | ';' | ':' | '—')) && !delim.chars().any(|c| matches!(c, '.' | '!' | '?'))
+}
+
+fn predicate_complement(pos: Pos) -> bool {
+    matches!(pos, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng | Pos::Adj)
+}
+
+fn next_phrase_head(parts: &[String], from: usize) -> Option<Pos> {
+    for p in parts.iter().skip(from) {
+        if p.is_empty() || p.chars().all(english_phrase_punct) {
+            continue;
+        }
+        let words = split_words(p);
+        if words.is_empty() {
+            continue;
+        }
+        let refs: Vec<&str> = words.iter().map(|(w, _)| w.as_str()).collect();
+        return pos_tagger::tag_sentence(&refs).into_iter().next();
+    }
+    None
+}
+
 struct WordProsody {
     primary: Option<usize>,
 }
@@ -1208,7 +1252,7 @@ impl EnglishG2P {
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
         let mut seen: HashSet<String> = HashSet::new();
         let mut wh_list = false;
-        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>, list_after: bool| {
+        let mut flush = |delim: &str, words: &mut Vec<(String, bool)>, phrases: &mut Vec<Phrase>, list_after: bool, next_head: Option<Pos>| {
             let follows_wh_colon = std::mem::take(&mut wh_list);
             if words.is_empty() {
                 return;
@@ -1235,12 +1279,19 @@ impl EnglishG2P {
                         || delim.is_empty()
                             && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "K AE1 N");
+                // Phrase-final stranded auxiliary: the complement is omitted, so the
+                // dictionary vowel stays full and stressed. "to be sure" / "will go"
+                // are not last, and "to be, sure" still has an adjective complement.
+                let stranded_aux = i + 1 == words.len()
+                    && listed(STRANDED_AUX, w)
+                    && phrase_boundary_delim(delim)
+                    && !(clause_internal_delim(delim) && next_head.is_some_and(predicate_complement));
                 let emphasized = *focused && is_function_word(w);
                 let mut ws = if w == "used" && !focused && habitual_used(words, &tags_all, i)
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "Y UW1 Z D")
                 {
                     arpabet_to_segments("Y UW1 S")
-                } else if emphasized || final_can {
+                } else if emphasized || final_can || stranded_aux {
                     self.focused_function_word(w, tags_all[i], prev, next)
                 } else {
                     self.word_pos(w, true, Some(tags_all[i]), prev, next)
@@ -1400,7 +1451,7 @@ impl EnglishG2P {
         let mut sentence_start = 0;
         for (idx, part) in parts.iter().enumerate() {
             if !part.is_empty() && part.chars().all(english_phrase_punct) {
-                flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx));
+                flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx), next_phrase_head(&parts, idx + 1));
                 if ends_sentence(part) {
                     apply_contrast(&mut phrases[sentence_start..]);
                     sentence_start = phrases.len();
@@ -1409,7 +1460,7 @@ impl EnglishG2P {
                 words.extend(split_words(part));
             }
         }
-        flush("", &mut words, &mut phrases, false);
+        flush("", &mut words, &mut phrases, false, None);
         apply_contrast(&mut phrases[sentence_start..]);
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates

@@ -84,6 +84,9 @@ and the CLI) under a React UI. See the README.
 - **Close nuclear vowels in English reading retain their stress breath through the eased statement fade**
   (no open-vowel pressure subtraction; typed IPA keeps the legacy curve). Check with
   `cargo test -p chimera --test english a_nuclear_close_vowel_after_h`.
+- **A phrase-final stranded English auxiliary keeps its full stressed vowel before punctuation**
+  (while a verb or adjective complement in the same or next clause-internal chunk stays weak).
+  Check with `cargo test -p chimera --test english a_phrase_final_stranded_auxiliary`.
 
 ## Checks
 

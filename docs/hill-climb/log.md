@@ -6122,3 +6122,47 @@ LibriTTS-R discovery set and 30-utterance disjoint replication set (`rep30`, 346
     and flipped male HNR drop to +0.14 dB, and mild diplophonia cut SSN to 31.51%, but both
     dropped Subset-A UTMOS to 3.758–3.775 and diplophonia raised babble to 61.29–62.59%.
   Local artifacts in `out/hill/wave2/`.
+
+## Spoken English — obstruent turbulence and phrase-final stranded auxiliaries (Wave 3)
+
+On top of `3a46877`, three parallel rescue trials ran under the same 60-utterance LibriTTS-R
+discovery set and 30-utterance disjoint replication set (`rep30`):
+
+- **Kept (`r3_combo`)**:
+  1. Inside `HumanVoice::set_spoken_english(true)` (`crates/chimera/src/voice/human_voice.rs`),
+     raise spoken-English turbulence multipliers from `(1.5, 1.25, 1.0)` to `(2.10, 1.55, 1.40)`
+     (constriction, teeth, glottis), lifting fricative level (`−36.66 → −34.30 dBFS`) and 1–4 kHz
+     clarity (+0.4 dB) while preserving a balanced teeth/constriction ratio (`0.74`). Singing, live
+     notes, creatures, non-English, and `set_spoken_english(false)` remain bit-identical.
+  2. Inside `EnglishG2P::parse_phrases` (`crates/chimera/src/phonetics/english.rs`), keep the full
+     stressed dictionary vowel on phrase-final stranded auxiliaries (`be do does did have has had
+     is are was were will would should could`) before phrase/sentence punctuation when no verb or
+     adjective complement follows in the same phrase or opens the next clause-internal chunk
+     (fixing blind-listened *“To be or not to be,”* as well as *“Yes, it is.”* and *“what you are.”*
+     while keeping *“to be sure”* and *“I will... maybe”* weak; typed IPA and citation `word()`
+     stay untouched).
+  - **Discovery 60 (695 words)**: Clean WER **6.33% → 5.76%** (44→40), +5 dB SSN
+    **34.53% → 29.35%** (−5.18 pp; M 33.7→26.7%, F 35.3→31.9%), +5 dB Babble
+    **54.53% → 50.79%** (−3.74 pp; M 50.7→48.1%, F 58.2→53.4%); HuBERT ΔGOP −1.449 → −1.452
+    (clean), **−1.108 → −0.880** (SSN, +0.228 nat), **−0.744 → −0.617** (babble, +0.127 nat).
+  - **Disjoint replication 30 (346 words)**: Clean WER 4.62% → 4.91% (16→17, +1 word), +5 dB SSN
+    **33.82% → 30.35%** (−3.47 pp; M 28.3→24.3%, F 39.6→36.7%), +5 dB Babble
+    **43.35% → 40.46%** (−2.89 pp; M 32.2→31.6%, F 55.0→49.7%); HuBERT ΔGOP −1.162 → −1.161
+    (clean), **−0.800 → −0.553** (SSN, +0.247 nat), **−0.419 → −0.255** (babble, +0.164 nat).
+  - **Guards & speed**: Subset-A UTMOS **3.828** unchanged (train 3.852, held 3.805), Subset-A WER
+    **3.65% → 3.32%** (22→20/602; train 4/302, held **18→16/300**). EndVQ rose 0.568 → 0.615
+    (male HNR drop −0.15 → −0.85 dB from the ×1.40 glottal noise in phrase tails). `bench os=2`
+    39.1% (1.04 ms per 128-sample block, vs 38.4% / 1.02 ms baseline).
+  - **Verification**: `cargo test --workspace` 0 failures after re-blessing the two stranded-aux
+    cases in `crates/chimera/tests/golden/phonetics-phrases.json`, `bun test ./tests --timeout 30000`
+    129/129 pass, `bun run typecheck` 0 errors. CSD 50-song rerun was not executed (dataset absent
+    on this host; singing path is untouched).
+- **Ruled out in Wave 3 (not kept)**:
+  - Calibrated wall mass 2.1 with pharynx/oral resistance splits (`2320/1060`, `2320/1400`,
+    `2000/1600`): trimmed Subset-A held-out by 1 word (18→17) and UTMOS +0.006, but raised SSN
+    +0.43..+1.15 pp and did not beat `3a46877` on Babble or recover positive male HNR drop.
+  - Freezing downward Q3–Q4 glottal effort slopes (`freeze_oq`, `freeze_both`, `freeze_both_tail04`):
+    `freeze_oq` improved Babble −1.00 pp and HuBERT slightly but raised female SSN (+0.87 pp overall)
+    and EndVQ (0.568 → 0.617); adding a −0.04 tail OQ dip cut SSN to 33.24% but raised male Babble
+    +3.5 pp and EndVQ to 0.623.
+  Local artifacts in `out/hill/wave3/`.

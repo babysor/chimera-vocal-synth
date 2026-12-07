@@ -1574,6 +1574,37 @@ fn a_correction_keeps_its_contrast_inside_its_own_sentence() {
 }
 
 #[test]
+fn a_phrase_final_stranded_auxiliary_keeps_its_full_vowel() {
+    // Discovery 08_m: phrase-final "be" before the comma is stranded.
+    assert_eq!(readings_of("To be or not to be, that is the question; whether 'tis nobler-", "be"), ["bi0", "bi1"]);
+    assert_eq!(readings_of("To be, or not to be.", "be"), ["bi1", "bi1"]);
+    // A verb or adjective complement in the same phrase stays weak.
+    assert_eq!(readings_of("I want to be sure.", "be"), ["bi0"]);
+    assert_eq!(readings_of("They will go home.", "will"), ["wɪ0ɫ"]);
+    assert_eq!(readings_of("She was happy.", "was"), ["wə0z"]);
+    assert_eq!(readings_of("We have seen it.", "have"), ["hə0v"]);
+    assert_eq!(readings_of("I could do it.", "could"), ["kə0d"]);
+    // Across a comma, the adjective or verb that opens the next chunk is the complement.
+    assert_eq!(readings_of("I want to be, sure of the plan.", "be"), ["bi0"]);
+    assert_eq!(readings_of("I will, go if I must.", "will"), ["wɪ0ɫ"]);
+    // Stranded before punctuation: full vowel, stress 1. The next sentence is not the complement.
+    assert_eq!(readings_of("Yes, it is.", "is"), ["ɪ1z"]);
+    assert_eq!(readings_of("I think I will.", "will"), ["wɪ1ɫ"]);
+    assert_eq!(readings_of("I will. Go home.", "will"), ["wɪ1ɫ"]);
+    assert_eq!(readings_of("She said she was.", "was"), ["wɑ1z"]);
+    assert_eq!(readings_of("They have.", "have"), ["hæ1v"]);
+    assert_eq!(readings_of("We could.", "could"), ["kʊ1d"]);
+    assert_eq!(readings_of("You should!", "should"), ["ʃʊ1d"]);
+    assert_eq!(readings_of("Where were they?", "were"), ["wɝ0"]);
+    assert_eq!(readings_of("They were.", "were"), ["wɝ1"]);
+    // An ellipsis still introduces more speech.
+    assert_eq!(readings_of("I will... maybe tomorrow.", "will"), ["wɪ0ɫ"]);
+    // Citation reduction is unchanged.
+    assert_eq!(base_ipa(&g2p().word("was", true)), "wəz");
+    assert_eq!(g2p().word("be", true).iter().find(|s| vowel_base(&s.ipa)).unwrap().stress, Some(0));
+}
+
+#[test]
 fn a_stranded_can_keeps_its_full_vowel_after_a_subject_pronoun() {
     assert_eq!(readings_of("We can do what we can.", "can"), ["kə0n", "kæ1n"]);
     assert_eq!(readings_of("Do you think I can?", "can"), ["kæ1n"]);

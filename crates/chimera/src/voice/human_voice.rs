@@ -568,9 +568,10 @@ impl HumanVoice {
     /// voicing gate 45 Hz, seal rate 5 cm²/s (the constructor rate; 4 cm²/s let a coda /t/
     /// hiss through the approaching seal), chink scale 0 (a posterior gap of 0.002–0.017 cm²
     /// raised Praat harmonicity instead of lowering it), open-quotient offset +0.08 on a female
-    /// or child body and 0 on the adult male (`open_phase` near 0), constriction and teeth noise
-    /// at 1.5× and 1.25× the constructor gains (from `body.scale`, so a second call does not stack;
-    /// 2× and 1.1× dropped the teeth/constriction ratio by 5 dB and filled /ʃ z/ with low-band noise),
+    /// or child body and 0 on the adult male (`open_phase` near 0), constriction, teeth, and
+    /// glottal noise at 2.10×, 1.55×, and 1.40× the constructor gains (from `body.scale`, so a
+    /// second call does not stack; 2× constriction with 1.1× teeth dropped that ratio by 5 dB
+    /// and filled /ʃ z/ with low-band noise),
     /// breathiness 0.08, resting epilarynx 0.8, symmetric effort `(0.40, −0.25)` with the male
     /// downward slope frozen and a +0.15 closure offset, passive pressure→F0 coupling
     /// `0.45 st/cmH₂O`, and a 22 ms scored-F0 glide. A closed-phase sheen (not the chink) and a
@@ -594,8 +595,9 @@ impl HumanVoice {
         self.airway.seal_rate = 5.0;
         let mut gain = constructor_noise_gain(self.airway.body.scale);
         if on {
-            gain.constriction *= 1.5;
-            gain.teeth *= 1.25;
+            gain.constriction *= 2.10;
+            gain.teeth *= 1.55;
+            gain.glottis *= 1.40;
         }
         self.airway.noise_gain = gain;
         self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };

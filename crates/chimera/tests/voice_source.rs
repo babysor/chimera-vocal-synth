@@ -83,16 +83,17 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         let oq = if body.open_phase < 0.02 { 0.0 } else { 0.08 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
         assert_eq!(v.airway.seal_rate, 5.0);
-        assert_eq!(v.airway.noise_gain.constriction, base.constriction * 1.5);
-        assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.25);
-        assert_eq!(v.airway.noise_gain.glottis, base.glottis);
+        assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.10);
+        assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.55);
+        assert_eq!(v.airway.noise_gain.glottis, base.glottis * 1.40);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::Jaw), 1.15);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::Labiodental), 1.0);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::TtX), 1.15);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::TtY), 1.15);
         if body.scale == 1.0 {
-            assert_eq!(v.airway.noise_gain.constriction, 1.364e-6 * 1.5);
-            assert_eq!(v.airway.noise_gain.teeth, 3.0e-6 * 1.25);
+            assert_eq!(v.airway.noise_gain.constriction, 1.364e-6 * 2.10);
+            assert_eq!(v.airway.noise_gain.teeth, 3.0e-6 * 1.55);
+            assert_eq!(v.airway.noise_gain.glottis, 6.4e-6 * 1.40);
         }
         assert_eq!(v.source.breathiness, 0.08);
         assert_eq!(v.glottis.params.jitter, 0.0);
