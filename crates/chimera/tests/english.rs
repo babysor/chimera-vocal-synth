@@ -2439,17 +2439,19 @@ fn reading_clips_medial_aa_in_a_fricative_stop_coda() {
         let options = PlanOptions {
             body: body.into(), rate: Some(0.86), english_speech: true, ..Default::default()
         };
-        let aa_ms = |text: &str| {
-            let plan = plan_phrases(&phrase_inputs(text), &options);
+        let aa_ms = |text: &str, ipa_input: bool| {
+            let plan = plan_phrases(&phrase_inputs(text), &PlanOptions { ipa_input, ..options.clone() });
             let vowel = plan.segments.iter().find(|s| s.ipa == "ɑ\u{0318}").unwrap();
             (vowel.t1 - vowel.t0) * 1000.0
         };
         for text in ["The long fork reads a soft hill.", "The cost fell."] {
-            let ms = aa_ms(text);
+            let ms = aa_ms(text, false);
             assert!((179.0..182.0).contains(&ms), "{body} {text} /ɑ/ {ms} ms");
         }
+        let raw = aa_ms("The long fork reads a soft hill.", true);
+        assert!(raw > 190.0, "{body} explicitly transcribed /ɑ/ {raw} ms");
         for text in ["The room is soft.", "They cough twice."] {
-            let ms = aa_ms(text);
+            let ms = aa_ms(text, false);
             assert!(ms > 190.0, "{body} {text} /ɑ/ {ms} ms");
         }
     }

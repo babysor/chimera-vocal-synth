@@ -1044,7 +1044,8 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if segs[i].ipa == "ɑ\u{0318}" {
                     // A fricative can stand between the nucleus and the final stop (*soft*, *cost*).
                     // Follow it only inside this word, and retain lengthening at the utterance end.
-                    let cluster = segs[i].stress.unwrap_or(0) > 0
+                    let cluster = !o.ipa_input
+                        && segs[i].stress.unwrap_or(0) > 0
                         && !segs[i].word_end
                         && segs.get(i + 1).is_some_and(|s| {
                             !s.word_end && s.def.is_some_and(|d| d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless)
