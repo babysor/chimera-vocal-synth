@@ -1541,7 +1541,34 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     a = t0 + 0.024;
                 }
                 let from = js_min(a, b - 0.02);
+                // Let the lip tuck release as the next tongue groove forms. Both /v/
+                // oral gestures own only the lip, so phonation retains its original clock.
+                if spoken && o.english_speech && !o.ipa_input && def.ipa == "v" && !s.word_end
+                    && segs.get(i + 1).is_some_and(|n| n.ipa == "z" && n.word_end)
+                {
+                    b = js_max(t0 + 0.010, b - LIP_RELEASE_LEAD);
+                }
                 add_oral(&def.targets, from, b, fric_speed * fast, def.ipa);
+                if spoken && o.english_speech && !o.ipa_input && def.ipa == "z" && s.word_end
+                    && prev_seg.is_some_and(|p| p.ipa == "v" && !p.word_end)
+                {
+                    // Prepare the tongue groove while the separate lip-and-teeth slit holds /v/.
+                    // Keep the jaw and breath on their own clocks.
+                    if let Some(groove) = gestures[seg_first_gesture..].iter_mut()
+                        .find(|g| g.strength >= 8.0 && g.targets.get(ArticKey::TtY).is_some())
+                    {
+                        let mut tip = groove.clone();
+                        tip.targets = Targets::default();
+                        for key in [ArticKey::TtX, ArticKey::TtY] {
+                            if let Some(x) = groove.targets.get(key) {
+                                tip.targets.set(key, x);
+                                groove.targets.remove(key);
+                            }
+                        }
+                        tip.t0 = t0 - HOMORGANIC_FRIC_LEAD;
+                        gestures.push(tip);
+                    }
+                }
                 if spoken && o.english_speech && def.ipa == "v" {
                     if let Some(lip) = def.targets.get(ArticKey::LipAp) {
                         let mut tg = one(ArticKey::LipAp, lip);
@@ -3008,6 +3035,7 @@ fn affricate_closure_delay(prev: Option<&Seg>) -> f64 {
 /// the opening the closure lets go into). Voiced /d z/ is left alone: its folds are adducted
 /// and an early groove made "reads a soft hill" into "soft tale".
 const HOMORGANIC_FRIC_LEAD: f64 = 0.030;
+const LIP_RELEASE_LEAD: f64 = 0.019;
 /// How early a voiceless /f/ closes after /s ʃ θ/ (experiment 213). The two fricatives
 /// are not homorganic, so the alveolar groove used to open into a bare abducted tract
 /// ("fine punch" → "hand punch").
@@ -3507,7 +3535,7 @@ pub fn oral_gestures_into(def: &PhonemeDef, tg: &ArticPatch, a: f64, b: f64, spe
     let glide = def.manner == Manner::Approximant && !def.dominant.contains(&ArticKey::TtX);
     let closing = glide || matches!(def.manner, Manner::Stop | Manner::Nasal | Manner::Affricate);
     let lips_only = def.dominant.iter().all(|k| *k == ArticKey::LipAp || *k == ArticKey::Labiodental);
-    let lead = if closing { if body_only { 0.034 } else if lips_only { 0.019 } else { 0.02 } } else { 0.0 };
+    let lead = if closing { if body_only { 0.034 } else if lips_only { LIP_RELEASE_LEAD } else { 0.02 } } else { 0.0 };
     // a consonant must own its constriction articulators (Task-Dynamics style): at strength 40
     // the overlapping vowel contributes ~2 %, so closures seal instead of being diluted
     let early = if closing { if body_only { 0.024 } else if lips_only { 0.022 } else { 0.031 } } else { 0.008 };
