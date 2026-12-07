@@ -1,6 +1,11 @@
 # 英语朗读交接 · 下一阶段从重音之间的节奏入手
 
-2026-12-06 · 分支 `t3/exp200-sibilants` · 本次交接对应实验 242
+2026-12-06 · 分支 `t3/exp200-sibilants` · 原交接对应实验 242（**2026-12-07 合并前收口同步**）
+
+> **2026-12-07 合并前收口同步（`a6b6017` + 回归修复）**：
+> - 本分支自 Exp 242 后合入了 Exp 247–288、后龈音 `/ʃ dʒ/`、延迟 `/v/`、词尾 `/vz/`、*fork reads a soft hill* 修复以及合并前收口修复（#203 软腭防穿模、词内 `/ɹm/` 去多余开唇、`LABIO_SLIT_HZ = 5200 Hz`、非英语 IPA 鼻音/浊擦音延时隔离与全套 golden bless）。
+> - **最新四柱与护栏基线**：白盒四柱 **TOTAL `0.418`**（较 Exp 241 的 `0.435` 进一步收窄：MacroF0 `0.176` / MicroF0 `0.113` / Rhythm `0.986` / EndVQ `0.396`，其中男声 HNR 均值 `8.88` vs TSP `8.93`、男声句末 HNR drop `+0.59 dB`）；Subset-A UTMOS `3.787`（Train WER `1.66%` 5/302，Held WER `6.33%` 19/300）；NLP UTMOS `3.598`（WER `1.11%` 4/360）；CSD 50 首唱歌护栏 `0.557`（0 护栏破线）；`os=2` 实时负载中位 `38.7%`。
+> - **下一阶段接力项**：(1) **节奏主矛盾仍在**（Rhythm `0.986` 占四柱主导，重读/弱读元音中位 `164/69 ms` vs TSP `110/50 ms`）；(2) **#190 男声句末 HNR drop（`+0.59` vs 真人 `+1.10 dB`）与生理低开商 creak** 留待下一阶段结合双质量声带推进；(3) **P4 段落级跨句韵律**（多句话题延续、首音高重置、句间真实停顿）留待合入 `main` 后另开框架推进；(4) 注意 `tools/prosody-compare/prosody_score.py` 的 `--suites expr` 所需 `expressive_probe.tsv` 尚未入库，当前完整在线护栏使用 `--suites subset_a,nlp --with-guards`。
 
 **Exp 242 已完成。** 44 句同文本、男女两声的对照未达到压缩连续弱音节的门槛。长重读单元音的中段稳态在 64 对中有 61 对长于真人。已保留的改动是降低分句规划耗时。逐组数字和复测材料见[实验 242](log.md#242-matched-intervals-between-stresses-and-the-cost-of-previewing-english-phrases)。
 

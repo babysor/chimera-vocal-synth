@@ -1,4 +1,13 @@
-# 开题交接：英语朗读新一波实验（2026-12-04）
+# 开题交接：英语朗读新一波实验（2026-12-04；2026-12-07 合并前收口更新）
+
+> **2026-12-07 合入 `main` 前收口状态（基于 `a6b6017` + 回归修复）**：
+> - 下文主体记录截至 Exp 241（`df64689`）的历史脉络；此后本分支继续合入了 Exp 242–288、后龈音 `/ʃ dʒ/` 唇张开（`4c7b6aa`）、延迟浊擦音 `/v/`（`432ca8d`）、词尾 `/vz/` 交接（`e138bc5`）以及 *fork reads a soft hill* 专项回归修复（`f355b78..a6b6017`）。
+> - 本次合入前收口已补齐：#203 软腭-舌体防穿模（`human.rs`，`VELUM_REST = 0.3` 含 `pal0` 过渡混合）、去掉 `ff27bd4` 对词内 `/ɹm/` 的多余开唇保持、恢复 `LABIO_SLIT_HZ = 5200 Hz`（修女声 `/f/ > /h/` +6 dB）、将 `z/v_open_delay` 与软腭鼻音 `nasal_closure_delay` 40 ms 限定回英语朗读路径、修复过时单元测试并完成双次 golden bless。
+> - **当前收口实测基线**：
+>   - `cargo test --workspace`：全绿（0 失败，含 `the_voice_holds` 16–96 kHz、`velum_rest`、全套 golden 与 `chimera-plugin` 57/57）；`tsc --noEmit` 通过；`bun test ./tests` 129/129 通过（`tests/wasm-engine.test.ts` 已补 30 s 超时；注意若 `out/hill/` 含旧源码镜像，`bun test tests` 会误扫镜像，应限定 `./tests`）。
+>   - 英语朗读四柱白盒韵律：**TOTAL 0.418**（MacroF0 `0.176` / MicroF0 `0.113` / Rhythm `0.986` / EndVQ `0.396`，男声 HNR 均值 `8.88` vs TSP `8.93`）；**Subset-A** UTMOS `3.787` / Train WER `1.66%` (5/302) / Held WER `6.33%` (19/300)；**NLP** UTMOS `3.598` / WER `1.11%` (4/360)。
+>   - 唱歌护栏（CSD 50 首，7,220 音符）：`0` 失时 / `0` 丢手势 / 训练分 `0.557`（vs `e138bc5` `0.560`，`-0.003`，零护栏破线）；实时性能 `os=2` 空闲中位 **`38.7%`** 单核（`1.03 ms / 128-sample block`）。
+> - **留待合入 `main` 后下一阶段推进（本次刻意不做）**：#190 男声句末 HNR drop 与生理低开商 creak（单脉冲 LF 声门下不宜硬揉，宜随下一阶段双质量声带推进）、P4 段落级跨句韵律规划、`docs/hill-climb/log.md` 后续实验从下一可用编号继续。
 
 本文件接续英语朗读（spoken English, text path）的自然度与清晰度研究。
 先读 `AGENTS.md`、`docs/hill-climb/README.md`、`docs/hill-climb/ear-vs-phone.zh.md` 与
