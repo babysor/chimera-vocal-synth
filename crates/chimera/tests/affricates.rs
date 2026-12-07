@@ -114,6 +114,33 @@ fn postalveolar_affricate_domes_tongue_body() {
     assert!(plan.gestures.iter().any(|g| g.label_str() == "postalv-dome"), "missing postalv-dome gesture on /dʒ/");
 }
 
+#[test]
+fn english_reading_opens_the_lips_on_sh_and_the_jh_release() {
+    use chimera::anatomy::human::ArticKey;
+
+    let phones = tokenize_ipa("aʃaʒatʃadʒa");
+    for (english_speech, ipa_input, sung, width) in [
+        (true, false, false, 0.50),
+        (true, true, false, 0.20),
+        (true, false, true, 0.20),
+        (false, false, false, 0.20),
+    ] {
+        let plan = plan_utterance(&phones, &PlanOptions { english_speech, ipa_input, sung: Some(sung), ..Default::default() });
+        for (phone, expected) in [
+            ("ʃ", &[width][..]),
+            ("ʒ", &[0.20][..]),
+            ("tʃ", &[0.20, 0.20][..]),
+            ("dʒ", &[0.20, width][..]),
+        ] {
+            let actual: Vec<_> = plan.gestures.iter()
+                .filter(|g| g.label_str() == phone)
+                .filter_map(|g| g.targets.get(ArticKey::LipWidth))
+                .collect();
+            assert_eq!(actual, expected, "{phone} (english={english_speech}, ipa={ipa_input}, sung={sung})");
+        }
+    }
+}
+
 /// *green chair* and *fed chopped* lost the stop in /tʃ/: after /n/ the velum was still ~0.33 cm²
 /// open through the first 20 ms of the closure, and after /d/ the tip was still sliding, so both
 /// hissed and read as /ʃ/ (experiment 206). The nasal stays nasal; the release is untouched.

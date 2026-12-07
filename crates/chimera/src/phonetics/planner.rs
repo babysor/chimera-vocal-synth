@@ -47,6 +47,9 @@ const BREATH_SUNG_AT: f64 = 0.06;
 const VOICED_FRICATIVE_OPENING: f64 = 0.06;
 /// /z/ keeps 0.09: at 0.07 its voice is louder than `voiced_fricatives` allows (experiment 115).
 const Z_OPENING: f64 = 0.09;
+/// With protruded lips, /ʃ/ and the release of /dʒ/ need a broader opening
+/// to carry the upper friction band in English reading.
+const POSTALVEOLAR_FRICTION_WIDTH: f64 = 0.50;
 /// /ð/'s opening (cm², scaled with the body). 0.035 after experiment 115 left almost no
 /// 4–8 kHz dental friction (a voice bar). 0.075 restores flow through the slit and stays
 /// under the 0.22 cm² devoicing gate.
@@ -890,6 +893,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             s.vowel = Some(v);
         } else {
             s.def = phoneme(s.ipa, body);
+            if spoken && o.english_speech && !o.ipa_input && s.ipa == "ʃ"
+                && let Some(d) = s.def.as_mut()
+            {
+                d.targets.set(ArticKey::LipWidth, POSTALVEOLAR_FRICTION_WIDTH);
+            }
             if let (Some(d), Some(shift)) = (s.def.as_mut(), o.phone_shift.as_ref().filter(|_| spoken).and_then(|m| m.get(s.ipa))) {
                 for (k, dx) in shift {
                     if let Some(k) = ArticKey::from_name(k) {
@@ -1446,6 +1454,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if let Some(mut rel) = def.release.and_then(|r| phoneme(r, body)) {
                     if spoken && o.english_speech && def.voicing == Voicing::Voiced {
                         rel.targets.set(ArticKey::LipProt, 0.45);
+                        if !o.ipa_input && def.ipa == "dʒ" {
+                            rel.targets.set(ArticKey::LipWidth, POSTALVEOLAR_FRICTION_WIDTH);
+                        }
                     }
                     let rel_end = if spoken_vl && next_vowel { js_max(split + 0.015, t1 - 0.016) } else { t1 };
                     // Groove is the release target through the short seal.

@@ -18,6 +18,10 @@ opens a new one, update this list and give the experiment's number.
 In spoken English, choices with full *or* and phrases with weak *or* need different
 coverage. Keep the weak readings when verifying later trials. [Matched phone audit](#matched-english-phone-coverage-after-ff27bd4-and-the-vowel-in-medial-or)
 
+English /dʒ/ releases and /ʃ/ benefit from a wider lip opening. Male /ʃ/ varies across
+readers. Keep both raw target error and the within-sentence /s/ comparison when checking
+that sound in additional voices. [Paired reader results](#lip-opening-for-english-sh-and-the-jh-release)
+
 1. **Spectral tilt and the fundamental.** Costs: level 4–8 kHz 5.4, H1−H2 2.1, level 2–4 kHz
    1.4, level 0–0.5 kHz 1.4.
    - Too much energy above 2 kHz and too little below 500 Hz, on every vowel.
@@ -5828,3 +5832,56 @@ two boundary crossings returned, with consecutive-frame incisor gain ratios 0.98
 0.980. All six affricate checks and the existing boundary test passed. We froze this
 scope before rechecking the 138 paired readings, the 32 dev-clean readings, and a new
 32-reading TSP panel selected by transcript for mixed and collateral-only contexts.
+
+### Lip opening for English SH and the JH release
+
+On the integrated engine at `8085535`, English text reading now widens the horizontal
+lip target from 0.20 to 0.50 for standalone /ʃ/ and the /dʒ/ release. The split passed
+the existing /tʃɛɹ/ and /tʃɑ/ incisor-boundary check. A planner regression covers both
+phases of /tʃ/ and /dʒ/, standalone /ʃ, ʒ/, typed IPA and singing. In 124 entry-point
+renders, only the 94 containing a target had different samples. Every render kept its
+original duration.
+
+The table gives the median reduction in absolute distance from the paired reader's
+3–7.5 kHz to 1–3 kHz energy ratio, in dB. Values below zero mean the release or
+fricative moved farther from the reader. Each engine was independently aligned.
+
+| Reader panel | Male /dʒ/ | Female /dʒ/ | Male /ʃ/ | Female /ʃ/ |
+| --- | ---: | ---: | ---: | ---: |
+| ARCTIC replication, 74 readings | 1.74 | 3.37 | 1.81 | 4.08 |
+| LibriSpeech test-clean, 64 readings | 1.72 | 4.02 | −0.46 | 4.06 |
+| LibriSpeech dev-clean reserve, 32 readings | 0.84 | 3.68 | 1.61 | 4.24 |
+| TSP mixed contexts, 16 readings | — | 4.33 (2 tokens) | 1.31 | 1.89 |
+
+Within-sentence /dʒ/ minus /s/ error fell 0.89/3.37 dB (male/female) on ARCTIC
+and 0.57/3.91 dB on LibriSpeech test-clean. Median change in the /s/ control was
+0.00 dB in all four groups. In test-clean, 15/16 male and 16/16 female readers
+improved on raw /dʒ/. The male /ʃ/ exception has 11 tokens from eight readers.
+One reader contributed three tokens with excess high-band energy at baseline, all
+of which moved farther away. The male group's /ʃ/ minus /s/ error fell 1.30 dB.
+
+Across the 138 replication readings, /dʒ/ errors on 120 targets fell 11 → 9 with
+HuBERT and 5 → 3 with Meta. Across all phones, edits fell 787 → 775 and 838 → 832.
+Whisper word edits were 58 → 56/782 on ARCTIC and 64 → 68/893 on LibriSpeech,
+with three readings improving, three worsening and 132 unchanged. The dev-clean
+reserve had 25 → 27/418 word edits and the human recordings had eight. On TSP,
+the 16 collateral-only recordings were byte-identical between engines (9/122
+Whisper word edits). The 16 mixed readings stayed at 9/128 word edits, with HuBERT
+/ʃ/ errors down 3 → 2/14 and /tʃ/ errors steady in both phone recognizers.
+The [manifests](../../tools/phone-compare/probes/en_postalveolar_readers.tsv)
+identify all 276 readings used for discovery, replication or these two checks.
+
+The formal Whisper guard held at 7/302 training edits and moved from 19 to 18/300
+held-out edits. Mean loudness-normalized UTMOS across the 80 renders was
+3.7907 → 3.7926. Both engines produced byte-identical audio on all 50 CSD songs
+and identical measurements for all 7,220 notes (training 0.560, held 0.720).
+After a noisy four-pair benchmark during the builds, eight warmed pairs in alternating
+order on one core measured 38.35% → 38.30% median real-time load at `os=2`.
+
+After two fixture blessings, all 21 fixture digests matched across the engines. The
+standard native rerun against those fixtures had 524 → 525 passes, the same 14 failures
+by name and three ignored tests. The new affricate test passed. Both `bun run test`
+runs stopped at the existing male /s/ assertion (6463 Hz). The rebuilt WASM suites
+both had 127 passes, the existing typed-IPA expectation failure and a five-second
+beat timeout. The beat passed on both when rerun alone with a 30-second timeout.
+TypeScript passed in both checkouts. The branch retains these baseline failures.

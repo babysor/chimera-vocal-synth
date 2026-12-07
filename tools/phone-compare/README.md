@@ -123,12 +123,15 @@ A blank records a missing control or unmeasurable spectrum. The `release` and `l
 are separate measurements of the same affricate. Join recognition results by phone occurrence,
 and keep a reader's tokens together when estimating uncertainty across speakers.
 
-The lip-width experiment's [244 reference readings](probes/en_postalveolar_readers.tsv)
+The lip-width experiment's [276 reference readings](probes/en_postalveolar_readers.tsv)
 are identified by the public corpus, reader and utterance ID. Use the supplied transcript
 for both engines, pair each reading with the indicated synthetic body, then align the
 two renders and the human recording. For CMU ARCTIC, `utterance` is the filename stem
 under the reader's `wav/` directory. For LibriSpeech, it is the utterance ID in the
-reader/chapter transcript and the FLAC stem. The 74 discovery readings selected the
+reader/chapter transcript and the FLAC stem. For TSP, the WAV stem is under the
+reader’s directory in the 48 kHz distribution. The 74 discovery readings selected the
 geometry setting. The 138 replication and 32 reserved readings were subsequently scored.
-They now serve as regression material. When choosing another setting on these recordings,
+The final 32 TSP readings tested the narrower production scope, with 16 mixed sentences
+and 16 containing only the other postalveolars. All four panels now serve as regression
+material. When choosing another setting on these recordings,
 use additional readers for its independent validation.
