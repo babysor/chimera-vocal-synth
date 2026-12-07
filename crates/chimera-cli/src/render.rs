@@ -175,6 +175,7 @@ pub fn speech(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 t0,
                 f0: Some(f0),
                 english_speech: true,
+                ipa_input: true,
                 ..Default::default()
             },
         );

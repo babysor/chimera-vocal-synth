@@ -200,7 +200,7 @@ pub struct KlattScale {
 
 /// Durations (s) for one phrase of segments (explicit `dur` values are kept).
 pub fn klatt_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo) -> Vec<f64> {
-    speech_durations(segs, info, false, KlattScale::default(), true)
+    speech_durations(segs, info, false, KlattScale::default(), true, false)
 }
 
 /// Same-word coda contains a voiceless stop, affricate, or fricative ("planks", "truck", "dish").
@@ -219,7 +219,7 @@ fn coda_has_voiceless_obstruent(i: usize, n: usize, word: &[usize], inf: &[SegIn
     any && fortis
 }
 
-pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale, lengthen_final: bool) -> Vec<f64> {
+pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegInfo, english_speech: bool, scale: KlattScale, lengthen_final: bool, reading_english: bool) -> Vec<f64> {
     let n = segs.len();
     let inf: Vec<SegInfo> = segs.iter().map(info).collect();
     // words: index ranges split after wordEnd
@@ -455,6 +455,17 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 p *= 0.65;
             }
             let mut d = min + (inh - min) * p;
+            // A nasal and a stop at the same place share their oral closure.
+            // The ordinary cluster factor barely shortens /m n/ because it
+            // scales only the few milliseconds above their Klatt minima.
+            if reading_english && i > 0 && i + 1 < n
+                && word[i - 1] == word[i] && word[i] == word[i + 1] && word[i] + 1 < word_start.len()
+                && inf[i - 1].vowel && segs[i - 1].stress == Some(1)
+                && matches!((s.ipa.as_str(), segs[i + 1].ipa.as_str()),
+                    ("m", "p" | "b") | ("n", "t" | "d") | ("ŋ", "k" | "ɡ" | "g"))
+            {
+                d *= 2.0 / 3.0;
+            }
             if english_speech && s.ipa == "ʒ" && s.word_end == Some(true) {
                 d *= 1.40;
             }

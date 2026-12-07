@@ -5255,3 +5255,473 @@ whole sentence. Both interventions used the ordinary CLI as a diagnostic and wer
 The local `out/hill/paired-friction-source-9920/` contains the prewritten protocol,
 render manifest, timing checks, model outputs and per-site measurements. Typechecking passed.
 `bun run test` again stopped on the existing male /s/ constriction-band assertion.
+
+### 247. Share the English nasal-stop closure (retained on the overnight branch)
+
+Before a same-place stop in a stressed, nonfinal English word, shorten the
+nasal part of the closure by a third. In 17 new Canadian words the error in
+the nasal and stop together, corrected for local rate, fell from 52.6 to
+39.4 ms in the male body and from 49.3 to 39.5 ms in the female body.
+Twelve and eleven words improved respectively. Independent energy landmarks
+gained 19.8 and 14.0 ms. Stop-only error grew by 1.8 and 0.6 ms. All four US
+readers followed the same direction. On 20 shared US texts the paired
+difference was −13.0 ms (95% sentence bootstrap −22.4 to −2.4 ms).
+
+The integrated engine kept both earlier gains against 84fea0e. On the 12
+independent short-object phrase cuts, edge timing error was 202.5→84.2 and
+226.7→119.2 ms. On eight independent stressed noncoronal GOOSE words, mean
+F2 error was 1.480→1.119 and 1.420→1.143 Bark. Seven female words and all
+eight male words improved. The target ASR panel held at 5/166 and normalized
+UTMOS moved by −.012. Subset A train held at 4/302 errors, held moved 17→19/300,
+and NLP moved 6→4/360. A new 28-sentence expressive panel moved 4→5/404.
+The original 14 expressive sentences could not be recovered in this checkout.
+
+Production Speak schedules shortened by 21.7 ms for “Send the stuff in a thick
+paper bag” in both bodies. All 24 cross-mode renders and 36 targeted sung
+melodies remained sample-identical. The original 50 CSD score inputs became
+unavailable after the earlier integrated run; this candidate has no new
+50-song result. The same-path speed benchmark executable was byte-identical.
+Native tests gained the nasal regression and retained the baseline's 12 failing
+tests. The wasm suite retained its existing IPA weak/coda failure. Type checking
+and the production build passed. Records and before/after recordings are in
+`out/hill/exp247/a14` and `out/hill/exp243/motion/cluster-listen`.
+
+### 248. Shorten the pause after a simple three-word subject (retained on the overnight branch)
+
+A short subject such as *The red paper* received the same .14 s pause as a
+heavy subject. Joining its phrase to the verb moved the end of the subject's
+vowel too early and reduced UTMOS on new texts by .056. Keep the two phrases
+and use a .04 s pause only at an existing nonzero cut after a determiner, one
+modifier and a noun. The before/after group represents 0.6–1.4% of ordinary
+sentences across four samples.
+
+On 72 unselected-for-audio texts from 67 new train-clean-360 readers, the
+integrated engine matched the relevant vowel nuclei, coda and onset for 35
+male and 32 female tokens. Mean error in the two-nucleus interval went from
+184.5 to 135.9 ms and 176.5 to 126.5 ms. The 30 dB quiet-run error went from
+99.2 to 39.1 ms and 113.0 to 62.0 ms. The new 30-sentence trigger panel moved
+12→11/676 ASR errors; both sets of 16 unaffected recordings matched exactly.
+The earlier 84 phrase-timing, 70 GOOSE and 52 nasal-panel recordings stayed
+sample-identical. Formal train/held/NLP WER held at 4/302, 19/300 and 4/360.
+The white-box gap was .436 in both versions. The 28-sentence expressive panel
+remained 5/404. The real-time benchmark binary matched the previous one.
+Waveforms, matched sites and blind trials are in
+`out/hill/exp248/grouping/pause` and `out/hill/exp248/integrated`.
+
+### 249. Read dotted personal titles with their names (retained on the overnight branch)
+
+The English text front end split *Mr. Smith* into two sentences and read the
+dictionary's street sense of *Dr.* before a person's name. Expand the four
+title-case forms Mr., Mrs., Ms. and Dr. before a capitalized name. Address
+markers preserve *Dr.* at the end of a street address. Keep the sentence
+break after the name.
+
+Original orthography and paired LibriTTS recordings yielded 118 development
+and 126 independent test sentences from 34 speakers. Mr., Mrs. and Dr. occur
+in the recordings; Ms. is covered by the entry-point regression only. All
+488 native renders matched the sentence with its title spelled out, across
+both bodies. All 34 negative-control WAVs matched the old renderer. In
+independently aligned, sex-matched test examples with an old erroneous cut,
+the mean edge error fell from 328 to 15 ms at 10 male sites and from 355 to
+16.7 ms at 121 female sites. At the −25 dB waveform threshold it fell from
+328 to 27.5 and 344.6 to 17.3 ms. One source sentence failed alignment.
+Whisper recognized *drive* in six of the nine baseline Dr. sentences, and
+*doctor* in all nine new ones. Whole-sentence test WER was 183→162/2707
+(176→160 with symmetric title spelling). Predicted MOS was 3.607→3.583.
+
+The browser's production Speak worklet scheduled “Mr. Smith went to see Dr.
+Brown on Friday” for 4.208→3.358 seconds in each body. The new schedule was
+identical to spelling it out. All 24 cross-mode renders and 36 sung melodies
+were sample-identical. The original 50 CSD score inputs remained unavailable.
+The listening pack contains 12 full, level-matched, randomly ordered trials.
+No human votes were collected. The experiment, guard results and browser
+pack are under `out/hill/exp249/titles`.
+
+### 250–255. Spoken-word and boundary candidates with conflicting measurements
+
+- The initial vowel after /sp, st, sk/ showed no repeatable excess pitch rise
+  in the same-text recordings. Two pitch estimators agreed in 31 male and 29
+  female cluster vowels. Keep the current onset. See `out/hill/exp250/post-s`.
+- Giving stranded *for* its full vowel helped both formants and recognition.
+  A second candidate reassigned 29 ms from its rhotic to its nucleus. Across
+  48 separate train-other-500 readers the male timing error improved by
+  8.3 ms, below the registered 10 ms. Independent full-sentence errors rose
+  from 116 to 119/1730. Neither candidate was retained.
+  See `out/hill/exp247/edges/rep` and `out/hill/exp251/rhotic`.
+- Written ordinals such as *23rd* can match their supplied spelled-out
+  readings exactly. The resulting 168 renders matched those spellings and
+  24 negative renders matched the original. On the separate train-clean-360
+  readings, number-normalized ASR errors fell from 157 to 141/1321, and both
+  voices moved towards the recorded duration and spectrum. Male duration
+  error in train-clean-100 rose from 141.2 to 161.6 ms, beyond the 10 ms
+  limit. The tested number reader stays outside the engine.
+  See `out/hill/exp252/numbers`.
+- Shortening coda /t/ in a nonfinal word helped 40→36/490 ASR
+  errors, but worsened male closure and female rhyme proportions in
+  development. Unpunctuated repeated discourse markers lacked enough male
+  examples. Direct quotations before *she said* and similar tags lacked a
+  common final pitch or duration discrepancy in 64 readers. Changing the
+  velum transition of *and* before a fricative preserved segment timing but
+  did little for the recorded amplitude of the nasal. These candidates are
+  archived under `out/hill/exp253` and `out/hill/exp254`.
+- In words like *button*, the tap often differs from the transcribed closure
+  before a syllabic nasal. Female evidence for interrupted periodic voicing
+  was larger than male evidence. The male speaker-balanced difference in
+  Buckeye was 2.4 ms, below the 7 ms threshold. See `out/hill/exp255/syllabic`.
+
+### 256. Separate complete words across a written dash in Speak (retained)
+
+Readers often paused where two ASCII hyphens joined words into one engine
+token. A Unicode em dash lost the same boundary. In 64 train-clean-100
+readings, the median interval between neighboring vowel centers was 715 ms
+in both bodies, against 242.5 and 237.5 ms in the synth. The ordinary comma
+supplied a register reset but overestimated the female quiet span at the
+stricter 30 dB threshold. Use a 120 ms continuation at qualifying dashes
+inside longer clauses. Keep the earlier rendering of isolated formatting
+marks, ranges, stutters and compounds. The check on both sides is required
+by the existing two-word “hello -- world” example.
+
+Of 64 independently reserved readers, 63 gave matched word edges. Male
+mean absolute interval error fell from 370.2 to 225.2 ms, female error
+from 357.3 to 216.7 ms. Paired text-bootstrap 95% intervals on the change
+were −187 to −97 ms and −180 to −96 ms. Twenty-seven examples improved in
+each body. The longest adverse examples added 230 and 275 ms of error.
+Quiet-span error at 25 dB fell from 321.0 to 224.0 ms and 251.3 to
+198.0 ms. Mean register-jump error also fell in both bodies. One site
+failed alignment and four of 128 actual text/body recordings were unaffected.
+
+Whisper errors were 96→83/914 in development, 74→61/911 in replication,
+and 25→17/356 in short new sentences. Predicted MOS on replication was
+3.519→3.556. The 36 control WAVs, 24 cross-mode WAVs and 36 additional
+sung scores matched the preceding engine. Formal Subset A and NLP
+retained 23/602 and 4/360 errors, respectively, and the four-pillar gap
+remained .436. The original 50 CSD score inputs were still unavailable.
+In the production browser, either spelling gave the same schedule for
+“The room fell quiet—then the door swung open.” The audible schedule grew
+from 2.847 to 3.034 s in both bodies. The 204 selected native release
+renders matched the frozen candidate sample-for-sample. The 12 full
+same-text listening trials and their assets are in `out/hill/exp256/dash/listen`.
+No listener preference has been measured.
+
+### 257–260. Connected speech contrasts with a measurable cost elsewhere
+
+Removing the weak onset of *him* after a vowel shortened an artificial interruption
+in 45 new readings. The separate intelligibility panel went from 1 to 6 errors
+in 270 words, including *we can hear* becoming *we can't hear*. Keep the earlier
+onset. For a repeated /s/ at a word boundary, shorter frication fit reader timing
+but lost the word boundary in *bus soon*. Joining a personal middle initial to
+its surname helped the vowel interval in 44 new readings by 242/209 ms in the
+two bodies. The new male-name panel went from 30 to 35 errors in 170 words,
+and predicted MOS fell .079 across bodies. The hearing material is in
+`out/hill/exp260/initials/listen`. None of these changes entered Speak.
+
+### 261. The habitual *used to* in connected English
+
+In *we used to run*, the default dictionary put a voiced groove and a second
+closure before the /t/ of *to*. In Buckeye, 30 of 48 male and 31 of 38 female
+habitual tokens had a transcribed /s/. Only one lexical *used* per body did.
+Speak now assigns /s/ at the end of the habitual in unmarked pronoun-subject
+clauses with a following infinitive. It preserves lexical *used*, the instrumental
+relative in *the tool I used to fix it*, custom dictionary entries and speech
+with explicit emphasis.
+
+On 57 independent LibriTTS readings by 21 male and 32 female readers, mean
+absolute error in adjacent vowel-center timing fell 205.2→178.6 ms in the male
+body and 228.0→207.0 ms in the female body. The waveform-based interval improved
+166.2→152.3 ms and 163.8→155.4 ms in 13/25 measurable male/female recordings.
+The high-frequency energy error fell 3.7/2.7 dB. Praat showed less spurious
+voicing during frication. A second low-band autocorrelation estimator gave
+little change in men and .03 higher mean absolute error in women.
+
+All 57 target *used to* sequences were recognized in both versions. Whole-sentence
+Whisper errors went 56→52/976, comprising 23→18 in the male and 33→34 in the
+female body. Predicted MOS went 3.622→3.633. In two new sentence panels the
+word errors went 15→7/276 and 11→4/284. The 32 negative word-use WAVs, 24
+cross-mode renders and 36 scored songs with actual English lyrics matched.
+Formal Subset A remained 23/602 and the restored NLP probes 4/360. Four-pillar
+training gap .436. All 73 English tests passed. Rebuilding the browser gave the
+same historical weak-coda test failure as the control. After isolated double
+golden regeneration the whole Rust workspace had the same twelve failing test
+names as the similarly regenerated 84fea0e. The original tracked fixtures
+were restored. Twelve randomized whole-sentence trials and the raw measurements
+are local in `out/hill/exp261/habitual`. No listening votes were collected.
+
+### 262–264. Complement boundaries, oral TRAP and phrase length
+
+- Before a finite *that* clause, simply shortening the pause kept the matrix
+  verb's phrase-final lengthening. Although boundary timing improved, two
+  fresh panels went 4→7/288 and 2→6/296 word errors. In 64 additional
+  readers, the preceding word was still 51/91 ms long after rate adjustment,
+  but the male excess fall was only .12 dB or .65 semitones. The evidence
+  did not meet the conditions for removing both the pause and its contour.
+- A female-weighted vocal-tract shift reduced oral TRAP center F1/F2 error in
+  19 new clean and 31 new other readers from 1.640→1.458 and 1.864→1.679 Bark.
+  Fixed-clock analysis and an independent frequency estimator agreed. Spectral
+  envelope error fell .55/.52 dB. *Cat* became *pet* on one new panel and
+  *hat* on another. The latter panel improved aggregate WER 85→84/1110 but
+  failed the predeclared repeat-word safeguard. The posture stays out.
+  See `out/hill/exp263/female-trap`.
+- In the same reader and the same word early in long versus short phrases,
+  human/synth ratios of the relative word durations were 1.039 (55 male
+  readers) and .970 (69 female). The expected extra shortening occurred in
+  45% and 54%. No global acceleration follows from these recordings. Exact
+  adjacent vowel triples for an independent energy-peak comparison were sparse.
+  See `out/hill/exp264/phrase-rate`.
+
+### 260 and 261 follow-up. Late /s/ rounding and habitual bare verbs
+
+In a word like *soul*, the next vowel's lip gesture arrived while the tongue
+still made the /s/ groove. Timing the lips to the fricative release, while
+keeping the lingual gesture, reduced late spectral-centroid error from
+1,068 to 466 Hz in 26 new male readers and from 1,650 to 1,000 Hz in 26 new
+female readers. Twenty-four of 26 improved in each group. A second spectral
+peak and an independent waveform detector agreed. The women's fixed-band
+ratio error increased 10.3→11.4 dB. Mean acoustic release shifted less than
+0.4 ms. On 27 fresh active sentences, medium.en errors fell 20→14/195 for
+the male body and 16→11/195 for the female. The six randomized whole-sentence
+trials include *antisocial* and *so*, the largest adverse centroid changes.
+
+The habitual construction also takes bare verbs such as *sing* which the
+tagger classified as participles after *to*. A native regression and the
+actual browser Speak path now cover *We used to sing beside the river*.
+Its duration moved 2.154→2.094 s in each adult body. In the real new *You
+used to sing it so well*, the timing interval went 355→315 ms against 210 ms
+in the recording. The other 59 development and 57 replication recordings
+matched the first habitual candidate. Two fresh sentence panels improved
+28→22/270 and 17→12/292 word errors. The original 96-item authored test was
+rerendered into separate directories per corpus after an output-stem
+collision was found in the first validation script.
+
+In combination (112643e), all 108 source and replication renders from the
+rounding experiment matched the isolated rounding engine. Five of 136 habitual
+sentences had changes elsewhere. All five local target intervals were
+sample-identical to their habitual-only versions. On 16 overlapping new
+sentences, two bodies, word errors were 18/276 before both, 13 with the
+habitual fix, 17 with the rounding fix, and 12 with both. Corresponding UTMOS
+was 3.6792, 3.7243, 3.6952 and 3.7410. The real worklet spoke both bodies,
+including *We used to sew beside the river*. All 74 native English tests,
+production build and typecheck passed. Twenty-four cross-mode waveforms
+matched 84fea0e and 36 English song/tempo/body combinations matched the
+preceding engine. Joint formal Subset A stayed 23/602, NLP 4/360, and
+four-pillar training distance .436. The separate replacement expressive
+panel stayed 5/404. The original expressive fixture is unavailable.
+The isolated Q re-blessed workspace retained the parent's twelve failures
+after the stale beatbox fixture resolved on the second pass. Paired os=2
+median overhead was +2.96% and active-text runtime −0.88%. Complete
+audio, individual adverse results and the browser checks are in
+`out/hill/exp260/geminates/rounding`, `exp261/habitual` and `exp266/joint-q`.
+
+
+### 269–272. Which connected sounds should survive in Speak
+
+**Typed IPA.** The English nasal-stop shortening also reached literal IPA
+because the raw Speak pathway enables English aspiration. Passing the input
+kind through the CLI, browser and plugin restored the original gestures
+without disabling aspiration. In 32 male/female raw recordings with contexts
+that would trigger the word rules, 10 differed from 84fea0e before the repair
+and every repaired recording matched. All 302 ordinary English recordings
+matched the text engine immediately before the repair. On the production
+browser's worklet the literal /ˈbæmp tə/ plan returned from 0.672926 to
+0.698488 s in both bodies. The same browser still applied the new lip timing in
+“We used to sew beside the river.” A native plugin test and the actual plugin
+UI also exercised typed clusters. Across ten automatically regenerable golden
+fixtures, the seven binary files and all three parsed JSON values matched
+independent regeneration from 84fea0e. Full recordings, schedules and the
+worklet signal check are in `out/hill/exp270/raw-ipa`.
+
+**Sentence-final can.** Speak now restores the full vowel when a pronoun
+directly precedes *can* and the sentence ends there, as in “We do what we
+can.” Modals with an overt complement, commas, ellipses, noun *can* and custom
+dictionary entries keep their earlier reading. Each of 13 male and 21 female
+book readers supplied a same-reader comparison. Error in the two vowel
+formants fell 0.893/0.786 Bark and error in the 16-band spectrum fell
+3.154/1.690 dB. An independent waveform measure reduced duration error by
+102/77 ms. The female alternate-order LPC estimator had only four usable
+readers, with an interval spanning zero. Word errors in these full recordings
+fell 20→17/402, and in two new text panels 10→4/412. All previously recognized
+target words survived. All 32 negative waveforms and 12 other-mode waveforms
+matched. The 12 listening trials include both bodies and adverse examples.
+The source comparison, intervals and audio are in `out/hill/exp272/stranded`.
+
+**Rejected sound changes.** A partial glottal closure at a written juncture
+reduced broadband level-valley error 7.53/9.16 dB in 41/40 natural readings.
+Its error in detecting missing voicing pulses grew 32.5 percentage points in
+the female body. Lowering the extra drive on non-nuclear open vowels repeatedly
+improved their level, but two new female *cot* tokens became *cop* and *cat*.
+Shortening the velar closure after a weak vowel reduced timing error in the
+fixed-window analysis. With independent alignment the female improvement was
+only 5.5/5.1 ms, and her new contrast-set errors rose 11→16. *Coal* became
+*code* and *cape* became *keep*. Each experiment retained the previous engine
+and its adverse recordings. See `out/hill/exp269/written-juncture`,
+`out/hill/exp269/open-accent` and `out/hill/exp270/velar-release`.
+
+### 279. Speech motor changes in sentences the original engine already read correctly
+
+The independent test material for four retained adjustments contains 168
+sentence and body pairs. Whisper medium.en gave the original rendering zero
+word edits in 88. We kept all 88 in the denominator. Both renders transcribed
+perfectly in 85. These comparisons use the build immediately before and
+after each adjustment. Each measurement compares the same word and speaker
+with both renders. Counts below give originally correct sentences followed
+by the number still correct, and errors are mean absolute distances.
+
+| Measured difference from the real reading | Male count and error before → after | Female count and error before → after |
+|---|---|---|
+| Long /u/ second formant along five vowel landmarks | 6/6, 1.686 → 1.296 Bark | 6/6, 1.629 → 1.351 Bark |
+| Duration of a nasal plus its following stop, corrected for local speaking rate | 12/12, 62.1 → 45.8 ms | 14/13, 49.9 → 41.0 ms |
+| Three-word subject to following verb, corrected for local speaking rate | 13/13, 197.2 → 152.5 ms | 16/14, 177.4 → 140.0 ms |
+| Late /s/ noise centroid before GOAT | 10/10, 1128 → 487 Hz | 11/11, 1789 → 1174 Hz |
+
+The female nasal-duration reduction has a reader-bootstrap interval of
+−8.5 to +30.3 ms. Three original sentences lost a word distinction in the
+recognizer. It heard *tumbles* as *tumble*, *is decreased* as *has decreased*,
+and *linseed mashes* as *linseed meshes*. The other originally correct
+recordings retained their word sequence. This result measures acoustics in
+recognizable speech. A listener has yet to judge naturalness. Sixteen
+loudness-matched whole-sentence trials draw from cases read correctly by
+both engines, including the least improved measured item in each group.
+The audio, exact transcripts, sample selection and intervals are in
+`out/hill/overnight-speak/correct`.
+
+A narrower glottal opening for intervocalic /h/ overshot the actual
+phonation in the female body. In the recordings that changed, the real
+/h/ carried periodic pulses for 46 ms on average, the previous rendering
+for 6 ms, and the trial for 123 ms. Whole-sentence predicted MOS fell on
+both independent authored panels. The trial remains outside Speak.
+
+### 279–286. The ends of MOUTH and /s/ in already recognizable running speech
+
+In *shout* and *without*, the adult male Speak body applied its standalone
+FOOT tongue and jaw adjustment to the second part of the diphthong.
+Removing that adjustment in stressed oral /aʊ/ produced a larger formant
+movement. The gesture interpolates with the male body weight. Its lip
+targets and all segment times stay the same. The effect depends on vocal
+tract and context. Diphthong trajectories also vary in recorded varieties
+of English. [Historical American English vowel trajectories](https://doi.org/10.1121/1.4991009).
+
+Among 84 new male book readers, 53 sentences had zero word errors before
+the change and all 53 retained their word sequence. Errors across all 745
+reference words fell from 59 to 56. Two independent F2 estimates improved
+by 0.148 and 0.141 Bark in 39 originally correct, measurable readers.
+The four-reader ARCTIC comparison retained all 34 recognizable male
+sentences. In 21 correctly read sentences with usable tracks, the median
+late F2 difference between the two recorded men was 0.408 Bark. The
+synthesizer's distance to their two readings fell from 0.657 to 0.574
+Bark. A fresh male contrast changed *cut* to *touched* in “She cut the pie
+without a knife.” Errors in that panel rose from 19 to 20 per 173 words.
+The release binary matched every WAV and all phone times in the 264
+isolated MOUTH tests. The eight blind comparisons with both human readers
+also reproduced all 32 published clips. See `out/hill/exp279/mouth-glide`.
+
+In *soon*, *soup* and *assume*, the rounded vowel drew energy out of
+the preceding /s/ while the acoustic frication was still audible. The
+previously measured GOAT release lag of 25 ms also worked for a stressed
+GOOSE vowel after an intervocalic singleton /s/. With the tongue
+and word timing held fixed, the lips reach the rounded target later.
+Human experiments report that the timing of upcoming rounding depends
+on the preceding sound sequence and stress. [Anticipatory labial
+coarticulation](https://pubmed.ncbi.nlm.nih.gov/7267722/).
+
+In three book-reader groups, the isolated release retained all 61 male
+and 59 female sentences recognized without a word error by its predecessor.
+Across the 226 target recordings, errors fell from 100 to 85 in 1,714 male
+words and from 102 to 89 in 1,514 female words. Independently aligning
+both syntheses and the recording gave a late noise-centroid error of
+1603 → 592 Hz in the 25 originally correct, measurable male readers of
+clean360 and 2141 → 1086 Hz in 23 female readers. The result held when
+the measurement used the old clock or only aperiodic frames. All 54
+negative-control WAVs and all 280 book phone schedules matched. An
+additional male contrast changed *soup on the stove* to *soup and the
+stove*. All recordings, exclusions and the cross-rule audit are in
+`out/hill/exp280/s-goose`.
+
+Shortening the /t/ in *winter* after a nasal reduced the acoustic gap
+error by 18/21 ms, but an independent male contrast lost *painter wore a*.
+Shorter DRESS vowels lost five previously correct sentences. Shorter
+word-final /v/ lost eleven of 218. Reducing the lip jet compensation for
+/v/ improved its high-frequency balance but lost four of 272. Both
+medium.en and small.en heard *ravenous* as *having us*. Each trial kept
+its original recordings and its adverse examples under `out/hill/exp276`,
+`exp279/vowel-envelope`, `exp280/noise-spectrum` and `exp283/labiodental`.
+
+**Together and on new text.** Of 360 S1 trial recordings, the release
+matched 343 byte for byte. The 17 differences were male book sentences
+where the other motor change could also apply. Rerunning recognition on
+all 17 gave the same word-error counts as S1, including all originally
+correct utterances. Realigning and remeasuring the affected target words
+preserved the clean360 /s/ results. Seven co-occurring oral /aʊ/ tokens
+had usable human tracks. In this small set the second-formant error grew
+by about 0.12 Bark. Rendering all four combinations traced this to the
+MOUTH gesture itself. The median difference of its effect with and
+without the new /s/ gesture was under 0.001 Bark for both estimators.
+
+The originally reserved 80 ARCTIC prompts overlapped ten prompts in the
+MOUTH acoustic comparison. A historical input audit found 24 of the
+80 among 903 previous prompts. A broader audit including preselected
+plans found prior appearances for the others. We report the full 80
+separately. They retained 43/43 originally correct male and 46/47 female
+sentences. The conservative generalization check froze another 32 texts
+after freezing the binary. The selection excluded all 984 previously
+recorded, prepared or preselected prompt IDs and checked reference text
+duplicates. All 32 had a recording by each of two men and two women.
+No release parameter used their results. The 16 general preference trials
+and eight human-identification trials use different texts from these 32.
+
+| Independent 32, originally correct in 84fea0e | Male | Female |
+|---|---:|---:|
+| Exact sentences kept in 0795d3d | 22/22 | 21/21 |
+| UTMOS on the real voices, original, release | 4.363 / 3.713 / 3.716 | 4.348 / 3.594 / 3.593 |
+| Relative vowel F0 error in semitones, human-to-human, original, release | 1.55 / 2.33 / 2.33 | 0.88 / 2.25 / 2.25 |
+| Full-sentence duration error in ms, human-to-human, original, release | 632 / 373 / 364 | 300 / 316 / 315 |
+
+Only four of those 22 male and four of the 21 female waveforms changed.
+Across all 32 texts per body, total errors went from 23 to 18 out of 231
+male words and stayed at 18 out of 231 female words. A text bootstrap
+on the original-perfect subset gave 95% intervals of −0.0023 to +0.0082
+and −0.0044 to +0.0031 for the UTMOS changes. Human votes on the release
+are still outstanding. The auditable enrollment, four reference
+recordings per text, clock estimates and individual outcomes are under
+`out/hill/exp286/reader-calibration`.
+
+Rerendering the earlier 168 independent comparison cases from both
+complete executables gave 90 originally correct voice/text combinations.
+The final engine retained 41/41 male and 45/49 female. The female
+differences include one written-number rendering in the recognizer.
+On the original-perfect cases, five-landmark GOOSE F2 error fell
+1.686 → 1.288 and 1.629 → 1.383 Bark for male and female. Nasal-stop
+duration error fell 65.7 → 50.9 and 49.9 → 41.0 ms, subject-to-verb
+timing error fell 197.2 → 152.1 and 177.4 → 140.3 ms, and /s/ before
+GOAT fell 1130 → 487 and 1810 → 1169 Hz. These groups use independent
+phonetic units and should be read separately. The 16 complete-sentence
+listening selections include each group's least improved comparable case.
+
+Across all 120 originally correct S1 target utterances, whole-sentence UTMOS
+rose from 3.646 to 3.676 for men and 3.655 to 3.689 for women. The matched
+human readings scored 4.094 and 4.010. The mean differences survived text
+resampling in both voices. On the 53 originally correct male MOUTH book
+utterances the values were 3.742 and 3.741, with humans at 4.110. These
+are loudness-matched predictions. The independent 32-text general sample
+above and the target-specific sets answer different questions.
+
+A further 233 already-correct read utterances across independent readers and
+chapters showed less movement of the first two harmonics within a synthesized
+long stressed vowel. The direction varied by corpus and the periodicity
+measure gave different patterns. Exp 287 kept its reference pairs and
+introduced no source adjustment. Exp 288 separately searched for a shared
+displacement of a pitch peak in a polysyllabic content word. Too few paired
+unambiguous peaks survived the frozen criteria to justify changing the clock.
+
+On the official English suites, 84fea0e and 0795d3d made 22 and 23 errors
+in 602 Subset A words, and four errors each in 360 NLP words. The original
+expressive input list was unavailable for the final rerun. A separate
+32-text expressive panel gave 5/404 across the two voices. The 50 CSD song
+WAVs and per-song data matched the starting revision for all 7,220
+notes. The 84 sung lyric plans and 24 cross-mode waveforms matched as well.
+The balanced twelve-triplet os=2 speed repeat differed by less than 1%
+from both preceding and starting versions. The full web and native plugin
+browser harnesses passed on repeat. The native workspace finished 521/12
+passed/failed against 508/12 for the starting revision, with the same
+failed cases. All ten regenerated fixture values matched across revisions.
+The native/WebAssembly waveform parity passed warm. The existing aspirated
+IPA expectation remained red. Logs, per-utterance ratings and repeat
+measurements are in `out/hill/overnight-speak/release-checks`.

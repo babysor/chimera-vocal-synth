@@ -384,6 +384,10 @@ pub struct PlanOptions {
     /// English speech or plain IPA Speak input: contextual aspiration and weak-vowel timing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub english_speech: bool,
+    /// The user supplied a phonetic transcription to Speak. Keep its existing spoken style
+    /// while applying English word-reading adjustments only to words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ipa_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vowel_final: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -678,6 +682,7 @@ fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut P
         english_speech,
         KlattScale { phrase_final: o.vowel_final, unstressed: o.vowel_unstressed, voiceless_coda: o.vowel_coda },
         !(english_speech && o.intonation == Some(Intonation::Flat)),
+        english_speech && !o.ipa_input,
     );
     if spoken {
         for (d, s) in durs.iter_mut().zip(input) {
@@ -787,7 +792,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     for vi in 0..segs.len() {
         // A backed GOOSE after a labial or dorsal consonant lowers as it
         // retracts. Horizontal retraction alone can close the soft palate.
-        let backed_goose = connected_en && segs[vi].ipa == "u\u{031F}"
+        let backed_goose = connected_en && !o.ipa_input && segs[vi].ipa == "u\u{031F}"
             && segs[vi].stress == Some(1) && !segs[vi].glide_from && segs[vi].dur / rate >= 0.120
             && vi > 0 && !segs[vi - 1].word_end
             && matches!(segs[vi - 1].ipa, "p" | "b" | "f" | "v" | "m" | "k" | "g" | "ɡ" | "h")
@@ -795,6 +800,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let tongue_shift = |key, offset| {
             if backed_goose && matches!(key, ArticKey::TbX | ArticKey::TbY) { 0.5 * offset } else { offset }
         };
+        // The end of a stressed oral MOUTH diphthong stays farther back than
+        // the standalone FOOT target on the adult male tract.
+        let mouth_offglide = connected_en && !o.ipa_input && o.open_end != Some(true)
+            && segs[vi].glide_from && segs[vi].stress == Some(1)
+            && vi > 1 && segs[vi - 1].ipa == "a\u{0320}"
+            && segs.get(vi + 1).is_some_and(|n|
+                !matches!(base_of(n.ipa), "m" | "n" | "ŋ" | "ɹ" | "ɫ" | "l" | "ɚ" | "ɝ"));
         let s = &mut segs[vi];
         let v = vowel_artic(s.ipa, body);
         if let Some(mut v) = v {
@@ -839,8 +851,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + 0.35); }
                     }
                     "ʊ\u{031F}" => {
-                        if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + 0.175); }
-                        if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - 0.175); }
+                        let foot_shift = if mouth_offglide { 0.175 * (1.0 - body.weights()[0].1) } else { 0.175 };
+                        if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + foot_shift); }
+                        if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - foot_shift); }
                         if let Some(x) = v.get(ArticKey::LipProt) { v.set(ArticKey::LipProt, x + 0.175); }
                         if let Some(x) = v.get(ArticKey::LipAp) { v.set(ArticKey::LipAp, x - 0.175); }
                     }
@@ -1277,7 +1290,30 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         } else {
             (times[i].t0, r_in)
         };
-        gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, artic_targets(segs[i].vowel.as_ref().unwrap())).label(segs[i].ipa));
+        let mut vowel_targets = artic_targets(segs[i].vowel.as_ref().unwrap());
+        // An intervocalic /s/ keeps its tongue groove into GOAT or stressed GOOSE.
+        // The acoustic release lags the planned segment boundary by about 25 ms. Reaching the
+        // fully rounded outlet sooner pulls the noise peak down more than a kilohertz in both bodies.
+        let goat = segs[i].ipa == "o\u{0320}"
+            && segs.get(i + 1).is_some_and(|next| next.glide_from && next.ipa == "u\u{031F}");
+        let goose = segs[i].ipa == "u\u{031F}" && segs[i].stress == Some(1) && !segs[i].glide_from;
+        let rounded_after_s = spoken && o.english_speech && !o.ipa_input && o.open_end != Some(true)
+            && i >= 2 && (goat || goose) && segs[i - 1].ipa == "s"
+            && matches!(base_of(segs[i - 2].ipa), "i" | "ɪ" | "e" | "ɛ" | "æ" | "a" | "ɑ" | "ʌ" | "ə" | "ɐ")
+            && o.overlap.is_none() && o.phone_overlap.as_ref().is_none_or(|m| !m.contains_key(segs[i].ipa))
+            && segs[i].glide.is_none() && !segs[i - 1].short_ramp.unwrap_or(false);
+        if rounded_after_s {
+            let mut lips = Targets::default();
+            for key in [ArticKey::LipAp, ArticKey::LipWidth, ArticKey::LipProt] {
+                if let Some(value) = vowel_targets.get(key) {
+                    lips.set(key, value);
+                    vowel_targets.set(key, f64::NAN);
+                }
+            }
+            let onset = hold0 + js_min(0.025, (times[i].t1 - hold0) * 0.5);
+            gestures.push(Gesture::new(onset, times[i].t1, js_min(hold_in, 0.045), r_out, 1.0, lips).label(if goose { "GOOSE lips after s" } else { "GOAT lips after s" }));
+        }
+        gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, vowel_targets).label(segs[i].ipa));
         // after /w/: short lip rounding into the nucleus (experiment 211; softened from
         // experiment 142's strength 12 / 50 ms so the on-glide doesn't overpower the vowel).
         if spoken && i > 0 && base_of(segs[i - 1].ipa) == "w" && !segs[i].glide_from {

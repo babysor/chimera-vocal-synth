@@ -782,6 +782,14 @@ fn new_plans_keep_the_place_unless_the_words_changed() {
 }
 
 #[test]
+fn typed_ipa_in_plugin_speak_keeps_the_nasal_before_its_stop() {
+    let settings = SpeechSettings { text: "ˈbæmp tə".into(), ipa: true, ..Default::default() };
+    let lines = plan_lines(&settings, BodyMix::MALE, g2p());
+    let nasal = lines[0].plan.segments.iter().find(|s| s.ipa == "m").unwrap();
+    assert!((nasal.t1 - nasal.t0 - 0.066).abs() < 0.001);
+}
+
+#[test]
 fn the_speak_button_the_stop_button_and_the_chart() {
     let shared = Shared::default();
     let mut c = speaking("One.\nTwo.", &shared);

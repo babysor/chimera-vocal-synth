@@ -26,6 +26,27 @@ fn base_ipa(s: &[Segment]) -> String {
 }
 
 #[test]
+fn personal_titles_share_the_name_phrase_and_doctor_keeps_its_vowels() {
+    let g = g2p();
+    for (short, spoken) in [
+        ("Mr. Smith went to see Dr. Brown on Friday.", "mister Smith went to see doctor Brown on Friday."),
+        ("I asked Mrs. West. Ms. Gray answered.", "I asked missus West. Ms Gray answered."),
+        ("“Dr. Álvarez,” said Mr. Jones.", "“doctor Álvarez,” said mister Jones."),
+    ] {
+        assert_eq!(g.to_phrases(short), g.to_phrases(spoken), "{short}");
+    }
+
+    for text in ["Turn onto Elm Dr. Then stop.", "Meet at 12 North Maple Dr. Turn right.", "On North Maple Dr. Turn left."] {
+        let phrases = g.to_phrases(text);
+        assert!(phrases.iter().any(|phrase| phrase.words.last().is_some_and(|w| w == "dr")), "{text}");
+        assert_eq!(phrases.last().unwrap().words.len(), 2);
+    }
+    for text in ["We printed Dr.", "Type MS. Next line.", "From Mr.\nSmith answered."] {
+        assert!(!g.to_phrases(text).iter().flat_map(|p| &p.words).any(|w| w == "doctor" || w == "mister"));
+    }
+}
+
+#[test]
 fn a_stressed_vowel_after_a_vowel_gets_a_glottal_stop() {
     let mut g = EnglishG2P::new();
     g.load_dict("she\tSH IY1\nsaw\tS AO1\napples\tAE1 P AH0 L Z\ntake\tT EY1 K\na\tAH0\ncat\tK AE1 T\n");
@@ -79,7 +100,7 @@ fn a_phrase_pause_is_not_a_vowel_hiatus() {
     assert!(cut.len() >= 2, "{}", cut.iter().map(|p| p.words.join(" ")).collect::<Vec<_>>().join(" | "));
     assert_eq!(cut[0].words.last().map(String::as_str), Some("river"));
     assert_eq!(cut[1].words.first().map(String::as_str), Some("eats"));
-    assert_eq!(cut[0].pause, 0.14, "a vowel-final light cut keeps a real break");
+    assert_eq!(cut[0].pause, 0.04, "a simple subject keeps a short vowel-final break");
     // A coordinate list tightens only that vowel-final flat cut. The same cut
     // with no list, and "canoe | slid", stay at 140 ms.
     let listed = g.to_phrases("The old oak tree gave us shade, comfort, and quiet.");
@@ -93,6 +114,23 @@ fn a_phrase_pause_is_not_a_vowel_hiatus() {
     let one = g.to_phrases("River eats.");
     assert_eq!(one.len(), 1);
     assert!(one[0].segments.iter().any(|s| s.ipa == "ʔ"), "{}", ipa(&one[0].segments));
+}
+
+#[test]
+fn a_simple_subject_keeps_its_pitch_boundary_and_shortens_only_a_requested_pause() {
+    let g = g2p();
+    for (text, last, tone, pause) in [
+        ("The blue sofa was by the stove.", "sofa", Intonation::Flat, 0.04),
+        ("A bright lantern was hanging from a nail beside the barn door.", "lantern", Intonation::Continuation, 0.04),
+        ("His green clock was broken.", "clock", Intonation::Flat, 0.0),
+        ("The *blue* sofa was by the window.", "sofa", Intonation::Flat, 0.14),
+    ] {
+        let phrases = g.to_phrases(text);
+        assert_eq!(phrases[0].words.last().unwrap(), last, "{text}");
+        assert_eq!(phrases[0].intonation, tone, "{text}");
+        assert_eq!(phrases[0].pause, pause, "{text}");
+        assert_eq!(phrases.last().unwrap().intonation, Intonation::Statement, "{text}");
+    }
 }
 
 #[test]
@@ -489,6 +527,44 @@ fn numbers_are_spelled_out_and_unknown_words_fall_back_to_rules() {
     let p = &g2p().to_phrases("42")[0];
     assert_eq!(p.words, ["forty", "two"]);
     assert!(ipa(&letter_to_sound("zorblat")).chars().count() > 4);
+}
+
+#[test]
+fn a_written_dash_separates_full_words_in_connected_speech() {
+    let g = g2p();
+    let phrases = g.to_phrases("They had left—before our arrival.");
+    assert_eq!(phrases, g.to_phrases("They had left--before our arrival."));
+    assert_eq!(phrases, g.to_phrases("They had left -- before our arrival."));
+    assert_eq!(phrases[0].words, ["they", "had", "left"]);
+    assert_eq!(phrases[0].intonation, Intonation::Continuation);
+    assert!((phrases[0].pause - 0.12).abs() < 1e-8);
+    for text in ["A well-known story.", "He said le--leave me.", "She—", "A—B",
+                 "Twenty 2—4.", "The model AX1—BX2.", "We saw them---again.", "You--you do."] {
+        assert!(!g.to_phrases(text).iter().any(|phrase| (phrase.pause - 0.12).abs() < 1e-8), "{text}");
+    }
+}
+
+#[test]
+fn habitual_used_to_keeps_one_unvoiced_groove_before_to() {
+    let used = |g: &EnglishG2P, text: &str| {
+        let phrases = g.to_phrases(text);
+        let mut words = phrases.iter().flat_map(|p| p.words.iter().zip(p.segments.split_inclusive(|s| s.word_end == Some(true))));
+        base_ipa(words.find(|(word, _)| word.as_str() == "used").unwrap().1)
+    };
+    let g = g2p();
+    for text in ["We used to run.", "When she used to dance, everyone watched.", "There used to be a road.",
+                 "We used to sing beside the river.", "He used to ring the bell.", "She used to wring out the cloth."] {
+        assert!(used(g, text).ends_with('s'), "{text}");
+    }
+    for text in ["We used two ropes.", "It was used to open the gate.", "The tool I used to fix it broke.",
+                 "They are used to rain.", "I *used* to live here.", "They used the car.", "They used to their advantage a hidden trap.",
+                 "The boys got used to running.", "They are used to being here.", "The line I used to string the beads broke."] {
+        assert!(used(g, text).ends_with("zd"), "{text}");
+    }
+    assert!(base_ipa(&g.word("used", false)).ends_with("zd"));
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("used\tY UW1 Z\n");
+    assert_eq!(used(&custom, "We used to run."), "juz");
 }
 
 #[test]
@@ -1100,6 +1176,22 @@ fn a_correction_keeps_its_contrast_inside_its_own_sentence() {
         separate.extend(g.to_phrases(after));
         assert_eq!(g.to_phrases(&format!("{before} {after}")), separate, "{before} {after}");
     }
+}
+
+#[test]
+fn a_stranded_can_keeps_its_full_vowel_after_a_subject_pronoun() {
+    assert_eq!(readings_of("We can do what we can.", "can"), ["kə0n", "kæ1n"]);
+    assert_eq!(readings_of("Do you think I can?", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("I can", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("I can!!", "can"), ["kæ1n"]);
+    assert_eq!(readings_of("If you can, bring a tin can.", "can")[0], "kə0n");
+    assert_eq!(readings_of("We can... perhaps tomorrow.", "can"), ["kə0n"]);
+    assert_eq!(readings_of("We can…", "can"), ["kə0n"]);
+    assert_eq!(readings_of("Our crew *can* sail.", "can"), ["kæ1n"]);
+    let mut custom = EnglishG2P::new();
+    custom.load_dict("can\tK EH1 N\n");
+    let custom_ipa = custom.to_phrases("I can.").into_iter().flat_map(|p| p.segments).collect::<Vec<_>>();
+    assert_eq!(base_ipa(&custom_ipa), base_ipa(&custom.to_phrases("I can sail.")[0].segments[..custom_ipa.len()]));
 }
 
 #[test]
@@ -2497,5 +2589,153 @@ fn stressed_goose_after_a_labial_backs_and_lowers_together() {
         let shifted = posture("They moved it.", Some([("u\u{031F}".into(),
             [("tbX".into(), 0.1)].into())].into()));
         assert!((shifted.get(TbX).unwrap() - labial.get(TbX).unwrap() - 0.1).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn spoken_primary_nasal_and_stop_share_their_medial_oral_closure() {
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    let duration = |text: &str, nasal: &str, english_speech, sung, prescribed| {
+        let mut phrases = g2p().to_phrases(text);
+        assert_eq!(phrases.len(), 1);
+        let segments = &mut phrases[0].segments;
+        segments.iter_mut().find(|s| s.ipa == nasal).unwrap().dur = prescribed;
+        let plan = plan_utterance(segments, &PlanOptions {
+            english_speech, sung: Some(sung), rate: Some(1.0), ..Default::default()
+        });
+        let span = plan.segments.iter().find(|s| s.ipa == nasal).unwrap();
+        span.t1 - span.t0
+    };
+    for (text, nasal) in [("She sent it.", "n"), ("The lamp fell.", "m"), ("They sank it.", "ŋ")] {
+        let plain = duration(text, nasal, false, false, None);
+        let spoken = duration(text, nasal, true, false, None);
+        assert!((spoken - 2.0 * plain / 3.0).abs() < 1e-6, "{text}: {spoken} / {plain}");
+        assert!((duration(text, nasal, true, true, None) - duration(text, nasal, false, true, None)).abs() < 1e-6);
+        assert!((duration(text, nasal, true, false, Some(0.1)) - duration(text, nasal, false, false, Some(0.1))).abs() < 1e-6);
+    }
+    for (text, nasal) in [("She lit the lamp.", "m"), ("One dog fell.", "n"), ("The wing fell.", "ŋ")] {
+        let spoken = duration(text, nasal, true, false, None);
+        let plain = duration(text, nasal, false, false, None);
+        assert!((spoken - plain).abs() < 1e-6, "{text}: {spoken} / {plain}");
+    }
+}
+
+#[test]
+fn goat_after_intervocalic_s_rounds_as_the_noise_releases() {
+    use chimera::anatomy::human::ArticKey::{LipAp, LipProt, LipWidth, TbX};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    for body in ["male", "female"] {
+        let opts = PlanOptions { body: body.into(), english_speech: true, rate: Some(0.86), ..Default::default() };
+        let render = |text: &str, options: &PlanOptions| {
+            let phrases = g2p().to_phrases(text);
+            plan_utterance(&phrases[0].segments, options)
+        };
+        let label = "GOAT lips after s";
+        let p = render("They sold it.", &opts);
+        let vowel = p.gestures.iter().find(|g| g.label_str() == "o\u{0320}").unwrap();
+        let lips = p.gestures.iter().find(|g| g.label_str() == label).unwrap();
+        assert!(vowel.targets.has(TbX) && !lips.targets.has(TbX));
+        for key in [LipAp, LipProt, LipWidth] {
+            assert!(lips.targets.has(key) && !vowel.targets.has(key));
+        }
+        assert!(lips.t0 - vowel.t0 > 0.015 && lips.t0 - vowel.t0 <= 0.025001);
+        assert_eq!(lips.t1, vowel.t1);
+        for text in ["They sat there.", "They soon left.", "Sold at last.", "The bus sold out.", "They showed it."] {
+            assert!(render(text, &opts).gestures.iter().all(|g| g.label_str() != label), "{text}");
+        }
+        for alt in [
+            PlanOptions { sung: Some(true), ..opts.clone() },
+            PlanOptions { open_end: Some(true), ..opts.clone() },
+            PlanOptions { english_speech: false, ..opts.clone() },
+            PlanOptions { overlap: Some(0.8), ..opts.clone() },
+        ] {
+            assert!(render("They sold it.", &alt).gestures.iter().all(|g| g.label_str() != label));
+        }
+    }
+}
+
+#[test]
+fn raw_ipa_keeps_the_spoken_style_and_its_nasal_cluster_durations() {
+    use chimera::phonetics::{ipa::tokenize_ipa, planner::{PlanOptions, plan_utterance}};
+    let options = PlanOptions { english_speech: true, ipa_input: true, ..Default::default() };
+    for (text, nasal) in [("ˈbæmp tə", "m"), ("ə ˈwɛnt bə", "n"), ("ˈbæŋk tə", "ŋ")] {
+        let phones = tokenize_ipa(text);
+        let typed = plan_utterance(&phones, &options);
+        let words = plan_utterance(&phones, &PlanOptions { ipa_input: false, ..options.clone() });
+        let duration = |plan: &chimera::phonetics::Plan| {
+            let segment = plan.segments.iter().find(|s| s.ipa == nasal).unwrap();
+            segment.t1 - segment.t0
+        };
+        assert!((duration(&words) - duration(&typed) * (2.0 / 3.0)).abs() < 1e-9, "{text}");
+        for (a, b) in typed.segments.iter().zip(&words.segments).filter(|(a, _)| a.ipa != nasal) {
+            assert!(((a.t1 - a.t0) - (b.t1 - b.t0)).abs() < 1e-9, "{text}: {}", a.ipa);
+        }
+    }
+}
+
+#[test]
+fn oral_mouth_offglide_keeps_its_own_tongue_and_jaw_in_running_english() {
+    use chimera::anatomy::human::{ArticKey::{Jaw, LipAp, LipProt, TbX}, BodyMix};
+    use chimera::phonetics::planner::{plan_utterance, PlanOptions};
+
+    let posture = |text: &str, body: BodyMix, ipa_input: bool| {
+        let phrases = g2p().to_phrases(text);
+        let opts = PlanOptions { body, english_speech: true, ipa_input, ..Default::default() };
+        let plan = plan_utterance(&phrases[0].segments, &opts);
+        plan.gestures.iter().find(|g| g.label_str() == "ʊ\u{031F}").unwrap().targets
+    };
+    for (body, weight) in [(BodyMix::MALE, 1.0), (BodyMix::new(0.5, 0.0), 0.5),
+        (BodyMix::FEMALE, 0.0), (BodyMix::CHILD, 0.0)] {
+        let oral = posture("They shout today.", body, false);
+        let citation = posture("Shout.", body, false);
+        assert!((citation.get(TbX).unwrap() - oral.get(TbX).unwrap() - 0.175 * weight).abs() < 1e-10);
+        assert!((oral.get(Jaw).unwrap() - citation.get(Jaw).unwrap() - 0.175 * weight).abs() < 1e-10);
+        assert_eq!(oral.get(LipAp), citation.get(LipAp));
+        assert_eq!(oral.get(LipProt), citation.get(LipProt));
+        for text in ["They count today.", "They took a book.", "They say now."] {
+            let other = posture(text, body, false);
+            let literal = posture(text, body, true);
+            assert_eq!(other.get(TbX), literal.get(TbX), "{text}");
+            assert_eq!(other.get(Jaw), literal.get(Jaw), "{text}");
+        }
+        let typed = posture("They shout today.", body, true);
+        assert_eq!(typed.get(TbX), citation.get(TbX));
+        assert_eq!(typed.get(Jaw), citation.get(Jaw));
+    }
+}
+
+#[test]
+fn goose_after_intervocalic_s_keeps_its_rounded_vowel_and_releases_the_fricative() {
+    use chimera::anatomy::human::ArticKey::{LipAp, LipProt, LipWidth, TbX};
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    for body in ["male", "female"] {
+        let opts = PlanOptions { body: body.into(), english_speech: true, ..Default::default() };
+        let render = |text: &str, o: &PlanOptions| plan_utterance(&g2p().to_phrases(text)[0].segments, o);
+        let label = "GOOSE lips after s";
+        for text in ["They soon left.", "We assume it."] {
+            let p = render(text, &opts);
+            let vowel = p.gestures.iter().find(|g| g.label_str() == "u\u{031F}").unwrap();
+            let lips = p.gestures.iter().find(|g| g.label_str() == label).unwrap();
+            assert!(vowel.targets.has(TbX) && !lips.targets.has(TbX));
+            assert!(lips.t0 > vowel.t0 && lips.t0 <= vowel.t0 + 0.025001);
+            assert_eq!(lips.t1, vowel.t1);
+            for key in [LipAp, LipProt, LipWidth] {
+                assert!(lips.targets.has(key) && !vowel.targets.has(key));
+            }
+        }
+        for text in ["Soon we left.", "They sold it.", "They stood up.", "We moved it."] {
+            assert!(render(text, &opts).gestures.iter().all(|g| g.label_str() != label), "{text}");
+        }
+        for alt in [
+            PlanOptions { ipa_input: true, ..opts.clone() },
+            PlanOptions { sung: Some(true), ..opts.clone() },
+            PlanOptions { open_end: Some(true), ..opts.clone() },
+            PlanOptions { overlap: Some(0.12), ..opts.clone() },
+        ] {
+            assert!(render("They soon left.", &alt).gestures.iter().all(|g| g.label_str() != label));
+        }
     }
 }

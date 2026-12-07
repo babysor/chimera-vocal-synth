@@ -166,6 +166,21 @@ fn legacy_homograph(w: &str) -> Option<&'static str> {
     })
 }
 
+/// The habitual in "we used to swim" has a voiceless groove before the /t/.
+/// Require a subject at the start of a clause, so "the tool I used to fix it"
+/// still has the lexical past of use.
+fn habitual_used(words: &[(String, bool)], tags: &[Pos], i: usize) -> bool {
+    i >= 1 && i + 2 < words.len()
+        && listed("i you he she it we they there", &words[i - 1].0)
+        && (i == 1 || listed("and but when while because although though if", &words[i - 2].0))
+        && words[i + 1].0 == "to" && !words[i + 1].1
+        // "dance" and other bare infinitives can receive the noun tag after "to".
+        && (matches!(tags[i + 2], Pos::VerbBase | Pos::Noun)
+            || matches!(words[i + 2].0.as_str(), "be" | "have")
+            // In "used to sing" the tagger reads the bare verb as a participle.
+            || (tags[i + 2] == Pos::VerbIng && listed("bring cling ding fling ping ring sing sling spring sting string swing wing wring zing", &words[i + 2].0)))
+}
+
 fn pos_verb(pos: Pos) -> bool {
     matches!(pos, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng)
 }
@@ -351,6 +366,8 @@ fn is_wh_question(words: &[String]) -> bool {
 }
 
 const SUBJECT_PAUSE: f64 = 0.14;
+// A simple modified subject keeps its phrase-final stretch and the verb onset lead.
+const COMPACT_SUBJECT_PAUSE: f64 = 0.040;
 /// Unpunctuated clauses of at most this many words take a flat juncture instead of
 /// a continuation rise, unless they contain a clause subordinator. Longer clauses
 /// keep the continuation break. Commas are already their own phrases.
@@ -858,6 +875,56 @@ pub(crate) fn is_phrase_punct(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | ';' | ':' | ',')
 }
 
+fn english_phrase_punct(c: char) -> bool {
+    is_phrase_punct(c) || c == '—'
+}
+
+/// A dash between complete words is a written break. Leave compounds, partial
+/// words and number ranges on their usual tokenization path.
+fn spoken_dashes<'a>(text: &'a str, dict: Option<&HashMap<String, String>>) -> std::borrow::Cow<'a, str> {
+    fn has_word_before_break(mut chars: impl Iterator<Item = char>) -> bool {
+        chars.find(|c| c.is_alphabetic() || matches!(c, '.' | '?' | '!' | ';' | ':'))
+            .is_some_and(char::is_alphabetic)
+    }
+    if !text.contains("--") && !text.contains('—') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(start) = text[pos..].find(['-', '—']).map(|n| pos + n) {
+        let from_mark = &text[start..];
+        let after = from_mark.trim_start_matches(['-', '—']);
+        let mark = &from_mark[..from_mark.len() - after.len()];
+        out.push_str(&text[pos..start]);
+        let before = text[..start].trim_end();
+        let word_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'');
+        let left = before.rsplit(|c| !word_char(c)).next().unwrap_or("");
+        let right = after.trim_start().split(|c| !word_char(c)).next().unwrap_or("");
+        let complete = |word: &str| {
+            word.len() >= 2 && word.chars().all(|c| c.is_ascii_alphabetic() || c == '\'')
+                && dict.is_none_or(|d| d.contains_key(&word.to_ascii_lowercase()))
+        };
+        // "Hello -- world" also uses a standalone silent formatting token.
+        // This reading is supported for a dash inside a longer utterance.
+        let before_left = &before[..before.len() - left.len()];
+        let after_right = &after.trim_start()[right.len()..];
+        let has_context = has_word_before_break(before_left.chars().rev()) && has_word_before_break(after_right.chars());
+        if matches!(mark, "--" | "—") && complete(left) && complete(right) && has_context
+            && !right.to_ascii_lowercase().starts_with(&left.to_ascii_lowercase())
+        {
+            out.push('—');
+        } else {
+            // The pre-existing tokenizer treated the Unicode mark as a word separator.
+            for c in mark.chars() {
+                out.push(if c == '—' { ' ' } else { c });
+            }
+        }
+        pos = text.len() - after.len();
+    }
+    out.push_str(&text[pos..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// Words of one punctuation chunk. `*word*` marks an explicit focus word for spoken-English pitch.
 fn split_words(part: &str) -> Vec<(String, bool)> {
     let lower = part.to_lowercase();
@@ -1131,9 +1198,11 @@ impl EnglishG2P {
     /// Text → phrases of segments.
     pub fn to_phrases(&self, text: &str) -> Vec<Phrase> {
         let mut phrases: Vec<Phrase> = Vec::new();
-        let normalized = expand_numbers(&text.replace('’', "'"));
+        let straight = text.replace('’', "'");
+        let dashes = spoken_dashes(&straight, self.dict.as_ref());
+        let normalized = expand_numbers(&expand_personal_titles(&dashes));
         // split on phrase punctuation, keeping the delimiter
-        let parts = split_keeping(&normalized, is_phrase_punct);
+        let parts = split_keeping(&normalized, english_phrase_punct);
         let mut words: Vec<(String, bool)> = Vec::new();
         // Content-word stems already said in this sentence. Reset on . ! ? so a new sentence
         // can accent the same word again. Commas are not a reset (experiment 228 track 3).
@@ -1156,8 +1225,22 @@ impl EnglishG2P {
             for (i, (w, focused)) in words.iter().enumerate() {
                 let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
                 let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
+                // With its complement omitted, a sentence-final modal takes
+                // its full vowel: "We do what we can." A comma or an
+                // unfinished "We can..." still introduces more speech.
+                let final_can = w == "can"
+                    && i + 1 == words.len()
+                    && listed("i you he she we they it", prev)
+                    && (delim == "." || !delim.is_empty() && delim.chars().all(|c| matches!(c, '!' | '?'))
+                        || delim.is_empty()
+                            && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
+                    && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "K AE1 N");
                 let emphasized = *focused && is_function_word(w);
-                let mut ws = if emphasized {
+                let mut ws = if w == "used" && !focused && habitual_used(words, &tags_all, i)
+                    && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "Y UW1 Z D")
+                {
+                    arpabet_to_segments("Y UW1 S")
+                } else if emphasized || final_can {
                     self.focused_function_word(w, tags_all[i], prev, next)
                 } else {
                     self.word_pos(w, true, Some(tags_all[i]), prev, next)
@@ -1210,6 +1293,8 @@ impl EnglishG2P {
             let q = delim.contains('?');
             let pause = if delim.contains(['.', '!', '?']) {
                 0.35
+            } else if delim == "—" {
+                0.12
             } else if !delim.is_empty() {
                 0.18
             } else {
@@ -1238,7 +1323,7 @@ impl EnglishG2P {
                 Intonation::Question
             } else if delim.contains('!') {
                 Intonation::Exclamation
-            } else if comma {
+            } else if comma || delim == "—" {
                 Intonation::Continuation
             } else {
                 Intonation::Statement
@@ -1295,6 +1380,18 @@ impl EnglishG2P {
                     phrases.push(Phrase { segments: segs, intonation, pause, words: said });
                 }
             }
+            // A short subject can have its own accent without a full continuation
+            // pause. Preserve all phrase boundaries, including a later preposition.
+            if let [subject, _, ..] = &mut phrases[n0..]
+                && subject.words.len() == 3 && subject.pause > 0.0
+                && verb_at == Some(3) && intonation == Intonation::Statement
+                && !wh && !list_after && !focus_said.iter().any(|&focused| focused)
+                && matches!(tags.as_slice(), [first, Pos::Adj | Pos::Noun | Pos::Num, Pos::Noun,
+                    Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::Aux, ..]
+                    if *first == Pos::Det || (*first == Pos::Pron && listed("my your his her its our their", &subject.words[0])))
+            {
+                subject.pause = COMPACT_SUBJECT_PAUSE;
+            }
             apply_track3(&mut phrases[n0..], &mut seen);
             if ends_sentence(delim) {
                 seen.clear();
@@ -1302,7 +1399,7 @@ impl EnglishG2P {
         };
         let mut sentence_start = 0;
         for (idx, part) in parts.iter().enumerate() {
-            if !part.is_empty() && part.chars().all(is_phrase_punct) {
+            if !part.is_empty() && part.chars().all(english_phrase_punct) {
                 flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx));
                 if ends_sentence(part) {
                     apply_contrast(&mut phrases[sentence_start..]);
@@ -1660,6 +1757,51 @@ fn js_integer_to_string(n: f64) -> String {
     }
     format!("{n:e}").replacen('e', "e+", 1)
 }
+// A dotted title and its name belong to one phrase. Keep the period in an
+// address such as "on Maple Dr. Turn right", where the dictionary reads drive.
+fn expand_personal_titles(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (dot, _) in text.match_indices('.') {
+        let before = &text[..dot];
+        let title = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').next().unwrap_or("");
+        let spoken = match title {
+            "Mr" => "mister",
+            "Mrs" => "missus",
+            "Ms" => "Ms",
+            "Dr" => "doctor",
+            _ => continue,
+        };
+        let after = &text[dot + 1..];
+        let name = after.trim_start_matches([' ', '\t']);
+        if after.len() == name.len() || !name.starts_with(char::is_uppercase) {
+            continue;
+        }
+        let start = dot - title.len();
+        if title == "Dr" {
+            let mut preceding = text[..start].split_whitespace().rev();
+            let street_marker = |word: &str| {
+                word.ends_with(|c: char| c.is_ascii_digit())
+                    || ["on", "at", "along", "down", "into", "onto", "near", "off"].iter().any(|p| word.eq_ignore_ascii_case(p))
+            };
+            // "On North Maple Dr." has a capitalized address marker too.
+            if preceding.next().is_some_and(|word| word.starts_with(char::is_uppercase) && !street_marker(word))
+                && preceding.find(|word| !word.starts_with(char::is_uppercase) || street_marker(word)).is_some_and(street_marker)
+            {
+                continue;
+            }
+        }
+        out.push_str(&text[copied..start]);
+        out.push_str(spoken);
+        copied = dot + 1;
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
 fn expand_numbers(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     let mut digits = String::new();
