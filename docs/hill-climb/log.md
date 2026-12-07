@@ -5985,3 +5985,8 @@ frozen protocols and experimental patches are in `out/hill/vz-handoff-432ca8d/`,
 TypeScript passed on the control. Its standard test stopped at the existing
 male /s/ constriction-band assertion (6463.260 Hz). These rejected candidates
 did not go through full singer, WER and benchmark acceptance.
+
+At the owner's request, the experimental trunk subsequently merged the
+word-final /vz/ tongue and lip handoff from `c60460a`. This makes the 71-reading
+result above the reference for further /vz/ trials. The /ɹm/ and /vju/
+candidates remain separate experiments.
