@@ -1019,6 +1019,248 @@ fn every_v_slit_and_air_before_moving_stay_audible() {
     }
 }
 
+/// /v/ before /j/ ("view."), citation and after a vowel.
+///
+/// The strength-260 slit already holds LipAp. Two neighbours were washing the
+/// fricative out. The following /j/ starts 24 ms early, so its palate is moving
+/// during the lip closure that is the /v/. And in connected speech the /u/ rounds
+/// through the slit (LipProt ~0.4). Starting the tuck in the onset silence removed
+/// the closure cue instead ("view" → /j/). "every" keeps its 20 ms tuck.
+#[test]
+fn onset_view_v_stays_a_slit() {
+    use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix};
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::phonetics::Plan;
+    use chimera::voice::human_voice::{HumanVoice, SourcePatch};
+
+    const FS: f64 = 48000.0;
+    let g = g2p();
+    let plan_of = |text: &str, english_speech: bool, sung: Option<bool>| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &phrases,
+            &PlanOptions {
+                body: "male".into(),
+                t0: 0.05,
+                f0: Some(84.5),
+                rate: Some(0.86),
+                english_speech,
+                sung,
+                ..Default::default()
+            },
+        )
+    };
+    let slit_lead = |plan: &Plan, followed_by: &str| -> (f64, Option<f64>, Option<f64>) {
+        let i = plan
+            .segments
+            .windows(2)
+            .position(|w| w[0].ipa == "v" && (followed_by.is_empty() || w[1].ipa == followed_by || w[1].ipa.starts_with(followed_by)))
+            .unwrap_or_else(|| panic!("no /v/ before {followed_by}"));
+        let seg = &plan.segments[i];
+        let gest = plan
+            .gestures
+            .iter()
+            .find(|g| g.label_str() == "v-slit" && (g.t1 - seg.t1).abs() < 0.03)
+            .unwrap_or_else(|| panic!("no v-slit on /v/ before {followed_by}"));
+        (seg.t0 - gest.t0, gest.targets.get(ArticKey::LipProt), gest.targets.get(ArticKey::LipWidth))
+    };
+
+    let view = plan_of("view.", true, None);
+    let (lead, prot, _) = slit_lead(&view, "j");
+    assert!((0.004..0.016).contains(&lead), "citation view keeps the closure inside the phone, lead {lead:.3}");
+    assert!(prot.is_none(), "citation /vj/ stays free to round; an unrounded hold dropped the /v/");
+    let vseg = view.segments.iter().find(|s| s.ipa == "v").unwrap();
+    let j0 = view
+        .gestures
+        .iter()
+        .filter(|g| g.label_str() == "j")
+        .map(|g| g.t0)
+        .fold(f64::MAX, f64::min);
+    assert!(j0 >= vseg.t1 - 0.004, "palatal /j/ starts during /v/ (j0 {j0:.3}, v ends {:.3})", vseg.t1);
+
+    let every = plan_of("every.", true, None);
+    let (lead, prot, _) = slit_lead(&every, "ɝ");
+    assert!((0.022..0.036).contains(&lead), "every keeps the 20 ms sonorant tuck, lead {lead:.3}");
+    assert!(prot.is_none(), "every's /ɝ/ must not take the unrounded hold");
+
+    let van = plan_of("van.", true, None);
+    let (lead, prot, _) = slit_lead(&van, "");
+    assert!((0.004..0.016).contains(&lead), "van is not an onset-silence tuck, lead {lead:.3}");
+    assert!(prot.is_none(), "van's open vowel must not take the unrounded hold");
+
+    let connected = plan_of("a view of the air.", true, None);
+    let (lead, prot, _) = slit_lead(&connected, "j");
+    assert!((0.022..0.036).contains(&lead), "view after a vowel keeps the 20 ms tuck, lead {lead:.3}");
+    assert!(prot.is_some(), "connected view still holds the unrounded slit");
+
+    assert!(plan_of("view.", false, None).gestures.iter().all(|g| g.label_str() != "v-slit"));
+    assert!(plan_of("view.", true, Some(true)).gestures.iter().all(|g| g.label_str() != "v-slit"), "singing stays on the shared slit");
+
+    fn render(g: &EnglishG2P, text: &str, body: &str) -> (Plan, Vec<f32>) {
+        let phrases = g.to_phrases(text);
+        let inputs: Vec<PhraseInput> = phrases
+            .iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let plan = plan_phrases(
+            &inputs,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mix: BodyMix = body.into();
+        let mut voice = HumanVoice::new(FS, mix.body(), 2);
+        voice.set_spoken_english(true);
+        voice.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.8);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+        voice.schedule(&plan.gestures);
+        let n = (FS * (plan.end + 0.2)).round() as usize;
+        let mut pcm = Vec::with_capacity(n);
+        let mut buf = [0.0f32; 64];
+        let mut done = 0usize;
+        while done < n {
+            let take = 64.min(n - done);
+            voice.render(&mut buf[..take]);
+            pcm.extend_from_slice(&buf[..take]);
+            done += take;
+        }
+        (plan, pcm)
+    }
+
+    /// Widest LipAp, widest oral minimum, highest LipProt, lowest LipWidth, brightest noise.
+    fn probe(g: &EnglishG2P, text: &str, body: &str, t0: f64, t1: f64) -> (f64, f64, f64, f64, f64) {
+        let phrases = g.to_phrases(text);
+        let inputs: Vec<PhraseInput> = phrases
+            .iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let plan = plan_phrases(
+            &inputs,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mix: BodyMix = body.into();
+        let mut voice = HumanVoice::new(FS, mix.body(), 2);
+        voice.set_spoken_english(true);
+        voice.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.8);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+        voice.schedule(&plan.gestures);
+        let n = (FS * (plan.end + 0.2)).round() as usize;
+        let mut buf = [0.0f32; 64];
+        let mut done = 0usize;
+        let mut max_lip = 0.0f64;
+        let mut wide = 0.0f64;
+        let mut max_prot = 0.0f64;
+        let mut min_width = f64::INFINITY;
+        let mut max_lp = 0.0f64;
+        let mut saw = false;
+        while done < n {
+            let take = 64.min(n - done);
+            voice.render(&mut buf[..take]);
+            done += take;
+            let t = voice.clock;
+            if t < t0 || t >= t1 {
+                continue;
+            }
+            saw = true;
+            max_lip = max_lip.max(voice.artic.x.get(ArticKey::LipAp));
+            let a = voice.airway.or_min.iter().copied().filter(|a| *a > 0.0).fold(f64::INFINITY, f64::min);
+            if a.is_finite() {
+                wide = wide.max(a);
+            }
+            max_prot = max_prot.max(voice.artic.x.get(ArticKey::LipProt));
+            min_width = min_width.min(voice.artic.x.get(ArticKey::LipWidth));
+            for src in voice.airway.net.noise_sources() {
+                if src.gain > 0.0 {
+                    max_lp = max_lp.max(src.lowpass_hz);
+                }
+            }
+        }
+        assert!(saw, "{body} {text}: empty probe {t0:.3}-{t1:.3}");
+        (max_lip, wide, max_prot, if min_width.is_finite() { min_width } else { -1.0 }, max_lp)
+    }
+
+    fn rms(pcm: &[f32], t0: f64, t1: f64) -> f64 {
+        let i0 = ((t0 * FS) as usize).min(pcm.len());
+        let i1 = ((t1 * FS) as usize).min(pcm.len());
+        let s = &pcm[i0.min(i1)..i1];
+        if s.is_empty() {
+            return 0.0;
+        }
+        (s.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / s.len() as f64).sqrt()
+    }
+
+    fn peak(pcm: &[f32], t0: f64, t1: f64) -> f64 {
+        let i0 = ((t0 * FS) as usize).min(pcm.len());
+        let i1 = ((t1 * FS) as usize).min(pcm.len());
+        pcm[i0.min(i1)..i1].iter().fold(0.0f32, |m, x| m.max(x.abs())) as f64
+    }
+
+    for body in ["male", "female"] {
+        for text in ["view.", "a view of the air.", "the view from here."] {
+            let (plan, pcm) = render(g, text, body);
+            let i = plan.segments.windows(2).position(|w| w[0].ipa == "v" && w[1].ipa == "j").unwrap_or_else(|| panic!("{body} {text}: no vj"));
+            let v = &plan.segments[i];
+            let vow = plan.segments.iter().skip(i + 1).find(|s| s.kind == "vowel").unwrap_or_else(|| panic!("{body} {text}: no vowel"));
+            let span = v.t1 - v.t0;
+            let w0 = v.t0 + 0.45 * span;
+            let w1 = v.t0 + 0.85 * span;
+            let (lip, area, _, _, lp) = probe(g, text, body, w0, w1);
+            let rel = 20.0 * (rms(&pcm, w0, w1) / rms(&pcm, vow.t0 + 0.02, (vow.t1 - 0.01).max(vow.t0 + 0.04)).max(1e-8)).log10();
+            // The second half is the slit. The first half is the audible closing gesture;
+            // pulling that into the onset silence is what deleted the /v/.
+            let (lip_lim, area_lim) = if text == "view." { (0.036, 0.150) } else { (0.050, 0.180) };
+            assert!(
+                lip <= lip_lim && area > 0.04 && area <= area_lim,
+                "{body} {text}: /v/ still open in the slit window (lip {lip:.3} cm, widest minA {area:.3} cm²)"
+            );
+            assert!(lp >= 3200.0, "{body} {text}: /v/ noise stayed dark (lp {lp:.0} Hz)");
+            assert!(rel > -22.0, "{body} {text}: /v/ too quiet ({rel:.1} dB re the vowel)");
+            if text != "view." {
+                let (_, _, late_prot, late_width, _) = probe(g, text, body, v.t0 + 0.50 * span, v.t0 + 0.95 * span);
+                assert!(
+                    late_prot <= 0.20 && late_width >= 0.42,
+                    "{body} {text}: /u/ rounded the slit (prot {late_prot:.2}, width {late_width:.2})"
+                );
+            }
+        }
+        let (plan, pcm) = render(g, "view.", body);
+        let v = plan.segments.iter().find(|s| s.ipa == "v").unwrap();
+        // The tuck now finishes during the onset breath, so the 2 ms median of the
+        // first 40 ms is pulled down by the fade-in and a glottal pulse looks like a
+        // click. Compare the pre-phone peak to the loudest 2 ms of the steady slit.
+        let mut pre = 0.0f64;
+        let mut t = v.t0 - 0.050;
+        while t + 0.002 <= v.t0 + 0.008 + 1e-9 {
+            pre = pre.max(peak(&pcm, t, t + 0.002));
+            t += 0.002;
+        }
+        let mut steady = 0.0f64;
+        t = v.t0 + 0.025;
+        while t + 0.002 <= v.t0 + 0.070 + 1e-9 {
+            steady = steady.max(peak(&pcm, t, t + 0.002));
+            t += 0.002;
+        }
+        let excess = 20.0 * (pre / steady.max(1e-8)).log10();
+        assert!(excess < 6.0, "{body}: citation view onset clicks ({excess:+.1} dB over the slit)");
+    }
+}
+
 #[test]
 fn pale_before_dark_l_keeps_mid_nucleus() {
     use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};

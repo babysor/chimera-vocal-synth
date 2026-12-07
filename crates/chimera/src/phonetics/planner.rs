@@ -1521,12 +1521,31 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     a = js_max(times[i - 1].t0 + 0.02, t0 - 0.020);
                     fric_speed = 1.45;
                 }
+                // /j/ after /v/ ("view"): the glide's 24 ms early start plus its 30 ms ramp
+                // moves the palate while the lips are still closing. That closure is the
+                // /v/ (one HuBERT frame, on the closing gesture). Starting the tuck in the
+                // onset silence instead removed it. Cancel the lead so the palate waits
+                // until /v/ has closed. A short /j/ keeps the lead; it has no room to be late.
+                if spoken && o.english_speech && def.ipa == "j" && prev_seg.is_some_and(|p| p.ipa == "v") && dur > 0.05 {
+                    a = t0 + 0.024;
+                }
                 let from = js_min(a, b - 0.02);
                 add_oral(&def.targets, from, b, fric_speed * fast, def.ipa);
                 if spoken && o.english_speech && def.ipa == "v" {
                     if let Some(lip) = def.targets.get(ArticKey::LipAp) {
+                        let mut tg = one(ArticKey::LipAp, lip);
+                        // A rounded vowel's strength-1 gesture reaches back across /v/ when a
+                        // sonorant precedes it ("a view"): LipProt climbed to ~0.4 through the
+                        // slit. Citation /vj/ does not — pinning it unrounded there made HuBERT
+                        // drop the /v/ into /j/. LipAp is already held either way.
+                        if prev_seg.is_some_and(|p| p.vowel.is_some() || p.def.as_ref().is_some_and(|d| matches!(d.manner, Manner::Approximant | Manner::Nasal)))
+                            && segs.get(i + 1).is_some_and(rounding_through_v)
+                        {
+                            tg.set(ArticKey::LipProt, V_SLIT_PROT);
+                            tg.set(ArticKey::LipWidth, V_SLIT_WIDTH);
+                        }
                         gestures.push(
-                            Gesture::new(from - 0.008, b, 0.025, 0.016, V_SLIT_LIP_STRENGTH, one(ArticKey::LipAp, lip))
+                            Gesture::new(from - 0.008, b, 0.025, 0.016, V_SLIT_LIP_STRENGTH, tg)
                                 .speed(fric_speed * fast)
                                 .label("v-slit"),
                         );
@@ -2963,6 +2982,12 @@ const LABIODENTAL_ANTICIPATION: f64 = 0.012;
 /// ~0.032 cm, the voice-bar opening, so "every" is an /ɛ/–/ɝ/ transition. 260 keeps the
 /// blend under 0.02 cm. Singing and other languages never schedule this gesture.
 const V_SLIT_LIP_STRENGTH: f64 = 260.0;
+/// Unrounded lip held through a spoken /v/ that follows a sonorant and precedes
+/// /j w/ or /u o ʊ/ ("a view"). The vowel's strength-1 rounding otherwise covers
+/// the fricative. Citation /vj/ is not pinned: that hold made HuBERT drop /v/.
+/// Not used before /ɝ/ ("every", "over").
+const V_SLIT_PROT: f64 = 0.06;
+const V_SLIT_WIDTH: f64 = 0.50;
 /// Lip aperture held through a spoken-English /ɹ/ whose following bilabial would otherwise
 /// close during the rhotic ("air moving" → no /ɹ/). Above the bilabial's strength 40.
 const R_OPEN_LIP: f64 = 0.80;
@@ -2970,6 +2995,13 @@ const R_OPEN_LIP_STRENGTH: f64 = 160.0;
 
 fn voiceless_fric_before_f(d: &PhonemeDef) -> bool {
     d.manner == Manner::Fricative && d.voicing == Voicing::Voiceless && matches!(d.ipa, "s" | "ʃ" | "θ")
+}
+
+/// The next phone would round a spoken /v/ if its lip target is left free.
+/// /j w/ carry the following vowel's rounding back through the fricative ("view").
+/// /ɝ/ is rounded too, and is left alone ("every", "over").
+fn rounding_through_v(next: &Seg<'_>) -> bool {
+    matches!(next.ipa, "j" | "w") || matches!(base_of(next.ipa), "u" | "o" | "ʊ" | "oʊ")
 }
 
 /// Move `keys` off the strong gestures added for this segment onto a copy that ends at `t_end`,
