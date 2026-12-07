@@ -81,8 +81,8 @@ and the CLI) under a React UI. See the README.
   `cargo test -p chimera --test english personal_titles`.
 - **A medial English /ɑ/ clips before a same-word voiceless fricative and final stop.** Check
   the word boundary and sentence ending with `cargo test -p chimera --test english reading_clips_medial_aa`.
-- **A close nuclear vowel after /h/ retains its stress breath through the final fade.**
-  Check the vowel and its speech-only scope with
+- **Close nuclear vowels in English reading retain their stress breath through the eased statement fade**
+  (no open-vowel pressure subtraction; typed IPA keeps the legacy curve). Check with
   `cargo test -p chimera --test english a_nuclear_close_vowel_after_h`.
 
 ## Checks

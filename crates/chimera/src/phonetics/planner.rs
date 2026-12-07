@@ -2023,8 +2023,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // words. Keep the linear support line there.
     let short_tail = o.english_speech && o.decl_origin.is_some() && !o.medial_phrase && (end - o.t0) < 0.80;
     let steep_fade = matches!(tone, Intonation::Statement | Intonation::Exclamation) && !short_tail;
+    let breath_curve = if !steep_fade {
+        BreathCurve::Linear
+    } else if o.ipa_input {
+        BreathCurve::SteepIpa
+    } else {
+        BreathCurve::SteepReading
+    };
     let exclaim_breath = phrase_breath && tone == Intonation::Exclamation;
-    let stmt_end = if o.body.body().open_phase < 0.02 { PHRASE_BREATH_1 } else { FEMALE_PHRASE_BREATH_1 };
+    let male_body = o.body.body().open_phase < 0.02;
+    let stmt_end = match (o.ipa_input, male_body) {
+        (true, true) => PHRASE_BREATH_1_IPA,
+        (true, false) => FEMALE_PHRASE_BREATH_1_IPA,
+        (false, true) => PHRASE_BREATH_1,
+        (false, false) => FEMALE_PHRASE_BREATH_1,
+    };
     let (breath0, breath1) = if steep_fade {
         (
             if exclaim_breath { PHRASE_BREATH_0 + 0.06 } else { PHRASE_BREATH_0 },
@@ -2034,7 +2047,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         (PHRASE_BREATH_SUPPORT_0, PHRASE_BREATH_SUPPORT_1)
     };
     if phrase_breath {
-        push_breath_declination(gestures, breath_a, breath_end, open_end, breath0, breath1, steep_fade);
+        push_breath_declination(gestures, breath_a, breath_end, open_end, breath0, breath1, breath_curve);
     } else {
         gestures.push(Gesture::new(breath_a, breath_end, 0.04, if open_end { 0.07 } else { 0.05 }, 1.0, one(ControlKey::BREATH, 1.0)).label("breath"));
     }
@@ -2064,15 +2077,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             } else {
                 0.0
             };
-            // Open vowels carry more breath than close ones, independent of the F0 accent.
-            let open_db = if phrase_breath { vowel_open_breath(s.ipa) } else { 0.0 };
-            // After /h/ the folds must return from aspiration to carry the nuclear vowel.
-            // On the statement fade, a close vowel's height correction can reverse the
-            // nuclear pressure rise and leave its periodic core quieter than the plateau.
-            let nuclear_after_h = connected_en && !o.ipa_input && steep_fade && !o.medial_phrase
-                && i > 0 && segs[i - 1].ipa == "h" && prom.as_ref().is_some_and(|p| p.nuclear_i == i)
-                && s.stress == Some(1) && s.pitch_role != 1;
-            let lift = if nuclear_after_h && db + open_db < 0.0 { db } else { db + open_db };
+            // Typed IPA keeps the legacy vowel-height breath offset; spoken English reading drops
+            // it so close vowels (/i u ɪ ʊ/) and phrase tails are not starved in noise (noise-probe
+            // ablation: +5 dB SSN −12.4 pp, +5 dB babble −16.6 pp; replicated on 30 unseen texts).
+            let open_db = if phrase_breath && o.ipa_input { vowel_open_breath(s.ipa) } else { 0.0 };
+            let lift = db + open_db;
             if lift.abs() < 0.004 {
                 continue;
             }
@@ -2089,7 +2098,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let sr_in = js_min(0.035, st0 - breath_a);
                 let sr_out = js_min(0.035, breath_end - st1);
                 let target = if phrase_breath {
-                    breath_step(0.5 * (st0 + st1), breath_a, breath_end, breath0, breath1, steep_fade) + 2.0 * lift
+                    breath_step(0.5 * (st0 + st1), breath_a, breath_end, breath0, breath1, breath_curve) + 2.0 * lift
                 } else {
                     1.0 + 2.0 * db
                 };
@@ -2109,7 +2118,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let t0 = js_max(times[last_i].t0, breath_a);
                 let t1 = js_min(times[last_i].t1, breath_end);
                 if t1 > t0 + 0.008 {
-                    let step = breath_step(0.5 * (t0 + t1), breath_a, breath_end, breath0, breath1, steep_fade);
+                    let step = breath_step(0.5 * (t0 + t1), breath_a, breath_end, breath0, breath1, breath_curve);
                     gestures.push(Gesture::new(t0, t1, 0.015, 0.02, 1.0, one(ControlKey::BREATH, step + 2.0 * CODA_BREATH)).label("coda-support"));
                 }
             }
@@ -2876,14 +2885,15 @@ const STMT_STEP_LATE: f64 = 0.34;
 /// Statement final fall, as a fraction of f0. Exclamations stay at 0.78.
 const STMT_FALL: f64 = 0.79;
 
-/// Spoken-English statement breath (experiment 234). Onset +0.22. Most of the fall is in
-/// by the third quarter, and the last quarter holds so F0 can fall without intensity.
-/// Men hold at −0.26. Women hold in −0.34..−0.38: −0.40 clipped the limiter and cost NLP.
+/// Spoken-English statement breath (experiment 234, eased for noise robustness). Onset +0.16.
+/// Men hold at −0.20 and women at −0.22 (typed IPA retains the legacy −0.26 / −0.32 floor).
 /// A connected /t/ or voiceless affricate still gets burst-breath on top of this floor;
 /// other final obstruents get the small coda bump. The mixer averages, it does not add.
 const PHRASE_BREATH_0: f64 = 0.16;
-const PHRASE_BREATH_1: f64 = -0.26;
-const FEMALE_PHRASE_BREATH_1: f64 = -0.32;
+const PHRASE_BREATH_1: f64 = -0.20;
+const FEMALE_PHRASE_BREATH_1: f64 = -0.22;
+const PHRASE_BREATH_1_IPA: f64 = -0.26;
+const FEMALE_PHRASE_BREATH_1_IPA: f64 = -0.32;
 /// Breath multiplier restored under a final voiceless burst. Blended at [`BURST_BREATH_W`]
 /// over the 0.66 plateau, the release sits near full pressure and ends with the burst.
 const BURST_BREATH: f64 = 1.18;
@@ -2895,17 +2905,31 @@ const BURST_BREATH_LEAD: f64 = 0.10;
 const PHRASE_BREATH_SUPPORT_0: f64 = 0.12;
 const PHRASE_BREATH_SUPPORT_1: f64 = -0.18;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BreathCurve {
+    Linear,
+    SteepReading,
+    SteepIpa,
+}
+
 /// Fraction of `(d1 - d0)` completed on each of the four plateaus. Linear is the quarter
-/// midpoint (experiment 225). Steep holds the first half and puts the whole drop on the last quarter.
-fn breath_plateau_w(bin: usize, steep: bool) -> f64 {
+/// midpoint (experiment 225). SteepReading eases the mid-phrase drop so Q3–Q4 vowels and
+/// consonants stay audible under noise; SteepIpa retains the legacy typed-IPA profile.
+fn breath_plateau_w(bin: usize, curve: BreathCurve) -> f64 {
     const LINEAR: [f64; 4] = [0.125, 0.375, 0.625, 0.875];
-    const STEEP: [f64; 4] = [0.06, 0.48, 0.82, 1.0];
-    if steep { STEEP[bin] } else { LINEAR[bin] }
+    const STEEP_READING: [f64; 4] = [0.06, 0.42, 0.76, 1.0];
+    const STEEP_IPA: [f64; 4] = [0.06, 0.48, 0.82, 1.0];
+    match curve {
+        BreathCurve::Linear => LINEAR[bin],
+        BreathCurve::SteepReading => STEEP_READING[bin],
+        BreathCurve::SteepIpa => STEEP_IPA[bin],
+    }
 }
 
 /// Four breath plateaus from `1 + d0` at the phrase start toward `1 + d1` at the end. Outer ramps
 /// match the flat breath gesture; neighbours crossfade over 50 ms (90 ms into a steep final drop).
-fn push_breath_declination(gestures: &mut Vec<Gesture>, breath_a: f64, breath_end: f64, open_end: bool, d0: f64, d1: f64, steep: bool) {
+fn push_breath_declination(gestures: &mut Vec<Gesture>, breath_a: f64, breath_end: f64, open_end: bool, d0: f64, d1: f64, curve: BreathCurve) {
+    let steep = curve != BreathCurve::Linear;
     let span = js_max(1e-4, breath_end - breath_a);
     let n = 4.0;
     let xf = 0.05;
@@ -2913,7 +2937,7 @@ fn push_breath_declination(gestures: &mut Vec<Gesture>, breath_a: f64, breath_en
     while k < n {
         let u0 = k / n;
         let u1 = (k + 1.0) / n;
-        let val = 1.0 + d0 + (d1 - d0) * breath_plateau_w(k as usize, steep);
+        let val = 1.0 + d0 + (d1 - d0) * breath_plateau_w(k as usize, curve);
         let t0 = breath_a + u0 * span;
         let t1 = breath_a + u1 * span;
         let rin = if k == 0.0 {
@@ -2934,14 +2958,14 @@ fn push_breath_declination(gestures: &mut Vec<Gesture>, breath_a: f64, breath_en
 }
 
 /// Breath multiplier of the declination plateau that covers time `t`.
-fn breath_step(t: f64, breath_a: f64, breath_end: f64, d0: f64, d1: f64, steep: bool) -> f64 {
+fn breath_step(t: f64, breath_a: f64, breath_end: f64, d0: f64, d1: f64, curve: BreathCurve) -> f64 {
     let span = breath_end - breath_a;
     if !(span > 1e-6) {
         return 1.0 + d0;
     }
     let u = js_min(0.999, js_max(0.0, (t - breath_a) / span));
     let bin = if u >= 0.75 { 3 } else if u >= 0.50 { 2 } else if u >= 0.25 { 1 } else { 0 };
-    1.0 + d0 + (d1 - d0) * breath_plateau_w(bin, steep)
+    1.0 + d0 + (d1 - d0) * breath_plateau_w(bin, curve)
 }
 
 /// How far a consonant's gestures may reach into the vowel after it (experiment 122).

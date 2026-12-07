@@ -1738,11 +1738,27 @@ fn a_nuclear_close_vowel_after_h_keeps_breath_on_the_statement_fade() {
         target("stress-breath") - target("breath")
     };
     for body in ["female", "male"] {
-        for text in ["The long fork reads a soft hill.", "Smoky fires lack flame and heat."] {
+        for text in ["The long fork reads a soft hill.", "Smoky fires lack flame and heat.", "The long fork reads a soft bill."] {
             assert!(drive(text, body, false) > 0.0, "{body}: weak nuclear vowel in {text}");
             assert!(drive(text, body, true) < 0.0, "{body}: transcribed vowel changed in {text}");
         }
-        assert!(drive("The long fork reads a soft bill.", body, false) < 0.0);
+    }
+    // English reading drops the vowel-openness pressure swing and eases the Q4 floor so close
+    // vowels and phrase tails keep support under noise, while typed IPA keeps the legacy curve.
+    for body in ["female", "male"] {
+        let phrases = g2p().to_phrases("He is supposed to sign all the checks of the concern.").into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect::<Vec<_>>();
+        let read = plan_phrases(&phrases, &PlanOptions {
+            body: body.into(), t0: 0.05, rate: Some(0.86), english_speech: true,
+            ipa_input: false, ..Default::default()
+        });
+        assert!(read.gestures.iter().all(|g| g.label_str() != "vowel-openness"), "{body}: unexpected vowel-openness");
+        let last_breath = read.gestures.iter().rev()
+            .find(|g| g.label_str() == "breath")
+            .and_then(|g| g.targets.get(ControlKey::BREATH)).unwrap();
+        let want_floor = if body == "male" { 0.80 } else { 0.78 };
+        assert!((last_breath - want_floor).abs() < 1e-6, "{body}: Q4 breath floor {last_breath} vs {want_floor}");
     }
 }
 

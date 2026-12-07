@@ -6045,3 +6045,48 @@ same failures and ignored cases. All 21 regenerated fixture hashes matched the
 control. The standard Bun test command stopped at the pre-existing male /s/
 constriction-band check. The standalone JS/Wasm tests gave 128 passes and
 the one previously failing typed-IPA coda check. TypeScript passed.
+
+## Spoken English — noise-stress loudness cliff (`OPEN_BREATH_SPAN` and statement Q3–Q4 fade)
+
+A paired noise-stress and human-anchored dual-CTC (HuBERT + Meta wav2vec2) probe on 60 fresh
+LibriTTS-R `test.clean` utterances (27 speakers, 30M/30F, 695 words, active-RMS normalized to
+−23 dBFS) revealed a ~7–8 dB speech-reception-threshold deficit hidden by quiet Whisper:
+clean WER was 3.88% human vs 6.91% CHIMERA, but at +5 dB speech-shaped noise (SSN) WER jumped
+to 13.96% vs 47.63% (+33.67 pp), and at +5 dB 8-talker TSP babble to 24.75% vs 75.83%
+(+51.08 pp; female 84.75%). Blind ear review of 10 shuffled pairs confirmed monotonic separation
+(4/5 Group-A noisy-collapse and 1/2 Group-B weak-margin judged clearly muffled/weak; 0/3
+Group-C small-gap controls judged muffled), calling out *and refused to pay it* (Q4 −35.8 dBFS)
+and *to be*. Per-phone RMS showed open vowels (`AE/AA/AO`) at +2.8..+3.4 dB above utterance RMS
+while close vowels (`UW/IH/IY`) sat 6.6–7.4 dB lower and Q4 close vowels fell near phonation
+threshold (~3.3 cmH₂O) due to `OPEN_BREATH_SPAN = 0.48` stacking onto `STEEP = [0.06, 0.48,
+0.82, 1.0]` and `PHRASE_BREATH_1 = -0.26 / -0.32`.
+
+- **Change (`crates/chimera/src/phonetics/planner.rs`)**: Scoped to English text reading
+  (`!o.ipa_input`; typed IPA, singing, live notes and other languages remain bit-identical).
+  Drop the vowel-openness breath offset (`open_db = 0.0`) and ease the statement breath decline
+  to `PHRASE_BREATH_1 = -0.20` (male), `FEMALE_PHRASE_BREATH_1 = -0.22` (female), and
+  `STEEP_READING = [0.06, 0.42, 0.76, 1.0]`. This supersedes the narrow `nuclear_after_h`
+  exception in `b08f95c` (all close nuclear vowels now keep positive stress breath).
+- **Discovery 60 (695 words, active −23 dBFS)**: Clean WER 6.91% → 6.19% (48→43), +5 dB SSN
+  **47.63% → 35.25%** (−12.38 pp; M 45.8→32.6%, F 49.4→37.9%), +5 dB Babble **75.83% → 59.28%**
+  (−16.55 pp; M 66.6→53.1%, F 84.8→65.3%); HuBERT ΔGOP −1.838 → −1.162 (SSN), −1.003 → −0.775
+  (babble); Open−Close spread +6.90 → +2.75 dB.
+- **Disjoint replication 30 (346 words, 25 new LibriTTS-R speakers, 15M/15F)**: Clean WER
+  5.49% → 4.62% (19→16), +5 dB SSN **39.60% → 32.95%** (−6.65 pp), +5 dB Babble
+  **71.39% → 50.00%** (−21.39 pp; M 71.8→37.9%, F 71.0→62.7%); HuBERT ΔGOP −1.522 → −0.914
+  (SSN), −0.732 → −0.436 (babble).
+- **Guards & speed**: Subset-A UTMOS **3.787 → 3.840** (+0.053), Subset-A WER **3.99% → 3.49%**
+  (24→21/602; train 5→6/302, held **19→15/300**). White-box 10-sentence prosody gap moved
+  0.418 → 0.475 (EndVQ 0.396 → 0.592 because Q4 is no longer starved). `bench os=2` 38.8%
+  (1.03 ms per 128-sample block, vs 38.7% baseline).
+- **Ruled out in parallel ablations (not kept)**: restoring `PRIMARY_BREATH = 0.06` (doubled
+  Subset-A train edits 5→10..11/302); flat phrase breath (EndVQ 0.805, uneven SSN); viscous
+  `loss 1.6`, `lip_radiation 1.0`, `skin_rad 0.25`, `epilarynx 0.4/0.0`, 12 cm trachea, and
+  `chink_scale 0.5` (none removed the remaining +5.8/+6.4 dB 550–850 Hz spectral hump vs
+  LibriTTS-R; `chink 0.5` hurt SSN 37.55→42.73%). `WALL_CHEEK.resistance 800→1600` gave a
+  modest gain on top of `open0` (SSN 37.55→35.83%, Babble 74.96→71.51%, Subset-A WER 23→21,
+  male HNR drop −0.67→+0.12 dB) and is left as a separate follow-up lead.
+- **Verification**: `cargo test --workspace` 0 failures, `bun test ./tests --timeout 30000`
+  129/129 pass, `bun run typecheck` 0 errors. CSD 50-song rerun was not executed (dataset not
+  present on this host; singing path is untouched by the `!sung` and `!o.ipa_input` guards).
+  Local artifacts in `out/hill/noise-probe/`.
