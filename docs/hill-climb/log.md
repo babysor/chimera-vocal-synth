@@ -5990,3 +5990,58 @@ At the owner's request, the experimental trunk subsequently merged the
 word-final /vz/ tongue and lip handoff from `c60460a`. This makes the 71-reading
 result above the reference for further /vz/ trials. The /ɹm/ and /vju/
 candidates remain separate experiments.
+
+## Spoken English — the boundary in “The long fork reads a soft hill”
+
+The listener reported a fused *fork reads* in the male voice and a particularly
+poor female reading. The original full-sentence Whisper transcript was correct
+in both voices. We used the default English text entry point on the experimental
+trunk at `e138bc5`, including its automatic phrase cut. The audition page
+`/fork-fix/index.html` on port 8765 pairs the original and repaired full sentences
+and excerpts at the synthesis output level.
+
+- At a zero-pause flat cut between word-final /k/ and prevocalic /ɹ/, the tongue
+  already prepares the rhotic during the 40 ms breath lead. Charging that time
+  to the rhotic brings its planned hold from 93 to 53 ms at rate 0.86. Nine
+  other human readings with a /k#ɹ/ boundary had a median aligned onset /ɹ/
+  of 40 ms. In 16 additional sentences that trigger the cut, the number of
+  exact adjacent HuBERT K R pairs rose from 6/32 to 18/32 across both bodies.
+  There were individual /k/ losses. Applying a short rhotic inside an ordinary
+  continuous phrase reduced exact pairs on a separate set from 5/16 to 3/16
+  and was rejected. Extending burst pressure and accelerating the tongue
+  release also failed to resolve the reported boundary.
+- On the statement fade, the vowel-height adjustment could cancel stress breath
+  on the close nuclear vowel after /h/. Preserving the existing nuclear
+  pressure when this occurs increased the vowel in both *next hill* readings.
+  In the independent eight-reading check, four waveforms changed. Matched
+  vowel-level error decreased for both *hitting* readings and for *heels*,
+  and increased by 1.14 dB for *hip*. Neither HH detection nor target-word
+  recognition changed on that set.
+- The medial /ɑ/ duration cap already used before voiceless stops now looks
+  across a same-word voiceless fricative in a stressed word-final cluster.
+  Absolute vowel-duration error against seven recorded *soft* tokens fell
+  from a median 20 to 10 ms. Four independent *cost* tokens also moved
+  closer. The other sixteen *frost*, *lost* and *aloft* controls kept their
+  previous timing. The rule respects word boundaries and explicit IPA.
+
+With the three changes combined, the male HuBERT sequence around *fork reads*
+went from G IY to G R IY. The full-sentence Whisper transcript still matched
+both voices. On the isolated *fork reads a* excerpt, male Whisper still wrote
+“For Grades”. The /k/ remained closer to /g/ in the full context. The female
+*soft* vowel measured 160 → 130 ms and the vowel of *hill* moved from
+−6.18 to −3.21 dB relative to the sentence vowel median. HuBERT still omitted
+HH there. The listener has yet to rate the new audio. Measurements are in
+`fork-fix/`, `fork-fix-kr/`, `fork-fix-tail/` and `fork-fix-check/` under
+`out/hill/`.
+
+On the 80-reading Whisper guard (medium.en, beam 5), all training transcripts
+matched the control, with 5 errors in 302 words. Held-out errors went from
+18/300 to 19/300. Eight alternating benchmark pairs on one core measured
+38.1% → 38.2% median real-time load at os=2.
+All 50 CSD renders matched the control byte for byte, with the same measurements
+for 7,220 notes. After two fixture blessings, the workspace suite recorded
+529 passes, 14 failures and 3 ignored. The control had 526 passes and the
+same failures and ignored cases. All 21 regenerated fixture hashes matched the
+control. The standard Bun test command stopped at the pre-existing male /s/
+constriction-band check. The standalone JS/Wasm tests gave 128 passes and
+the one previously failing typed-IPA coda check. TypeScript passed.
