@@ -22,6 +22,11 @@ English /dʒ/ releases and /ʃ/ benefit from a wider lip opening. Male /ʃ/ vari
 readers. Keep both raw target error and the within-sentence /s/ comparison when checking
 that sound in additional voices. [Paired reader results](#lip-opening-for-english-sh-and-the-jh-release)
 
+For word-final /vz/, measure when the lip slit yields to the tongue groove and
+when the emitted spectrum changes. A shared release lead advanced the incisor
+noise source by 20 ms, but traded off word identities across speakers.
+[V and R transition trials](#v-and-r-transitions-after-the-late-voiced-fricative-change)
+
 1. **Spectral tilt and the fundamental.** Costs: level 4–8 kHz 5.4, H1−H2 2.1, level 2–4 kHz
    1.4, level 0–0.5 kHz 1.4.
    - Too much energy above 2 kHz and too little below 500 Hz, on every vowel.
@@ -5885,3 +5890,98 @@ runs stopped at the existing male /s/ assertion (6463 Hz). The rebuilt WASM suit
 both had 127 passes, the existing typed-IPA expectation failure and a five-second
 beat timeout. The beat passed on both when rerun alone with a 30-second timeout.
 TypeScript passed in both checkouts. The branch retains these baseline failures.
+
+### V and R transitions after the late voiced fricative change
+
+One listener compared `319794e` and `4c7b6aa` on 15 blinded pairs. Excluding
+one identical pair, clarity favored the newer version once and the older one three
+times. Both versions were clear on five pairs and neither was clear on five.
+The notes included *wife* for *wives* and *reveal* for *review*. The listener
+had one transcription field per pair. These notes guided the choice of sound
+sequences to test with other speakers. We evaluated clarity only.
+
+The following trials use `432ca8d` as the control, including the late spoken /v/
+voicing change. Each uses ordinary English text input and actual recordings of
+the same text. We froze the candidate and acceptance limits before rendering it.
+
+**Word-final /vz/.** Whisper recognized 66/71 target words on `432ca8d`, up from
+64/71 on `4c7b6aa` (38 TSP, 27 LibriSpeech and six ARCTIC readings). A paired
+check found that one *leaves* and one *saves* became correct and no target was
+lost. The high-frequency rise associated with /z/ still occurred later within
+the cluster than in the paired recording in 34/38 TSP and 20/27 LibriSpeech
+cases. Earlier on `4c7b6aa`, moving about 20 ms of planned duration from /v/
+to /z/ had kept target-word hits at 64/71, recovering two words and losing two
+others.
+
+On `432ca8d`, we instrumented a 12-reading subset across the two larger corpora.
+Advancing the /z/ tongue-tip gesture brought the groove into position a median
+23/23 ms earlier (male/female). At this point the lip slit was still narrower.
+The incisor noise source began only 2.0/2.7 ms earlier, below the 3 ms minimum.
+The waveform transition was 15 ms later in two male readings. Keeping the tongue
+gesture fixed, we advanced the release of both /v/ lip gestures by the same
+19 ms already used for labial closure lead. Both voices then started generating
+incisor noise 20 ms earlier than the baseline, with no intervening open gap in
+12/12 cases. Compared with each human waveform, the median transition-time
+error fell by 15.0/4.8 ms (male/female, 4/6 closer in each). Scoring both
+synthetics in the baseline alignment window gave 4/6 and 3/6 closer.
+
+Across all 71 readings, we measured the share of the /vz/ interval following
+the waveform's high-frequency rise. A win means that share moved closer to the
+same reader's. The change had to reduce the median absolute error by at least
+3 percentage points and improve at least 60% of tokens in each primary group.
+
+| Primary group | Closer to reader | Median paired error reduction (points) |
+| --- | ---: | ---: |
+| TSP male | 10/18 | 2.30 |
+| TSP female | 12/20 | 3.26 |
+| LibriSpeech male | 13/17 | 4.89 |
+| LibriSpeech female | 7/10 | 6.61 |
+
+TSP males missed both limits. The same-window check confirmed this (9/18,
+1.32 points). Compared with advancing only the tongue, the additional lip
+release reduced median error by 1.09, 0.00, 0.00 and 4.66 points respectively
+in the four groups. On ARCTIC, two of three male readings improved and all three
+female readings worsened. Whisper stayed at 66/71, recovering *nerves* and
+*reserves* while losing *shelves* and *saves*. All 18 non-target controls had
+identical audio and the late spoken /v/ regression passed. We stopped here
+and left the 13 additional readers sealed. The local trial branch
+`trial/vz-lip-tongue-432ca8d` preserves the tested gesture change at `c60460a`.
+
+**Word-internal /ɹm/.** The rhotic opens the lips while the nasal is already
+trying to close them. We faded that opening from the onset of the /m/ lip
+gesture until the closure reached full strength. We measured the entry into
+nasality from the fall in the mid/low energy ratio, expressed as a fraction of
+the interval from the preceding vowel onset through the nasal end. The median
+absolute deviation from the human entry fell from 0.1574 to 0.0943 in TSP
+males (7/10 closer) and from 0.1094 to 0.0828 in females (8/12 closer). The
+female reduction of 0.0266 missed the preset 0.0300. In 11 Buckeye readings
+from nine additional speakers, 2/2 measurable male and 4/5 measurable female
+readings improved. The male group fell short of the required five measurable
+readings. All 79 paired phone schedules matched. The 10 cross-word /ɹ#m/
+controls, typed IPA, singing controls and the late-/v/ control had identical
+audio. We set the candidate aside.
+
+**Word-internal /vju/.** Across 15 human recordings of nine texts (11 readers),
+the synthetic /u/ after /vj/ had a shallower F2 fall than its matched human vowel.
+A separate check on the same readers' other /ju/ words showed mixed directions.
+The original *review* listening item was already steeper than its reader. We
+tried letting the tongue body move toward calibrated /u/ late in the stressed
+vowel using the original release ramp. This used the planned phones, stress
+and timing. All enrolled target forms belong to the *view* family.
+
+The median paired reduction in absolute F2-fall error was 0.98 semitones for
+male and 0.82 for female readings, with 7/8 and 6/7 moving closer. On five new
+readers (four texts) the gains shrank to 0.31 and 0.07. Raising the formant
+analysis ceiling 5% reversed the result for the two female readings. Whisper
+kept all five target words. HuBERT changed V Y UW to F Y UW on the female TSP
+*view*. The raw PCM first differed 138 ms into /u/, after the entire /vj/
+sequence. A full-utterance phone label can change with the following vowel.
+All 33 phone schedules and 12 citation or non-target control WAVs matched.
+We rejected the candidate. There was no new human vote on these trials.
+
+We retained the merged settings. The local measurements,
+frozen protocols and experimental patches are in `out/hill/vz-handoff-432ca8d/`,
+`out/hill/vr432-rm-handoff/` and `out/hill/vj-tongue-release-432ca8d/`.
+TypeScript passed on the control. Its standard test stopped at the existing
+male /s/ constriction-band assertion (6463.260 Hz). These rejected candidates
+did not go through full singer, WER and benchmark acceptance.
