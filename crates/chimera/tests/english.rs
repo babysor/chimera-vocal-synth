@@ -1019,6 +1019,114 @@ fn every_v_slit_and_air_before_moving_stay_audible() {
     }
 }
 
+/// "every" late in "The bill was paid every third week."
+///
+/// The slit is already there. By the third quarter of a statement the 0.06 cm²
+/// opening is an /f/ (female, HuBERT F ≈ 0.75) or drops out (male, V and F tied
+/// under blank). Citation "Every." is still on the onset breath and must not take
+/// the extra hold — that hold put a /z/ in "see every" and took /v/ off "view".
+#[test]
+fn every_late_in_a_statement_keeps_a_voiced_labiodental() {
+    use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix};
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::human_voice::{HumanVoice, SourcePatch};
+
+    const FS: f64 = 48000.0;
+    let g = g2p();
+    let plan_of = |text: &str, body: &str| {
+        let phrases: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        plan_phrases(
+            &phrases,
+            &PlanOptions { body: body.into(), t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        )
+    };
+    for body in ["male", "female"] {
+        let citation = plan_of("Every.", body);
+        assert!(citation.gestures.iter().all(|g| g.label_str() != "v-support"), "{body}: citation Every. is not a late /v/");
+        let plan = plan_of("The bill was paid every third week.", body);
+        let support = plan.gestures.iter().find(|g| g.label_str() == "v-support").unwrap_or_else(|| panic!("{body}: late every needs v-support"));
+        let breath = support.targets.get(ControlKey::BREATH).unwrap_or(0.0);
+        let want = if body == "female" { 1.40 } else { 1.18 };
+        assert!((breath - want).abs() < 1e-6, "{body}: v-support breath {breath} != {want}");
+
+        let i = plan
+            .segments
+            .windows(3)
+            .position(|w| w[0].ipa.starts_with('ɛ') && w[1].ipa == "v" && w[2].ipa.starts_with('ɝ'))
+            .unwrap_or_else(|| panic!("{body}: no every /ɛ v ɝ/"));
+        let vowel = &plan.segments[i];
+        let vseg = &plan.segments[i + 1];
+        let span = vseg.t1 - vseg.t0;
+        let core0 = vseg.t0 + 0.30 * span;
+        let core1 = vseg.t0 + 0.80 * span;
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let mix: BodyMix = body.into();
+        let mut voice = HumanVoice::new(FS, mix.body(), 2);
+        voice.set_spoken_english(true);
+        voice.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.8);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+        voice.schedule(&plan.gestures);
+        let n = (FS * (plan.end + 0.2)).round() as usize;
+        let mut pcm = Vec::with_capacity(n);
+        let mut buf = [0.0f32; 64];
+        let mut done = 0usize;
+        let mut min_lip = f64::INFINITY;
+        let mut min_a = f64::INFINITY;
+        let mut min_voi = 1.0f64;
+        let mut slit = 0.0f64;
+        while done < n {
+            let take = 64.min(n - done);
+            voice.render(&mut buf[..take]);
+            pcm.extend_from_slice(&buf[..take]);
+            done += take;
+            let t = voice.clock;
+            if t < core0 || t >= core1 {
+                continue;
+            }
+            min_lip = min_lip.min(voice.artic.x.get(ArticKey::LipAp));
+            let a = voice.airway.or_min.iter().copied().filter(|a| *a > 0.0).fold(f64::INFINITY, f64::min);
+            if a.is_finite() {
+                min_a = min_a.min(a);
+            }
+            min_voi = min_voi.min(voice.glottis.voicing);
+            for src in voice.airway.net.noise_sources() {
+                if src.lowpass_hz >= 3200.0 {
+                    slit = slit.max(src.level);
+                }
+            }
+        }
+        let rms = |t0: f64, t1: f64| {
+            let i0 = ((t0 * FS) as usize).min(pcm.len());
+            let i1 = ((t1 * FS) as usize).min(pcm.len());
+            let s = &pcm[i0.min(i1)..i1];
+            if s.is_empty() {
+                0.0
+            } else {
+                (s.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / s.len() as f64).sqrt()
+            }
+        };
+        let rel = 20.0 * (rms(core0, core1) / rms(vowel.t0 + 0.02, (vowel.t1 - 0.01).max(vowel.t0 + 0.03)).max(1e-8)).log10();
+        assert!(min_lip <= 0.026 && min_a > 0.0 && min_a <= 0.145, "{body}: /v/ core is not a slit (lip {min_lip:.3}, minA {min_a:.3})");
+        assert!(slit >= 80.0, "{body}: labiodental noise too weak ({slit:.1})");
+        assert!(rel > -20.0, "{body}: /v/ core too quiet ({rel:.1} dB re /ɛ/)");
+        // Baseline before the hold, same core: female min voicing 0.48 (HuBERT /f/),
+        // male 0.76 (HuBERT deleted /v/). The hold keeps the core voiced.
+        assert!(min_voi >= 0.80, "{body}: late /v/ devoiced (voicing {min_voi:.2}, lip {min_lip:.3}, noise {slit:.0})");
+    }
+}
+
 /// /v/ before /j/ ("view."), citation and after a vowel.
 ///
 /// The strength-260 slit already holds LipAp. Two neighbours were washing the

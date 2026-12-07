@@ -1774,6 +1774,20 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let open = if spoken && o.english_speech { DH_OPENING } else { 0.035 };
             gestures.push(Gesture::new(t0 - 0.015, t1, 0.03, 0.03, 6.0, one(ControlKey::ABDUCTION, open)).label("stop-like ð"));
         } else if def.manner == Manner::Fricative {
+            // Past ~42% of the breath span the declination has left /v/ on too little
+            // pressure: the onset's 0.06 cm² opening devoices ("every" in "paid every
+            // third week" → /f/ or nothing). Only that late phone is retuned.
+            let v_late = spoken && o.english_speech && def.ipa == "v" && {
+                let breath_a = o.t0 + 0.04;
+                let phrase_end = times.last().map(|s| s.t1).unwrap_or(t1);
+                let u = (t0 - breath_a) / (phrase_end - breath_a).max(0.20);
+                u > V_LATE_SUPPORT_U
+            };
+            let last_primary = segs.iter().rposition(|s| s.vowel.is_some() && s.stress == Some(1));
+            let prev_vowel = prev_seg.is_some_and(|p| p.vowel.is_some());
+            let prev_nuclear = i > 0 && last_primary == Some(i - 1);
+            let female = body.preset() == Some(BodyName::Female);
+            let v_strong = v_late && female && prev_vowel && !prev_nuclear;
             let opening = match def.ipa {
                 // Spoken English only. Other languages and singing keep the smaller
                 // openings the click test and the voiced-fricative level were tuned on.
@@ -1787,6 +1801,8 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // 0.075 and 0.090 devoiced *beige* toward /s/. The exhale no longer opens
                 // inside a final /ʒ/.
                 "ʒ" if spoken && o.english_speech && !s.word_end => 0.090,
+                "v" if v_strong => VOICED_FRICATIVE_OPENING * V_SUPPORT_ABD_LATE,
+                "v" if v_late => VOICED_FRICATIVE_OPENING * V_SUPPORT_ABD,
                 _ => VOICED_FRICATIVE_OPENING,
             };
             // /z/ waits 60 ms (experiment 181). Spoken English /v/ waits 18 ms rather than
@@ -1807,6 +1823,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             }
             let open_at = js_min(t0 - 0.015 + delay, t1 - 0.02);
             gestures.push(Gesture::new(open_at, t1, 0.03, 0.03, 3.0, one(ControlKey::ABDUCTION, opening)).label("voiced frication"));
+            if v_late {
+                let (breath, w, hold) = if v_strong {
+                    (V_SUPPORT_BREATH_LATE, V_SUPPORT_BREATH_LATE_W, V_SUPPORT_LATE_HOLD)
+                } else {
+                    (V_SUPPORT_BREATH, V_SUPPORT_BREATH_W, 0.048)
+                };
+                gestures.push(
+                    Gesture::new(t0 - 0.018, t0 + hold, 0.016, 0.018, w, one(ControlKey::BREATH, breath)).label("v-support"),
+                );
+            }
         } else if def.manner == Manner::Affricate {
             let open = t0 + dur * AFFRICATE_CLOSURE;
             let g = if spoken && o.english_speech && !next_vowel {
@@ -2999,6 +3025,26 @@ const V_SLIT_LIP_STRENGTH: f64 = 260.0;
 /// Not used before /ɝ/ ("every", "over").
 const V_SLIT_PROT: f64 = 0.06;
 const V_SLIT_WIDTH: f64 = 0.50;
+/// Fraction of the breath span after which spoken /v/ is no longer at onset pressure.
+/// Earlier than this, an extra hold buzzed "see every" into /z/ and took /v/ off "view".
+const V_LATE_SUPPORT_U: f64 = 0.42;
+/// Scale on the 0.06 cm² voiced-fricative opening once the phrase breath has fallen.
+/// The full opening is a voiced jet at the onset and an /f/, or nothing, by the third quarter.
+const V_SUPPORT_ABD: f64 = 0.72;
+/// Still tighter for a late /v/ that is not the nuclear vowel's tail. The female
+/// glottis on "every" before "third week" was still an /f/ one frame after the
+/// milder hold let go (HuBERT F 0.45 at +46 ms).
+const V_SUPPORT_ABD_LATE: f64 = 0.58;
+/// Breath held across the closing transition of a late /v/ (target, strength).
+/// The nuclear vowel already spills its stress breath into the fricative ("paid every."),
+/// so that /v/ takes the milder hold. "every" before "third week" does not, and the
+/// female glottis needs the stronger one or HuBERT hears /f/.
+const V_SUPPORT_BREATH: f64 = 1.18;
+const V_SUPPORT_BREATH_W: f64 = 1.6;
+const V_SUPPORT_BREATH_LATE: f64 = 1.40;
+const V_SUPPORT_BREATH_LATE_W: f64 = 2.8;
+/// How far past /v/'s start the strong hold lasts. +48 ms ended on the /f/ frame.
+const V_SUPPORT_LATE_HOLD: f64 = 0.072;
 /// Lip aperture held through a spoken-English /ɹ/ whose following bilabial would otherwise
 /// close during the rhotic ("air moving" → no /ɹ/). Above the bilabial's strength 40.
 const R_OPEN_LIP: f64 = 0.80;
