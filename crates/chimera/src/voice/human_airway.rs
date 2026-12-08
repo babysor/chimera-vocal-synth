@@ -232,6 +232,13 @@ pub struct HumanAirway {
     /// Spoken English uses 1.055 (equivalent to +7% lower pharynx) to warm low-mid cavity
     /// resonance without changing oral consonant places or 1/k³ turbulence scaling.
     spoken_pharynx_scale: f64,
+    /// Speaker-profile multipliers applied on top of acoustic tract lengths and nasal coupling.
+    /// All default to 1.0 (bit-identical to the stock body).
+    profile_pharynx_scale: f64,
+    profile_oral_scale: f64,
+    nasal_coupling: f64,
+    tr_len_base: f64,
+    na_len_base: f64,
     /// Armed state for sealed voiceless oral stop closure and 18 ms release burst envelope.
     /// Zero while `spoken_noise` is false (singing, beatbox, creatures stay bit-identical).
     stop_armed: f64,
@@ -413,6 +420,11 @@ impl HumanAirway {
             glottal_voicing: 0.0,
             glottal_abduction: 0.0,
             spoken_pharynx_scale: 1.0,
+            profile_pharynx_scale: 1.0,
+            profile_oral_scale: 1.0,
+            nasal_coupling: 1.0,
+            tr_len_base: tr_len,
+            na_len_base: na_len,
             stop_armed: 0.0,
             burst_env: 0.0,
             nasal_enabled: true,
@@ -512,6 +524,89 @@ impl HumanAirway {
             self.net.set_thermal_loss(0.0, 0.0, &[]);
             self.net.set_tube_wall_radiation(self.trachea, 0.0);
         }
+    }
+
+    /// Zero-allocation speaker-profile acoustic tract & nasal-coupling overrides.
+    /// Every scaled tube length is clamped above `n * dx_stable` so Courant number stays <= 0.97
+    /// across all sample rates (16–96 kHz).
+    pub fn set_profile_tract_scales(
+        &mut self,
+        pharynx: Option<f64>,
+        oral: Option<f64>,
+        trachea: Option<f64>,
+        nasal: Option<f64>,
+        nasal_coupling: Option<f64>,
+    ) {
+        if let Some(p) = pharynx {
+            self.profile_pharynx_scale = p.clamp(0.80, 1.25);
+        }
+        if let Some(o) = oral {
+            self.profile_oral_scale = o.clamp(0.82, 1.22);
+        }
+        if let Some(tr) = trachea {
+            let tr = tr.clamp(0.75, 1.35);
+            let len = js_max(self.tr_len_base * tr, self.trachea.n as f64 * self.dx_stable);
+            self.net.set_tube_length(self.trachea, len);
+        }
+        if let Some(na) = nasal {
+            let na = na.clamp(0.75, 1.35);
+            let len = js_max(self.na_len_base * na, self.nasal.n as f64 * self.dx_stable);
+            self.net.set_tube_length(self.nasal, len);
+        }
+        if let Some(nc) = nasal_coupling {
+            self.nasal_coupling = nc.clamp(0.35, 1.80);
+        }
+    }
+
+    /// Zero-allocation speaker-profile side-cavity, viscothermal, and chest-radiation overrides.
+    pub fn set_profile_biomimetic_overrides(
+        &mut self,
+        vallecula_scale: Option<f64>,
+        sphenoid_scale: Option<f64>,
+        thermal_loss_scale: Option<f64>,
+        trachea_rad: Option<f64>,
+    ) {
+        let k2 = self.body.scale * self.body.scale;
+        if let Some(vs) = vallecula_scale {
+            let vs = vs.clamp(0.0, 2.5);
+            if vs <= 0.0 {
+                self.net.set_branch_active(self.vallecula_port, false);
+            } else {
+                self.net.set_branch_active(self.vallecula_port, true);
+                self.net.set_port_target(self.vallecula_port, SPOKEN_VALLECULA_PORT_AREA * vs * k2);
+            }
+        }
+        if let Some(ss) = sphenoid_scale {
+            let ss = ss.clamp(0.0, 2.5);
+            if ss <= 0.0 {
+                self.net.set_branch_active(self.sphenoid_port, false);
+            } else {
+                self.net.set_branch_active(self.sphenoid_port, true);
+                self.net.set_port_target(self.sphenoid_port, SPOKEN_SPHENOID_PORT_AREA * ss * k2);
+            }
+        }
+        if let Some(ts) = thermal_loss_scale {
+            let ts = ts.clamp(0.0, 2.5);
+            if ts <= 0.0 {
+                self.net.set_thermal_loss(0.0, 0.0, &[]);
+            } else {
+                self.net.set_thermal_loss(SPOKEN_THERMAL_G * ts, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
+            }
+        }
+        if let Some(tr) = trachea_rad {
+            self.net.set_tube_wall_radiation(self.trachea, tr.clamp(0.0, 0.50));
+        }
+    }
+
+    /// Reset all speaker-profile airway multipliers to exact identity (1.0).
+    pub fn reset_profile_scales(&mut self) {
+        self.profile_pharynx_scale = 1.0;
+        self.profile_oral_scale = 1.0;
+        self.nasal_coupling = 1.0;
+        let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
+        let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
+        self.net.set_tube_length(self.trachea, tr_len);
+        self.net.set_tube_length(self.nasal, na_len);
     }
 
     /// Internal branch index helpers
@@ -625,11 +720,18 @@ impl HumanAirway {
         // (against the teeth) and the UI's overlays map sections to places in the head with them.
         self.ph_len = ph_len;
         self.or_len = or_len;
-        let ph_sim = js_max(ph_len * self.spoken_pharynx_scale, self.n_ph as f64 * self.dx_stable);
-        let or_sim = js_max(or_len, self.n_or as f64 * self.dx_stable);
+        let ph_scale = if self.profile_pharynx_scale == 1.0 { self.spoken_pharynx_scale } else { self.spoken_pharynx_scale * self.profile_pharynx_scale };
+        let ph_sim = js_max(ph_len * ph_scale, self.n_ph as f64 * self.dx_stable);
+        let or_raw = if self.profile_oral_scale == 1.0 { or_len } else { or_len * self.profile_oral_scale };
+        let or_sim = js_max(or_raw, self.n_or as f64 * self.dx_stable);
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
-        self.net.set_port_target(self.velum_port, if self.nasal_enabled { f.velum_port } else { 0.0 });
+        let vp = if self.nasal_enabled {
+            if self.nasal_coupling == 1.0 { f.velum_port } else { f.velum_port * self.nasal_coupling }
+        } else {
+            0.0
+        };
+        self.net.set_port_target(self.velum_port, vp);
         if advance_stop_env {
             if self.spoken_noise && dt > 0.0 {
                 let k2 = self.body.scale * self.body.scale;

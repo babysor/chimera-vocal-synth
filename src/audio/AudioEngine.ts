@@ -10,7 +10,7 @@ import { preferPlaybackSession } from "./session.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage, PlannedMessage, CreatureTelemetryMessage } from "../worklet/protocol.ts";
 import type { BodyMix } from "../wasm/types.ts";
 import type { HumanArtic } from "../wasm/types.ts";
-import type { VoiceSource, SpeechTuning } from "../wasm/types.ts";
+import type { VoiceSource, SpeechTuning, VoiceProfile } from "../wasm/types.ts";
 
 type Listener = (t: TelemetryMessage) => void;
 
@@ -484,6 +484,20 @@ export class AudioEngine {
     if (inPlugin) return;
     this.flushPending();
     this.send({ type: "speechTuning", values });
+  }
+
+  /** Apply a pure-physical speaker identity profile (zero allocation). */
+  setVoiceProfile(profile: VoiceProfile): void {
+    if (inPlugin) return;
+    this.flushPending();
+    this.send({ type: "voiceProfile", profile });
+  }
+
+  /** Clear active physical speaker profile back to the current body's baseline. */
+  clearVoiceProfile(): void {
+    if (inPlugin) return;
+    this.flushPending();
+    this.send({ type: "clearVoiceProfile" });
   }
 
   /** Send coalesced artic, source and creature params now (the frame flush does this too). */

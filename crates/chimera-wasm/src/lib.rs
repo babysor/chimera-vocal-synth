@@ -39,6 +39,7 @@ use chimera::control::score::{Gesture, Label, N_CONTROL, Targets};
 use chimera::engine::{Engine, MAX_SCHEDULE};
 use chimera::phonetics::beatbox::{BeatStep, MAX_BEAT_STEPS};
 use chimera::voice::human_voice::{SourcePatch, SpeechTuningPatch, TELE_LABELS, VoiceTelemetry};
+use chimera::voice::profile::{VOICE_PROFILE_WASM_LEN, VoiceProfile};
 
 pub const GESTURE_RECORD: usize = 272;
 pub const STEP_RECORD: usize = 48;
@@ -293,6 +294,27 @@ pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
         nasal_open: opt(v[10]),
     };
     h.engine.set_speech_tuning(&p);
+}
+
+/// Physical speaker identity profile overrides in the value area (30 f64s, NaN: unchanged; see
+/// [`VoiceProfile::from_wasm_slice`]). Zero allocation; body switches still use `engine_set_body`.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_voice_profile(h: *mut Handle) {
+    let h = handle!(h);
+    let p = VoiceProfile::from_wasm_slice(&h.values[..VOICE_PROFILE_WASM_LEN]);
+    h.engine.set_voice_profile(&p);
+}
+
+/// Clear active speaker-profile overrides back to the current body's baseline.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_clear_voice_profile(h: *mut Handle) {
+    handle!(h).engine.clear_voice_profile();
 }
 
 /// # Safety

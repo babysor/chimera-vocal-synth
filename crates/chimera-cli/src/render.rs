@@ -6,7 +6,7 @@ use chimera::analysis::lpc::{FormantOpts, estimate_formants};
 use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, N_ARTIC};
 use chimera::analysis::pitch::{YinOpts, yin_pitch};
 use chimera::control::beat_player::BeatPlayer;
-use chimera::control::score::Gesture;
+use chimera::control::score::{ControlKey, Gesture, Targets};
 use chimera::creatures::types::ParamRole;
 use chimera::creatures::voice::CreatureVoice;
 use chimera::creatures::{CREATURES, creature_by_id};
@@ -29,6 +29,7 @@ use chimera::phonetics::finnish;
 use chimera::phonetics::turkish;
 use chimera::phonetics::{Plan, Syllable};
 use chimera::voice::human_voice::{HumanVoice, SCOPE_POINTS, SourcePatch, VoiceTelemetry};
+use chimera::voice::profile::VoiceProfile;
 use std::io::Read;
 use std::time::Instant;
 
@@ -304,16 +305,119 @@ pub fn text_f0(body_name: &str) -> f64 {
     }
 }
 
+/// Load a [`VoiceProfile`] from `"preset:<name>"` or a JSON file path.
+pub fn load_profile(spec: &str) -> Result<VoiceProfile, String> {
+    if let Some(name) = spec.strip_prefix("preset:") {
+        return VoiceProfile::preset(name).ok_or_else(|| {
+            format!(
+                "unknown voice preset {name:?}; available: {}",
+                VoiceProfile::PRESET_NAMES.join(", ")
+            )
+        });
+    }
+    let raw = std::fs::read_to_string(spec).map_err(|e| format!("{spec}: {e}"))?;
+    serde_json::from_str::<VoiceProfile>(&raw).map_err(|e| format!("{spec}: {e}"))
+}
+
+/// Optional Copy-Synthesis alignment overrides for paired spectral / TTS-loss evaluation.
+#[derive(Clone, Debug, Default)]
+pub struct AlignOverride {
+    pub t0: Option<f64>,
+    pub tail: Option<f64>,
+    pub f0_hz: Option<f64>,
+    pub rate: Option<f64>,
+    pub accent: Option<f64>,
+    /// Optional target F0 contour as `(time_s, hz)` pairs replacing the planner's F0 gestures.
+    pub f0_track: Option<Vec<(f64, f64)>>,
+    /// Optional per-segment durations (s) replacing Klatt durations when length matches.
+    pub seg_durs: Option<Vec<f64>>,
+}
+
+/// Replace all `ControlKey::F0` targets in `gestures` with a smooth piecewise track from `(t, hz)`.
+fn apply_f0_track(gestures: &mut Vec<Gesture>, track: &[(f64, f64)]) {
+    if track.is_empty() {
+        return;
+    }
+    let f0_idx = ControlKey::F0.index();
+    gestures.retain_mut(|g| {
+        g.targets.0[f0_idx] = f64::NAN;
+        g.targets.0.iter().any(|x| !x.is_nan())
+    });
+    for i in 0..track.len() {
+        let (t0, hz) = track[i];
+        if !t0.is_finite() || !hz.is_finite() || hz <= 0.0 {
+            continue;
+        }
+        let hz = chimera::math::clamp(hz, 50.0, 450.0);
+        let t1 = if i + 1 < track.len() {
+            js_max(t0 + 0.005, track[i + 1].0)
+        } else {
+            t0 + 0.03
+        };
+        let ramp = js_min(0.018, js_max(0.006, 0.5 * (t1 - t0)));
+        let mut targets = Targets::default();
+        targets.set(ControlKey::F0, hz);
+        gestures.push(Gesture {
+            t0,
+            t1,
+            ramp_in: ramp,
+            ramp_out: ramp,
+            strength: 2.0,
+            speed: None,
+            release_hold: None,
+            tag: None,
+            targets,
+            label: None,
+        });
+    }
+    gestures.sort_by(|a, b| a.t0.total_cmp(&b.t0));
+}
+
+/// Speaking F0 default for any continuous [`BodyMix`].
+fn text_f0_mix(mix: BodyMix) -> f64 {
+    if let Some(b) = mix.preset() {
+        return text_f0(b.as_str());
+    }
+    chimera::math::exp(mix.blend(|b| chimera::math::ln(text_f0(b.as_str()))))
+}
+
 /// Say `text` the way `render text` does: CMUdict G2P, the phrase planner from t0 = 50 ms, the
 /// body's speaking f0, 300 ms of tail.
+#[allow(dead_code)]
 pub fn say(g: &EnglishG2P, text: &str, body_name: &str) -> Result<Spoken, String> {
     say_phrases(&g.to_phrases(text), body_name, true)
 }
 
+/// Say `text` with an optional physical [`VoiceProfile`] and Copy-Synthesis alignment overrides.
+pub fn say_with_profile(
+    g: &EnglishG2P,
+    text: &str,
+    body_mix: BodyMix,
+    profile: Option<&VoiceProfile>,
+    align: Option<&AlignOverride>,
+) -> Result<Spoken, String> {
+    say_phrases_with_profile(&g.to_phrases(text), body_mix, true, profile, align)
+}
+
 /// Say phrases from any G2P the way `render text` does (see [`say`]).
 fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Result<Spoken, String> {
-    let b = body(body_name)?;
-    let f0 = text_f0(body_name);
+    let mix = body_mix(body_name)?;
+    say_phrases_with_profile(phrases, mix, english_speech, None, None)
+}
+
+fn say_phrases_with_profile(
+    phrases: &[Phrase],
+    body_mix_in: BodyMix,
+    english_speech: bool,
+    profile: Option<&VoiceProfile>,
+    align: Option<&AlignOverride>,
+) -> Result<Spoken, String> {
+    let mix = profile.and_then(|p| p.base).unwrap_or(body_mix_in);
+    let b = mix.body();
+    let base_f0 = align
+        .and_then(|a| a.f0_hz)
+        .or_else(|| profile.and_then(|p| p.f0_hz))
+        .unwrap_or_else(|| text_f0_mix(mix));
     let shown: Vec<String> = phrases
         .iter()
         .map(|p| {
@@ -333,8 +437,11 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
     // The profile (or the constructor, for Turkish and Finnish). A style still overrides
     // breathiness, epilarynx and the noise multipliers afterwards. Singing does not come through here.
     voice.set_spoken_english(english_speech);
-    let f0 = voice_style(&mut voice, f0, english_speech)?;
-    let inputs: Vec<PhraseInput> = phrases
+    let f0 = voice_style(&mut voice, base_f0, english_speech)?;
+    if let Some(prof) = profile {
+        voice.apply_voice_profile(prof);
+    }
+    let mut inputs: Vec<PhraseInput> = phrases
         .iter()
         .map(|p| PhraseInput {
             segments: p.segments.clone(),
@@ -342,34 +449,65 @@ fn say_phrases(phrases: &[Phrase], body_name: &str, english_speech: bool) -> Res
             pause: Some(p.pause),
         })
         .collect();
-    let plan = plan_phrases(
+    if let Some(durs) = align.and_then(|a| a.seg_durs.as_ref()) {
+        let total_segs: usize = inputs.iter().map(|p| p.segments.len()).sum();
+        if durs.len() == total_segs {
+            let mut k = 0usize;
+            for ph in &mut inputs {
+                for seg in &mut ph.segments {
+                    let d = durs[k];
+                    if d.is_finite() && d > 0.005 {
+                        seg.dur = Some(d);
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    let rate_opt = align
+        .and_then(|a| a.rate)
+        .or_else(|| profile.and_then(|p| p.rate).map(|r| READING_RATE * r))
+        .or_else(|| english_speech.then_some(READING_RATE));
+    let accent_opt = align.and_then(|a| a.accent).or_else(|| profile.and_then(|p| p.accent));
+    let t0 = align.and_then(|a| a.t0).unwrap_or(0.05);
+    let mut plan = plan_phrases(
         &inputs,
         &speech_style(PlanOptions {
-            body: body_name.into(),
-            t0: 0.05,
+            body: mix,
+            t0,
             f0: Some(f0),
-            rate: english_speech.then_some(READING_RATE),
+            rate: rate_opt,
+            accent: accent_opt,
             english_speech,
             ..Default::default()
         })?,
     );
+    if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
+        apply_f0_track(&mut plan.gestures, track);
+    }
     voice.schedule(&plan.gestures);
-    let total = js_round(FS * (plan.end + 0.3)) as usize;
+    let tail = align.and_then(|a| a.tail).unwrap_or(0.3);
+    let total = js_round(FS * (plan.end + tail)) as usize;
     let mut out = vec![0f32; total];
     render_blocks(&mut voice, &mut out);
     Ok(Spoken { out, plan, shown: shown.join(" | ") })
 }
 
-/// A list of sentences in one process. `render texts <jobs.json> <outdir> [--phones] [--jobs n]`.
-/// The jobs are `[{"stem","text","body"}, …]`. `CHIMERA_SPEECH_STYLE` applies, as for `render text`.
+/// A list of sentences in one process.
+/// `render texts <jobs.json> <outdir> [--phones] [--jobs n] [--profile file.json|preset:name]`.
+/// Jobs accept `{"stem","text","body"?,"profile"?,"f0_hz"?,"rate"?,"accent"?,"t0"?,"tail"?,"f0_track"?,"seg_durs"?}`.
 pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let jobs_path = arg(a, 0, "");
     let out_dir = arg(a, 1, "out/texts");
     if jobs_path.is_empty() {
-        return Err("usage: render texts <jobs.json> <outdir> [--phones] [--jobs n]".into());
+        return Err("usage: render texts <jobs.json> <outdir> [--phones] [--jobs n] [--profile file.json|preset:name]".into());
     }
     let phones = a.iter().any(|s| s == "--phones");
     let jobs_n = a.windows(2).find(|w| w[0] == "--jobs").and_then(|w| w[1].parse::<usize>().ok());
+    let default_profile = match a.windows(2).find(|w| w[0] == "--profile").map(|w| w[1].as_str()) {
+        Some(spec) => Some(load_profile(spec)?),
+        None => None,
+    };
     let raw = std::fs::read_to_string(jobs_path).map_err(|e| format!("{jobs_path}: {e}"))?;
     let jobs: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(|e| format!("{jobs_path}: {e}"))?;
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
@@ -388,9 +526,67 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                     }
                     let job = &jobs[i];
                     let Some(text) = job.get("text").and_then(|v| v.as_str()) else { continue };
-                    let body_name = job.get("body").and_then(|v| v.as_str()).unwrap_or("male");
                     let stem = job.get("stem").and_then(|v| v.as_str()).unwrap_or("out");
-                    match say(&g, text, body_name) {
+                    let mix = match job.get("body") {
+                        Some(v) => match serde_json::from_value::<BodyMix>(v.clone()) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                errors.lock().unwrap().push(format!("{stem}: body: {e}"));
+                                continue;
+                            }
+                        },
+                        None => BodyMix::MALE,
+                    };
+                    let job_profile: Option<VoiceProfile> = match job.get("profile") {
+                        Some(serde_json::Value::String(spec)) => match load_profile(spec) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                continue;
+                            }
+                        },
+                        Some(v @ serde_json::Value::Object(_)) => match serde_json::from_value::<VoiceProfile>(v.clone()) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                errors.lock().unwrap().push(format!("{stem}: profile: {e}"));
+                                continue;
+                            }
+                        },
+                        _ => default_profile.clone(),
+                    };
+                    let f0_track = job.get("f0_track").and_then(|v| v.as_array()).map(|arr| {
+                        arr.iter()
+                            .filter_map(|pt| {
+                                let a = pt.as_array()?;
+                                Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    let seg_durs = job.get("seg_durs").and_then(|v| v.as_array()).map(|arr| {
+                        arr.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()
+                    });
+                    let align = AlignOverride {
+                        t0: job.get("t0").and_then(|v| v.as_f64()),
+                        tail: job.get("tail").and_then(|v| v.as_f64()),
+                        f0_hz: job.get("f0_hz").and_then(|v| v.as_f64()),
+                        rate: job.get("rate").and_then(|v| v.as_f64()),
+                        accent: job.get("accent").and_then(|v| v.as_f64()),
+                        f0_track,
+                        seg_durs,
+                    };
+                    let has_align = align.t0.is_some()
+                        || align.tail.is_some()
+                        || align.f0_hz.is_some()
+                        || align.rate.is_some()
+                        || align.accent.is_some()
+                        || align.f0_track.is_some()
+                        || align.seg_durs.is_some();
+                    let res = if job_profile.is_none() && !has_align {
+                        say_phrases_with_profile(&g.to_phrases(text), mix, true, None, None)
+                    } else {
+                        say_with_profile(&g, text, mix, job_profile.as_ref(), has_align.then_some(&align))
+                    };
+                    match res {
                         Ok(s) => {
                             let file = format!("{out_dir}/{stem}.wav");
                             if let Err(e) = ctx.write_wav(&file, &s.out) {
@@ -418,25 +614,47 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// English text through G2P and the phrase planner. `render text <out> ["Text."] [body] [--phones]`
+/// English text through G2P and the phrase planner.
+/// `render text <out> ["Text."] [body] [--phones] [--profile file.json|preset:name]`
 pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
-    let name = arg(a, 0, "out/text");
-    let text = arg(a, 1, "Hello world.");
-    let body_name = arg(a, 2, "male");
+    let mut pos: Vec<&str> = Vec::new();
+    let mut phones = false;
+    let mut profile_spec: Option<&str> = None;
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] == "--phones" {
+            phones = true;
+            i += 1;
+        } else if a[i] == "--profile" && i + 1 < a.len() {
+            profile_spec = Some(a[i + 1].as_str());
+            i += 2;
+        } else {
+            pos.push(a[i].as_str());
+            i += 1;
+        }
+    }
+    let name = pos.first().copied().unwrap_or("out/text");
+    let text = pos.get(1).copied().unwrap_or("Hello world.");
+    let body_name = pos.get(2).copied().unwrap_or("male");
     if text.chars().any(is_han) {
         return mandarin_text(ctx, name, text, body_name);
     }
     if text.chars().any(is_kana) && !text.chars().any(|c| c.is_ascii_alphabetic()) {
         return japanese_text(ctx, name, text, body_name);
     }
+    let profile = match profile_spec {
+        Some(spec) => Some(load_profile(spec)?),
+        None => None,
+    };
     let g = g2p()?;
     let t = Instant::now();
-    let s = say(&g, text, body_name)?;
+    let mix = body_mix(body_name)?;
+    let s = say_with_profile(&g, text, mix, profile.as_ref(), None)?;
     let ms = ms_since(t);
     println!("{}", s.shown);
     let file = wav_name(name);
     ctx.write_wav(&file, &s.out)?;
-    if a.get(3).is_some_and(|x| x == "--phones") {
+    if phones {
         let phones: Vec<_> = s.plan.segments.iter().map(|p| serde_json::json!([p.ipa, p.stress, p.t0, p.t1])).collect();
         let path = format!("{}.json", file.trim_end_matches(".wav"));
         std::fs::write(&path, serde_json::to_string(&phones).unwrap()).map_err(|e| format!("{path}: {e}"))?;

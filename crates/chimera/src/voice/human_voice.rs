@@ -3,9 +3,10 @@
 //! AudioWorklet, a DAW's audio thread) and offline, sample for sample.
 
 use super::human_airway::{HumanAirway, constructor_noise_gain};
+use super::profile::{ArticSettingBias, VoiceProfile};
 use crate::airway::decimator::Decimator;
 use crate::anatomy::geom::Vec2;
-use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanBody, N_ARTIC};
+use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanArtic, HumanBody, N_ARTIC};
 use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
 use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, smoothstep, sqrt, tanh};
@@ -480,6 +481,8 @@ pub struct HumanVoice {
     phrase_t1: f64,
     /// Kinematic zipper glottis configuration (disabled by default; enabled in spoken English).
     zipper: ZipperConfig,
+    /// Habitual speaker articulatory setting offsets (zero by default, bit-identical when zero).
+    setting_bias: ArticSettingBias,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -565,6 +568,7 @@ impl HumanVoice {
             phrase_t0: f64::MAX,
             phrase_t1: 0.0,
             zipper: ZipperConfig::off(),
+            setting_bias: ArticSettingBias::default(),
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -863,6 +867,157 @@ impl HumanVoice {
         self.apply_source();
     }
 
+    /// Apply a physical speaker identity [`VoiceProfile`] without allocating.
+    ///
+    /// Unset (`None`) fields leave the current voice state untouched, so an empty profile is a
+    /// bit-identical no-op. Call after [`Self::set_spoken_english`] when sculpting a spoken voice.
+    pub fn apply_voice_profile(&mut self, profile: &VoiceProfile) {
+        if profile.is_empty() {
+            return;
+        }
+        let p = profile.clamped();
+        self.airway.set_profile_tract_scales(p.pharynx_scale, p.oral_scale, p.trachea_scale, p.nasal_scale, p.nasal_coupling);
+        self.airway.set_profile_biomimetic_overrides(p.vallecula_scale, p.sphenoid_scale, p.thermal_loss_scale, p.trachea_rad);
+        if p.pharynx_wall_r.is_some() || p.oral_wall_r.is_some() || p.wall_mass_scale.is_some() {
+            let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
+            let mut or = if self.spoken { SPOKEN_ORAL_WALL } else { WALL_CHEEK };
+            if let Some(r) = p.pharynx_wall_r {
+                ph.resistance *= r;
+            }
+            if let Some(r) = p.oral_wall_r {
+                or.resistance *= r;
+            }
+            if let Some(m) = p.wall_mass_scale {
+                ph.mass *= m;
+                or.mass *= m;
+            }
+            self.airway.set_pharynx_oral_walls(ph, or);
+        }
+        if let Some(lr) = p.lip_radiation {
+            let rl = self.airway.rad_lips;
+            self.airway.net.set_lip_radiation(rl, lr);
+        }
+        if let Some(v) = p.larynx_offset {
+            self.setting_bias.larynx = v;
+        }
+        if let Some(v) = p.root_offset {
+            self.setting_bias.root = v;
+        }
+        if let Some(v) = p.velum_bias {
+            self.setting_bias.velum = v;
+        }
+        if let Some(v) = p.jaw_offset {
+            self.setting_bias.jaw = v;
+        }
+        if let Some(v) = p.lip_prot_offset {
+            self.setting_bias.lip_prot = v;
+        }
+        if let Some(e) = p.epilarynx {
+            let mut rest = ArticPatch::default();
+            rest.set(ArticKey::Epilarynx, e);
+            self.set_articulation(&rest, None);
+            if self.clock == 0.0 {
+                self.artic.snap(&rest);
+            }
+        }
+        if let Some(f0) = p.f0_hz {
+            self.source.f0 = f0;
+            if self.clock == 0.0 {
+                self.f0 = f0;
+            }
+        }
+        if let Some(v) = p.pressure {
+            self.source.pressure = v;
+        }
+        if let Some(v) = p.tension {
+            self.source.tension = v;
+        }
+        if let Some(v) = p.brightness {
+            self.source.brightness = v;
+        }
+        if let Some(v) = p.breathiness {
+            self.source.breathiness = v;
+        }
+        if let Some(v) = p.roughness {
+            self.source.roughness = v;
+        }
+        if let Some(d) = p.oq_delta {
+            let base_oq = if self.spoken && !self.male_presence { 0.08 } else { 0.0 };
+            self.open_quotient_offset = clamp(base_oq + d, -0.20, 0.26);
+        }
+        if let Some(c) = p.chink_scale {
+            self.chink_scale = c;
+        }
+        if let Some(s) = p.sheen_scale {
+            self.sheen_scale = s;
+        }
+        if p.zipper_wedge_ms.is_some()
+            || p.return_fillet_ms.is_some()
+            || p.skew2.is_some()
+            || p.mucosal_lag.is_some()
+            || p.tail_creak.is_some()
+        {
+            let mut z = self.zipper;
+            if let Some(v) = p.zipper_wedge_ms {
+                z.zipper_wedge = v;
+            }
+            if let Some(v) = p.return_fillet_ms {
+                z.return_fillet_ms = v;
+            }
+            if let Some(v) = p.skew2 {
+                z.skew2 = v;
+            }
+            if let Some(v) = p.mucosal_lag {
+                z.mucosal_lag = v;
+            }
+            if let Some(v) = p.tail_creak {
+                z.tail_creak = v;
+            }
+            self.set_zipper_config(z);
+        }
+        self.apply_source();
+        if self.clock == 0.0 {
+            let x = self.effective_artic();
+            self.airway.apply(&x, 0.0);
+            self.airway.net.snap_to_targets();
+        }
+    }
+
+    /// Clear speaker-profile airway/setting offsets and restore the current mode's defaults.
+    pub fn clear_voice_profile(&mut self) {
+        self.setting_bias = ArticSettingBias::default();
+        self.airway.reset_profile_scales();
+        let spoken = self.spoken;
+        self.set_spoken_english(spoken);
+    }
+
+    /// Current articulation with any speaker-profile habitual setting bias applied.
+    /// Returns `self.artic.x` untouched (bit-identical) when no setting bias is active.
+    #[inline]
+    fn effective_artic(&self) -> HumanArtic {
+        let mut x = self.artic.x;
+        if !self.setting_bias.is_zero() {
+            if self.setting_bias.larynx != 0.0 {
+                x.larynx = clamp(x.larynx + self.setting_bias.larynx, -1.6, 1.8);
+            }
+            if self.setting_bias.root != 0.0 {
+                x.root = clamp(x.root + self.setting_bias.root, -1.5, 1.5);
+            }
+            if self.setting_bias.velum > 0.0 {
+                // Voicing-gated subtle nasalization so voiceless oral stop seals stay airtight.
+                let v = smoothstep(0.25, 0.70, self.glottis.voicing);
+                x.velum = clamp(x.velum + self.setting_bias.velum * v, 0.0, 1.2);
+            }
+            if self.setting_bias.jaw != 0.0 {
+                x.jaw = clamp(x.jaw + self.setting_bias.jaw, -0.2, 2.8);
+            }
+            if self.setting_bias.lip_prot != 0.0 {
+                x.lip_prot = clamp(x.lip_prot + self.setting_bias.lip_prot, -0.2, 1.6);
+            }
+        }
+        x
+    }
+
     /// Add gestures (times on the voice clock).
     pub fn schedule(&mut self, gestures: &[Gesture]) {
         if self.spoken {
@@ -1090,10 +1245,10 @@ impl HumanVoice {
         if self.spoken {
             self.airway.set_glottal_drive(self.glottis.voicing, self.glottis.params.abduction);
         }
-        let x = self.artic.x;
+        let x = self.effective_artic();
         self.airway.apply(&x, dt);
         if self.enforce_contacts() {
-            let x = self.artic.x;
+            let x = self.effective_artic();
             self.airway.reapply(&x);
         }
         self.airway.net.begin_block(self.ctrl_every);

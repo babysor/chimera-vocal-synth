@@ -16,6 +16,7 @@ use crate::creatures::types::CreatureDef;
 use crate::creatures::voice::{CreatureTelemetry, CreatureVoice};
 use crate::phonetics::beatbox::{BeatStep, MAX_SOUND_GESTURES};
 use crate::voice::human_voice::{HumanVoice, SourcePatch, SpeechTuningPatch, VoiceTelemetry, oversample_for};
+use crate::voice::profile::VoiceProfile;
 
 /// Samples per sub-block: the browser's render quantum, kept for every host.
 pub const SUB_BLOCK: usize = 128;
@@ -146,6 +147,17 @@ impl Engine {
     /// Apply live spoken-English tuning overrides without allocating.
     pub fn set_speech_tuning(&mut self, values: &SpeechTuningPatch) {
         self.voice.set_speech_tuning(values);
+    }
+
+    /// Apply a physical speaker identity profile without allocating (body switches still go
+    /// through [`Self::set_body`] / [`Self::install_voice`]).
+    pub fn set_voice_profile(&mut self, profile: &VoiceProfile) {
+        self.voice.apply_voice_profile(profile);
+    }
+
+    /// Reset speaker-profile overrides back to the current body's baseline.
+    pub fn clear_voice_profile(&mut self) {
+        self.voice.clear_voice_profile();
     }
 
     /// Bend the voice's pitch by this ratio (1: none), on top of whatever it is singing.

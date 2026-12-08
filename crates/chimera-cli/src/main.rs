@@ -18,7 +18,8 @@ const USAGE: &str = "\
 usage: chimera <command> [args] [--float]
 
   render speech  <out> [\"ipa / ipa\"] [male|female|child]
-  render text    <out> [\"English text.\"] [male|female|child]
+  render text    <out> [\"English text.\"] [male|female|child] [--phones] [--profile file.json|preset:name]
+  render texts   <jobs.json> <outdir> [--phones] [--jobs n] [--profile file.json|preset:name]
   render turkish <out> [\"Türkçe metin.\"] [male|female|child]
   render finnish <out> [\"Suomenkielinen teksti.\"] [male|female|child]
   render song    [outdir] [male|female|child]

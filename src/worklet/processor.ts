@@ -25,6 +25,13 @@ type Exports = { memory: WebAssembly.Memory } & Record<string, Fn>;
 const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness"];
 const SPEECH_TUNING_KEYS = ["chinkScale", "oqOffset", "f0PerCm", "effortSharp", "sheenScale", "phraseRough", "articZeta", "lipRad", "wallDamping", "turbScale", "nasalOpen"];
+const VOICE_PROFILE_KEYS = [
+  "pharynxScale", "oralScale", "tracheaScale", "nasalScale", "valleculaScale", "sphenoidScale", "nasalCoupling",
+  "pharynxWallR", "oralWallR", "wallMassScale", "thermalLossScale", "lipRadiation", "tracheaRad",
+  "larynxOffset", "epilarynx", "rootOffset", "velumBias", "jawOffset", "lipProtOffset",
+  "pressure", "tension", "brightness", "breathiness", "roughness",
+  "oqDelta", "chinkScale", "zipperWedgeMs", "returnFilletMs", "skew2", "mucosalLag", "sheenScale", "tailCreak",
+];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
 
@@ -139,6 +146,18 @@ class ChimeraProcessor extends AudioWorkletProcessor {
         x.engine_set_speech_tuning(h);
         break;
       }
+      case "voiceProfile": {
+        const v = this.values();
+        for (const [k, val] of Object.entries(m.profile)) {
+          const i = VOICE_PROFILE_KEYS.indexOf(k);
+          if (i >= 0 && typeof val === "number") v[i] = val;
+        }
+        x.engine_set_voice_profile(h);
+        break;
+      }
+      case "clearVoiceProfile":
+        x.engine_clear_voice_profile(h);
+        break;
       case "gate":
         x.engine_set_gate(h, m.level);
         break;

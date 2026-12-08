@@ -1055,6 +1055,15 @@ impl AirwayNetwork {
         }
     }
 
+    /// Set target total length of one tube without altering its areas (zero allocation).
+    pub fn set_tube_length(&mut self, t: Tube, length: f64) {
+        self.tube_length[t.index] = length;
+        let d = length / t.n as f64;
+        for i in 0..t.n {
+            self.dx_target[t.node(i)] = d;
+        }
+    }
+
     pub fn set_node_area_target(&mut self, node: usize, area: f64) {
         self.area_target[node] = js_max(0.0, area);
         self.amin_target[node] = self.area_target[node];

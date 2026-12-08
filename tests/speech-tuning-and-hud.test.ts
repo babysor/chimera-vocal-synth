@@ -97,6 +97,42 @@ describe("engine_set_speech_tuning (WASM)", () => {
     }
     expect(maxDiff).toBeGreaterThan(1e-3);
   });
+
+  test("engine_set_voice_profile empty patch is bit-identical and sculpted profile produces finite distinct audio", () => {
+    const renderProfile = (patch?: Record<number, number>): Float32Array => {
+      const mod = new WebAssembly.Module(bytes);
+      const x = new WebAssembly.Instance(mod, {}).exports as { memory: WebAssembly.Memory } & Record<string, Fn>;
+      const h = x.engine_new(48000);
+      x.engine_set_spoken_english(h, 1);
+      if (patch) {
+        const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 32);
+        vals.fill(NaN);
+        for (const [k, v] of Object.entries(patch)) vals[Number(k)] = v;
+        x.engine_set_voice_profile(h);
+      }
+      x.engine_set_gate(h, 1.0);
+      const total = 4800;
+      const out = new Float32Array(total);
+      for (let i = 0; i < total; i += 128) {
+        const n = Math.min(128, total - i);
+        const p = x.engine_render(h, n);
+        out.set(new Float32Array(x.memory.buffer, p, n), i);
+      }
+      x.engine_free(h);
+      return out;
+    };
+    const base = renderProfile();
+    const noop = renderProfile({});
+    for (let i = 0; i < base.length; i++) expect(noop[i]).toBe(base[i]);
+    // pharynxScale=1.12 (0), oralScale=1.06 (1), larynxOffset=-0.4 (13), zipperWedgeMs=0.30 (26)
+    const sculpted = renderProfile({ 0: 1.12, 1: 1.06, 13: -0.4, 26: 0.30 });
+    let maxDiff = 0;
+    for (let i = 0; i < sculpted.length; i++) {
+      expect(Number.isFinite(sculpted[i])).toBe(true);
+      maxDiff = Math.max(maxDiff, Math.abs(sculpted[i] - base[i]));
+    }
+    expect(maxDiff).toBeGreaterThan(1e-3);
+  });
 });
 
 describe("Spoken-English tuning presets & BiomechTracker", () => {

@@ -1,0 +1,386 @@
+//! Physical speaker identity (`VoiceProfile`): a low-dimensional, interpretable set of anatomical,
+//! acoustic-wall, articulatory-setting, and glottal-source parameters for sculpting or cloning a
+//! human voice without samples or neural audio.
+//!
+//! Leaving all fields `None` (`VoiceProfile::default()`) leaves the voice bit-identical to the
+//! underlying body/spoken-English baseline. Every numeric field is clamped to safe physiological
+//! and CFL-safe bounds when applied; applying a profile allocates nothing.
+
+use crate::anatomy::human::BodyMix;
+use crate::math::clamp;
+use serde::{Deserialize, Serialize};
+
+/// Habitual pharyngeal / velopharyngeal articulatory setting offsets applied on top of scored
+/// gestures before computing airway areas (Laver 1980 vocal settings).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ArticSettingBias {
+    /// Habitual larynx height offset (cm, template scale; − = lowered/warm, + = raised/bright).
+    pub larynx: f64,
+    /// Habitual tongue root advance (+) / retraction (−) (cm, template scale).
+    pub root: f64,
+    /// Voicing-gated velopharyngeal opening bias (cm², template scale; 0 on unvoiced stops).
+    pub velum: f64,
+    /// Habitual jaw opening offset (cm, template scale).
+    pub jaw: f64,
+    /// Habitual lip protrusion offset (cm, template scale).
+    pub lip_prot: f64,
+}
+
+impl ArticSettingBias {
+    #[inline]
+    pub fn is_zero(&self) -> bool {
+        self.larynx == 0.0 && self.root == 0.0 && self.velum == 0.0 && self.jaw == 0.0 && self.lip_prot == 0.0
+    }
+}
+
+/// Pure-physical speaker identity profile.
+///
+/// Designed for both human voice sculpting ("捏音色") and automated analysis-by-synthesis cloning
+/// against real speaker recordings. Every field is optional so partial JSON patches work cleanly
+/// and `VoiceProfile::default()` is a guaranteed bit-identical no-op.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceProfile {
+    /// Optional human-readable speaker or preset name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Calibrated anatomical base (`"male"`, `"female"`, `"child"`, or `{ "female": f, "child": c }`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<BodyMix>,
+
+    // ---- Speaking register & prosody (used by speech planner / CLI) ----
+    /// Habitual speaking median F0 (Hz; 60..340).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f0_hz: Option<f64>,
+    /// Prosodic F0 excursion depth (default spoken 0.22; 0.08..0.45).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<f64>,
+    /// Speaking rate multiplier relative to default reading rate (0.72..1.30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+
+    // ---- Acoustic tract & side-cavity proportions (VTLN without shifting consonant places) ----
+    /// Multiplicative acoustic pharynx length scale (0.80..1.25; 1.0 = default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pharynx_scale: Option<f64>,
+    /// Multiplicative acoustic oral cavity length scale (0.82..1.22; 1.0 = default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oral_scale: Option<f64>,
+    /// Multiplicative subglottal trachea length scale (0.75..1.35; 1.0 = default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trachea_scale: Option<f64>,
+    /// Multiplicative nasal passage length scale (0.75..1.35; 1.0 = default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nasal_scale: Option<f64>,
+    /// Multiplier on epiglottic vallecula neck area (~5 kHz trough; 0.0..2.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vallecula_scale: Option<f64>,
+    /// Multiplier on sphenoid sinus neck area (~1 kHz nasal pole/zero; 0.0..2.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sphenoid_scale: Option<f64>,
+    /// Multiplier on velopharyngeal port coupling area during nasals (0.35..1.80).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nasal_coupling: Option<f64>,
+
+    // ---- Wall, viscothermal & radiation acoustics ----
+    /// Multiplier on pharynx yielding-wall resistance (0.35..2.40; controls B1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pharynx_wall_r: Option<f64>,
+    /// Multiplier on oral yielding-wall resistance (0.35..2.40; controls B1/B2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oral_wall_r: Option<f64>,
+    /// Multiplier on pharynx and oral soft-tissue wall mass (0.60..1.60).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_mass_scale: Option<f64>,
+    /// Multiplier on passive RC viscothermal high-frequency wall loss (0.0..2.50).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_loss_scale: Option<f64>,
+    /// Absolute Flanagan lip radiation aperture multiplier (0.60..2.40; spoken default 1.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_radiation: Option<f64>,
+    /// Absolute trachea/chest-wall radiation fraction (0.0..0.50; spoken default 0.18).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trachea_rad: Option<f64>,
+
+    // ---- Habitual articulatory setting (Laver vocal posture) ----
+    /// Habitual larynx height offset in template cm (−1.0..+1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub larynx_offset: Option<f64>,
+    /// Resting epilaryngeal narrowing 0..1 (spoken default 0.8; controls 2.5–3.5 kHz ring).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epilarynx: Option<f64>,
+    /// Habitual tongue-root offset in template cm (−0.65..+0.65; − retracted/dark, + advanced/clear).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_offset: Option<f64>,
+    /// Voicing-gated habitual velopharyngeal opening bias in cm² (0.0..0.25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub velum_bias: Option<f64>,
+    /// Habitual jaw opening offset in template cm (−0.20..+0.25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jaw_offset: Option<f64>,
+    /// Habitual lip protrusion offset in template cm (−0.25..+0.35).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_prot_offset: Option<f64>,
+
+    // ---- Glottal source & dynamic zipper characteristics ----
+    /// Subglottal speaking pressure (cmH₂O; 5.0..10.5; default 7.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<f64>,
+    /// Fold tension / adduction (0.15..0.85; default 0.50).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tension: Option<f64>,
+    /// Fold closing brightness (0.0..0.80; default 0.25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f64>,
+    /// Glottal breathiness (0.0..0.35; spoken default 0.08).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breathiness: Option<f64>,
+    /// Baseline roughness / hoarseness (0.0..0.35; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    /// Additive delta on spoken modal open-quotient offset (−0.18..+0.18).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oq_delta: Option<f64>,
+    /// Posterior glottal chink scale (0.0..1.50; spoken default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chink_scale: Option<f64>,
+    /// Birkholz–Titze anterior-posterior zipper closure duration (ms; 0.06..0.55; default 0.24).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zipper_wedge_ms: Option<f64>,
+    /// Glottal contact return-phase fillet (ms; 0.02..0.24; default 0.095).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_fillet_ms: Option<f64>,
+    /// Zipper mucosal closing edge steepness (0.38..0.92; default 0.649/0.66).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skew2: Option<f64>,
+    /// Zipper mucosal wave phase lag (−0.06..+0.08; default 0.02/0.01).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mucosal_lag: Option<f64>,
+    /// Closed-phase aspiration sheen multiplier (0.0..2.20; spoken default 0.78).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheen_scale: Option<f64>,
+    /// Phrase-final low-OQ creak strength (0.0..0.70; spoken default 0.28).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_creak: Option<f64>,
+}
+
+/// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
+pub const VOICE_PROFILE_WASM_LEN: usize = 32;
+
+impl VoiceProfile {
+    /// Whether no engine or planner override is set.
+    pub fn is_empty(&self) -> bool {
+        self.base.is_none()
+            && self.f0_hz.is_none()
+            && self.accent.is_none()
+            && self.rate.is_none()
+            && self.pharynx_scale.is_none()
+            && self.oral_scale.is_none()
+            && self.trachea_scale.is_none()
+            && self.nasal_scale.is_none()
+            && self.vallecula_scale.is_none()
+            && self.sphenoid_scale.is_none()
+            && self.nasal_coupling.is_none()
+            && self.pharynx_wall_r.is_none()
+            && self.oral_wall_r.is_none()
+            && self.wall_mass_scale.is_none()
+            && self.thermal_loss_scale.is_none()
+            && self.lip_radiation.is_none()
+            && self.trachea_rad.is_none()
+            && self.larynx_offset.is_none()
+            && self.epilarynx.is_none()
+            && self.root_offset.is_none()
+            && self.velum_bias.is_none()
+            && self.jaw_offset.is_none()
+            && self.lip_prot_offset.is_none()
+            && self.pressure.is_none()
+            && self.tension.is_none()
+            && self.brightness.is_none()
+            && self.breathiness.is_none()
+            && self.roughness.is_none()
+            && self.oq_delta.is_none()
+            && self.chink_scale.is_none()
+            && self.zipper_wedge_ms.is_none()
+            && self.return_fillet_ms.is_none()
+            && self.skew2.is_none()
+            && self.mucosal_lag.is_none()
+            && self.sheen_scale.is_none()
+            && self.tail_creak.is_none()
+    }
+
+    /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
+    pub fn clamped(&self) -> Self {
+        let c = |v: Option<f64>, lo: f64, hi: f64| v.filter(|x| x.is_finite()).map(|x| clamp(x, lo, hi));
+        Self {
+            name: self.name.clone(),
+            base: self.base.map(|b| BodyMix::new(b.female, b.child)),
+            f0_hz: c(self.f0_hz, 60.0, 340.0),
+            accent: c(self.accent, 0.08, 0.45),
+            rate: c(self.rate, 0.72, 1.30),
+            pharynx_scale: c(self.pharynx_scale, 0.80, 1.25),
+            oral_scale: c(self.oral_scale, 0.82, 1.22),
+            trachea_scale: c(self.trachea_scale, 0.75, 1.35),
+            nasal_scale: c(self.nasal_scale, 0.75, 1.35),
+            vallecula_scale: c(self.vallecula_scale, 0.0, 2.50),
+            sphenoid_scale: c(self.sphenoid_scale, 0.0, 2.50),
+            nasal_coupling: c(self.nasal_coupling, 0.35, 1.80),
+            pharynx_wall_r: c(self.pharynx_wall_r, 0.35, 2.40),
+            oral_wall_r: c(self.oral_wall_r, 0.35, 2.40),
+            wall_mass_scale: c(self.wall_mass_scale, 0.60, 1.60),
+            thermal_loss_scale: c(self.thermal_loss_scale, 0.0, 2.50),
+            lip_radiation: c(self.lip_radiation, 0.60, 2.40),
+            trachea_rad: c(self.trachea_rad, 0.0, 0.50),
+            larynx_offset: c(self.larynx_offset, -1.0, 1.0),
+            epilarynx: c(self.epilarynx, 0.0, 1.0),
+            root_offset: c(self.root_offset, -0.65, 0.65),
+            velum_bias: c(self.velum_bias, 0.0, 0.25),
+            jaw_offset: c(self.jaw_offset, -0.20, 0.25),
+            lip_prot_offset: c(self.lip_prot_offset, -0.25, 0.35),
+            pressure: c(self.pressure, 5.0, 10.5),
+            tension: c(self.tension, 0.15, 0.85),
+            brightness: c(self.brightness, 0.0, 0.80),
+            breathiness: c(self.breathiness, 0.0, 0.35),
+            roughness: c(self.roughness, 0.0, 0.35),
+            oq_delta: c(self.oq_delta, -0.18, 0.18),
+            chink_scale: c(self.chink_scale, 0.0, 1.50),
+            zipper_wedge_ms: c(self.zipper_wedge_ms, 0.06, 0.55),
+            return_fillet_ms: c(self.return_fillet_ms, 0.02, 0.24),
+            skew2: c(self.skew2, 0.38, 0.92),
+            mucosal_lag: c(self.mucosal_lag, -0.06, 0.08),
+            sheen_scale: c(self.sheen_scale, 0.0, 2.20),
+            tail_creak: c(self.tail_creak, 0.0, 0.70),
+        }
+    }
+
+    /// Decode the 32 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
+    pub fn from_wasm_slice(v: &[f64]) -> Self {
+        let opt = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
+        Self {
+            pharynx_scale: opt(0),
+            oral_scale: opt(1),
+            trachea_scale: opt(2),
+            nasal_scale: opt(3),
+            vallecula_scale: opt(4),
+            sphenoid_scale: opt(5),
+            nasal_coupling: opt(6),
+            pharynx_wall_r: opt(7),
+            oral_wall_r: opt(8),
+            wall_mass_scale: opt(9),
+            thermal_loss_scale: opt(10),
+            lip_radiation: opt(11),
+            trachea_rad: opt(12),
+            larynx_offset: opt(13),
+            epilarynx: opt(14),
+            root_offset: opt(15),
+            velum_bias: opt(16),
+            jaw_offset: opt(17),
+            lip_prot_offset: opt(18),
+            pressure: opt(19),
+            tension: opt(20),
+            brightness: opt(21),
+            breathiness: opt(22),
+            roughness: opt(23),
+            oq_delta: opt(24),
+            chink_scale: opt(25),
+            zipper_wedge_ms: opt(26),
+            return_fillet_ms: opt(27),
+            skew2: opt(28),
+            mucosal_lag: opt(29),
+            sheen_scale: opt(30),
+            tail_creak: opt(31),
+            ..Default::default()
+        }
+    }
+
+    /// Built-in hand-sculpted physical speaker presets for quick testing and UI demos.
+    pub fn preset(name: &str) -> Option<Self> {
+        match name {
+            "baritone" => Some(Self {
+                name: Some("Warm Baritone".into()),
+                base: Some(BodyMix::MALE),
+                f0_hz: Some(78.0),
+                pharynx_scale: Some(1.09),
+                oral_scale: Some(1.05),
+                trachea_scale: Some(1.10),
+                larynx_offset: Some(-0.45),
+                root_offset: Some(-0.18),
+                epilarynx: Some(0.72),
+                trachea_rad: Some(0.26),
+                pharynx_wall_r: Some(1.15),
+                thermal_loss_scale: Some(1.15),
+                zipper_wedge_ms: Some(0.28),
+                return_fillet_ms: Some(0.11),
+                skew2: Some(0.62),
+                tail_creak: Some(0.42),
+                ..Default::default()
+            }),
+            "crisp_tenor" => Some(Self {
+                name: Some("Crisp Tenor".into()),
+                base: Some(BodyMix::MALE),
+                f0_hz: Some(118.0),
+                pharynx_scale: Some(0.93),
+                oral_scale: Some(0.95),
+                larynx_offset: Some(0.28),
+                epilarynx: Some(0.88),
+                brightness: Some(0.32),
+                zipper_wedge_ms: Some(0.19),
+                return_fillet_ms: Some(0.075),
+                skew2: Some(0.72),
+                lip_radiation: Some(1.65),
+                thermal_loss_scale: Some(0.80),
+                ..Default::default()
+            }),
+            "warm_alto" => Some(Self {
+                name: Some("Warm Alto".into()),
+                base: Some(BodyMix::FEMALE),
+                f0_hz: Some(152.0),
+                pharynx_scale: Some(1.08),
+                oral_scale: Some(1.04),
+                larynx_offset: Some(-0.35),
+                epilarynx: Some(0.72),
+                pharynx_wall_r: Some(1.20),
+                oral_wall_r: Some(1.15),
+                trachea_rad: Some(0.24),
+                zipper_wedge_ms: Some(0.28),
+                return_fillet_ms: Some(0.11),
+                oq_delta: Some(-0.03),
+                sheen_scale: Some(0.65),
+                ..Default::default()
+            }),
+            "breathy_soprano" => Some(Self {
+                name: Some("Soft Breathy Soprano".into()),
+                base: Some(BodyMix::FEMALE),
+                f0_hz: Some(212.0),
+                pharynx_scale: Some(0.92),
+                oral_scale: Some(0.94),
+                larynx_offset: Some(0.25),
+                epilarynx: Some(0.65),
+                breathiness: Some(0.14),
+                chink_scale: Some(0.35),
+                oq_delta: Some(0.05),
+                zipper_wedge_ms: Some(0.30),
+                return_fillet_ms: Some(0.12),
+                skew2: Some(0.58),
+                sheen_scale: Some(1.15),
+                ..Default::default()
+            }),
+            "nasal_narrator" => Some(Self {
+                name: Some("Bright Nasal Narrator".into()),
+                base: Some(BodyMix::new(0.25, 0.0)),
+                f0_hz: Some(106.0),
+                pharynx_scale: Some(0.96),
+                oral_scale: Some(0.98),
+                nasal_coupling: Some(1.25),
+                velum_bias: Some(0.07),
+                epilarynx: Some(0.86),
+                brightness: Some(0.30),
+                skew2: Some(0.70),
+                ..Default::default()
+            }),
+            _ => None,
+        }
+    }
+
+    /// Names of all built-in presets.
+    pub const PRESET_NAMES: &'static [&'static str] = &["baritone", "crisp_tenor", "warm_alto", "breathy_soprano", "nasal_narrator"];
+}

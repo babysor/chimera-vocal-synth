@@ -155,6 +155,47 @@ export interface SpeechTuning {
   nasalOpen: number;
 }
 
+/** Pure-physical speaker identity profile (`crates/chimera/src/voice/profile.rs`). */
+export interface VoiceProfile {
+  name?: string;
+  base?: BodyMix | "male" | "female" | "child";
+  f0Hz?: number;
+  accent?: number;
+  rate?: number;
+  pharynxScale?: number;
+  oralScale?: number;
+  tracheaScale?: number;
+  nasalScale?: number;
+  valleculaScale?: number;
+  sphenoidScale?: number;
+  nasalCoupling?: number;
+  pharynxWallR?: number;
+  oralWallR?: number;
+  wallMassScale?: number;
+  thermalLossScale?: number;
+  lipRadiation?: number;
+  tracheaRad?: number;
+  larynxOffset?: number;
+  epilarynx?: number;
+  rootOffset?: number;
+  velumBias?: number;
+  jawOffset?: number;
+  lipProtOffset?: number;
+  pressure?: number;
+  tension?: number;
+  brightness?: number;
+  breathiness?: number;
+  roughness?: number;
+  oqDelta?: number;
+  chinkScale?: number;
+  zipperWedgeMs?: number;
+  returnFilletMs?: number;
+  skew2?: number;
+  mucosalLag?: number;
+  sheenScale?: number;
+  tailCreak?: number;
+}
+
 export interface VoiceTelemetry {
   artic: Float32Array;
   phAreas: Float32Array;
