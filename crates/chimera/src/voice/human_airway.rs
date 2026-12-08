@@ -33,20 +33,15 @@ pub const FRICATION_FADE_AREA: f64 = 0.9;
 /// Nasal-tube viscous multiplier the constructor builds. Spoken English raises it;
 /// singing, creatures and `set_spoken_english(false)` write this back.
 const NASAL_VISCOUS: f64 = 2.5;
-/// Spoken-English nasal mucosa. The constructor wall (mass 1, R 3000, k 1e6) barely
-/// moves at speech frequencies, and v1's milder loss (viscous 5, aperture 0.625,
-/// pole at 2.2 kHz) only took the 3.5–6 kHz nasal error from about +9 dB to +2 / +6 dB.
-/// This setting is heavier mucosa, a smaller nostril, and a lower pole.
-const SPOKEN_NASAL_WALL: WallParams = WallParams { mass: 1.0, resistance: 6200.0, stiffness: 3.5e5 };
-/// Between v1 (5.0, murmur almost unchanged) and the 7.5 that pushed the
-/// female nasal below the speakers at 250 Hz.
-const SPOKEN_NASAL_VISCOUS: f64 = 6.0;
-const SPOKEN_NOSE_APERTURE: f64 = 0.625;
-/// 1.8 kHz: v1's 2.2 kHz left 2–3.5 kHz near +6 dB, and 1.5 kHz with the
-/// heavier wall drove 3.5–6 kHz about 2 dB under the speakers.
-const SPOKEN_NOSE_LP_HZ: f64 = 1800.0;
+/// Spoken-English nasal cavity: keeps the natural open nasal tract and nostril aperture so
+/// /m, n, ŋ/ match human murmur levels and 1–3.5 kHz nasal formants without hyponasality
+/// ("stuffy nose"), while a gentle 3.8 kHz pole pairs with the zipper glottis to tame >4 kHz hiss.
+const SPOKEN_NASAL_WALL: WallParams = WALL_NASAL;
+const SPOKEN_NASAL_VISCOUS: f64 = 2.8;
+const SPOKEN_NOSE_APERTURE: f64 = 1.0;
+const SPOKEN_NOSE_LP_HZ: f64 = 3800.0;
 const NASAL_PERIMETER: f64 = 3.2;
-const SPOKEN_NASAL_PERIMETER: f64 = 4.0;
+const SPOKEN_NASAL_PERIMETER: f64 = 3.2;
 /// How far spoken constriction and teeth noise fall while the folds are
 /// vibrating and adducted. Voiceless /f θ s ʃ/ stay at the 2.10× / 1.55× gains:
 /// their abduction is already past the gate. 0.58 leaves about 0.42 (−7.5 dB)

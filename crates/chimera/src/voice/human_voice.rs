@@ -102,8 +102,11 @@ const FEMALE_LEVEL: f64 = 0.60;
 const SONORANT_SHARP_CUT: f64 = 0.42;
 /// Share of the closed-phase sheen removed on a spoken nasal or approximant.
 const SONORANT_SHEEN_CUT: f64 = 0.50;
-/// Lung-pressure fraction removed on a voiced nasal.
-const NASAL_PRESSURE_CUT: f64 = 0.12;
+/// Overall spoken sonorant shading weight (0.60 preserves close-vowel and nasal openness while
+/// keeping approximant timbre warm under the zipper glottis).
+const SONORANT_SHADE_SCALE: f64 = 0.60;
+/// Lung-pressure fraction removed on a voiced nasal (0 keeps nasal murmur unchoked).
+const NASAL_PRESSURE_CUT: f64 = 0.0;
 /// Spoken-English closed-phase sheen scale (paired with the physical zipper glottis).
 const SPOKEN_SHEEN_SCALE: f64 = 0.86;
 /// Spoken-English acoustic pharynx length multiplier (matches `body.pharynx * 1.07` on the
@@ -1133,7 +1136,7 @@ impl HumanVoice {
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
-        let son = if self.spoken { self.sonorant_shade() } else { 0.0 };
+        let son = if self.spoken { SONORANT_SHADE_SCALE * self.sonorant_shade() } else { 0.0 };
         if son > 0.0 {
             self.glottis.params.closure_sharpness *= 1.0 - SONORANT_SHARP_CUT * son;
         }

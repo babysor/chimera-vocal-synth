@@ -78,9 +78,8 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(oral.stiffness, 3.0e5);
         assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK), "piriform fossa stays the cheek");
         assert_eq!(v.airway.net.tube_wall(v.airway.trachea), Some(chimera::physics::WALL_TRACHEA));
-        let nasal = v.airway.net.tube_wall(v.airway.nasal).expect("spoken nasal mucosa wall");
-        assert_eq!(nasal.resistance, 6200.0);
-        assert_eq!(nasal.stiffness, 3.5e5);
+        let nasal = v.airway.net.tube_wall(v.airway.nasal).expect("spoken nasal wall");
+        assert_eq!(nasal, chimera::physics::WALL_NASAL);
         assert!(v.glottis.params.kinematic_zipper);
         assert!((v.airway.spoken_pharynx_scale() - 1.055).abs() < 1e-9);
         assert_eq!(v.chink_scale(), 0.0);
@@ -331,5 +330,37 @@ fn spoken_voiceless_stop_release_is_audible_and_finite() {
         let i1 = ((p_seg.t1 + 0.025) * 48000.0).min(out.len() as f64) as usize;
         let peak = out[i0..i1].iter().fold(0.0f32, |m, &x| m.max(x.abs()));
         assert!(peak > 0.005 && peak < 0.85, "{body} /p/ release peak {peak} out of range");
+    }
+}
+
+#[test]
+fn spoken_nasal_murmur_is_not_choked_relative_to_vowel() {
+    use chimera::anatomy::human::BodyMix;
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    for (body, f0) in [("male", 84.5), ("female", 168.0)] {
+        let mix: BodyMix = body.into();
+        let plan = plan_utterance(
+            &tokenize_ipa("ˈɑnɑ"),
+            &PlanOptions { body: mix, t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mut v = HumanVoice::new(48000.0, mix.body(), 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(f0));
+        v.schedule(&plan.gestures);
+        let mut out = vec![0.0f32; (48000.0 * (plan.end + 0.15)).round() as usize];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        let rms = |t0: f64, t1: f64| {
+            let i0 = ((t0 + 0.01) * 48000.0) as usize;
+            let i1 = ((t1 - 0.01) * 48000.0).min(out.len() as f64) as usize;
+            let s = &out[i0.min(out.len())..i1.min(out.len())];
+            (s.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / s.len().max(1) as f64).sqrt()
+        };
+        let n_seg = plan.segments.iter().find(|s| s.ipa == "n").expect("n segment");
+        let v_seg = plan.segments.iter().find(|s| s.kind == "vowel").expect("vowel segment");
+        let rel_db = 20.0 * (rms(n_seg.t0, n_seg.t1) / rms(v_seg.t0, v_seg.t1).max(1e-8)).log10();
+        assert!(rel_db > -14.0, "{body} /n/ is hyponasally choked ({rel_db:.1} dB re /ɑ/)");
     }
 }
