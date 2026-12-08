@@ -6240,3 +6240,30 @@ full `D60 Clean`, disjoint `Rep30 Clean`).
   - **Track B1 (`b1-rhythm`, 10 variants) & global `rate 0.90–1.04` sweeps**: raising reading `rate` (`0.86 → 0.92 / 0.94 / 0.98 / 1.04`, optionally with `articSpeed 1.08–1.25`) slashed TSP Rhythm (`0.928 → 0.555–0.760`), TSP Total (`0.477 → 0.396–0.415`), EndVQ (`0.624 → 0.548–0.584`), Step-0 DurRatio (`1.324× → 1.133–1.252×`), and `SV_t5` (`0.1515 → 0.1442–0.1483`), but systematically degraded unseen Clean WER and UTMOS on the current FDTD/ParametricGlottis voice (Stage 2 `rate 0.92`: Subset-A `3.16% → 4.98%` `6+24/602`, D60 Clean `5.90% → 8.63%`, Rep30 Clean `5.20% → 8.09%`; `rate 0.94 + articSpeed 1.10`: Subset-A `5.98%` `16+20/602`, D60 Clean `6.76%`, Rep30 Clean `8.09%`, UTMOS `3.824 → 3.808`). Vowel-only compression (`b1_rate`/`b1_mid`/`b1_soft`) hit the same articulatory target-undershoot wall (`see→say`, `warm→worm`, `round→own`). Revisit higher reading rates once Track A's physical glottis/bandwidth upgrade lands.
   - **Track B2 (`b2-coartic`, 9 variants)**: wider vowel-consonant overlap (`ramp 0.78`) and alveolar V-to-V retargeting cut plateaus (`47.0/42.4% → 44.6/40.2%`) but spiked Train40 WER to `9–12/302` and cut UTMOS; unstressed undershoot (`0.20–0.34`) missed D20 Clean (`16/235`); labial-only `tb+jaw` crossfade was mixed/marginal (`Train40 UTMOS +0.009`, `STEP0 UTMOS −0.015`, `L1–3 +0.002`, `EndVQ +0.019`).
   - **Track B3 (`b3-breath`, 7 variants)**: per-vowel prominence breath (`b3_slow`) and strong final release (`b3_release`) hurt UTMOS/WER; mid-phrase slow swell (`b3_mid`, `+0.14` with `160 ms` ramps over `34–66%`) improved `MacroF0` (`0.173→0.158`) and `SV_t5` (`0.1515→0.1481`) on Stage 1, but Stage 2 unseen confirmation showed `+5` Subset-A errors (`19→24/602`: train `3→5`, held `16→19`) and `+3` D60 Clean errors (`41→44/695`), so it was not kept.
+
+## Spoken English — neural F0 / duration prosody ceiling probe (`ProsodyNetV3` 246K vs Kokoro-82M `ProsodyPredictor` 22.9M, not kept)
+
+Before committing a neural prosody frontend on the discrete `a6e21d5` gesture planner, we measured
+both a lightweight pure-Rust-ready `int8` predictor and a mature industry predictor on the exact
+same CHIMERA English phoneme stream, evaluated across Stage 1 (TSP 4-Pillar, Step-0 4-sentence
+WavLM/UTMOS, Q16, Redup9, D20) and Stage 2 unseen confirmation (170 utterances: Subset-A 80
+[`train` 40 + `held` 40], D60 Clean, disjoint Rep30 Clean).
+
+- **Models tested (zero speaker overlap with D60 / Rep30 / Step-0)**:
+  1. **Self-trained `ProsodyNetV3` (246,530 params, `257.2 KB` symmetric per-row `int8`)**: `Conv1d(k=5) + 2-layer BiGRU(h=80)` trained on 14,141 MFA-aligned LibriTTS-R utterances (149 speakers from `dev-clean` + disjoint `train-clean-100`, `±8 st` pitch-tracker outlier masking, clean `SmoothL1` loss; best val at epoch 7: `F0 r = 0.546`, `MAE = 2.125 st`, `std_ratio = 0.570`).
+  2. **Industry ceiling oracle — `Kokoro-82M` `PL-BERT + ProsodyPredictor` (22.89M frontend params, Apache-2.0)**: CHIMERA English segments mapped 1-to-1 to Kokoro's US phoneme tokens (`am_michael` / `af_heart`). Mapping sanity check via Kokoro's native vocoder scored **4.31–4.49 UTMOS** (mean `4.391`) on the 4 Step-0 sentences.
+- **Stage 1 + Stage 2 results (driving CHIMERA `a6e21d5` physical tract)**:
+
+  | Predictor driving CHIMERA | Params | Step-0 UTMOS | TSP `f0_corr` (F/M) | Subset-A 80 (UTMOS / WER) | D60 Clean (UTMOS / WER) | Rep30 Clean (UTMOS / WER) |
+  |---|---:|---:|---:|---:|---:|---:|
+  | Rule baseline (`a6e21d5`) | 0 | `3.821` | `0.55 / 0.53` | `3.8239` / **3.16%** (`19/602`) | `3.6470` / `6.47%` (`45/695`) | **3.6554** / `5.20%` (`18/346`) |
+  | `ProsodyNetV3` F0 (native Mode A, `a=0.45`) | 0.25M | `3.830` | `0.59 / 0.58` | `3.8136` / `3.82%` (`23/602`) | `3.6313` / **5.90%** (`41/695`) | `3.6382` / `5.49%` (`19/346`) |
+  | `ProsodyNetV3` F0 (3-pt Mode B, `a=0.65`) | 0.25M | `3.848` | **0.66 / 0.63** | **3.8317** / `4.98%` (`30/602`) | **3.6513** / `6.33%` (`44/695`) | `3.6366` / **4.62%** (`16/346`) |
+  | Kokoro-82M F0 (native Mode A, `a=0.45`) | 22.9M | **3.886** | `0.56 / 0.56` | `3.8198` / `4.65%` (`28/602`) | `3.6393` / `6.62%` (`46/695`) | `3.6379` / `5.20%` (`18/346`) |
+  | Kokoro-82M F0 (3-pt Mode B, `a=0.75`) | 22.9M | `3.819` | `0.54 / 0.54` | `3.8291` / `6.31%` (`38/602`) | `3.6403` / `7.05%` (`49/695`) | `3.6269` / `6.07%` (`21/346`) |
+  | Kokoro-82M F0 + Duration (`a=0.45, d=0.50`) | 22.9M | `3.768` | `0.58 / 0.55` | `3.7917` / `6.15%` (`37/602`) | `3.6012` / `9.50%` (`66/695`) | `3.6368` / `6.65%` (`23/346`) |
+
+- **Decisive findings (not kept on `a6e21d5`; informs Track B next phase on `4c43d3c+`)**:
+  1. **Predictor size is not the bottleneck for F0-only control**: scaling 90× from 246K BiGRU to 22.9M Kokoro-82M `ProsodyPredictor` hit the exact same Stage 2 ceiling (`Subset-A UTMOS +0.005..+0.008`, `D60 UTMOS ±0.004`, with `+1.5..+3.1 pp` Subset-A Clean WER cost). While F0-only clearly lifts human F0 correlation (`0.53/0.55 → 0.63/0.66`) and multi-phrase expressiveness (`s0_f2` `+0.14..+0.16` UTMOS), leaving the 17 discrete static articulatory targets untouched caps overall naturalness.
+  2. **Duration speed-up is physically coupled to continuous coarticulation**: even Kokoro-82M's studio duration predictor (`1.23×` Step-0 ratio, `L1–3 0.5095 → 0.4967`) degraded `D60 Clean WER` `6.47% → 9.50%` (`45 → 66/695`) and `D60 UTMOS` `3.647 → 3.601` when applied to rigid piecewise-constant phoneme gestures.
+  3. **Next direction (Track B on top of Track A `4c43d3c+`)**: focus Track B on **continuous articulatory coarticulation / vowel-plateau reduction coupled with timing, F0, and smooth phrase breath** on top of the new dynamic zipper-glottis / open-nasal / B1 physical engine (`4c43d3c`).
