@@ -1,11 +1,10 @@
 /**
- * CHIMERA // SPEAK — dedicated anatomical speech studio UI (crzytooth-inspired).
- * Replaces the legacy WarGames multi-tab UI (Sing / Play / Beatbox / Bestiary) for standalone browser use:
- * - Left hero stage: real BodyParts3D CT 3D anatomy + translucent throat/mouth + 6 draggable handles + biomechanical HUD
- * - Right console: Speak text/IPA input, ALL 12 newly introduced Spoken-English variables visible & tunable live,
- *   and a compact switchable diagnostics strip (Gestural Score / Tube & Folds / Quick IPA Pad).
+ * MYOCODE // CODE AUDIO (声音即代码)
+ * Precision bio-acoustic speech studio fusing @crzytooth dark-room CT anatomy with
+ * live oscilloscope, 14-segment acoustic VU meter, custom hairline glowing-ring controls,
+ * and a syntax-highlighted live `myocode.ts` Code Audio terminal.
  */
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import "./speakStudio.css";
 import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
@@ -19,12 +18,15 @@ import { Stroboscope } from "./components/Stroboscope.tsx";
 import { speechInfo, speechSlots, speechWords } from "./components/SpeakPanel.tsx";
 import {
   currentPlan,
+  DEFAULT_PLANNER_TUNING,
+  LEGACY_TUNING,
   onPlan,
   preloadEnglishDict,
   READING_RATE,
   speakingNow,
   speakPhrases,
   speakText,
+  spokenDefaultsFor,
   stopSpeaking,
   useSpeech,
   type SpeakLang,
@@ -49,25 +51,106 @@ const EXAMPLES: Record<SpeakLang, string[]> = {
 };
 
 const QUICK_CONSONANTS = ["p", "b", "t", "d", "k", "g", "f", "v", "θ", "ð", "s", "z", "ʃ", "ʒ", "tʃ", "dʒ", "m", "n", "ŋ", "l", "ɹ", "w", "j", "h"];
+const LED_COUNT = 14;
 
-function useSpeaking(): boolean {
-  const [on, setOn] = useState(false);
+/** Live glowing coral waveform oscilloscope reading real-time audio from `engine.analyserScope`. */
+function LiveWaveCanvas({ color }: { color: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d")!;
+    const buf = new Float32Array(1024);
     let raf = 0;
-    const loop = () => {
-      setOn(speakingNow());
-      raf = requestAnimationFrame(loop);
+    let phase = 0;
+    const draw = (now: number) => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cw = Math.max(1, Math.round(rect.width * dpr));
+      const ch = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      const w = rect.width, h = rect.height;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // Faint zero-crossing gridline
+      ctx.strokeStyle = "rgba(255, 107, 129, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      const analyser = engine.analyserScope;
+      let rms = 0;
+      if (analyser) {
+        analyser.getFloatTimeDomainData(buf);
+        for (let i = 0; i < 512; i++) rms += buf[i] * buf[i];
+        rms = Math.sqrt(rms / 512);
+      }
+
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = rms > 0.004 ? 8 : 3;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+
+      if (analyser && rms > 0.003) {
+        // Trigger on rising zero-crossing for a rock-steady oscilloscope lock
+        let start = 0;
+        for (let i = 1; i < 512; i++) {
+          if (buf[i - 1] <= 0 && buf[i] > 0) {
+            start = i;
+            break;
+          }
+        }
+        const span = 320;
+        const gain = Math.min(2.6, 0.44 / Math.max(0.08, rms));
+        for (let i = 0; i < span; i++) {
+          const x = (i / (span - 1)) * w;
+          const y = h * 0.5 - Math.max(-0.92, Math.min(0.92, buf[start + i] * gain)) * (h * 0.44);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+      } else {
+        // Gentle resting biological carrier pulse when idle
+        phase = now * 0.0022;
+        const steps = 90;
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const env = Math.sin(u * Math.PI);
+          const y = h * 0.5 + Math.sin(u * Math.PI * 10 - phase) * env * 2.2;
+          if (i === 0) ctx.moveTo(u * w, y);
+          else ctx.lineTo(u * w, y);
+        }
+      }
+      ctx.stroke();
+
+      // Glowing leading dot at the right edge (echoing @crzytooth waveform trace!)
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(w - 2, h * 0.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(loop);
+    raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, []);
-  return on;
+  }, [color]);
+
+  return <canvas ref={ref} className="st-wave-canvas" aria-label="Live audio waveform oscilloscope" />;
 }
 
 interface VarSliderProps {
   label: string;
   title: string;
   value: number;
+  defaultVal: number;
   min: number;
   max: number;
   step: number;
@@ -75,11 +158,30 @@ interface VarSliderProps {
   onChange: (v: number) => void;
 }
 
-function VarSlider({ label, title, value, min, max, step, display, onChange }: VarSliderProps) {
+function VarSlider({ label, title, value, defaultVal, min, max, step, display, onChange }: VarSliderProps) {
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  const defPct = Math.max(0, Math.min(100, ((defaultVal - min) / (max - min)) * 100));
+  const modified = Math.abs(value - defaultVal) > step * 1.5;
   return (
-    <label className="st-var" title={title}>
+    <label
+      className={`st-var${modified ? " modified" : ""}`}
+      title={`${title} (double-click to reset)`}
+      onDoubleClick={() => onChange(defaultVal)}
+    >
       <span className="st-var-name">{label}</span>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="st-var-track">
+        <span className="st-var-notch" style={{ left: `${defPct}%` }} />
+        <input
+          className="st-slider"
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          style={{ "--pct": `${pct}%` } as React.CSSProperties}
+          onChange={(e) => onChange(Number(e.target.value))}
+        />
+      </span>
       <span className="st-var-val">{display}</span>
     </label>
   );
@@ -99,12 +201,12 @@ export function SpeakStudio() {
 
   const { text, ipa, lang, rate, spokenProfile, tuning, accent, phraseTaper, edit, setSpokenProfile, setTuning, setPlanner, resetTuning } = useSpeech();
 
-  const speaking = useSpeaking();
   const [busy, setBusy] = useState(false);
-  const [load, setLoad] = useState(0);
+  const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0 });
   const [trans, setTrans] = useState(currentPlan()?.transcription ?? "");
   const [tags, setTags] = useState<string[]>([]);
-  const [monitor, setMonitor] = useState<"score" | "code" | "airway" | "ipa">("score");
+  // Default to `code` so "MYOCODE · 声音即代码" shines immediately right beside the 3D wet CT anatomy!
+  const [monitor, setMonitor] = useState<"code" | "score" | "airway" | "ipa">("code");
   const [padVowel, setPadVowel] = useState("ɑ");
   const [copied, setCopied] = useState(false);
 
@@ -114,8 +216,19 @@ export function SpeakStudio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Poll live telemetry at 20 Hz for smooth VU LED bar, F0 readout & voice clock
   useEffect(() => {
-    const id = setInterval(() => setLoad(engine.load), 500);
+    const id = setInterval(() => {
+      const t = engine.latest?.t;
+      setLive({
+        speaking: speakingNow(),
+        rms: t ? t.outRms : 0,
+        f0: t ? t.f0 : 0,
+        voicing: t ? t.voicing : 0,
+        clock: t ? t.clock : 0,
+        load: engine.load,
+      });
+    }, 50);
     return () => clearInterval(id);
   }, []);
 
@@ -137,17 +250,19 @@ export function SpeakStudio() {
   const skipped = useMemo(() => (ipa ? skippedLines(text) : []), [ipa, text]);
   const realistic = view.style === "realistic";
   const bodyKey = presetOf(body);
+  const baseTuning = useMemo(() => (spokenProfile ? spokenDefaultsFor(body) : LEGACY_TUNING), [spokenProfile, body]);
+  const baseAccent = spokenProfile ? DEFAULT_PLANNER_TUNING.accent : 0.14;
+  const baseTaper = spokenProfile ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0;
 
-  const liveCode = useMemo(() => {
+  const plainCode = useMemo(() => {
     const profile = spokenProfile ? "spoken_en" : "legacy";
-    const safeText = JSON.stringify(text);
     return [
       `// MYOCODE · Code Audio Model (声音即代码)`,
       `const voice = airway({ body: "${bodyKey}", profile: "${profile}", f0: ${Math.round(f0)}, rate: ${rate.toFixed(2)} });`,
       `voice.glottis({ chink: ${tuning.chinkScale.toFixed(2)}, oqOffset: ${tuning.oqOffset >= 0 ? "+" : ""}${tuning.oqOffset.toFixed(2)}, pToF0: ${tuning.f0PerCm.toFixed(2)}, sheen: ${tuning.sheenScale.toFixed(2)} });`,
       `voice.tract({ zeta: ${tuning.articZeta.toFixed(2)}, lipRad: ${tuning.lipRad.toFixed(2)}, wallDamp: ${tuning.wallDamping.toFixed(2)}, turb: ${tuning.turbScale.toFixed(2)} });`,
       `voice.prosody({ accent: ${accent.toFixed(2)}, endTaper: ${phraseTaper.toFixed(3)}, endRough: ${tuning.phraseRough.toFixed(2)} });`,
-      `voice.speak(${safeText}, { lang: "${ipa ? "ipa" : lang}" });`,
+      `voice.speak(${JSON.stringify(text)}, { lang: "${ipa ? "ipa" : lang}" });`,
     ].join("\n");
   }, [bodyKey, spokenProfile, f0, rate, tuning, accent, phraseTaper, text, ipa, lang]);
 
@@ -162,7 +277,7 @@ export function SpeakStudio() {
     }
   };
 
-  const toggleSpeak = () => (speaking ? stopSpeaking() : void speak());
+  const toggleSpeak = () => (live.speaking ? stopSpeaking() : void speak());
 
   const pickLang = (l: SpeakLang) => {
     if (l === lang && !ipa) return;
@@ -177,87 +292,127 @@ export function SpeakStudio() {
   };
 
   const Face = view.threeD ? AnatomyView3D : AnatomyView;
+  const activeF0 = live.voicing > 0.25 && live.f0 > 30 ? live.f0 : f0;
+  const litLeds = Math.min(LED_COUNT, Math.round(Math.pow(Math.min(1, live.rms * 4.2), 0.65) * LED_COUNT));
+  const ratePct = ((rate - 0.5) / (1.8 - 0.5)) * 100;
 
   return (
     <div className={`studio${realistic ? " style-realistic" : " is-vector"}`}>
-      {/* ---- Slim Top Telemetry Bar */}
+      {/* ---- Editorial Bio-Telemetry Top Header */}
       <header className="st-bar">
         <div className="st-brand">
-          <span className="st-title">
-            MYOCODE <span>// CODE AUDIO</span>
-          </span>
-          <span className="st-sub">声音即代码</span>
-          <span className={`st-live${speaking ? " on" : ""}`}>
-            <span className="st-dot" />
-            {speaking ? "LIVE" : started ? `READY · ${Math.round(load * 100)}%` : "IDLE"}
-          </span>
-        </div>
-
-        <div className="st-body-group" role="group" aria-label="Voice body">
-          {(["male", "female", "child"] as BodyName[]).map((b) => (
-            <button key={b} className={`st-pill${bodyKey === b ? " on" : ""}`} onClick={() => setBody(PRESETS[b])}>
-              {b}
-            </button>
-          ))}
-          <BodyPad />
-        </div>
-
-        <div className="st-right-bar">
-          <div className="st-pills" role="group" aria-label="Anatomy view options">
-            <button
-              className={`st-pill${realistic ? " on" : ""}`}
-              onClick={() => setView(realistic ? { style: "vector" } : { style: "realistic", threeD: true })}
-              title="Switch between Realistic BodyParts3D CT style and classic Vector wireframe"
-            >
-              {realistic ? "Realistic" : "Vector"}
-            </button>
-            <button className={`st-pill${view.threeD ? " on" : ""}`} onClick={() => setView({ threeD: !view.threeD })}>
-              3D
-            </button>
-            {realistic && view.threeD && (
-              <button className={`st-pill${view.throat ? " on" : ""}`} onClick={() => setView({ throat: !view.throat })} title="Translucent throat, pharynx, palate, teeth & lips cutaway">
-                Throat
-              </button>
-            )}
-            <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title="Interactive draggable articulator control handles">
-              Handles
-            </button>
-            <button className={`st-pill${view.particles ? " on" : ""}`} onClick={() => setView({ particles: !view.particles })}>
-              Flow
-            </button>
-            <button className={`st-pill${view.pressure ? " on" : ""}`} onClick={() => setView({ pressure: !view.pressure })}>
-              Pressure
-            </button>
-            <button className={`st-pill${view.calipers ? " on" : ""}`} onClick={() => setView({ calipers: !view.calipers })} title="Muscle load, cranial nerves & telemetry HUD">
-              HUD
-            </button>
+          <div className="st-brand-top">
+            <span className="st-title">
+              MYOCODE<span className="st-title-slash">//</span>
+              <span className="st-title-accent">CODE AUDIO</span>
+            </span>
           </div>
+          <div className="st-brand-sub">
+            <strong>声音即代码</strong>
+            <span>·</span>
+            <span>biomimetic airway synthesis</span>
+          </div>
+        </div>
 
+        {/* Center: Live F0 readout + 14-segment glowing LED meter + Voice Body */}
+        <div className="st-meter-strip">
+          <div className="st-readout-block">
+            <span className="st-readout-cap">PITCH F0</span>
+            <span className="st-readout-num">{String(Math.round(activeF0)).padStart(3, "0")} Hz</span>
+          </div>
+          <div className="st-led-bar" aria-label="Live acoustic output meter">
+            {Array.from({ length: LED_COUNT }, (_, i) => (
+              <span key={i} className={`st-led${i < litLeds ? " lit" : ""}${i >= LED_COUNT - 3 ? " peak" : ""}`} />
+            ))}
+          </div>
+          <div className="st-body-group" role="group" aria-label="Voice body">
+            {(["male", "female", "child"] as BodyName[]).map((b) => (
+              <button key={b} className={`st-pill${bodyKey === b ? " on" : ""}`} onClick={() => setBody(PRESETS[b])}>
+                {b}
+              </button>
+            ))}
+            <BodyPad />
+          </div>
+        </div>
+
+        {/* Right: LIVE status + Voice Clock + Volume */}
+        <div className="st-right-bar">
+          <div className="st-live-meta">
+            <span className={`st-live-row${live.speaking ? " on" : ""}`}>
+              <span className="st-dot" />
+              {live.speaking ? "LIVE" : started ? `READY · ${Math.round(live.load * 100)}%` : "IDLE"}
+            </span>
+            <span className="st-clock">{live.clock.toFixed(2)} s · 48 kHz</span>
+          </div>
           <label className="st-vol">
             <span>Vol</span>
-            <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
+            <input
+              className="st-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={volume}
+              style={{ "--pct": `${volume * 100}%` } as React.CSSProperties}
+              onChange={(e) => setVolume(Number(e.target.value))}
+            />
           </label>
         </div>
       </header>
 
-      {/* ---- Main 2-Column Stage */}
+      {/* ---- Main 2-Column Cinema Stage & Bio-Code Instrument Rack */}
       <main className="st-main">
-        {/* Left: Full-bleed 3D Real CT Anatomy + Translucent Throat & Mouth */}
+        {/* Left: Full-bleed 3D Real CT Anatomy + Translucent Throat & Clean Stage Toolbar */}
         <section className="st-stage" aria-label="Live 3D vocal anatomy">
-          <Suspense fallback={null}>
-            <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
-          </Suspense>
-          {realistic && view.threeD && (
-            <span className="st-stage-credit">Drag handles to move organs · Drag space to orbit · BodyParts3D CC BY-SA</span>
-          )}
+          <div className="st-stage-toolbar">
+            <span className="st-stage-meta">ANATOMY IN MOTION · CT MESH + TRANSLUCENT TRACT</span>
+            <div className="st-pills" role="group" aria-label="Anatomy view options">
+              <button
+                className={`st-pill${realistic ? " on" : ""}`}
+                onClick={() => setView(realistic ? { style: "vector" } : { style: "realistic", threeD: true })}
+                title="Toggle Realistic BodyParts3D CT style vs classic Vector wireframe"
+              >
+                {realistic ? "Realistic" : "Vector"}
+              </button>
+              <button className={`st-pill${view.threeD ? " on" : ""}`} onClick={() => setView({ threeD: !view.threeD })}>
+                3D
+              </button>
+              {realistic && view.threeD && (
+                <button className={`st-pill${view.throat ? " on" : ""}`} onClick={() => setView({ throat: !view.throat })} title="Translucent throat, pharynx, palate, teeth & lips">
+                  Throat
+                </button>
+              )}
+              <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title="Interactive draggable organ handles">
+                Handles
+              </button>
+              <button className={`st-pill${view.particles ? " on" : ""}`} onClick={() => setView({ particles: !view.particles })}>
+                Flow
+              </button>
+              <button className={`st-pill${view.pressure ? " on" : ""}`} onClick={() => setView({ pressure: !view.pressure })}>
+                Pressure
+              </button>
+              <button className={`st-pill${view.calipers ? " on" : ""}`} onClick={() => setView({ calipers: !view.calipers })} title="Muscle load, cranial nerves & telemetry HUD">
+                HUD
+              </button>
+            </div>
+          </div>
+
+          <div className="st-stage-viewport">
+            <Suspense fallback={null}>
+              <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
+            </Suspense>
+            {realistic && view.threeD && (
+              <span className="st-stage-credit">Drag handles · Orbit space · BodyParts3D CC BY-SA</span>
+            )}
+          </div>
         </section>
 
-        {/* Right: Clean Speak & New Variables Console */}
+        {/* Right: Precision Bio-Code Instrument Rack */}
         <aside className="st-console">
-          {/* 1. Speak Input Card */}
-          <section className="st-card" aria-label="Speak utterance">
+          {/* 1. Live Oscilloscope + Utterance Deck */}
+          <section className="st-card st-frame" aria-label="Speak utterance">
             <div className="st-card-head">
-              <span className="st-card-title">Utterance</span>
+              <span className="st-card-title">Speech Synthesizer</span>
               <div className="st-pills">
                 {(["en", "zh", "ja", "tr", "fi"] as SpeakLang[]).map((l) => (
                   <button key={l} className={`st-pill${!ipa && lang === l ? " on" : ""}`} onClick={() => pickLang(l)}>
@@ -270,6 +425,15 @@ export function SpeakStudio() {
               </div>
             </div>
             <div className="st-card-body">
+              {/* Live glowing waveform strip */}
+              <div className="st-wave-strip">
+                <div className="st-wave-stats">
+                  <span className="st-wave-hz">{activeF0.toFixed(1)} Hz</span>
+                  <span className="st-wave-sub">{(1000 / Math.max(40, activeF0)).toFixed(1)} ms / cycle</span>
+                </div>
+                <LiveWaveCanvas color={realistic ? "#ff6b81" : "#4fb6f2"} />
+              </div>
+
               <textarea
                 className="st-textarea"
                 value={text}
@@ -283,9 +447,10 @@ export function SpeakStudio() {
                 lang={ipa ? undefined : lang === "zh" ? "zh-CN" : lang === "ja" ? "ja" : lang}
                 placeholder={ipa ? "Type IPA, e.g. ˈhɛloʊ" : "Type text to speak (use *word* for focus, Ctrl+Enter to speak)"}
               />
+
               <div className="st-speak-controls">
-                <button className={`st-speak-btn${speaking ? " playing" : ""}`} onClick={toggleSpeak}>
-                  {busy ? "Preparing…" : speaking ? "■ Stop" : "▶ Speak"}
+                <button className={`st-speak-btn${live.speaking ? " playing" : ""}`} onClick={toggleSpeak}>
+                  {busy ? "Preparing…" : live.speaking ? "■ Stop" : "▶ Speak"}
                 </button>
                 <select
                   className="st-select"
@@ -306,10 +471,20 @@ export function SpeakStudio() {
                 </select>
                 <label className="st-rate">
                   <span>Rate</span>
-                  <input type="range" min={0.5} max={1.8} step={0.01} value={rate} onChange={(e) => edit({ rate: Number(e.target.value) })} />
+                  <input
+                    className="st-slider"
+                    type="range"
+                    min={0.5}
+                    max={1.8}
+                    step={0.01}
+                    value={rate}
+                    style={{ "--pct": `${ratePct}%` } as React.CSSProperties}
+                    onChange={(e) => edit({ rate: Number(e.target.value) })}
+                  />
                   <span className="st-rate-val">{rate.toFixed(2)}×</span>
                 </label>
               </div>
+
               <div className="st-trans-row">
                 <p className="st-trans" aria-live="polite" title={trans ? `/${trans}/` : ""}>
                   {trans ? `/${trans}/` : "Ready — press Speak or Ctrl+Enter"}
@@ -332,10 +507,10 @@ export function SpeakStudio() {
             </div>
           </section>
 
-          {/* 2. New Spoken-English Variables Card (All 12 Visible At Once) */}
-          <section className="st-card" aria-label="Speech engine variables">
+          {/* 2. All 12 New Physics & Speech Engine Variables (Custom Hairline Sliders + Baseline Notches) */}
+          <section className="st-card st-frame" aria-label="Speech engine variables">
             <div className="st-card-head">
-              <span className="st-card-title">Speech Engine Variables</span>
+              <span className="st-card-title">Airway Physics · Variables</span>
               <div className="st-pills">
                 <button
                   className={`st-pill${tuning.nasalOpen >= 0.5 ? " on" : ""}`}
@@ -359,12 +534,13 @@ export function SpeakStudio() {
             <div className="st-card-body">
               <div className="st-var-groups">
                 <div className="st-var-group">
-                  <div className="st-var-group-label">Glottis · Source</div>
+                  <div className="st-var-group-label">01 · Glottis &amp; Source</div>
                   <div className="st-var-grid">
                     <VarSlider
                       label="Chink"
-                      title="Posterior glottal chink scale (0.00 = sealed closed phase in Spoken EN; 1.00 = legacy)"
+                      title="Posterior glottal chink scale (0.00 sealed in Spoken EN)"
                       value={tuning.chinkScale}
+                      defaultVal={baseTuning.chinkScale}
                       min={0}
                       max={1.5}
                       step={0.01}
@@ -373,8 +549,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="OQ offset"
-                      title="Holmberg modal open-quotient offset (0.00 male / +0.08 female in Spoken EN)"
+                      title="Holmberg modal open-quotient offset (0.00 male / +0.08 female)"
                       value={tuning.oqOffset}
+                      defaultVal={baseTuning.oqOffset}
                       min={-0.15}
                       max={0.2}
                       step={0.01}
@@ -383,8 +560,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="P→F0"
-                      title="Titze passive subglottal-pressure → F0 coupling (0.45 st/cmH₂O in Spoken EN)"
+                      title="Titze passive subglottal-pressure → F0 coupling (st/cmH₂O)"
                       value={tuning.f0PerCm}
+                      defaultVal={baseTuning.f0PerCm}
                       min={0}
                       max={1.2}
                       step={0.01}
@@ -393,8 +571,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="Sheen"
-                      title="Closed-phase 1.5–4.5 kHz glottal sheen multiplier (Exp 235)"
+                      title="Closed-phase 1.5–4.5 kHz glottal sheen multiplier"
                       value={tuning.sheenScale}
+                      defaultVal={baseTuning.sheenScale}
                       min={0}
                       max={2.0}
                       step={0.02}
@@ -405,12 +584,13 @@ export function SpeakStudio() {
                 </div>
 
                 <div className="st-var-group">
-                  <div className="st-var-group-label">Tract · Walls · Turbulence</div>
+                  <div className="st-var-group-label">02 · Tract, Walls &amp; Turbulence</div>
                   <div className="st-var-grid">
                     <VarSlider
                       label="Damping ζ"
-                      title="Articulator damping ratio ζ (1.15 overdamped in Spoken EN vs 1.00 critical)"
+                      title="Articulator damping ratio ζ (1.15 overdamped in Spoken EN)"
                       value={tuning.articZeta}
+                      defaultVal={baseTuning.articZeta}
                       min={0.8}
                       max={1.5}
                       step={0.01}
@@ -419,8 +599,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="Lip rad"
-                      title="Flanagan lip radiation aperture scale (1.50× in Spoken EN vs 1.00× geometric)"
+                      title="Flanagan lip radiation aperture scale (1.50× in Spoken EN)"
                       value={tuning.lipRad}
+                      defaultVal={baseTuning.lipRad}
                       min={0.8}
                       max={2.2}
                       step={0.02}
@@ -429,8 +610,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="Wall damp"
-                      title="Ishizaka neck (2320) & tensed cheek (1060) wall damping resistance multiplier"
+                      title="Ishizaka neck (2320) & tensed cheek (1060) wall resistance scale"
                       value={tuning.wallDamping}
+                      defaultVal={baseTuning.wallDamping}
                       min={0.4}
                       max={2.0}
                       step={0.02}
@@ -439,8 +621,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="Turbulence"
-                      title="Spoken-English frication & glottal jet turbulence gain multiplier"
+                      title="Spoken-English frication & glottal jet turbulence gain scale"
                       value={tuning.turbScale}
+                      defaultVal={baseTuning.turbScale}
                       min={0.3}
                       max={2.0}
                       step={0.02}
@@ -451,12 +634,13 @@ export function SpeakStudio() {
                 </div>
 
                 <div className="st-var-group">
-                  <div className="st-var-group-label">Prosody · Phrase Dynamics</div>
+                  <div className="st-var-group-label">03 · Prosody &amp; Phrase Dynamics</div>
                   <div className="st-var-grid">
                     <VarSlider
                       label="Pitch F0"
                       title="Speaking register baseline pitch (Hz)"
                       value={f0}
+                      defaultVal={bodyKey === "female" ? 168 : bodyKey === "child" ? 235 : 85}
                       min={55}
                       max={340}
                       step={1}
@@ -465,8 +649,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="Accent"
-                      title="Stressed-syllable pitch excursion (22% default in Spoken EN)"
+                      title="Stressed-syllable pitch excursion (22% default)"
                       value={accent}
+                      defaultVal={baseAccent}
                       min={0}
                       max={0.45}
                       step={0.01}
@@ -475,8 +660,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="End taper"
-                      title="Phrase-final breathy taper glottal abduction (25 mm² default, Exp 226)"
+                      title="Phrase-final breathy taper glottal abduction (mm²)"
                       value={phraseTaper}
+                      defaultVal={baseTaper}
                       min={0}
                       max={0.06}
                       step={0.001}
@@ -485,8 +671,9 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="End rough"
-                      title="Phrase-final roughness ramp over last quarter (15% default, Exp 235)"
+                      title="Phrase-final roughness ramp over last quarter (%)"
                       value={tuning.phraseRough}
+                      defaultVal={baseTuning.phraseRough}
                       min={0}
                       max={0.45}
                       step={0.01}
@@ -499,16 +686,16 @@ export function SpeakStudio() {
             </div>
           </section>
 
-          {/* 3. Compact Switchable Live Diagnostics */}
-          <section className="st-card st-monitor" aria-label="Live speech diagnostics">
+          {/* 3. Live `myocode.ts` Code Audio Terminal & Diagnostics Deck */}
+          <section className="st-card st-frame st-monitor" aria-label="Live code audio and diagnostics">
             <div className="st-card-head">
-              <span className="st-card-title">Live Monitor</span>
+              <span className="st-card-title violet">Code Audio · 声音即代码</span>
               <div className="st-pills">
+                <button className={`st-pill violet${monitor === "code" ? " on" : ""}`} onClick={() => setMonitor("code")}>
+                  myocode.ts
+                </button>
                 <button className={`st-pill${monitor === "score" ? " on" : ""}`} onClick={() => setMonitor("score")}>
                   Score
-                </button>
-                <button className={`st-pill violet${monitor === "code" ? " on" : ""}`} onClick={() => setMonitor("code")}>
-                  Code
                 </button>
                 <button className={`st-pill${monitor === "airway" ? " on" : ""}`} onClick={() => setMonitor("airway")}>
                   Tube &amp; Folds
@@ -519,24 +706,80 @@ export function SpeakStudio() {
               </div>
             </div>
             <div className="st-card-body">
+              {monitor === "code" && (
+                <div className="st-code-wrap">
+                  <div className="st-code-bar">
+                    <span>myocode.ts · live compiled airway spec</span>
+                    <button
+                      className="st-pill violet"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(plainCode);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1200);
+                      }}
+                    >
+                      {copied ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <div className="st-code-lines" role="region" aria-label="Live MYOCODE audio code">
+                    <div className="st-code-line">
+                      <span className="st-ln">01</span>
+                      <span className="tok-cm">{"// MYOCODE · Code Audio Model (声音即代码)"}</span>
+                    </div>
+                    <div className="st-code-line">
+                      <span className="st-ln">02</span>
+                      <span>
+                        <span className="tok-kw">const</span> voice <span className="tok-punc">=</span> <span className="tok-fn">airway</span>
+                        <span className="tok-punc">({"{"}</span> <span className="tok-key">body</span>: <span className="tok-str">"{bodyKey}"</span>,{" "}
+                        <span className="tok-key">profile</span>: <span className="tok-str">"{spokenProfile ? "spoken_en" : "legacy"}"</span>,{" "}
+                        <span className="tok-key">f0</span>: <span className="tok-num">{Math.round(f0)}</span>, <span className="tok-key">rate</span>:{" "}
+                        <span className="tok-num">{rate.toFixed(2)}</span> <span className="tok-punc">{"});"}</span>
+                      </span>
+                    </div>
+                    <div className="st-code-line">
+                      <span className="st-ln">03</span>
+                      <span>
+                        voice.<span className="tok-fn">glottis</span>
+                        <span className="tok-punc">({"{"}</span> <span className="tok-key">chink</span>: <span className="tok-num">{tuning.chinkScale.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">oq</span>: <span className="tok-num">{`${tuning.oqOffset >= 0 ? "+" : ""}${tuning.oqOffset.toFixed(2)}`}</span>,{" "}
+                        <span className="tok-key">pToF0</span>: <span className="tok-num">{tuning.f0PerCm.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">sheen</span>: <span className="tok-num">{tuning.sheenScale.toFixed(2)}</span> <span className="tok-punc">{"});"}</span>
+                      </span>
+                    </div>
+                    <div className="st-code-line">
+                      <span className="st-ln">04</span>
+                      <span>
+                        voice.<span className="tok-fn">tract</span>
+                        <span className="tok-punc">({"{"}</span> <span className="tok-key">zeta</span>: <span className="tok-num">{tuning.articZeta.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">lipRad</span>: <span className="tok-num">{tuning.lipRad.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">wallDamp</span>: <span className="tok-num">{tuning.wallDamping.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">turb</span>: <span className="tok-num">{tuning.turbScale.toFixed(2)}</span> <span className="tok-punc">{"});"}</span>
+                      </span>
+                    </div>
+                    <div className="st-code-line">
+                      <span className="st-ln">05</span>
+                      <span>
+                        voice.<span className="tok-fn">prosody</span>
+                        <span className="tok-punc">({"{"}</span> <span className="tok-key">accent</span>: <span className="tok-num">{accent.toFixed(2)}</span>,{" "}
+                        <span className="tok-key">endTaper</span>: <span className="tok-num">{phraseTaper.toFixed(3)}</span>,{" "}
+                        <span className="tok-key">endRough</span>: <span className="tok-num">{tuning.phraseRough.toFixed(2)}</span> <span className="tok-punc">{"});"}</span>
+                      </span>
+                    </div>
+                    <div className="st-code-line">
+                      <span className="st-ln">06</span>
+                      <span>
+                        voice.<span className="tok-fn">speak</span>
+                        <span className="tok-punc">(</span>
+                        <span className="tok-str">{JSON.stringify(text)}</span>, <span className="tok-punc">{"{"}</span> <span className="tok-key">lang</span>:{" "}
+                        <span className="tok-str">"{ipa ? "ipa" : lang}"</span> <span className="tok-punc">{"});"}</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
               {monitor === "score" && (
                 <div className="st-monitor-canvas">
                   <ScoreView />
-                </div>
-              )}
-              {monitor === "code" && (
-                <div className="st-code-wrap">
-                  <pre className="st-code">{liveCode}</pre>
-                  <button
-                    className="st-pill st-code-copy"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(liveCode);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1200);
-                    }}
-                  >
-                    {copied ? "Copied" : "Copy"}
-                  </button>
                 </div>
               )}
               {monitor === "airway" && (

@@ -146,31 +146,53 @@ export function drawRealisticHud(
   ctx.save();
   ctx.textBaseline = "middle";
 
-  const pad = 12;
+  const pad = 14;
   const compact = w < 440;
 
+  // Helper: draw subtle scientific L-corner brackets on HUD panels
+  const drawBrackets = (x: number, y: number, bw: number, bh: number, color: string, len = 6) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    // top-left
+    ctx.moveTo(x, y + len); ctx.lineTo(x, y); ctx.lineTo(x + len, y);
+    // top-right
+    ctx.moveTo(x + bw - len, y); ctx.lineTo(x + bw, y); ctx.lineTo(x + bw, y + len);
+    // bottom-left
+    ctx.moveTo(x, y + bh - len); ctx.lineTo(x, y + bh); ctx.lineTo(x + len, y + bh);
+    // bottom-right
+    ctx.moveTo(x + bw - len, y + bh); ctx.lineTo(x + bw, y + bh); ctx.lineTo(x + bw, y + bh - len);
+    ctx.stroke();
+  };
+
   // ---- Top-left: MUSCLE LOAD panel
-  const panelW = compact ? Math.min(188, w * 0.52) : Math.min(248, w * 0.44);
+  const panelW = compact ? Math.min(188, w * 0.52) : Math.min(254, w * 0.44);
   const cols = compact ? 1 : 2;
   const shown = compact ? bio.muscles.slice(0, 4) : bio.muscles;
   const rows = Math.ceil(shown.length / cols);
   const rowH = 18;
-  const headerH = 20;
+  const headerH = 22;
   const panelH = headerH + rows * rowH + 8;
 
-  ctx.fillStyle = "rgba(8, 5, 9, 0.78)";
-  ctx.strokeStyle = "rgba(255, 107, 129, 0.30)";
+  ctx.fillStyle = "rgba(6, 4, 9, 0.78)";
+  ctx.strokeStyle = "rgba(255, 107, 129, 0.18)";
   ctx.lineWidth = 1;
   ctx.fillRect(pad, pad, panelW, panelH);
   ctx.strokeRect(pad + 0.5, pad + 0.5, panelW - 1, panelH - 1);
+  drawBrackets(pad + 0.5, pad + 0.5, panelW - 1, panelH - 1, "rgba(255, 107, 129, 0.78)");
 
   ctx.fillStyle = "#ff6b81";
-  ctx.fillRect(pad, pad, 3, headerH);
+  ctx.fillRect(pad + 1, pad + 1, 2.5, headerH - 2);
 
   ctx.font = '600 11px "Archivo", system-ui, sans-serif';
   ctx.fillStyle = "#f2b8c2";
   ctx.textAlign = "left";
   ctx.fillText("MUSCLE LOAD", pad + 10, pad + headerH * 0.5 + 1);
+  if (!compact) {
+    ctx.fillStyle = "#8c6d77";
+    ctx.textAlign = "right";
+    ctx.fillText("LIVE EMG", pad + panelW - 8, pad + headerH * 0.5 + 1);
+  }
 
   const colW = (panelW - 16) / cols;
   for (let i = 0; i < shown.length; i++) {
@@ -206,13 +228,15 @@ export function drawRealisticHud(
     const nRows = bio.nerves.length;
     const nRowH = 18;
     const nH = headerH + nRows * nRowH + 6;
-    ctx.fillStyle = "rgba(8, 5, 12, 0.78)";
-    ctx.strokeStyle = "rgba(139, 92, 246, 0.34)";
+    ctx.fillStyle = "rgba(6, 4, 11, 0.78)";
+    ctx.strokeStyle = "rgba(139, 92, 246, 0.22)";
+    ctx.lineWidth = 1;
     ctx.fillRect(nx, pad, nerveW, nH);
     ctx.strokeRect(nx + 0.5, pad + 0.5, nerveW - 1, nH - 1);
+    drawBrackets(nx + 0.5, pad + 0.5, nerveW - 1, nH - 1, "rgba(139, 92, 246, 0.82)");
 
     ctx.fillStyle = "#8b5cf6";
-    ctx.fillRect(nx, pad, 3, headerH);
+    ctx.fillRect(nx + 1, pad + 1, 2.5, headerH - 2);
 
     ctx.font = '600 11px "Archivo", system-ui, sans-serif';
     ctx.fillStyle = "#cbb8ff";
@@ -293,10 +317,12 @@ export function drawRealisticHud(
   if (footer) {
     const fy = h - pad - footerH;
     const fw = w - pad * 2;
-    ctx.fillStyle = "rgba(8, 5, 10, 0.82)";
-    ctx.strokeStyle = "rgba(255, 107, 129, 0.28)";
+    ctx.fillStyle = "rgba(6, 4, 9, 0.84)";
+    ctx.strokeStyle = "rgba(255, 107, 129, 0.18)";
+    ctx.lineWidth = 1;
     ctx.fillRect(pad, fy, fw, footerH);
     ctx.strokeRect(pad + 0.5, fy + 0.5, fw - 1, footerH - 1);
+    drawBrackets(pad + 0.5, fy + 0.5, fw - 1, footerH - 1, "rgba(255, 107, 129, 0.65)", 5);
 
     const items: { k: string; v: string; accent: string }[] = [
       { k: "PHONE", v: footer.sound ?? "—", accent: "#ff7a90" },
