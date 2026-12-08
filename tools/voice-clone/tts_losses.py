@@ -1,0 +1,654 @@
+"""GPU-accelerated Modern TTS Loss & Acoustic Residual Evaluator for CHIMERA voice cloning.
+
+Computes:
+1. Speaker Identity Loss via `microsoft/wavlm-base-plus-sv` (both raw & channel-matched
+   80-7800 Hz + -45 dBFS pink floor so optimization targets vocal timbre, not mic noise).
+2. Shallow & Mid-Layer Neural Acoustic Loss via `microsoft/wavlm-base-plus` (L1-3 & L5-7 DTW).
+3. Modern TTS Spectral Losses at 24 kHz:
+   - 80-bin Log-Mel Spectrogram L1 (dB): both DTW-aligned and direct frame-aligned (Copy-Synth),
+     plus LTAS (mean + std across voiced active frames) and per-band signed residuals.
+   - Multi-Resolution STFT Loss (n_fft = 512, 1024, 2048): Spectral Convergence + Log-Mag L1.
+   - 6-Band Physical Energy Share Delta (`80-350`, `350-500`, `500-1000`, `1-2k`, `2-4k`, `4-8k Hz`).
+4. White-box Pitch, Formant (F1-F3), HNR, and H1-H2 diagnostics via Praat / Parselmouth.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import librosa
+import numpy as np
+import parselmouth
+import scipy.signal
+import soundfile as sf
+import torch
+import torch.nn.functional as F
+from transformers import AutoFeatureExtractor, AutoModel, AutoModelForAudioXVector
+
+SR_WAVLM = 16000
+SR_SPEC = 24000
+TARGET_DBFS = -23.0
+PINK_DBFS = -45.0
+BAND_HZ = (80.0, 7800.0)
+
+PHYS_BANDS: tuple[tuple[str, float, float], ...] = (
+    ("80-350", 80.0, 350.0),
+    ("350-500", 350.0, 500.0),
+    ("500-1k", 500.0, 1000.0),
+    ("1-2k", 1000.0, 2000.0),
+    ("2-4k", 2000.0, 4000.0),
+    ("4-8k", 4000.0, 8000.0),
+)
+
+_NOISE_CACHE: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def load_mono(path: str | Path) -> tuple[np.ndarray, int]:
+    audio, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    return np.ascontiguousarray(audio.mean(axis=1), dtype=np.float64), int(sr)
+
+
+def resample_audio(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
+    x = np.asarray(x, dtype=np.float64)
+    if sr_in == sr_out:
+        return np.ascontiguousarray(x, dtype=np.float32)
+    g = math.gcd(sr_in, sr_out)
+    y = scipy.signal.resample_poly(x, sr_out // g, sr_in // g)
+    return np.ascontiguousarray(y, dtype=np.float32)
+
+
+def active_mask_frames(x: np.ndarray, sr: int, hop_ms: float = 10.0, thresh_db: float = -28.0) -> tuple[np.ndarray, float, float]:
+    """Return active-speech frame boolean mask and active (t0, t1) in seconds."""
+    hop = max(1, int(round(sr * hop_ms / 1000.0)))
+    win = hop * 2
+    n = len(x)
+    if n < win:
+        return np.ones(1, dtype=bool), 0.0, n / sr
+    n_fr = 1 + (n - win) // hop
+    # Vectorized frame RMS
+    idx = np.arange(win)[None, :] + (np.arange(n_fr) * hop)[:, None]
+    rms = np.sqrt(np.mean(x[idx] ** 2, axis=1) + 1e-12)
+    peak_rms = float(np.percentile(rms, 98)) + 1e-12
+    mask = rms >= peak_rms * (10.0 ** (thresh_db / 20.0))
+    if not np.any(mask):
+        return np.ones(n_fr, dtype=bool), 0.0, n / sr
+    active_idx = np.flatnonzero(mask)
+    t0 = float(active_idx[0] * hop / sr)
+    t1 = float((active_idx[-1] * hop + win) / sr)
+    return mask, t0, min(t1, n / sr)
+
+
+def active_rms_normalize(x: np.ndarray, sr: int, target_dbfs: float = TARGET_DBFS) -> np.ndarray:
+    """Normalize active speech RMS to target_dbfs (default -23 dBFS)."""
+    x = np.asarray(x, dtype=np.float64)
+    if len(x) == 0:
+        return x
+    x = x - np.mean(x)
+    mask, _, _ = active_mask_frames(x, sr)
+    hop = max(1, int(round(sr * 0.01)))
+    win = hop * 2
+    if len(x) >= win and len(mask) > 0:
+        # Compute RMS strictly on active samples
+        sample_mask = np.zeros(len(x), dtype=bool)
+        for i in np.flatnonzero(mask):
+            s0 = i * hop
+            sample_mask[s0 : min(len(x), s0 + win)] = True
+        rms = float(np.sqrt(np.mean(x[sample_mask] ** 2) + 1e-12)) if np.any(sample_mask) else float(np.sqrt(np.mean(x**2) + 1e-12))
+    else:
+        rms = float(np.sqrt(np.mean(x**2) + 1e-12))
+    if rms < 1e-7:
+        return x
+    gain = (10.0 ** (target_dbfs / 20.0)) / rms
+    return np.clip(x * gain, -0.99, 0.99)
+
+
+def trim_active(x: np.ndarray, sr: int, pad_s: float = 0.04) -> np.ndarray:
+    _, t0, t1 = active_mask_frames(x, sr)
+    s0 = max(0, int(round((t0 - pad_s) * sr)))
+    s1 = min(len(x), int(round((t1 + pad_s) * sr)))
+    if s1 - s0 < int(0.15 * sr):
+        return x
+    return x[s0:s1]
+
+
+def _pink_floor(sr: int) -> tuple[np.ndarray, np.ndarray]:
+    if sr not in _NOISE_CACHE:
+        hi = min(BAND_HZ[1], sr * 0.48)
+        sos = scipy.signal.butter(4, [BAND_HZ[0], hi], btype="bandpass", fs=sr, output="sos")
+        n = int(sr * 20)
+        rng = np.random.default_rng(0)
+        spec = np.fft.rfft(rng.standard_normal(n))
+        freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+        scale = np.ones_like(freqs)
+        pos = freqs > 0
+        scale[pos] = 1.0 / np.sqrt(freqs[pos])
+        spec *= scale
+        spec[0] = 0.0
+        pink = scipy.signal.sosfiltfilt(sos, np.fft.irfft(spec, n=n))
+        pink -= pink.mean()
+        pink *= (10.0 ** (PINK_DBFS / 20.0)) / (np.sqrt(np.mean(pink**2)) + 1e-12)
+        _NOISE_CACHE[sr] = (np.ascontiguousarray(pink, dtype=np.float64), sos)
+    return _NOISE_CACHE[sr]
+
+
+def channel_match_16k(x_norm: np.ndarray, sr: int) -> np.ndarray:
+    noise, sos = _pink_floor(sr)
+    y = scipy.signal.sosfiltfilt(sos, np.asarray(x_norm, dtype=np.float64))
+    if len(y) <= len(noise):
+        y = y + noise[: len(y)]
+    else:
+        reps = (len(y) // len(noise)) + 1
+        y = y + np.tile(noise, reps)[: len(y)]
+    return resample_audio(y, sr, SR_WAVLM)
+
+
+def extract_praat_profile(x: np.ndarray, sr: int, sex_hint: str | None = None) -> dict[str, Any]:
+    """Extract F0 median, IQR (semitones), F0 track (20 ms steps), speech span, F1-F3, HNR, H1-H2."""
+    snd = parselmouth.Sound(np.asarray(x, dtype=np.float64), sampling_frequency=float(sr))
+    # First broad pitch pass to detect sex if hint is None
+    if sex_hint is None:
+        p0 = snd.to_pitch(time_step=0.01, pitch_floor=60.0, pitch_ceiling=400.0)
+        v0 = p0.selected_array["frequency"]
+        v0 = v0[v0 > 0]
+        med0 = float(np.median(v0)) if len(v0) else 120.0
+        sex = "female" if med0 >= 145.0 else "male"
+    else:
+        sex = sex_hint
+
+    f_lo, f_hi = (110.0, 420.0) if sex == "female" else (55.0, 260.0)
+    pitch = snd.to_pitch(time_step=0.01, pitch_floor=f_lo, pitch_ceiling=f_hi)
+    freqs = pitch.selected_array["frequency"]
+    times = pitch.xs()
+    voiced = freqs > 0
+    v_freqs = freqs[voiced]
+
+    if len(v_freqs) >= 5:
+        f0_med = float(np.median(v_freqs))
+        q25, q75 = np.percentile(v_freqs, [25, 75])
+        f0_iqr_st = float(12.0 * math.log2(max(q75, 1.0) / max(q25, 1.0)))
+    else:
+        f0_med = 175.0 if sex == "female" else 100.0
+        f0_iqr_st = 3.0
+
+    # Smooth interpolated 20 ms F0 track for Copy-Synthesis
+    track: list[list[float]] = []
+    if len(v_freqs) >= 3:
+        v_times = times[voiced]
+        # Remove octave jumps > 8 st from median
+        keep = np.abs(12.0 * np.log2(np.maximum(v_freqs, 1.0) / max(f0_med, 1.0))) < 9.0
+        if np.sum(keep) >= 3:
+            v_times = v_times[keep]
+            v_freqs = v_freqs[keep]
+        grid_t = np.arange(float(v_times[0]), float(v_times[-1]) + 0.001, 0.02)
+        interp_f = np.interp(grid_t, v_times, v_freqs)
+        # Light 3-point median/mean smooth
+        if len(interp_f) >= 3:
+            interp_f = scipy.signal.medfilt(interp_f, kernel_size=3)
+        track = [[round(float(t), 4), round(float(f), 2)] for t, f in zip(grid_t, interp_f)]
+
+    # Formants (Burg) at voiced frames
+    max_formant = 5500.0 if sex == "female" else 5000.0
+    formant = snd.to_formant_burg(time_step=0.01, max_number_of_formants=5, maximum_formant=max_formant)
+    f1s, f2s, f3s = [], [], []
+    for t in times[voiced][::2]:
+        f1 = formant.get_value_at_time(1, float(t))
+        f2 = formant.get_value_at_time(2, float(t))
+        f3 = formant.get_value_at_time(3, float(t))
+        if np.isfinite(f1) and 180 < f1 < 1100:
+            f1s.append(float(f1))
+        if np.isfinite(f2) and 600 < f2 < 2900:
+            f2s.append(float(f2))
+        if np.isfinite(f3) and 1600 < f3 < 4000:
+            f3s.append(float(f3))
+
+    # HNR
+    harm = snd.to_harmonicity_cc(time_step=0.01, minimum_pitch=f_lo)
+    hvals = harm.values[0]
+    hvals = hvals[hvals > -100]
+    hnr_mean = float(np.mean(hvals)) if len(hvals) else 10.0
+
+    # H1-H2 on voiced frames via local FFT
+    h1h2_vals = []
+    win_n = int(round(0.032 * sr))
+    hann = np.hanning(win_n)
+    fft_freqs = np.fft.rfftfreq(win_n * 2, d=1.0 / sr)
+    for t, f0 in zip(times[voiced][::3], freqs[voiced][::3]):
+        c = int(round(t * sr))
+        s0 = c - win_n // 2
+        if s0 < 0 or s0 + win_n > len(x):
+            continue
+        seg = x[s0 : s0 + win_n] * hann
+        mag = 20.0 * np.log10(np.abs(np.fft.rfft(seg, n=win_n * 2)) + 1e-12)
+        bw = max(25.0, 0.22 * f0)
+        m1 = (fft_freqs >= f0 - bw) & (fft_freqs <= f0 + bw)
+        m2 = (fft_freqs >= 2 * f0 - bw) & (fft_freqs <= 2 * f0 + bw)
+        if np.any(m1) and np.any(m2):
+            h1h2_vals.append(float(np.max(mag[m1]) - np.max(mag[m2])))
+
+    _, act_t0, act_t1 = active_mask_frames(x, sr)
+    return {
+        "sex": sex,
+        "f0_median": f0_med,
+        "f0_iqr_st": f0_iqr_st,
+        "f0_track": track,
+        "speech_t0": act_t0,
+        "speech_t1": act_t1,
+        "speech_dur": max(0.1, act_t1 - act_t0),
+        "f1_med": float(np.median(f1s)) if f1s else 500.0,
+        "f2_med": float(np.median(f2s)) if f2s else 1550.0,
+        "f3_med": float(np.median(f3s)) if f3s else 2600.0,
+        "hnr_mean": hnr_mean,
+        "h1h2_mean": float(np.mean(h1h2_vals)) if h1h2_vals else 0.0,
+        "h1h2_std": float(np.std(h1h2_vals)) if len(h1h2_vals) >= 3 else 0.0,
+    }
+
+
+def _dtw_align_indices(cost_mat: np.ndarray, band_ratio: float = 0.28) -> tuple[np.ndarray, np.ndarray]:
+    """Fast Sakoe-Chiba constrained DTW returning aligned (i_idx, j_idx) pairs."""
+    n, m = cost_mat.shape
+    if n == 0 or m == 0:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    band = max(abs(n - m) + 4, int(round(max(n, m) * band_ratio)))
+    inf = 1e18
+    dp = np.full((n + 1, m + 1), inf, dtype=np.float64)
+    bt = np.zeros((n + 1, m + 1), dtype=np.int8)
+    dp[0, 0] = 0.0
+    slope = m / max(n, 1)
+    for i in range(1, n + 1):
+        center = int(round(i * slope))
+        j_lo = max(1, center - band)
+        j_hi = min(m, center + band)
+        row_c = cost_mat[i - 1]
+        for j in range(j_lo, j_hi + 1):
+            a = dp[i - 1, j - 1]
+            b = dp[i - 1, j]
+            c = dp[i, j - 1]
+            if a <= b and a <= c:
+                dp[i, j] = a + row_c[j - 1]
+                bt[i, j] = 0
+            elif b <= c:
+                dp[i, j] = b + row_c[j - 1]
+                bt[i, j] = 1
+            else:
+                dp[i, j] = c + row_c[j - 1]
+                bt[i, j] = 2
+    ii, jj = [], []
+    i, j = n, m
+    while i > 0 and j > 0:
+        ii.append(i - 1)
+        jj.append(j - 1)
+        step = bt[i, j]
+        if step == 0:
+            i -= 1
+            j -= 1
+        elif step == 1:
+            i -= 1
+        else:
+            j -= 1
+    ii.reverse()
+    jj.reverse()
+    return np.asarray(ii, dtype=np.int64), np.asarray(jj, dtype=np.int64)
+
+
+@dataclass
+class TargetCache:
+    """Precomputed target acoustic/neural features for one reference utterance."""
+
+    utt_id: str
+    text: str
+    sr: int
+    wav_norm_24k: np.ndarray
+    wav_16k_raw: np.ndarray
+    wav_16k_cm: np.ndarray
+    sv_emb_raw: np.ndarray  # [512] L2-normalized
+    sv_emb_cm: np.ndarray  # [512] L2-normalized
+    mel_db: np.ndarray  # [T, 80] active trimmed
+    mel_mean: np.ndarray  # [80]
+    mel_std: np.ndarray  # [80]
+    stft_mags: list[np.ndarray]  # list of [T_r, F_r]
+    band_db: np.ndarray  # [6] relative band share in dB
+    praat: dict[str, Any]
+    wavlm_l13: np.ndarray | None = None  # [T_w, 768] L2-normed
+    wavlm_l57: np.ndarray | None = None  # [T_w, 768] L2-normed
+
+
+class ModernTTSLossEngine:
+    """Batched GPU Modern TTS Loss suite (`WavLM-SV`, `WavLM-Base-Plus`, `MR-STFT`, `Log-Mel`, `Bands`)."""
+
+    def __init__(self, device: str | None = None, load_wavlm_layers: bool = False):
+        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.sv_fe = AutoFeatureExtractor.from_pretrained("microsoft/wavlm-base-plus-sv", local_files_only=True)
+        self.sv_model = AutoModelForAudioXVector.from_pretrained(
+            "microsoft/wavlm-base-plus-sv", local_files_only=True
+        ).to(self.device).eval()
+
+        self.wavlm_fe = None
+        self.wavlm_model = None
+        if load_wavlm_layers:
+            self.enable_wavlm_layers()
+
+        # Mel filterbank at 24 kHz (80 bins, 50-11000 Hz)
+        mel_fb = librosa.filters.mel(sr=SR_SPEC, n_fft=1024, n_mels=80, fmin=50.0, fmax=11000.0)
+        self.mel_fb_t = torch.from_numpy(mel_fb.astype(np.float32)).to(self.device)  # [80, 513]
+        self.stft_cfgs = [(512, 128), (1024, 256), (2048, 512)]
+        self.windows = {n_fft: torch.hann_window(n_fft, device=self.device) for n_fft, _ in self.stft_cfgs}
+
+        # Physical 6-band frequency masks on 1024-pt 24 kHz FFT
+        freqs = np.fft.rfftfreq(1024, d=1.0 / SR_SPEC)
+        self.band_masks = [
+            torch.from_numpy((freqs >= lo) & (freqs < hi)).to(self.device)
+            for _, lo, hi in PHYS_BANDS
+        ]
+        self.band_all_mask = torch.from_numpy((freqs >= 80.0) & (freqs < 8000.0)).to(self.device)
+
+    def enable_wavlm_layers(self) -> None:
+        if self.wavlm_model is None:
+            self.wavlm_fe = AutoFeatureExtractor.from_pretrained("microsoft/wavlm-base-plus", local_files_only=True)
+            self.wavlm_model = AutoModel.from_pretrained(
+                "microsoft/wavlm-base-plus", local_files_only=True
+            ).to(self.device).eval()
+
+    @torch.inference_mode()
+    def sv_embeddings(self, wavs_16k: list[np.ndarray], batch_size: int = 32) -> np.ndarray:
+        """Compute L2-normalized [N, 512] WavLM-SV embeddings on GPU."""
+        out = []
+        for i in range(0, len(wavs_16k), batch_size):
+            chunk = [np.asarray(w, dtype=np.float32) for w in wavs_16k[i : i + batch_size]]
+            inputs = self.sv_fe(chunk, sampling_rate=SR_WAVLM, return_tensors="pt", padding=True)
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            emb = self.sv_model(**inputs).embeddings
+            emb = F.normalize(emb.float(), dim=-1)
+            out.append(emb.cpu().numpy())
+        return np.concatenate(out, axis=0)
+
+    @torch.inference_mode()
+    def wavlm_layer_features(self, wavs_16k: list[np.ndarray], batch_size: int = 16) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """Extract per-utterance L2-normalized L1-3 and L5-7 mean hidden states."""
+        self.enable_wavlm_layers()
+        assert self.wavlm_fe is not None and self.wavlm_model is not None
+        l13_list, l57_list = [], []
+        for i in range(0, len(wavs_16k), batch_size):
+            chunk = [np.asarray(w, dtype=np.float32) for w in wavs_16k[i : i + batch_size]]
+            lengths = [len(w) for w in chunk]
+            inputs = self.wavlm_fe(chunk, sampling_rate=SR_WAVLM, return_tensors="pt", padding=True)
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
+            hs = self.wavlm_model(**inputs, output_hidden_states=True).hidden_states
+            # hidden_states[1..3] = L1-3, hidden_states[5..7] = L5-7
+            l13 = torch.stack([hs[1], hs[2], hs[3]], dim=0).mean(dim=0).float()
+            l57 = torch.stack([hs[5], hs[6], hs[7]], dim=0).mean(dim=0).float()
+            l13 = F.normalize(l13, dim=-1).cpu().numpy()
+            l57 = F.normalize(l57, dim=-1).cpu().numpy()
+            max_len = max(lengths)
+            t_max = l13.shape[1]
+            for b, raw_len in enumerate(lengths):
+                t_valid = max(1, int(round(t_max * (raw_len / max(max_len, 1)))))
+                l13_list.append(l13[b, :t_valid])
+                l57_list.append(l57[b, :t_valid])
+        return l13_list, l57_list
+
+    @torch.inference_mode()
+    def spectral_features_24k(self, wav_24k: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray]:
+        """Compute active-trimmed 80-bin Log-Mel (dB), Mel mean/std, 3-scale STFT mags, and 6-band dB share."""
+        y_trim = trim_active(wav_24k, SR_SPEC, pad_s=0.03)
+        t = torch.from_numpy(np.ascontiguousarray(y_trim, dtype=np.float32)).to(self.device)
+        if t.numel() < 2048:
+            t = F.pad(t, (0, 2048 - t.numel()))
+
+        stft_mags: list[np.ndarray] = []
+        mag_1024 = None
+        for n_fft, hop in self.stft_cfgs:
+            S = torch.stft(
+                t,
+                n_fft=n_fft,
+                hop_length=hop,
+                win_length=n_fft,
+                window=self.windows[n_fft],
+                center=True,
+                return_complex=True,
+            )
+            mag = torch.abs(S).clamp_min(1e-5)  # [F, T]
+            if n_fft == 1024:
+                mag_1024 = mag
+            stft_mags.append(mag.transpose(0, 1).cpu().numpy())
+
+        assert mag_1024 is not None
+        pow_1024 = mag_1024 ** 2
+        mel = torch.matmul(self.mel_fb_t, pow_1024).clamp_min(1e-10)
+        mel_db_t = 10.0 * torch.log10(mel).transpose(0, 1)  # [T, 80]
+
+        # Active frames inside trimmed clip for clean LTAS & band statistics
+        fr_energy = mel_db_t.mean(dim=1)
+        thr = torch.quantile(fr_energy, 0.90) - 22.0
+        act = fr_energy >= thr
+        if act.sum() < 4:
+            act = torch.ones_like(fr_energy, dtype=torch.bool)
+        mel_act = mel_db_t[act]
+        mel_mean = mel_act.mean(dim=0).cpu().numpy()
+        mel_std = mel_act.std(dim=0).cpu().numpy()
+
+        # 6 physical bands (power share relative to 80-8000 Hz total power, in dB)
+        pow_act = pow_1024[:, act]
+        tot_pow = pow_act[self.band_all_mask].sum().clamp_min(1e-12)
+        band_db = np.array(
+            [
+                float(10.0 * torch.log10(pow_act[m].sum().clamp_min(1e-12) / tot_pow).item())
+                for m in self.band_masks
+            ],
+            dtype=np.float64,
+        )
+        return mel_db_t.cpu().numpy(), mel_mean, mel_std, stft_mags, band_db
+
+    def prepare_target(self, utt_id: str, wav_path: str | Path, text: str, sex_hint: str | None = None, with_wavlm_layers: bool = False) -> TargetCache:
+        raw, sr = load_mono(wav_path)
+        norm = active_rms_normalize(raw, sr)
+        wav_24k = resample_audio(norm, sr, SR_SPEC)
+        wav_16k_raw = resample_audio(norm, sr, SR_WAVLM)
+        wav_16k_cm = channel_match_16k(norm, sr)
+        embs = self.sv_embeddings([wav_16k_raw, wav_16k_cm], batch_size=2)
+        mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(wav_24k)
+        praat = extract_praat_profile(norm, sr, sex_hint=sex_hint)
+        l13 = l57 = None
+        if with_wavlm_layers:
+            l13_l, l57_l = self.wavlm_layer_features([wav_16k_cm], batch_size=1)
+            l13, l57 = l13_l[0], l57_l[0]
+        return TargetCache(
+            utt_id=utt_id,
+            text=text,
+            sr=sr,
+            wav_norm_24k=wav_24k,
+            wav_16k_raw=wav_16k_raw,
+            wav_16k_cm=wav_16k_cm,
+            sv_emb_raw=embs[0],
+            sv_emb_cm=embs[1],
+            mel_db=mel_db,
+            mel_mean=mel_mean,
+            mel_std=mel_std,
+            stft_mags=stft_mags,
+            band_db=band_db,
+            praat=praat,
+            wavlm_l13=l13,
+            wavlm_l57=l57,
+        )
+
+    def evaluate_pair(
+        self,
+        synth_wav_path: str | Path,
+        target: TargetCache,
+        *,
+        sv_emb_raw: np.ndarray | None = None,
+        sv_emb_cm: np.ndarray | None = None,
+        with_wavlm_layers: bool = False,
+        with_praat: bool = False,
+        direct_aligned: bool = False,
+    ) -> dict[str, Any]:
+        """Compute full modern TTS loss breakdown for one synth WAV vs precomputed TargetCache."""
+        raw, sr = load_mono(synth_wav_path)
+        norm = active_rms_normalize(raw, sr)
+        wav_24k = resample_audio(norm, sr, SR_SPEC)
+
+        if sv_emb_raw is None or sv_emb_cm is None:
+            w16_raw = resample_audio(norm, sr, SR_WAVLM)
+            w16_cm = channel_match_16k(norm, sr)
+            embs = self.sv_embeddings([w16_raw, w16_cm], batch_size=2)
+            sv_emb_raw, sv_emb_cm = embs[0], embs[1]
+
+        sv_cos_raw = float(np.dot(sv_emb_raw, target.sv_emb_raw))
+        sv_cos_cm = float(np.dot(sv_emb_cm, target.sv_emb_cm))
+
+        mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(wav_24k)
+
+        # DTW alignment on 80-bin Log-Mel (10.67 ms frames)
+        # Cost matrix: mean L1 in dB per frame pair (normalized)
+        ms = mel_db
+        mt = target.mel_db
+        cost = np.mean(np.abs(ms[:, None, :] - mt[None, :, :]), axis=2)
+        ii, jj = _dtw_align_indices(cost, band_ratio=0.30)
+        dtw_mel_l1_db = float(np.mean(np.abs(ms[ii] - mt[jj]))) if len(ii) else 20.0
+        mel_band_signed = (ms[ii] - mt[jj]).mean(axis=0) if len(ii) else np.zeros(80)
+
+        # DTW-aligned Multi-Resolution STFT Loss (using scaled path indices across 3 resolutions)
+        mr_sc_list, mr_mag_list = [], []
+        for s_mag, t_mag in zip(stft_mags, target.stft_mags):
+            if direct_aligned:
+                t_min = min(len(s_mag), len(t_mag))
+                sa, ta = s_mag[:t_min], t_mag[:t_min]
+            else:
+                si = np.clip(np.round(ii * (len(s_mag) - 1) / max(len(ms) - 1, 1)).astype(np.int64), 0, len(s_mag) - 1)
+                tj = np.clip(np.round(jj * (len(t_mag) - 1) / max(len(mt) - 1, 1)).astype(np.int64), 0, len(t_mag) - 1)
+                sa, ta = s_mag[si], t_mag[tj]
+            sc = float(np.linalg.norm(ta - sa) / (np.linalg.norm(ta) + 1e-8))
+            log_l1 = float(np.mean(np.abs(np.log(sa + 1e-5) - np.log(ta + 1e-5))))
+            mr_sc_list.append(sc)
+            mr_mag_list.append(log_l1)
+
+        mr_stft_sc = float(np.mean(mr_sc_list))
+        mr_stft_mag = float(np.mean(mr_mag_list))
+        mr_stft_loss = mr_stft_sc + mr_stft_mag
+
+        ltas_mean_l1_db = float(np.mean(np.abs(mel_mean - target.mel_mean)))
+        ltas_std_l1_db = float(np.mean(np.abs(mel_std - target.mel_std)))
+        band_delta = band_db - target.band_db  # signed: synth - target
+        band_l1_db = float(np.mean(np.abs(band_delta)))
+
+        # Direct frame-aligned Log-Mel L1 (meaningful when timing is aligned)
+        t_min_mel = min(len(ms), len(mt))
+        direct_mel_l1_db = float(np.mean(np.abs(ms[:t_min_mel] - mt[:t_min_mel]))) if t_min_mel > 0 else 20.0
+
+        res: dict[str, Any] = {
+            "sv_cos_raw": sv_cos_raw,
+            "sv_cos_cm": sv_cos_cm,
+            "sv_dist_cm": 1.0 - sv_cos_cm,
+            "dtw_mel_l1_db": dtw_mel_l1_db,
+            "direct_mel_l1_db": direct_mel_l1_db,
+            "mr_stft_loss": mr_stft_loss,
+            "mr_stft_sc": mr_stft_sc,
+            "mr_stft_mag": mr_stft_mag,
+            "ltas_mean_l1_db": ltas_mean_l1_db,
+            "ltas_std_l1_db": ltas_std_l1_db,
+            "band_l1_db": band_l1_db,
+            "band_signed_db": {PHYS_BANDS[k][0]: round(float(band_delta[k]), 3) for k in range(len(PHYS_BANDS))},
+            "synth_band_db": {PHYS_BANDS[k][0]: round(float(band_db[k]), 3) for k in range(len(PHYS_BANDS))},
+            "target_band_db": {PHYS_BANDS[k][0]: round(float(target.band_db[k]), 3) for k in range(len(PHYS_BANDS))},
+            "mel_band_signed_db": [round(float(x), 3) for x in mel_band_signed],
+        }
+
+        if with_wavlm_layers and target.wavlm_l13 is not None and target.wavlm_l57 is not None:
+            w16_cm = channel_match_16k(norm, sr)
+            l13_l, l57_l = self.wavlm_layer_features([w16_cm], batch_size=1)
+            for key, s_feat, t_feat in [("wavlm_l13_dtw", l13_l[0], target.wavlm_l13), ("wavlm_l57_dtw", l57_l[0], target.wavlm_l57)]:
+                cmat = 1.0 - np.matmul(s_feat, t_feat.T)
+                wi, wj = _dtw_align_indices(cmat, band_ratio=0.30)
+                res[key] = float(np.mean(cmat[wi, wj])) if len(wi) else 1.0
+
+        if with_praat:
+            sp = extract_praat_profile(norm, sr, sex_hint=target.praat["sex"])
+            res["praat"] = {
+                "f0_err_st": round(12.0 * math.log2(max(sp["f0_median"], 1.0) / max(target.praat["f0_median"], 1.0)), 3),
+                "f1_err_hz": round(sp["f1_med"] - target.praat["f1_med"], 1),
+                "f2_err_hz": round(sp["f2_med"] - target.praat["f2_med"], 1),
+                "f3_err_hz": round(sp["f3_med"] - target.praat["f3_med"], 1),
+                "h1h2_mean_err_db": round(sp["h1h2_mean"] - target.praat["h1h2_mean"], 2),
+                "h1h2_std_synth": round(sp["h1h2_std"], 2),
+                "h1h2_std_target": round(target.praat["h1h2_std"], 2),
+                "hnr_synth": round(sp["hnr_mean"], 2),
+                "hnr_target": round(target.praat["hnr_mean"], 2),
+            }
+        return res
+
+    def score_batch_fast(
+        self,
+        wav_paths: list[str | Path],
+        targets: list[TargetCache],
+        *,
+        direct_aligned: bool = False,
+    ) -> list[dict[str, float]]:
+        """Fast batched evaluation for CMA-ES optimization (batched GPU WavLM-SV + spectral)."""
+        assert len(wav_paths) == len(targets)
+        norms_24k: list[np.ndarray] = []
+        wavs_16k_cm: list[np.ndarray] = []
+        wavs_16k_raw: list[np.ndarray] = []
+        for p in wav_paths:
+            raw, sr = load_mono(p)
+            norm = active_rms_normalize(raw, sr)
+            norms_24k.append(resample_audio(norm, sr, SR_SPEC))
+            wavs_16k_raw.append(resample_audio(norm, sr, SR_WAVLM))
+            wavs_16k_cm.append(channel_match_16k(norm, sr))
+
+        embs_cm = self.sv_embeddings(wavs_16k_cm, batch_size=32)
+        embs_raw = self.sv_embeddings(wavs_16k_raw, batch_size=32)
+
+        results: list[dict[str, float]] = []
+        for idx, (w24, tgt) in enumerate(zip(norms_24k, targets)):
+            sv_cos_cm = float(np.dot(embs_cm[idx], tgt.sv_emb_cm))
+            sv_cos_raw = float(np.dot(embs_raw[idx], tgt.sv_emb_raw))
+            mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(w24)
+            ms, mt = mel_db, tgt.mel_db
+            cost = np.mean(np.abs(ms[:, None, :] - mt[None, :, :]), axis=2)
+            ii, jj = _dtw_align_indices(cost, band_ratio=0.30)
+            dtw_mel = float(np.mean(np.abs(ms[ii] - mt[jj]))) if len(ii) else 20.0
+
+            # Multi-res STFT on aligned path (use 512 and 1024 for speed in inner loop)
+            mr_loss = 0.0
+            for s_mag, t_mag in zip(stft_mags[:2], tgt.stft_mags[:2]):
+                if direct_aligned:
+                    tmin = min(len(s_mag), len(t_mag))
+                    sa, ta = s_mag[:tmin], t_mag[:tmin]
+                else:
+                    si = np.clip(np.round(ii * (len(s_mag) - 1) / max(len(ms) - 1, 1)).astype(np.int64), 0, len(s_mag) - 1)
+                    tj = np.clip(np.round(jj * (len(t_mag) - 1) / max(len(mt) - 1, 1)).astype(np.int64), 0, len(t_mag) - 1)
+                    sa, ta = s_mag[si], t_mag[tj]
+                sc = float(np.linalg.norm(ta - sa) / (np.linalg.norm(ta) + 1e-8))
+                lm = float(np.mean(np.abs(np.log(sa + 1e-5) - np.log(ta + 1e-5))))
+                mr_loss += 0.5 * (sc + lm)
+
+            ltas_mean = float(np.mean(np.abs(mel_mean - tgt.mel_mean)))
+            ltas_std = float(np.mean(np.abs(mel_std - tgt.mel_std)))
+            band_l1 = float(np.mean(np.abs(band_db - tgt.band_db)))
+
+            # Composite Modern TTS Cloning Loss (lower is better):
+            # Balances speaker identity (WavLM-SV), phoneme-aligned spectral fidelity (DTW-Mel + MR-STFT),
+            # and global spectral envelope (LTAS + 6-band physical balance).
+            sv_dist = 0.65 * (1.0 - sv_cos_cm) + 0.35 * (1.0 - sv_cos_raw)
+            total = (
+                4.00 * sv_dist
+                + 0.14 * dtw_mel
+                + 0.35 * mr_loss
+                + 0.14 * ltas_mean
+                + 0.08 * ltas_std
+                + 0.08 * band_l1
+            )
+            results.append(
+                {
+                    "loss": total,
+                    "sv_cos_cm": sv_cos_cm,
+                    "sv_cos_raw": sv_cos_raw,
+                    "dtw_mel_l1_db": dtw_mel,
+                    "mr_stft_loss": mr_loss,
+                    "ltas_mean_l1_db": ltas_mean,
+                    "band_l1_db": band_l1,
+                }
+            )
+        return results
