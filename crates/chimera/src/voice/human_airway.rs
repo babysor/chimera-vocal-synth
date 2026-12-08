@@ -236,6 +236,9 @@ pub struct HumanAirway {
     /// Zero while `spoken_noise` is false (singing, beatbox, creatures stay bit-identical).
     stop_armed: f64,
     burst_env: f64,
+    /// When false, locks the velopharyngeal port shut (0 cm²) to isolate oral-only output.
+    /// Default `true` leaves normal nasal coupling bit-identical.
+    nasal_enabled: bool,
     /// max area change rate (cm²/s, body-scaled): a physiological guard against geometric jumps
     pub max_area_rate: f64,
     /// additional rate per cm² of current area (1/s)
@@ -412,6 +415,7 @@ impl HumanAirway {
             spoken_pharynx_scale: 1.0,
             stop_armed: 0.0,
             burst_env: 0.0,
+            nasal_enabled: true,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,
@@ -477,6 +481,16 @@ impl HumanAirway {
     /// Current acoustic pharynx length multiplier.
     pub fn spoken_pharynx_scale(&self) -> f64 {
         self.spoken_pharynx_scale
+    }
+
+    /// Enable (`true`, default) or close (`false`) velopharyngeal nasal-cavity coupling. No allocation.
+    pub fn set_nasal_enabled(&mut self, on: bool) {
+        self.nasal_enabled = on;
+    }
+
+    /// Whether nasal-cavity coupling through the velum is enabled.
+    pub fn nasal_enabled(&self) -> bool {
+        self.nasal_enabled
     }
 
     /// Spoken-English biomimetic airway extensions: epiglottic vallecula (~5.0–5.5 kHz),
@@ -615,7 +629,7 @@ impl HumanAirway {
         let or_sim = js_max(or_len, self.n_or as f64 * self.dx_stable);
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
-        self.net.set_port_target(self.velum_port, f.velum_port);
+        self.net.set_port_target(self.velum_port, if self.nasal_enabled { f.velum_port } else { 0.0 });
         if advance_stop_env {
             if self.spoken_noise && dt > 0.0 {
                 let k2 = self.body.scale * self.body.scale;

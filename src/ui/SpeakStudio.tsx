@@ -338,6 +338,13 @@ export function SpeakStudio() {
               <span className="st-card-title">Speech Engine Variables</span>
               <div className="st-pills">
                 <button
+                  className={`st-pill${tuning.nasalOpen >= 0.5 ? " on" : ""}`}
+                  onClick={() => setTuning({ nasalOpen: tuning.nasalOpen >= 0.5 ? 0 : 1 })}
+                  title="Open or close velopharyngeal nasal-cavity coupling"
+                >
+                  {tuning.nasalOpen >= 0.5 ? "Nasal ON" : "Nasal OFF"}
+                </button>
+                <button
                   className={`st-pill${spokenProfile ? " on" : ""}`}
                   onClick={() => setSpokenProfile(!spokenProfile, body)}
                   title="A/B compare the Spoken-English Exp 200–239+ stack vs legacy constructor voice"

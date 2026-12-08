@@ -37,6 +37,7 @@ export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
     lipRad: 1.5,
     wallDamping: 1.0,
     turbScale: 1.0,
+    nasalOpen: 1,
   };
 }
 
@@ -52,6 +53,7 @@ export const LEGACY_TUNING: SpeechTuning = {
   lipRad: 1.0,
   wallDamping: 1.0,
   turbScale: 1.0,
+  nasalOpen: 1,
 };
 
 export const DEFAULT_PLANNER_TUNING = {

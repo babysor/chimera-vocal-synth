@@ -271,7 +271,7 @@ pub unsafe extern "C" fn engine_set_spoken_english(h: *mut Handle, on: u32) {
 }
 
 /// Spoken-English live tuning overrides in the value area (NaN: unchanged):
-/// chinkScale, oqOffset, f0PerCm, effortSharp, sheenScale, phraseRough, articZeta, lipRad, wallDamping, turbScale.
+/// chinkScale, oqOffset, f0PerCm, effortSharp, sheenScale, phraseRough, articZeta, lipRad, wallDamping, turbScale, nasalOpen.
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -290,6 +290,7 @@ pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
         lip_rad: opt(v[7]),
         wall_damping: opt(v[8]),
         turb_scale: opt(v[9]),
+        nasal_open: opt(v[10]),
     };
     h.engine.set_speech_tuning(&p);
 }

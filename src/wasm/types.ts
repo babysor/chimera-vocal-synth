@@ -151,6 +151,8 @@ export interface SpeechTuning {
   wallDamping: number;
   /** Spoken-English turbulence boost scale (1.0 = 2.10×/1.55×/1.40× spoken baseline) */
   turbScale: number;
+  /** Velopharyngeal nasal-cavity coupling switch (1 = open, 0 = closed) */
+  nasalOpen: number;
 }
 
 export interface VoiceTelemetry {

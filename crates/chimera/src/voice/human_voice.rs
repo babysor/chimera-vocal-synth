@@ -247,6 +247,8 @@ pub struct SpeechTuningPatch {
     pub wall_damping: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turb_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nasal_open: Option<f64>,
 }
 
 /// `Partial<VoiceSource>`.
@@ -854,6 +856,9 @@ impl HumanVoice {
                 gain.glottis *= ts;
             }
             self.airway.noise_gain = gain;
+        }
+        if let Some(no) = t.nasal_open {
+            self.airway.set_nasal_enabled(no >= 0.5);
         }
         self.apply_source();
     }

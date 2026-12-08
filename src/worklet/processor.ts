@@ -24,7 +24,7 @@ type Exports = { memory: WebAssembly.Memory } & Record<string, Fn>;
 
 const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness"];
-const SPEECH_TUNING_KEYS = ["chinkScale", "oqOffset", "f0PerCm", "effortSharp", "sheenScale", "phraseRough", "articZeta", "lipRad", "wallDamping", "turbScale"];
+const SPEECH_TUNING_KEYS = ["chinkScale", "oqOffset", "f0PerCm", "effortSharp", "sheenScale", "phraseRough", "articZeta", "lipRad", "wallDamping", "turbScale", "nasalOpen"];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
 

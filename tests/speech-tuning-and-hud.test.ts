@@ -25,11 +25,22 @@ const bytes = readFileSync(WASM);
 
 type Fn = (...a: number[]) => number;
 
-function renderWithTuning(spoken: boolean, overrides?: Partial<Record<number, number>>): Float32Array {
+function renderWithTuning(
+  spoken: boolean,
+  overrides?: Partial<Record<number, number>>,
+  artic?: Partial<Record<number, number>>,
+): Float32Array {
   const mod = new WebAssembly.Module(bytes);
   const x = new WebAssembly.Instance(mod, {}).exports as { memory: WebAssembly.Memory } & Record<string, Fn>;
   const h = x.engine_new(48000);
   x.engine_set_spoken_english(h, spoken ? 1 : 0);
+  if (artic) {
+    const v = new Float64Array(x.memory.buffer, x.engine_values(h), 32).fill(NaN);
+    for (const [idx, val] of Object.entries(artic)) {
+      if (val !== undefined) v[Number(idx)] = val;
+    }
+    x.engine_set_artic(h, 2);
+  }
   if (overrides) {
     const v = new Float64Array(x.memory.buffer, x.engine_values(h), 32).fill(NaN);
     for (const [idx, val] of Object.entries(overrides)) {
@@ -69,6 +80,22 @@ describe("engine_set_speech_tuning (WASM)", () => {
       maxDiff = Math.max(maxDiff, Math.abs(tuned[i] - base[i]));
     }
     expect(maxDiff).toBeGreaterThan(1e-4);
+  });
+
+  test("nasalOpen (index 10) toggles velopharyngeal coupling while defaulting bit-identically", () => {
+    // velum=0.8 (artic index 11) opens the velopharyngeal port
+    const base = renderWithTuning(true, undefined, { 11: 0.8 });
+    const on = renderWithTuning(true, { 10: 1.0 }, { 11: 0.8 });
+    const off = renderWithTuning(true, { 10: 0.0 }, { 11: 0.8 });
+    for (let i = 0; i < base.length; i++) {
+      expect(on[i]).toBe(base[i]);
+    }
+    let maxDiff = 0;
+    for (let i = 0; i < off.length; i++) {
+      expect(Number.isFinite(off[i])).toBe(true);
+      maxDiff = Math.max(maxDiff, Math.abs(off[i] - base[i]));
+    }
+    expect(maxDiff).toBeGreaterThan(1e-3);
   });
 });
 
