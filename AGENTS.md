@@ -96,6 +96,9 @@ and the CLI) under a React UI. See the README.
 - **Connected English reading scales pre-head degree modifiers and sets contextual `not`/`no` stress**
   (*too*, `LIGHT_DEGREE`, and pre-degree *not* compress gently while reporting verbs, repeated nouns, and `word()` stay untouched). Check with
   `cargo test -p chimera --test english english_reading_contextual_not_no_and_degree_modifiers`.
+- **English questions distinguish discourse-led wh-questions, bare parallel alternatives, comma tags, and concave yes/no rises**
+  (leaving full-NP/embedded `or` polar, standalone short yes/no questions anchored low on the auxiliary, and `Flat` cuts inside questions on the question declination slope). Check with
+  `cargo test -p chimera --test english wh_questions_fall`, `a_bare_pronoun_alternative`, `a_comma_tag`, `a_function_word_question`, and `a_flat_cut_inside_a_question`.
 
 ## Checks
 

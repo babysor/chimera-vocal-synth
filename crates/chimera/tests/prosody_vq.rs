@@ -71,7 +71,7 @@ fn a_yes_no_question_dips_the_nucleus_then_rises() {
     ];
     let risen = f0s(&plan_utterance(&segs, &opts));
     assert!(risen.iter().any(|p| *p < 94.0), "L* on the nuclear vowel, got {risen:?}");
-    assert!(risen.iter().any(|p| *p > 136.0), "H-H% on the following vowel, got {risen:?}");
+    assert!(risen.iter().any(|p| *p > 128.0), "H-H% on the following vowel, got {risen:?}");
 
     // Singing and a non-English question keep the legacy last-vowel rise (no L* dip).
     let sung = plan_utterance(&segs, &PlanOptions { sung: Some(true), ..opts.clone() });
@@ -102,7 +102,7 @@ fn yes_no_high_reaches_the_postnuclear_sonorant() {
     let nuc = plan.segments.iter().find(|s| s.ipa.starts_with('e')).unwrap();
     let lat = plan.segments.iter().find(|s| s.ipa == "l" || s.ipa == "ɫ").expect("coda l");
     let high_through_l = plan.gestures.iter().any(|g| {
-        g.label_str() == "pitch" && g.targets.get(ControlKey::F0).is_some_and(|hz| hz > 130.0) && g.t1 >= lat.t1 - 1e-6
+        g.label_str() == "pitch" && g.targets.get(ControlKey::F0).is_some_and(|hz| hz > 128.0) && g.t1 >= lat.t1 - 1e-6
     });
     assert!(high_through_l, "H% should cover the coda l ending at {:.3}", lat.t1);
     let nuclear_high = plan.gestures.iter().any(|g| {

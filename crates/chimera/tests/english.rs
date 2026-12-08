@@ -406,12 +406,130 @@ fn wh_questions_fall_while_yes_no_and_echo_questions_rise() {
         "Where did you put the keys?",
         "At what time does it start?",
         "How many people came to the party?",
+        "So what did you do?",
+        "And where is he going?",
+        "Wait, why did she leave?",
+        "Well how many people came?",
+        "Say what did you do?",
+        "Please why did she leave?",
+        "So at what time does it start?",
     ] {
         assert_eq!(end_intone(s), Intonation::Statement, "{s}");
     }
-    for s in ["Is it on?", "Did you lock the door?", "Who?", "What?", "Is that what you meant?"] {
+    assert!(g.to_phrases("And where is he going?").iter().any(|p| p.segments.iter().any(|seg| seg.pitch_role == 6)));
+    for s in ["Where did you put the keys?", "What time is it?", "So what did you do?"] {
+        assert!(
+            g.to_phrases(s).iter().all(|p| p.segments.iter().all(|seg| seg.pitch_role != 6)),
+            "{s}",
+        );
+    }
+    assert!(g.to_phrases("The birch canoe slid on the smooth planks.").iter().all(|p| p.segments.iter().all(|s| s.pitch_role != 6)));
+    for s in ["Is it on?", "Did you lock the door?", "Who?", "What?", "Is that what you meant?", "So what?", "Hey who?", "Say what you mean?", "So did you finish?"] {
         assert_eq!(end_intone(s), Intonation::Question, "{s}");
     }
+}
+
+#[test]
+fn a_bare_pronoun_alternative_rises_on_the_first_choice_and_falls_on_the_last() {
+    let g = g2p();
+    for text in ["Do you want tea or coffee?", "Is it red or blue?", "Are you coming or staying?"] {
+        let phrases = g.to_phrases(text);
+        assert!(phrases.len() >= 2, "{text}");
+        assert_eq!(phrases[phrases.len() - 2].intonation, Intonation::Continuation, "{text}");
+        assert_eq!(phrases.last().unwrap().words[0], "or", "{text}");
+        assert_eq!(phrases.last().unwrap().intonation, Intonation::Alternative, "{text}");
+    }
+    // Fuller noun phrases, embedded or, and a following clause stay polar rises.
+    for text in [
+        "Are the pens red or blue?",
+        "Would you like a cup or a bowl?",
+        "Do you know if it's red or blue?",
+        "Are you coming or not?",
+    ] {
+        assert_eq!(g.to_phrases(text).last().unwrap().intonation, Intonation::Question, "{text}");
+        assert!(g.to_phrases(text).iter().all(|p| p.intonation != Intonation::Alternative), "{text}");
+    }
+    // Medial or in a statement is not an alternative question.
+    let stood = g.to_phrases("They stood or fell.");
+    assert_eq!(stood.last().unwrap().intonation, Intonation::Statement);
+    assert_eq!(stood.len(), 1);
+}
+
+#[test]
+fn a_comma_tag_is_a_gentle_question_and_a_short_polar_is_not() {
+    let g = g2p();
+    for text in ["It's a nice day, isn't it?", "You saw him yesterday, didn't you?", "We can leave, can't we?"] {
+        let phrases = g.to_phrases(text);
+        let tag = phrases.last().unwrap();
+        assert_eq!(tag.intonation, Intonation::Question, "{text}");
+        assert!(tag.segments.iter().any(|s| s.pitch_role == 5), "{text}");
+        assert_eq!(phrases[phrases.len() - 2].intonation, Intonation::Continuation, "{text}");
+    }
+    for text in ["Are you?", "Is it?", "Did he?", "Who? You.", "Is it on?"] {
+        assert!(
+            g.to_phrases(text).iter().all(|p| p.segments.iter().all(|s| s.pitch_role != 5)),
+            "{text}",
+        );
+    }
+    assert_eq!(g.to_phrases("Who? You.").last().unwrap().intonation, Intonation::Statement);
+    assert_eq!(g.to_phrases("Are you?")[0].intonation, Intonation::Question);
+}
+
+#[test]
+fn a_function_word_question_anchors_low_on_the_auxiliary() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    for text in ["Are you?", "Is it?", "Did he?"] {
+        let phrases = g.to_phrases(text);
+        assert_eq!(phrases.len(), 1, "{text}");
+        let inputs: Vec<_> = phrases.iter().map(|p| PhraseInput {
+            segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause),
+        }).collect();
+        let plan = plan_phrases(&inputs, &PlanOptions { t0: 0.05, f0: Some(100.0), english_speech: true, ..Default::default() });
+        let vowels: Vec<_> = plan.segments.iter().filter(|s| s.kind == "vowel").collect();
+        assert!(vowels.len() >= 2, "{text}");
+        let targets = |t0: f64, t1: f64| {
+            plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 >= t0 - 1e-4 && g.t0 < t1 + 1e-3)
+                .filter_map(|g| g.targets.get(ControlKey::F0)).collect::<Vec<_>>()
+        };
+        let first = targets(vowels[0].t0, vowels[0].t1);
+        let last_v = vowels[vowels.len() - 1];
+        let last = targets(last_v.t0, last_v.t1);
+        let first_max = first.iter().copied().fold(0.0_f64, f64::max);
+        let last_max = last.iter().copied().fold(0.0_f64, f64::max);
+        let last_min = last.iter().copied().fold(f64::MAX, f64::min);
+        assert!(first_max < 96.0, "{text}: auxiliary should sit on L*, got {first:?}");
+        assert!(last_max > first_max + 20.0, "{text}: pronoun should rise, aux {first:?} pronoun {last:?}");
+        assert!(last_min + 15.0 < last_max, "{text}: the rise should cross the pronoun, got {last:?}");
+    }
+}
+
+#[test]
+fn a_flat_cut_inside_a_question_keeps_the_question_declination() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let vow = |stress| Segment { ipa: "ɑ".into(), stress: Some(stress), dur: Some(0.22), word_end: Some(true), ..Default::default() };
+    let run = |end: Intonation| {
+        let phrases = vec![
+            PhraseInput { segments: vec![vow(0), vow(0)], intonation: Some(Intonation::Flat), pause: Some(0.0) },
+            PhraseInput { segments: vec![vow(1)], intonation: Some(end), pause: Some(0.35) },
+        ];
+        plan_phrases(&phrases, &PlanOptions { t0: 0.05, f0: Some(100.0), english_speech: true, ..Default::default() })
+    };
+    let hz_at = |plan: &chimera::phonetics::Plan, t: f64| {
+        plan.gestures.iter().filter(|g| g.label_str() == "pitch" && g.t0 - 1e-4 <= t && t <= g.t1 + 1e-4)
+            .filter_map(|g| g.targets.get(ControlKey::F0)).fold(0.0_f64, f64::max)
+    };
+    let q = run(Intonation::Question);
+    let s = run(Intonation::Statement);
+    let t = q.segments.iter().filter(|seg| seg.kind == "vowel").nth(1).unwrap();
+    let mid = 0.5 * (t.t0 + t.t1);
+    let prog = (t.t0 - 0.05) / (q.end - 0.05).max(0.2);
+    let qhz = hz_at(&q, mid);
+    let shz = hz_at(&s, mid);
+    assert!((qhz - 100.0 * (1.0 - 0.11 * prog)).abs() < 3.0, "question decl {qhz} prog {prog}");
+    assert!((shz - 100.0 * (1.0 - 0.195 * prog)).abs() < 3.0, "statement decl {shz} prog {prog}");
 }
 
 #[test]
@@ -1745,7 +1863,7 @@ fn spoken_contour_marks_boundaries_exclamations_and_focus() {
     assert!(peak > base_peak, "exclamation peak {peak} vs {base_peak}");
     let question = pitches(Intonation::Question);
     assert!(question.iter().any(|p| *p < 94.0), "yes/no L* {question:?}");
-    assert!(question.iter().any(|p| *p > 136.0), "yes/no H-H% {question:?}");
+    assert!(question.iter().any(|p| *p > 128.0), "yes/no H-H% {question:?}");
 }
 
 #[test]
@@ -1843,7 +1961,7 @@ fn a_vague_tail_shares_the_nuclear_choice_of_breath_and_the_yes_no_rise() {
         .filter_map(|g| g.targets.get(ControlKey::F0))
         .fold(0.0_f64, f64::max);
     assert!(tomorrow.0 < 94.0, "L* on tomorrow's stressed syllable, got {tomorrow:?}");
-    assert!(tail_hi > 136.0, "H-H% on tomorrow's final syllable, got {tail_hi}");
+    assert!(tail_hi > 128.0, "H-H% on tomorrow's final syllable, got {tail_hi}");
     let q_breath = |t0: f64, t1: f64| q.gestures.iter().any(|g| g.label_str() == "stress-breath" && g.t0 >= t0 - 1e-3 && g.t0 < t1);
     assert!(q_breath(stressed[stressed.len() - 1].t0, stressed[stressed.len() - 1].t1), "tomorrow keeps the nuclear breath");
 }

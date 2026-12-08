@@ -348,6 +348,16 @@ const STRONG_FORMS: &str = "on in by with up off out then nor their";
 /// Multi-word wh-questions take falling statement intonation (experiment 193); yes/no and
 /// lone echo questions ("Who?", "What?") keep rising.
 const WH_WORDS: &str = "what when where who whom whose why which how";
+/// Discourse lead-ins that do not change a following root wh-question ("So what did you do?").
+const DISCOURSE_LEAD: &str = "so and but well wait now then ok okay hey please";
+/// "Say what you mean?" is an imperative with an embedded free relative, not a wh-question.
+/// "Say what did you do?" is a lead-in only when the rest is inverted.
+const DISCOURSE_IF_INVERTED: &str = "say";
+/// Pitch role the planner reads as a tag question (gentler rise than a standalone yes/no).
+const TAG_PITCH_ROLE: u8 = 5;
+/// Pitch role that asks the statement fall to hold through a final nasal or lateral.
+/// Wh-questions reuse the statement contour; "going" was bouncing back up on /ŋ/.
+const WH_FALL_ROLE: u8 = 6;
 
 fn is_wh_word(w: &str) -> bool {
     listed(WH_WORDS, w.split('\'').next().unwrap_or(w))
@@ -357,12 +367,136 @@ fn is_wh_question(words: &[String]) -> bool {
     if words.len() < 2 {
         return false;
     }
-    let first = words[0].as_str();
-    if is_wh_word(first) {
-        return true;
+    let mut i = 0usize;
+    while i < words.len() && listed(DISCOURSE_LEAD, &words[i]) {
+        i += 1;
     }
-    matches!(first, "at" | "in" | "on" | "for" | "to" | "from" | "with" | "by")
-        && words.get(1).is_some_and(|w| is_wh_word(w))
+    if i < words.len() && listed(DISCOURSE_IF_INVERTED, &words[i]) && words[i + 1..].iter().any(|w| is_aux_word(w)) {
+        i += 1;
+    }
+    if i >= words.len() {
+        return false;
+    }
+    let wh_at = if is_wh_word(&words[i]) {
+        i
+    } else if matches!(words[i].as_str(), "at" | "in" | "on" | "for" | "to" | "from" | "with" | "by")
+        && words.get(i + 1).is_some_and(|w| is_wh_word(w))
+    {
+        i + 1
+    } else {
+        return false;
+    };
+    // "Who?" and "So what?" have nothing after the wh-word, so they stay echo rises.
+    wh_at + 1 < words.len()
+}
+
+/// Closed bare alternative: "Do you want tea or coffee?", "Is it red or blue?",
+/// "Are you coming or staying?". The two heads are single parallel words after an
+/// inverted pronoun. Fuller noun phrases ("a cup or a bowl", "Are the pens red or blue?")
+/// and an `or` that opens a new clause stay polar rises, matching the choice-list tests.
+const ALT_EMBED: &str = "if whether because while although though unless since";
+
+fn choice_class(tag: Pos, w: &str) -> Option<u8> {
+    if is_function_word(w) || is_aux_word(w) || is_wh_word(w) {
+        return None;
+    }
+    match tag {
+        Pos::Noun | Pos::Num => Some(1),
+        Pos::Adj => Some(2),
+        Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng => Some(3),
+        Pos::Adv => Some(4),
+        _ => None,
+    }
+}
+
+fn bare_alternative_or(said: &[String], tags: &[Pos]) -> Option<usize> {
+    if tags.len() != said.len() || said.len() < 5 {
+        return None;
+    }
+    if !(is_aux_word(&said[0]) && listed("i you he she it we they", &said[1])) {
+        return None;
+    }
+    let or_at = said.iter().rposition(|w| w == "or")?;
+    // Aux, pronoun, one bare head, "or", one bare head.
+    if or_at < 3 || or_at + 2 != said.len() {
+        return None;
+    }
+    if said[..or_at].iter().any(|w| listed(ALT_EMBED, w)) {
+        return None;
+    }
+    let left = or_at - 1;
+    if tags.get(left) == Some(&Pos::Det) || (left > 0 && tags.get(left - 1) == Some(&Pos::Det)) {
+        return None;
+    }
+    let right = or_at + 1;
+    if is_wh_word(&said[right]) || is_aux_word(&said[right]) || matches!(said[right].as_str(), "not" | "no") {
+        return None;
+    }
+    let lc = choice_class(tags[left], &said[left])?;
+    let rc = choice_class(tags[right], &said[right])?;
+    (lc == rc).then_some(or_at)
+}
+
+fn tag_aux_base(w: &str) -> bool {
+    let base = match w {
+        "won't" => "will",
+        "can't" => "can",
+        "shan't" => "shall",
+        other => other.strip_suffix("n't").unwrap_or(other),
+    };
+    is_aux_word(base)
+}
+
+/// "isn't it", "didn't you", "won't they", "is it not". Not a standalone "Are you?".
+fn is_tag_words(words: &[String]) -> bool {
+    let pron = |w: &str| listed("i you he she it we they there", w);
+    match words {
+        [a, b] => tag_aux_base(a) && pron(b),
+        [a, n, b] if n == "not" => tag_aux_base(a) && pron(b),
+        _ => false,
+    }
+}
+
+/// A comma-final statement plus a short inverted tag. Standalone yes/no questions are not tags.
+fn mark_question_tag(phrases: &mut [Phrase], n0: usize) {
+    let Some(last_i) = phrases.len().checked_sub(1) else { return };
+    if last_i < n0 || n0 == 0 {
+        return;
+    }
+    if phrases[last_i].intonation != Intonation::Question || !is_tag_words(&phrases[last_i].words) {
+        return;
+    }
+    if phrases[n0 - 1].intonation != Intonation::Continuation {
+        return;
+    }
+    for s in &mut phrases[last_i].segments {
+        if is_vowel(&s.ipa) && s.pitch_role != 1 {
+            s.pitch_role = TAG_PITCH_ROLE;
+        }
+    }
+}
+
+/// A wh-question's final fall has to stay down on a coda sonorant. Ordinary statements
+/// are left alone.
+fn mark_wh_fall(phrases: &mut [Phrase], n0: usize, question: bool) {
+    if !question {
+        return;
+    }
+    for phrase in &mut phrases[n0..] {
+        if phrase.intonation != Intonation::Statement || !is_wh_question(&phrase.words) {
+            continue;
+        }
+        // Only a final nasal, lateral, or approximant was drifting back up after the fall.
+        // Obstruent endings ("keys", "it") keep an unmarked statement contour.
+        let Some(last) = phrase.segments.last() else { continue };
+        if is_vowel(&last.ipa) || !matches!(base_of(&last.ipa), "m" | "n" | "ŋ" | "l" | "ɫ" | "ɹ" | "w" | "j") {
+            continue;
+        }
+        if last.pitch_role == 0 {
+            let n = phrase.segments.len() - 1;
+            phrase.segments[n].pitch_role = WH_FALL_ROLE;
+        }
+    }
 }
 
 const SUBJECT_PAUSE: f64 = 0.14;
@@ -1435,6 +1569,8 @@ impl EnglishG2P {
                 && tags.get(head) != Some(&Pos::Aux);
             wh_list = (delim == ":" && wh) || (comma && list_item);
             let final_choice = list_item && said.iter().any(|w| w == "or");
+            // Uncolonized "Aux pronoun … X or Y?": the first head continues, the last falls.
+            let bare_or = if q && !final_choice && !wh { bare_alternative_or(&said, &tags) } else { None };
             let intonation = if q && final_choice {
                 Intonation::Alternative
             } else if q && !wh {
@@ -1475,7 +1611,22 @@ impl EnglishG2P {
                     };
                 }
             }
-            if !push_cut_phrases(phrases, &segs, &said, &cuts, intonation, pause, soft) {
+            let alt_cut = bare_or.and_then(|or_at| word_cut(&segs, or_at).filter(|&cut| cut > 0 && cut < segs.len()));
+            if let Some(cut) = alt_cut {
+                let or_at = bare_or.unwrap();
+                phrases.push(Phrase {
+                    segments: segs[..cut].to_vec(),
+                    intonation: Intonation::Continuation,
+                    pause: 0.12,
+                    words: said[..or_at].to_vec(),
+                });
+                phrases.push(Phrase {
+                    segments: segs[cut..].to_vec(),
+                    intonation: Intonation::Alternative,
+                    pause,
+                    words: said[or_at..].to_vec(),
+                });
+            } else if !push_cut_phrases(phrases, &segs, &said, &cuts, intonation, pause, soft) {
                 if let Some(at) = heavy_subject(&said, verb_at)
                     && let Some(cut) = word_cut(&segs, at)
                     && cut < segs.len()
@@ -1511,6 +1662,8 @@ impl EnglishG2P {
                 subject.pause = COMPACT_SUBJECT_PAUSE;
             }
             apply_track3(&mut phrases[n0..], &mut seen);
+            mark_question_tag(phrases, n0);
+            mark_wh_fall(phrases, n0, q);
             if ends_sentence(delim) {
                 seen.clear();
             }

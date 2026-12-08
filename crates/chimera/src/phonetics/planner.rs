@@ -13,7 +13,7 @@ use super::syllables::is_english_onset;
 use super::{Intonation, Plan, PlannedSegment, Segment};
 use crate::anatomy::human::{ArticKey, ArticPatch, BodyMix, BodyName};
 use crate::control::score::{ControlKey, Gesture, Targets};
-use crate::math::{js_max, js_min, js_round};
+use crate::math::{js_max, js_min, js_round, pow};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -430,6 +430,10 @@ pub struct PlanOptions {
     /// instead of 60 ms, so the gap stays under the 50 ms pause counter.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub short_juncture: bool,
+    /// This phrase shares a declination with a following yes/no question. Flat pieces
+    /// keep the question's [`SPOKEN_DECL`] instead of stepping to [`STMT_DECL`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_chain: bool,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -2555,7 +2559,9 @@ fn push_spoken_contour(
     // Declarative high-onset + progressive downstep (experiment 233). Focus, questions,
     // exclamations, and continuation rises keep the experiment 226/228 contour.
     let stmt = tone == Intonation::Statement || (tone == Intonation::Flat && o.medial_phrase);
-    let decl_rate = if stmt { STMT_DECL } else { SPOKEN_DECL };
+    // A flat cut inside a yes/no question used to decline at STMT_DECL (0.195) and
+    // the question piece at SPOKEN_DECL (0.11), so the shared clock jumped at the cut.
+    let decl_rate = if stmt && !o.question_chain { STMT_DECL } else { SPOKEN_DECL };
     // Accent 1 keeps the 18% step. From accent 2 the step is 34%, which is what
     // pulls Q3 down. "every" is protected by an earlier peak, not by a tier floor:
     // a floor lifted the whole third quintile.
@@ -2594,15 +2600,26 @@ fn push_spoken_contour(
     let nuclear_i = prom.nuclear_i;
     let post_from = prom.post_from;
     let q_mode = tone == Intonation::Question;
+    // pitch_role 5: a comma tag ("isn't it?"), set by the English front end.
+    let tag_q = q_mode && segs.iter().any(|s| s.pitch_role == TAG_PITCH_ROLE);
+    // pitch_role 6: wh-question. The statement fall holds through a final sonorant.
+    let wh_fall = !q_mode && segs.iter().any(|s| s.pitch_role == WH_FALL_ROLE);
+    // Function-word yes/no questions ("Are you?", "Is it?") have no primary, so the
+    // anchor is the first vowel rather than a missing nucleus.
+    let q_anchor = if q_mode {
+        if nuclear_i != usize::MAX { nuclear_i } else { v_idx.iter().copied().find(|&i| !segs[i].glide_from).unwrap_or(usize::MAX) }
+    } else {
+        usize::MAX
+    };
     let mut q_posts: SmallVec<[usize; INLINE_SEGMENTS]> = SmallVec::new();
     let mut nuclear_decl = 1.0;
-    if q_mode && nuclear_i != usize::MAX {
+    if q_anchor != usize::MAX {
         for &i in v_idx {
-            if i > nuclear_i && !segs[i].glide_from {
+            if i > q_anchor && !segs[i].glide_from {
                 q_posts.push(i);
             }
         }
-        let prog = (times[nuclear_i].t0 - o.t0) / total;
+        let prog = (times[q_anchor].t0 - o.t0) / total;
         nuclear_decl = 1.0 - SPOKEN_DECL * prog;
     }
     // Gentle downstep across 3+ ordinary pre-nuclear primaries (experiment 228). Given and
@@ -2648,6 +2665,9 @@ fn push_spoken_contour(
         } else {
             t1
         };
+        if wh_fall && n + 1 == v_idx.len() {
+            hold = js_max(hold, coda_sonorant_end(segs, times, i));
+        }
         let dur = t1 - t0;
         if truthy(s.f0) {
             let r = if sung { pitch_ramp(dur) } else { ramp };
@@ -2665,7 +2685,7 @@ fn push_spoken_contour(
             // H-H% on a reduced syllable (`table` /əɫ/) was ending at the schwa, so the
             // audible sonorant carried no high target and the last fifth stayed flat.
             // Keep L* on the nuclear vowel; only a post-nuclear vowel reaches into its coda.
-            if nuclear_i != usize::MAX && i > nuclear_i && !s.glide_from {
+            if q_anchor != usize::MAX && i > q_anchor && !s.glide_from {
                 hold = js_max(hold, coda_sonorant_end(segs, times, i));
             }
         }
@@ -2727,15 +2747,33 @@ fn push_spoken_contour(
         }
         let last = n + 1 == v_idx.len();
         if q_mode {
-            // L* on the nuclear vowel, then a smooth rise across every following vowel
-            // (or across the second half of a phrase-final nuclear vowel) to H-H%.
+            // L* on the anchor vowel, then a late-weighted rise across following vowels
+            // (or across the second half of a one-syllable question) to H-H%.
             // Starting that rise inside a short nucleus dropped yes/no UTMOS (experiment 234).
+            // A tag reaches its gentler ceiling on the auxiliary so a devoiced pronoun
+            // still carries the rise. A function-word question ("Are you?") anchors L* on
+            // the auxiliary and rises across the pronoun.
             let low_hz = QUESTION_LSTAR * f0 * nuclear_decl * reg;
-            let high_hz = QUESTION_HIGH * f0 * reg;
+            let high_hz = (if tag_q { TAG_QUESTION_HIGH } else { QUESTION_HIGH }) * f0 * reg;
             let span = hold - t0;
+            let on_anchor = q_anchor != usize::MAX && i == q_anchor && !o.medial_phrase;
             let last_content = (n + 1..v_idx.len()).all(|k| segs[v_idx[k]].glide_from);
-            if (is_nuclear && q_posts.is_empty()) || (nuclear_i == usize::MAX && last_content) {
-                let low = if nuclear_i == usize::MAX {
+            if tag_q && on_anchor {
+                if span > 0.05 {
+                    let climb = low_hz + (high_hz - low_hz) * 0.90;
+                    push(gestures, t0, t0 + 0.34 * span, 0.050, 0.040, 1.0, low_hz);
+                    push(gestures, t0 + 0.46 * span, hold, 0.045, 0.040, 1.1, climb);
+                } else {
+                    push(gestures, t0, hold, ramp, ramp, 1.0, high_hz);
+                }
+                continue;
+            }
+            if tag_q && q_posts.iter().any(|&x| x == i) {
+                push(gestures, t0, hold, ramp, ramp, 1.15, high_hz);
+                continue;
+            }
+            if (on_anchor && q_posts.is_empty()) || (q_anchor == usize::MAX && last_content) {
+                let low = if q_anchor == usize::MAX {
                     QUESTION_LSTAR * f0 * decl * reg
                 } else {
                     low_hz
@@ -2748,18 +2786,18 @@ fn push_spoken_contour(
                 }
                 continue;
             }
-            if is_nuclear {
+            if on_anchor {
                 push(gestures, t0, hold, ramp, ramp, 1.0, low_hz);
                 continue;
             }
             if let Some(k) = q_posts.iter().position(|&x| x == i) {
                 let npost = q_posts.len() as f64;
-                let u = (k as f64 + 1.0) / npost;
+                let u = question_curve((k as f64 + 1.0) / npost);
                 let hz = low_hz + (high_hz - low_hz) * u;
-                if k + 1 == q_posts.len() && span > 0.08 {
-                    let start = low_hz + (high_hz - low_hz) * (k as f64 / npost);
-                    push(gestures, t0, t0 + 0.40 * span, 0.050, 0.040, 1.0, start);
-                    push(gestures, t0 + 0.52 * span, hold, 0.045, 0.050, 1.2, high_hz);
+                if k + 1 == q_posts.len() && span > 0.045 {
+                    let start = low_hz + (high_hz - low_hz) * question_curve(k as f64 / npost);
+                    push(gestures, t0, t0 + 0.48 * span, 0.050, 0.040, 1.0, start);
+                    push(gestures, t0 + 0.64 * span, hold, 0.040, 0.045, 1.2, high_hz);
                 } else {
                     push(gestures, t0, hold, ramp, ramp, 1.0, hz);
                 }
@@ -2866,7 +2904,25 @@ const CODA_BREATH: f64 = 0.07;
 const LIGHT_BREATH: f64 = 0.04;
 /// Yes/no question: L* on the nuclear vowel, then H-H% (experiment 228).
 const QUESTION_LSTAR: f64 = 0.90;
-const QUESTION_HIGH: f64 = 1.38;
+/// About +6.4 st above L* (0.90 → 1.30). 1.38 was a +7.4 st staircase.
+const QUESTION_HIGH: f64 = 1.30;
+/// Late-weighted rise: u^2 stays near L* and bends up into the final syllable.
+const QUESTION_RISE_EXP: f64 = 2.0;
+/// Tag questions ("isn't it?") land lower than a shocked echo rise.
+const TAG_QUESTION_HIGH: f64 = 1.32;
+/// English front end marks tag-question vowels with this pitch role.
+const TAG_PITCH_ROLE: u8 = 5;
+/// English front end marks one vowel of a wh-question so the final fall covers a coda sonorant.
+const WH_FALL_ROLE: u8 = 6;
+
+fn question_curve(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    if (QUESTION_RISE_EXP - 1.0).abs() < 1e-9 {
+        u
+    } else {
+        pow(u, QUESTION_RISE_EXP)
+    }
+}
 /// Downstep per ordinary pre-nuclear primary once a phrase has three or more of them.
 const DOWNSTEP: f64 = 0.03;
 
@@ -3744,6 +3800,7 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
             opts.decl_span = Some(span);
             opts.primary_k0 = k0;
             opts.medial_phrase = i < b;
+            opts.question_chain = phrases[b].intonation == Some(Intonation::Question);
             opts.onset_reset = false;
         }
         if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && phrases[i - 1].pause.unwrap_or(0.25) < 0.05 {
