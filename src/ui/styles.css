@@ -1927,11 +1927,79 @@ input[type="range"]::-moz-range-thumb {
 /* ---------- Speak */
 .right-speak {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(min-content, 185fr) auto minmax(min-content, 130fr);
+  grid-template-areas: "act act" "say engine" "score score" "chart chart" "tube folds";
+}
+
+.in-plugin .right-speak {
   grid-template-rows: auto auto minmax(min-content, 236fr) auto minmax(min-content, 190fr);
   grid-template-areas: "act act" "say say" "score score" "chart chart" "tube folds";
 }
 
 .s-say { grid-area: say; }
+.s-engine { grid-area: engine; }
+
+.engine-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.s-engine .screen-body {
+  min-height: 0;
+}
+
+.s-engine .enc-pages {
+  padding: 4px 10px 8px;
+  gap: 6px;
+}
+
+.s-engine .enc-row {
+  gap: 4px;
+}
+
+.s-engine .enc-dial {
+  width: min(46px, 100%);
+}
+
+.s-engine .enc-value {
+  font-size: 16px;
+}
+
+.s-engine .enc-unit {
+  font-size: 11px;
+}
+
+.s-engine .enc-label {
+  font-size: 11px;
+}
+
+.s-engine .enc-tab {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.say-trans-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prosody-tags {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.prosody-tag {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  color: var(--label);
+  white-space: nowrap;
+}
 
 /* the text and its transcription: no floor, or the screen is mostly empty */
 .right-speak .s-say .screen-body {
@@ -2118,15 +2186,23 @@ input[type="range"]::-moz-range-thumb {
 @media (max-width: 1100px) {
   .right-speak {
     grid-template-rows: none;
-    grid-template-areas: "act act" "say say" "score score" "chart chart" "tube folds";
+    grid-template-areas: "act act" "say say" "engine engine" "score score" "chart chart" "tube folds";
   }
   .right-speak .screen-body {
     min-height: 200px;
+  }
+  .right-speak .s-say .screen-body,
+  .right-speak .s-engine .screen-body {
+    min-height: 0;
   }
 }
 
 @media (max-width: 640px) {
   .right-speak {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "act" "say" "engine" "chart" "score" "tube" "folds";
+  }
+  .in-plugin .right-speak {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "act" "say" "chart" "score" "tube" "folds";
   }
@@ -2905,4 +2981,55 @@ html.in-browser .resize-grip {
 .in-plugin .ipa-chart button.ipa,
 .in-plugin .ipa-chart .ipa-empty {
   height: 18px;
+}
+
+/* ---------- Realistic (@crzytooth-inspired) anatomical theme */
+.style-realistic {
+  --blue: #ff6b81;
+  --blue-mid: #b34257;
+  --blue-dim: #5e2230;
+  --frame: #2e151d;
+  --line-strong: #732d3f;
+  --green: #ff7a90;
+  --red: #f26464;
+  --pink: #c084fc;
+  --white: #f5efe9;
+  --amber: #ff9a76;
+  --glow-blue: 0 0 2px rgba(255, 107, 129, 0.65), 0 0 8px rgba(255, 107, 129, 0.22);
+  --ink: #f7f1ec;
+  --label: #e0bfc6;
+  --label-quiet: #bfa0a8;
+  --text: #f7f1ec;
+  --text-dim: #d8bcc2;
+  --caliper: #ff6b81;
+  --caliper-dim: rgba(255, 107, 129, 0.45);
+}
+
+.style-realistic .screen {
+  background: #050306;
+  border-color: var(--frame);
+}
+
+.style-realistic .screen.focus {
+  border-color: rgba(255, 107, 129, 0.45);
+}
+
+.style-realistic .wordmark {
+  color: #f7f1ec;
+  letter-spacing: 0.06em;
+}
+
+.style-realistic .prosody-tag {
+  border-color: rgba(139, 92, 246, 0.5);
+  color: #d6c4ff;
+  background: rgba(139, 92, 246, 0.12);
+}
+
+.style-realistic .say textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 6px rgba(255, 107, 129, 0.3);
+}
+
+.mode-loading {
+  min-height: 240px;
 }

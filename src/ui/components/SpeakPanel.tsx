@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { skippedLines } from "../skipped.ts";
 import { useStore } from "../store.ts";
-import { useSing } from "../singing.ts";
-import { speakText, speakPhrases, stopSpeaking, onPlan, currentPlan, spokenWordNow, speakingNow, useSpeech, READING_RATE, type SpeakLang } from "../speech.ts";
+import { useLatinLang } from "../latinLang.ts";
+import { speakText, speakPhrases, stopSpeaking, onPlan, currentPlan, spokenWordNow, speakingNow, preloadEnglishDict, useSpeech, READING_RATE, type SpeakLang } from "../speech.ts";
 import { mouthWords } from "../mouthWords.ts";
 import { tokenizeIpa } from "../../wasm/engine.ts";
 import { Menu, Slider } from "./Controls.tsx";
@@ -12,16 +12,25 @@ import { ActionBar, PrimaryButton } from "./ActionBar.tsx";
 import { ScoreView, planNow } from "./ScoreView.tsx";
 import { TubeView } from "./TubeView.tsx";
 import { Stroboscope } from "./Stroboscope.tsx";
+import { SpeechControls } from "./SpeechControls.tsx";
 import type { InfoFn, SlotsFn } from "./AnatomyView.tsx";
 import { V } from "../colors.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { inPlugin } from "../../audio/pluginBridge.ts";
 
 const EXAMPLES: Record<SpeakLang, string[]> = {
-  en: ["Hello. Can you hear me?", "She sells sea shells by the sea shore.", "Every sound here is air moving through a throat.", "The quick brown fox jumps over the lazy dog."],
+  en: [
+    "Hello. Can you hear me?",
+    "She sells sea shells by the sea shore.",
+    "She *really* meant it, didn't she?",
+    "The bright, clear river runs over there!",
+    "Every sound here is air moving through a throat.",
+    "The quick brown fox jumps over the lazy dog.",
+  ],
   tr: ["Merhaba, nasılsın?", "Bugün hava çok güzel.", "Türkçe konuşabiliyor musun?", "Şu köşe yaz köşesi, şu köşe kış köşesi."],
   fi: ["Hei, kuuletko minua?", "Revontulet leiskuvat talven yllä.", "Vesihiisi sihisi hississä.", "Yöllä Suomi soi hiljaa.", "Ärrän kierrän ympäri orren, ässän pistän taskuun."],
   zh: ["你好，听得见吗？", "今天天气真不错。", "她在海边卖贝壳。", "nǐhǎo, xièxie."],
+  ja: ["こんにちは、聞こえますか？", "今日はいい天気ですね。", "海辺で貝殻を売っています。"],
 };
 
 // IPA pulmonic consonant chart (rows = manner, columns = place); empty cells are null
@@ -162,25 +171,40 @@ export function SpeakRight() {
   const body = useStore((s) => s.body);
   const f0 = useStore((s) => s.source.f0);
   const start = useStore((s) => s.start);
-  // Latin-script language is shared with Sing. Chinese is Speak's own chip; Han is read either way.
-  const singLang = useSing((s) => s.lang);
-  const setSingLang = useSing((s) => s.setLang);
+  // Latin-script language is shared with Sing via latinLang.ts (avoids loading singing.ts on startup).
+  const latinLang = useLatinLang((s) => s.lang);
+  const setLatinLang = useLatinLang((s) => s.setLang);
   // kept in a store, so the plugin saves them with the project and reads them on the audio thread
-  const { text, ipa, lang, rate, edit } = useSpeech();
+  const { text, ipa, lang, rate, spokenProfile, edit, setSpokenProfile, resetTuning } = useSpeech();
   const setText = (v: string) => edit({ text: v });
   const setIpa = (v: boolean) => edit({ ipa: v });
   const setRate = (v: number) => edit({ rate: v });
   const [busy, setBusy] = useState(false);
   const [trans, setTrans] = useState(currentPlan()?.transcription ?? "");
+  const [prosodyTags, setProsodyTags] = useState<string[]>([]);
   const [vowel, setVowel] = useState("ɑ");
   const speaking = useSpeaking();
-  useEffect(() => onPlan((p) => setTrans(p?.transcription ?? "")), []);
+  useEffect(
+    () =>
+      onPlan((p) => {
+        setTrans(p?.transcription ?? "");
+        if (!p) {
+          setProsodyTags([]);
+          return;
+        }
+        const tags = Array.from(new Set(p.intonations.map((x) => x.toUpperCase())));
+        if (p.hasFocus) tags.unshift("FOCUS");
+        setProsodyTags(tags.slice(0, 3));
+      }),
+    [],
+  );
   // in the browser each visit starts afresh, on the first example of the words' language (the
   // plugin's box is the project's, so it stays)
   useEffect(() => {
     if (!inPlugin) {
-      const l = useSing.getState().lang;
+      const l = useLatinLang.getState().lang;
       edit({ text: EXAMPLES[l][0], ipa: false, lang: l, rate: READING_RATE });
+      preloadEnglishDict();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -213,7 +237,7 @@ export function SpeakRight() {
     if (l === lang && !ipa) return;
     if (l !== lang && EXAMPLES[lang].includes(text)) setText(EXAMPLES[l][0]);
     edit({ lang: l, ipa: false });
-    if (l !== "zh") setSingLang(l);
+    if (l !== "zh" && l !== "ja") setLatinLang(l);
   };
 
   return (
@@ -235,9 +259,12 @@ export function SpeakRight() {
         {/* the plugin reads Latin script as English (other scripts by their own front ends) */}
         {!inPlugin && (
           <>
-            <LangPick value={lang === "zh" ? singLang : lang} onChange={pickLang} off={ipa || lang === "zh"} />
+            <LangPick value={lang === "zh" || lang === "ja" ? latinLang : lang} onChange={pickLang} off={ipa || lang === "zh" || lang === "ja"} />
             <Chip on={!ipa && lang === "zh"} onClick={() => pickLang("zh")} title="Chinese" aria-label="Chinese">
               ZH
+            </Chip>
+            <Chip on={!ipa && lang === "ja"} onClick={() => pickLang("ja")} title="Japanese" aria-label="Japanese">
+              JA
             </Chip>
           </>
         )}
@@ -257,16 +284,27 @@ export function SpeakRight() {
               }}
               rows={2}
               spellCheck={!ipa}
-              lang={ipa ? undefined : lang === "zh" ? "zh-CN" : lang}
+              lang={ipa ? undefined : lang === "zh" ? "zh-CN" : lang === "ja" ? "ja" : lang}
               aria-label={ipa ? "IPA to speak" : "Text to speak"}
-              placeholder={ipa ? "Type IPA, for example ˈhɛloʊ" : inPlugin ? "One line per note" : "Type something for the voice to say"}
+              placeholder={ipa ? "Type IPA, for example ˈhɛloʊ" : inPlugin ? "One line per note" : "Type text to speak (use *word* for focus)"}
             />
           </div>
           <div className="say-row">
             <div className="say-read">
-              <p className="transcription" aria-live="polite">
-                {trans ? `/${trans}/` : ""}
-              </p>
+              <div className="say-trans-line">
+                <p className="transcription" aria-live="polite">
+                  {trans ? `/${trans}/` : ""}
+                </p>
+                {!inPlugin && prosodyTags.length > 0 && (
+                  <div className="prosody-tags" aria-label="Detected prosody">
+                    {prosodyTags.map((t) => (
+                      <span key={t} className="prosody-tag">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="say-skipped" aria-live="polite">
                 {skipped.map((l) => (
                   <p key={l.what}>
@@ -279,6 +317,29 @@ export function SpeakRight() {
           {inPlugin && <Lines />}
         </div>
       </Screen>
+      {!inPlugin && (
+        <Screen
+          className="s-engine"
+          title="Speech engine"
+          sub={spokenProfile ? "Spoken EN" : "Legacy"}
+          tools={
+            <div className="engine-tools">
+              <Chip
+                on={spokenProfile}
+                onClick={() => setSpokenProfile(!spokenProfile, body)}
+                title="Toggle the Spoken-English physics & prosody stack against the legacy voice"
+              >
+                {spokenProfile ? "Spoken EN" : "Legacy"}
+              </Chip>
+              <Chip toggle={false} onClick={() => resetTuning(body)} title="Reset speech engine variables to defaults">
+                Reset
+              </Chip>
+            </div>
+          }
+        >
+          <SpeechControls />
+        </Screen>
+      )}
       <Screen watch className="s-score" title="Gestural score">
         <ScoreView />
       </Screen>

@@ -4,7 +4,7 @@
  */
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
-import type { BodyMix, Intonation } from "../wasm/types.ts";
+import type { BodyMix, Intonation, SpeechTuning } from "../wasm/types.ts";
 import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
 import { tokenizeIpa } from "../wasm/engine.ts";
 import { planPhrases, type Plan, type Segment } from "../wasm/engine.ts";
@@ -20,33 +20,130 @@ export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
 export const zh = new MandarinLexicon();
 
-/** Speak's language. `zh` is Han and toned pinyin; Sing keeps en/tr/fi for Latin script. */
-export type SpeakLang = Lang | "zh";
+/** Speak's language. `zh` is Han/toned pinyin, `ja` is kana; Sing keeps en/tr/fi for Latin script. */
+export type SpeakLang = Lang | "zh" | "ja";
+
+/** Spoken-English baseline tuning for a body (Exps 200–239+). Male keeps oqOffset 0; female/child +0.08. */
+export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
+  const male = body.female < 0.15 && body.child < 0.15;
+  return {
+    chinkScale: 0.0,
+    oqOffset: male ? 0.0 : 0.08,
+    f0PerCm: 0.45,
+    effortSharp: 0.4,
+    sheenScale: 1.0,
+    phraseRough: 0.15,
+    articZeta: 1.15,
+    lipRad: 1.5,
+    wallDamping: 1.0,
+    turbScale: 1.0,
+  };
+}
+
+/** Legacy constructor voice baseline for A/B comparison against the Spoken-English stack. */
+export const LEGACY_TUNING: SpeechTuning = {
+  chinkScale: 1.0,
+  oqOffset: 0.0,
+  f0PerCm: 0.0,
+  effortSharp: 0.0,
+  sheenScale: 0.0,
+  phraseRough: 0.0,
+  articZeta: 1.0,
+  lipRad: 1.0,
+  wallDamping: 1.0,
+  turbScale: 1.0,
+};
+
+export const DEFAULT_PLANNER_TUNING = {
+  accent: 0.22,
+  overlap: 1.25,
+  phraseTaper: 0.025,
+};
 
 interface SpeechState {
   text: string;
   /** the text is IPA */
   ipa: boolean;
-  /** which front end reads the box. Han is read even while this is en/tr/fi. */
+  /** which front end reads the box. Han/kana are still detected automatically. */
   lang: SpeakLang;
   rate: number;
+  /** Spoken-English profile (Exps 200–239+); false compares against legacy constructor voice */
+  spokenProfile: boolean;
+  /** live engine tuning variables */
+  tuning: SpeechTuning;
+  /** whether the user manually customized oqOffset (otherwise tracks Male 0.0 / Female +0.08) */
+  customOq: boolean;
+  /** planner prosody variables: pitch excursion, gesture overlap, phrase-final taper (cm²) */
+  accent: number;
+  overlap: number;
+  phraseTaper: number;
   /** in the plugin: the lines a note says, and the next one */
   lines: string[];
   cursor: number;
   edit: (e: { text?: string; ipa?: boolean; lang?: SpeakLang; rate?: number }) => void;
+  setSpokenProfile: (on: boolean, body?: BodyMix) => void;
+  setTuning: (v: Partial<SpeechTuning>) => void;
+  setPlanner: (v: { accent?: number; overlap?: number; phraseTaper?: number }) => void;
+  syncBodyOq: (body: BodyMix) => void;
+  resetTuning: (body: BodyMix) => void;
   setCursor: (i: number) => void;
 }
 
-export const useSpeech = create<SpeechState>((set) => ({
+export const useSpeech = create<SpeechState>((set, get) => ({
   text: "Hello. Can you hear me?",
   ipa: false,
   lang: "en",
   rate: READING_RATE,
+  spokenProfile: true,
+  tuning: spokenDefaultsFor({ female: 0, child: 0 }),
+  customOq: false,
+  accent: DEFAULT_PLANNER_TUNING.accent,
+  overlap: DEFAULT_PLANNER_TUNING.overlap,
+  phraseTaper: DEFAULT_PLANNER_TUNING.phraseTaper,
   lines: [],
   cursor: 0,
   edit: (e) => {
     set(e);
     if (inPlugin) engine.pluginSpeech(e);
+  },
+  setSpokenProfile: (on, body = { female: 0, child: 0 }) => {
+    const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
+    set({
+      spokenProfile: on,
+      tuning: next,
+      customOq: false,
+      accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
+      overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
+      phraseTaper: on ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0,
+    });
+    engine.setSpokenEnglish(on);
+    engine.setSpeechTuning?.(next);
+  },
+  setTuning: (v) => {
+    const next = { ...get().tuning, ...v };
+    set({ tuning: next, customOq: get().customOq || v.oqOffset !== undefined });
+    engine.setSpeechTuning?.(v);
+  },
+  setPlanner: (v) => set(v),
+  syncBodyOq: (body) => {
+    if (!get().spokenProfile || get().customOq) return;
+    const oqOffset = body.female < 0.15 && body.child < 0.15 ? 0.0 : 0.08;
+    if (get().tuning.oqOffset !== oqOffset) {
+      set((s) => ({ tuning: { ...s.tuning, oqOffset } }));
+    }
+  },
+  resetTuning: (body) => {
+    const on = get().spokenProfile;
+    const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
+    set({
+      tuning: next,
+      customOq: false,
+      accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
+      overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
+      phraseTaper: on ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0,
+    });
+    engine.setSpokenEnglish(on);
+    engine.setSpeechTuning?.(next);
   },
   setCursor: (i) => {
     set({ cursor: i });
@@ -54,12 +151,26 @@ export const useSpeech = create<SpeechState>((set) => ({
   },
 }));
 
+/** Warm CMUdict in idle time after Speak mounts so the first Speak click does not stall. */
+export function preloadEnglishDict(): void {
+  if (inPlugin || g2p.loaded) return;
+  const run = () => {
+    if (!g2p.loaded) void g2p.load().catch(() => {});
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1500 });
+  else setTimeout(run, 300);
+}
+
 export interface SpokenPlan {
   plan: Plan;
   /** worklet-clock offset of the plan's time 0 (set when the worklet confirms) */
   offset: number | null;
   id: number;
   transcription: string;
+  /** detected phrase intonations (statement, question, continuation, exclamation, alternative, flat) */
+  intonations: Intonation[];
+  /** whether explicit *focus* prominence was marked in any segment */
+  hasFocus: boolean;
   /** each word's span in the plan */
   words: WordSpan[];
 }
@@ -92,21 +203,37 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
   return phrases.map((p) => p.segments.map((s) => (s.stress === 1 ? "ˈ" : s.stress === 2 ? "ˌ" : "") + s.ipa + (s.wordEnd ? " " : "")).join("").trim() + (p.intonation === "question" || p.intonation === "alternative" ? "?" : "")).join(" | ");
 }
 
-export function speakPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; ipaInput?: boolean }): SpokenPlan {
-  engine.setSpokenEnglish(o.englishSpeech === true);
-  const plan = planPhrases(phrases, { ...o, t0: 0 });
+export function speakPhrases(
+  phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
+  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning },
+): SpokenPlan {
+  const st = useSpeech.getState();
+  const useSpoken = o.englishSpeech === true && st.spokenProfile;
+  const applyWordTuning = useSpoken && !o.ipaInput;
+  engine.setSpokenEnglish(useSpoken);
+  engine.setSpeechTuning?.(o.tuning ?? st.tuning);
+  const plan = planPhrases(phrases, {
+    ...o,
+    englishSpeech: o.ipaInput ? o.englishSpeech : useSpoken,
+    accent: o.accent ?? (applyWordTuning ? st.accent : undefined),
+    overlap: o.overlap ?? (applyWordTuning ? st.overlap : undefined),
+    phraseTaper: o.phraseTaper ?? (applyWordTuning ? st.phraseTaper : undefined),
+    t0: 0,
+  });
   const id = engine.schedule({ gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })), segments: plan.segments, end: plan.end });
-  current = { plan, offset: null, id, transcription: transcribe(phrases), words: wordSpans(phrases, plan) };
+  const intonations = phrases.map((p) => p.intonation ?? "statement");
+  const hasFocus = phrases.some((p) => p.segments.some((s) => s.pitchRole === 1));
+  current = { plan, offset: null, id, transcription: transcribe(phrases), intonations, hasFocus, words: wordSpans(phrases, plan) };
   for (const l of listeners) l(current);
   return current;
 }
 
-/** Say text: IPA, Chinese (Han or the ZH chip), or words read as `lang`. */
+/** Say text: IPA, Chinese (Han or the ZH chip), Japanese (kana or JA chip), or words read as `lang`. */
 export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number }): Promise<SpokenPlan | null> {
   if (!text.trim()) return null;
   let phrases: Phrase[];
-  const chinese = !o.ipa && (o.lang === "zh" || hasHan(text));
-  const japanese = !o.ipa && !chinese && hasKana(text) && !/[A-Za-z]/.test(text);
+  const japanese = !o.ipa && (o.lang === "ja" || (hasKana(text) && !/[A-Za-z]/.test(text)));
+  const chinese = !o.ipa && !japanese && (o.lang === "zh" || hasHan(text));
   if (o.ipa) phrases = ipaToPhrases(text);
   else if (japanese) {
     try {
@@ -191,6 +318,8 @@ export async function followSpoken(serial: number, line: number, generation: num
   const got = (await r.json()) as { generation: number; phrases: Phrase[]; plan: Plan };
   // a plan from another generation isn't what's sounding, and another line may have started by now
   if (got.generation !== generation || serial !== spokenSerial) return;
-  current = { plan: got.plan, offset: t0, id: serial, transcription: transcribe(got.phrases), words: wordSpans(got.phrases, got.plan) };
+  const intonations = got.phrases.map((p) => p.intonation ?? "statement");
+  const hasFocus = got.phrases.some((p) => p.segments.some((s) => s.pitchRole === 1));
+  current = { plan: got.plan, offset: t0, id: serial, transcription: transcribe(got.phrases), intonations, hasFocus, words: wordSpans(got.phrases, got.plan) };
   for (const l of listeners) l(current);
 }

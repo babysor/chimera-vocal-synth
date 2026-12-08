@@ -111,10 +111,11 @@ export function AnatomyView(props: { slots?: SlotsFn; info?: InfoFn; showFormant
         ctx.fillStyle = "#000";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         cssScale(ctx, w, h);
-        const view = clean ? { ...st.view, calipers: false, grid: false } : st.view;
+        const realistic = st.view.style === "realistic";
+        const view = clean ? { ...st.view, calipers: false, grid: false, realistic } : { ...st.view, realistic };
         r.draw(ctx, m, f, a, tele, view, { hover: hoverRef.current, drag: dragRef.current?.id ?? null, dt, formants: formantsRef.current && !clean ? formants : [], slots: clean ? [] : slotsRef.current(m, a, f, formants, tele), info: clean ? [] : info.map((s) => s.toUpperCase()) });
         overlayRef.current?.(ctx, r, m, f, a, { w, h, dt });
-        glow.apply(canvas, ctx, dpr);
+        if (!realistic) glow.apply(canvas, ctx, dpr);
       }
       raf = requestAnimationFrame(loop);
     };

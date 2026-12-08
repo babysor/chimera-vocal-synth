@@ -57,6 +57,7 @@ export interface ViewFlags {
   particles: boolean;
   grid: boolean;
   calipers: boolean;
+  realistic?: boolean;
 }
 
 interface Particle {
@@ -248,32 +249,58 @@ export class AnatomyRenderer {
     const pts = (v: Vec[]) => v.map((p) => this.P(p));
     const line = (v: Vec[], color: string, w: number, o: { alpha?: number; hot?: boolean; close?: boolean } = {}) => beamPts(ctx, pts(v), color, w, o);
 
-    // deep structures, dim blue
-    line(G.inset, V.blueDim, 0.9, { alpha: 0.9 });
-    line(G.skull, V.blueDim, 0.9, { close: true });
-    line(G.brain, V.blueMid, 1.1, { close: true });
-    line(G.sulcus, V.blueDim, 0.9);
-    line(G.eye, V.blueMid, 1.1);
+    const real = !!view.realistic;
+    const fillPoly = (v: Vec[], style: string | CanvasGradient, close = true) => {
+      if (v.length < 3) return;
+      const p = pts(v);
+      ctx.beginPath();
+      p.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (close) ctx.closePath();
+      ctx.fillStyle = style;
+      ctx.fill();
+    };
+    const cMain = real ? "#cf7c89" : V.blue;
+    const cMid = real ? "#854552" : V.blueMid;
+    const cDim = real ? "#4f2630" : V.blueDim;
+    const cBone = real ? "#d9ccb8" : V.blueMid;
+    const cTongue = real ? "#ff7a8f" : V.green;
+    const cJaw = real ? "#e0cbb5" : V.red;
+    const cLip = real ? "#f46e82" : V.pink;
+    const cVelum = real ? "#f0a6ae" : V.white;
+
+    // deep structures
+    line(G.inset, cDim, 0.9, { alpha: 0.9 });
+    line(G.skull, cDim, 0.9, { close: true });
+    line(G.brain, cMid, 1.1, { close: true });
+    line(G.sulcus, cDim, 0.9);
+    line(G.eye, cMid, 1.1);
     const k = model.tract.scale;
     const bulge = puffProfile(f, k, this.face.puff);
     const puffed = (v: Vec[]) => (bulge ? v.map(bulge) : v);
-    line(this.lens(G.eyeC, k, opts.dt), V.blueDim, 0.9, { alpha: 1 - smoothstep(0.45, 0.9, this.face.lid) });
-    for (const l of eyeFeatures(G.eyeC, k, this.face)) line(l.pts, V.blue, l.w, { alpha: l.alpha });
-    for (const v of G.vertebrae) line(v, V.blueDim, 1);
-    line(G.cords[0], V.blueDim, 0.8, { alpha: 0.8 });
-    line(G.cords[1], V.blueDim, 0.8, { alpha: 0.6 });
-    line(G.nasal, V.blueMid, 1, { close: true });
-    for (const tb of G.turbinates) line(tb, V.blueDim, 0.9);
-    line(G.palOral, V.blueMid, 1.1);
-    line(G.palNasal, V.blueMid, 1.1);
-    line(G.hyoid, V.blueDim, 1);
-    line(G.thyroid, V.blueDim, 1);
-    for (const tr of G.trachea) line(tr, V.blueMid, 1);
-    for (const r of G.rings) line(r, V.blueDim, 0.9);
+    line(this.lens(G.eyeC, k, opts.dt), cDim, 0.9, { alpha: 1 - smoothstep(0.45, 0.9, this.face.lid) });
+    for (const l of eyeFeatures(G.eyeC, k, this.face)) line(l.pts, cMain, l.w, { alpha: l.alpha });
+    for (const v of G.vertebrae) {
+      if (real) fillPoly(v, "rgba(217, 204, 184, 0.22)");
+      line(v, real ? cBone : cDim, 1);
+    }
+    line(G.cords[0], cDim, 0.8, { alpha: 0.8 });
+    line(G.cords[1], cDim, 0.8, { alpha: 0.6 });
+    line(G.nasal, cMid, 1, { close: true });
+    for (const tb of G.turbinates) line(tb, cDim, 0.9);
+    line(G.palOral, real ? cBone : cMid, 1.1);
+    line(G.palNasal, real ? cBone : cMid, 1.1);
+    if (real) {
+      fillPoly(G.hyoid, "rgba(223, 210, 190, 0.55)");
+      fillPoly(G.thyroid, "rgba(205, 194, 184, 0.36)");
+    }
+    line(G.hyoid, real ? cBone : cDim, real ? 1.3 : 1);
+    line(G.thyroid, real ? cBone : cDim, 1);
+    for (const tr of G.trachea) line(tr, cMid, 1);
+    for (const r of G.rings) line(r, real ? cBone : cDim, 0.9);
 
     // the airway's cross-section lines: lit by sound pressure, else a dim measurement grid
     if (view.pressure && tele) this.drawPressure(ctx, model, f, tele);
-    else if (view.grid) for (const gs of f.grid) seg(ctx, this.X(gs.inner), this.Y(gs.inner), this.X(gs.outer), this.Y(gs.outer), V.blueDim, 0.9, { alpha: 0.7 });
+    else if (view.grid) for (const gs of f.grid) seg(ctx, this.X(gs.inner), this.Y(gs.inner), this.X(gs.outer), this.Y(gs.outer), cDim, 0.9, { alpha: 0.7 });
     if (view.particles && tele) this.drawParticles(ctx, model, f, tele, opts.dt);
 
     // afterglow: where the tongue, jaw and lips were a moment ago
@@ -287,42 +314,70 @@ export class AnatomyRenderer {
         const e = this.nearestEcho(this.clock - age);
         if (!e) return;
         const o = 0.1 + 0.07 * i;
-        line(e.tongue, V.green, 1, { alpha: o });
-        line(e.jaw, V.red, 1, { alpha: o * 0.9 });
-        const lip = (q: Pt[]) => beamPts(ctx, q.map(([x, y]) => [this.ox + x * this.scale, this.oy - y * this.scale] as Pt), V.pink, 1, { alpha: o * 0.9 });
+        line(e.tongue, cTongue, 1, { alpha: o });
+        line(e.jaw, cJaw, 1, { alpha: o * 0.9 });
+        const lip = (q: Pt[]) => beamPts(ctx, q.map(([x, y]) => [this.ox + x * this.scale, this.oy - y * this.scale] as Pt), cLip, 1, { alpha: o * 0.9 });
         lip(e.upperLip);
         lip(e.lowerLip);
       });
     }
 
     // skin, airway walls, teeth, folds
-    line(puffed(G.skinLower), V.blue, 1.7, { hot: true });
-    line(puffed(G.skinUpper), V.blue, 1.7, { hot: true });
-    line(G.outerWall, V.blue, 1.4, { hot: true });
-    line(f.inner, V.blue, 1.3, { alpha: 0.9 });
-    line(G.glottisWall, V.blue, 1.2, { alpha: 0.8 });
-    line(f.epiglottis.slice(0, 3), V.blue, 2.2, { alpha: 0.85 });
-    line(f.upperTeeth, V.blueMid, 1.1, { close: true });
-    line(G.lowerTeeth, V.blueMid, 1.1);
-    for (const fo of G.folds) line(fo, V.blue, 1);
+    line(puffed(G.skinLower), cMain, 1.7, { hot: !real });
+    line(puffed(G.skinUpper), cMain, 1.7, { hot: !real });
+    line(G.outerWall, cMain, 1.4, { hot: !real });
+    line(f.inner, cMain, 1.3, { alpha: 0.9 });
+    line(G.glottisWall, cMain, 1.2, { alpha: 0.8 });
+    line(f.epiglottis.slice(0, 3), real ? "#d97a7e" : cMain, 2.2, { alpha: 0.85 });
+    if (real) {
+      fillPoly(f.upperTeeth, "rgba(242, 234, 220, 0.72)");
+      fillPoly(G.lowerTeeth, "rgba(242, 234, 220, 0.68)");
+    }
+    line(f.upperTeeth, real ? "#ebe2d2" : cMid, 1.1, { close: true });
+    line(G.lowerTeeth, real ? "#ebe2d2" : cMid, 1.1);
+    for (const fo of G.folds) line(fo, real ? "#f5d7d9" : cMain, 1);
 
-    // the four handled articulators in their slot colours
+    // the four handled articulators (fleshy wet tissue shading in Realistic mode)
     const tongueOutline = pts(f.tongue);
     ctx.save();
     const clip = new Path2D();
     tongueOutline.forEach(([x, y], i) => (i ? clip.lineTo(x, y) : clip.moveTo(x, y)));
     clip.closePath();
+    if (real && tongueOutline.length >= 3) {
+      const tc = this.P(f.tongueCenter);
+      const tr = Math.max(24, f.tongueRadius * this.scale * 1.45);
+      const tg = ctx.createRadialGradient(tc[0] + tr * 0.22, tc[1] - tr * 0.35, tr * 0.1, tc[0], tc[1], tr);
+      tg.addColorStop(0, "rgba(238, 146, 142, 0.92)");
+      tg.addColorStop(0.55, "rgba(196, 86, 94, 0.88)");
+      tg.addColorStop(1, "rgba(122, 36, 48, 0.86)");
+      ctx.fillStyle = tg;
+      ctx.fill(clip);
+    }
     ctx.clip(clip);
-    for (const fb of G.fibres) line(fb, V.green, 0.8, { alpha: 0.32 });
+    for (const fb of G.fibres) line(fb, real ? "#ffd0d4" : cTongue, 0.8, { alpha: real ? 0.28 : 0.32 });
     ctx.restore();
     // left open: its closing chord runs along the floor of the mouth
-    beamPts(ctx, tongueOutline, V.green, 1.6, { hot: true });
-    line(G.jawLower, V.red, 1.5, { hot: true });
-    line(G.jawUpper, V.red, 1, { alpha: 0.45 });
+    beamPts(ctx, tongueOutline, cTongue, 1.6, { hot: !real });
+    line(G.jawLower, cJaw, 1.5, { hot: !real });
+    line(G.jawUpper, cJaw, 1, { alpha: 0.45 });
     const soft = (v: Vec[], it: number) => chaikin(v.map((p) => this.P(p)), it);
-    beamPts(ctx, soft(puffed(f.upperLip), 2), V.pink, 1.5, { hot: true });
-    beamPts(ctx, soft(puffed(f.lowerLip), 2), V.pink, 1.5, { hot: true });
-    beamPts(ctx, soft(f.velum, 3), V.white, 1.25, { alpha: 0.92 });
+    const upLip = soft(puffed(f.upperLip), 2);
+    const loLip = soft(puffed(f.lowerLip), 2);
+    const vel = soft(f.velum, 3);
+    if (real) {
+      for (const poly of [upLip, loLip, vel]) {
+        if (poly.length >= 3) {
+          ctx.beginPath();
+          poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+          ctx.fillStyle = poly === vel ? "rgba(218, 118, 126, 0.72)" : "rgba(206, 96, 108, 0.68)";
+          ctx.fill();
+        }
+      }
+    }
+    beamPts(ctx, upLip, cLip, 1.5, { hot: !real });
+    beamPts(ctx, loLip, cLip, 1.5, { hot: !real });
+    beamPts(ctx, vel, cVelum, 1.25, { alpha: 0.92 });
 
     if (tele) this.drawTurbulence(ctx, model, f, tele);
     if (view.calipers) this.drawCalipers(ctx, f);

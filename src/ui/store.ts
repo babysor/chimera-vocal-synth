@@ -7,9 +7,13 @@ import { defaultF0, speakingF0, PRESETS, sameBody, type BodyMix } from "./body.t
 import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
-import { singNoteOn, singNoteOff, stopSinging } from "./singing.ts";
-import { stopSpeaking } from "./speech.ts";
+import { stopSpeaking, useSpeech } from "./speech.ts";
 import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";
+
+// Lazy-loaded Sing module so opening Speak never loads Sing's songs/syllable tables up front
+type SingMod = typeof import("./singing.ts");
+let singMod: SingMod | null = null;
+const loadSing = (): Promise<SingMod> => (singMod ? Promise.resolve(singMod) : import("./singing.ts").then((m) => (singMod = m)));
 
 export type Mode = "play" | "speak" | "sing" | "bestiary" | "beatbox";
 
@@ -26,13 +30,21 @@ export interface BeatState {
   hostBpm: number;
 }
 
+export type VisualStyle = "vector" | "realistic";
+
 export interface ViewOptions {
   pressure: boolean;
   particles: boolean;
   grid: boolean;
   calipers: boolean;
-  /** the face screen shows the head in 3D (turn it with the pointer; no handles) */
+  /** the face screen shows the head in 3D (turn it with the pointer; drag handles to move organs) */
   threeD: boolean;
+  /** visual rendering style: crzytooth-inspired realistic anatomy or classic glowing vector lines */
+  style: VisualStyle;
+  /** translucent glass-mucosa throat, pharynx, palate, teeth & lips shell around the CT tongue */
+  throat: boolean;
+  /** show interactive draggable articulator control handles */
+  handles: boolean;
 }
 
 interface State {
@@ -163,7 +175,7 @@ export const useStore = create<State>((set, get) => ({
   lightAudio: false,
   overloaded: false,
   body: PRESETS.male,
-  source: { ...DEFAULT_SOURCE },
+  source: { ...DEFAULT_SOURCE, f0: inPlugin ? DEFAULT_SOURCE.f0 : speakingF0(PRESETS.male) },
   artic: (() => {
     const tip = restTip(NEUTRAL.jaw, NEUTRAL.tbX, NEUTRAL.tbY);
     return { ...NEUTRAL, ttX: tip.x, ttY: tip.y };
@@ -172,9 +184,11 @@ export const useStore = create<State>((set, get) => ({
   volume: 0.8,
   hold: false,
   heldNotes: [],
-  view: { pressure: true, particles: true, grid: false, calipers: true, threeD: false },
-  // the app opens on Sing: hearing a song is the quickest way in (the plugin opens there too)
-  mode: "sing",
+  view: inPlugin
+    ? { pressure: true, particles: true, grid: false, calipers: true, threeD: false, style: "vector", throat: true, handles: true }
+    : { pressure: true, particles: true, grid: false, calipers: true, threeD: true, style: "realistic", throat: true, handles: true },
+  // Speak is the primary focus in the browser (the plugin still opens on Sing)
+  mode: inPlugin ? "sing" : "speak",
   setMode: (m) => {
     const prev = get().mode;
     if (prev === m) return;
@@ -209,7 +223,8 @@ export const useStore = create<State>((set, get) => ({
       if (poseBeforeBeat) get().setArtic(poseBeforeBeat.artic, poseBeforeBeat.tipFree);
       poseBeforeBeat = null;
     }
-    if (prev === "sing") stopSinging();
+    if (prev === "sing") singMod?.stopSinging();
+    if (m === "sing") void loadSing();
     // speech and song breathe by themselves: a held breath would drone under them
     if (m === "speak" || m === "sing") set({ hold: false });
     if (m === "beatbox") {
@@ -330,11 +345,14 @@ export const useStore = create<State>((set, get) => ({
   setBody: (b) => {
     session++;
     // the new voice starts without the old one's score: a sung note would hang
-    if (get().mode === "sing") stopSinging();
+    if (get().mode === "sing") singMod?.stopSinging();
     const speak = get().mode === "speak";
     const f0 = speak ? speakingF0(b) : defaultF0(b);
     // nor does speech carry over (and the new voice's clock starts again from zero)
-    if (speak) stopSpeaking();
+    if (speak) {
+      stopSpeaking();
+      useSpeech.getState().syncBodyOq(b);
+    }
     set((s) => ({ body: b, source: { ...s.source, f0 } }));
     engine.setBody(b);
     // the new airway's pitch is default_f0; Speak keeps the speaking register
@@ -388,8 +406,10 @@ export const useStore = create<State>((set, get) => ({
       });
       return;
     }
-    if (s.mode === "sing") singNoteOn(midi, velocity, s.body);
-    else if (s.mode === "bestiary") {
+    if (s.mode === "sing") {
+      if (singMod) singMod.singNoteOn(midi, velocity, s.body);
+      else void loadSing().then((m) => m.singNoteOn(midi, velocity, get().body));
+    } else if (s.mode === "bestiary") {
       const pp = creatureById(s.creature)?.params.find((p) => p.role === "pitch");
       const f = pp ? creatureKeyHz(midi, pp) : undefined;
       if (s.keyCall) s.playCall(s.keyCall, f);
@@ -412,7 +432,7 @@ export const useStore = create<State>((set, get) => ({
     }
     const s = get();
     if (s.mode === "sing") {
-      singNoteOff(midi, s.body);
+      singMod?.singNoteOff(midi, s.body);
       return;
     }
     if (s.mode === "beatbox" && !held.length) s.setArtic({ lipAp: beatReady(s.body).lipAp, velum: NEUTRAL.velum });
@@ -457,7 +477,7 @@ engine.onStatus(() => useStore.setState({ lightAudio: engine.light, overloaded: 
 // old engine's), and the rest is sent again
 engine.onRebuilt(() => {
   session++;
-  stopSinging();
+  singMod?.stopSinging();
   stopSpeaking();
   useStore.setState({ heldNotes: [] });
   sendState(useStore.getState());

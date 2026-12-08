@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin, setParam } from "../audio/pluginBridge.ts";
+import { useLatinLang } from "./latinLang.ts";
 import { g2p, zh } from "./speech.ts";
 import { hasHan, lyricsToSyllables, type Lang, type Syllable } from "../wasm/engine.ts";
 import { planSong, planNoteOn, planNoteOff, planMelisma } from "../wasm/engine.ts";
@@ -91,14 +92,14 @@ function kept(): { lyrics: string; lang: Lang; tune: string; tempo: number; key:
   }
 }
 
-const atLoad = kept();
+const atLoad = { ...kept(), lang: useLatinLang.getState().lang };
 /** the player's words and their language while a demo song's are in the lyrics */
 let ownWords: { lyrics: string; lang: Lang } | null = null;
 
 export const useSing = create<SingState>((set, get) => ({
-  lyrics: atLoad.lyrics,
+  lyrics: atLoad.lang === "en" ? atLoad.lyrics : atLoad.lyrics === DEFAULT_LYRICS ? DEFAULT_LYRICS_OF[atLoad.lang] : atLoad.lyrics,
   lang: atLoad.lang,
-  syllables: lyricsToSyllables(atLoad.lyrics, atLoad.lang),
+  syllables: lyricsToSyllables(atLoad.lang === "en" ? atLoad.lyrics : atLoad.lyrics === DEFAULT_LYRICS ? DEFAULT_LYRICS_OF[atLoad.lang] : atLoad.lyrics, atLoad.lang),
   cursor: 0,
   vibrato: 35,
   tune: atLoad.tune,
@@ -124,6 +125,7 @@ export const useSing = create<SingState>((set, get) => ({
     // the other language's opening words give way to this one's
     const lyrics = s.lyrics === DEFAULT_LYRICS_OF[s.lang] ? DEFAULT_LYRICS_OF[lang] : s.lyrics;
     set({ lang, lyrics, syllables: lyricsToSyllables(lyrics, lang), cursor: 0 });
+    if (useLatinLang.getState().lang !== lang) useLatinLang.getState().setLang(lang);
   },
   setCursor: (i) => {
     const index = Math.max(0, Math.min(i, Math.max(0, get().syllables.length - 1)));
@@ -158,6 +160,7 @@ export const useSing = create<SingState>((set, get) => ({
 }));
 
 useSing.subscribe((s, p) => {
+  if (s.lang !== p.lang && useLatinLang.getState().lang !== s.lang) useLatinLang.getState().setLang(s.lang);
   if (inPlugin) return;
   if (s.lyrics === p.lyrics && s.lang === p.lang && s.tune === p.tune && s.tempo === p.tempo && s.key === p.key) return;
   try {
@@ -165,6 +168,10 @@ useSing.subscribe((s, p) => {
   } catch {
     // not kept: the session still works
   }
+});
+
+useLatinLang.subscribe((s) => {
+  if (useSing.getState().lang !== s.lang) useSing.getState().setLang(s.lang);
 });
 
 /**

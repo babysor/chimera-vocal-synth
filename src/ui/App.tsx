@@ -2,31 +2,30 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin } from "../audio/pluginBridge.ts";
+import { SpeakStudio } from "./SpeakStudio.tsx";
 import { AnatomyView } from "./components/AnatomyView.tsx";
-import { TubeView } from "./components/TubeView.tsx";
-import { Stroboscope } from "./components/Stroboscope.tsx";
-import { SpectrumView } from "./components/SpectrumView.tsx";
-import { VowelMap } from "./components/VowelMap.tsx";
-import { VoiceControls } from "./components/VoiceControls.tsx";
-import { Keys, MidiButton } from "./components/Keys.tsx";
-import { ActionBar, PrimaryButton } from "./components/ActionBar.tsx";
 import { Segmented, Toggle } from "./components/Controls.tsx";
-import { Chip, Screen } from "./components/Screen.tsx";
+import { Screen } from "./components/Screen.tsx";
 import { SpeakRight, speechInfo, speechSlots, speechWords } from "./components/SpeakPanel.tsx";
-import { BestiaryRight } from "./components/BestiaryPanel.tsx";
-import { CreatureView } from "./components/CreatureView.tsx";
-import { BeatboxRight, BeatOverlay, beatInfo, beatSlots } from "./components/BeatboxPanel.tsx";
-import { SingRight, singInfo, singWords } from "./components/SingPanel.tsx";
 import type { Mode } from "./store.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { ResizeGrip } from "./components/ResizeGrip.tsx";
 import { presetOf, PRESETS } from "./body.ts";
 
-// three.js only loads when the 3D view is first shown
+// Secondary modes and 3D renderer load lazily so Speak boots fast
 const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));
-// the duet page (`?show=<id>`): two 3D heads replaying a pre-rendered song
 const DuetPage = lazy(() => import("./components/DuetPage.tsx").then((m) => ({ default: m.DuetPage })));
+const PlayRight = lazy(() => import("./components/PlayPanel.tsx").then((m) => ({ default: m.PlayRight })));
+const SingRight = lazy(() => import("./components/SingPanel.tsx").then((m) => ({ default: m.SingRight })));
+const BestiaryRight = lazy(() => import("./components/BestiaryPanel.tsx").then((m) => ({ default: m.BestiaryRight })));
+const CreatureView = lazy(() => import("./components/CreatureView.tsx").then((m) => ({ default: m.CreatureView })));
+const BeatboxRight = lazy(() => import("./components/BeatboxPanel.tsx").then((m) => ({ default: m.BeatboxRight })));
+const BeatOverlay = lazy(() => import("./components/BeatboxPanel.tsx").then((m) => ({ default: m.BeatOverlay })));
+
+// Lazily resolve face overlay callbacks for Sing and Beatbox once their chunks load
+let singFace: { info: typeof speechInfo; words: typeof speechWords } | null = null;
+let beatFace: { info: typeof speechInfo; slots: typeof speechSlots } | null = null;
 
 /** the show to play, from `?show=<id>` (a plain folder name under public/shows) */
 function showId(): string | null {
@@ -54,7 +53,7 @@ function TopBar() {
     <header className="topbar">
       <div className="brand">
         <span className="wordmark">Chimera</span>
-        <span className="tagline">A voice grown from a simulated airway</span>
+        <span className="tagline">Physical-modeling speech &amp; airway lab</span>
       </div>
       <Segmented<Mode>
         label="Mode"
@@ -69,11 +68,11 @@ function TopBar() {
                 { value: "beatbox", label: "Beatbox" },
               ]
             : [
-                { value: "play", label: "Play" },
                 { value: "speak", label: "Speak" },
+                { value: "play", label: "Play" },
                 { value: "sing", label: "Sing" },
-                { value: "bestiary", label: "Bestiary" },
                 { value: "beatbox", label: "Beatbox" },
+                { value: "bestiary", label: "Bestiary" },
               ]
         }
       />
@@ -113,8 +112,19 @@ function ViewToggles() {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const bestiary = useStore((s) => s.mode === "bestiary");
+  const realistic = view.style === "realistic";
   return (
     <div className="view-toggles">
+      {!bestiary && (
+        <Toggle
+          label="Realistic"
+          checked={realistic}
+          onChange={(v) => setView(v ? { style: "realistic", threeD: true } : { style: "vector" })}
+        />
+      )}
+      {!bestiary && realistic && view.threeD && (
+        <Toggle label="Throat" checked={view.throat} onChange={(v) => setView({ throat: v })} />
+      )}
       {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}
       <Toggle label="Sound pressure" checked={view.pressure} onChange={(v) => setView({ pressure: v })} />
       {!bestiary && <Toggle label="Airflow" checked={view.particles} onChange={(v) => setView({ particles: v })} />}
@@ -149,58 +159,43 @@ function BodyControl() {
 function LeftScreen() {
   const mode = useStore((s) => s.mode);
   const threeD = useStore((s) => s.view.threeD);
+  const [, bump] = useState(0);
+  useEffect(() => {
+    if (mode === "sing" && !singFace) {
+      void import("./components/SingPanel.tsx").then((m) => {
+        singFace = { info: m.singInfo, words: m.singWords };
+        bump((n) => n + 1);
+      });
+    } else if (mode === "beatbox" && !beatFace) {
+      void import("./components/BeatboxPanel.tsx").then((m) => {
+        beatFace = { info: m.beatInfo, slots: m.beatSlots };
+        bump((n) => n + 1);
+      });
+    }
+  }, [mode]);
   const bestiary = mode === "bestiary";
   const Face = threeD ? AnatomyView3D : AnatomyView;
   return (
     <Screen className="left" focus lead={bestiary ? undefined : <BodyControl />} label={bestiary ? "Live creature airway" : "Live vocal tract"} tools={<ViewToggles />}>
       <Suspense fallback={null}>
-        {bestiary ? <CreatureView /> : mode === "speak" ? <Face slots={speechSlots} info={speechInfo} overlay={speechWords} /> : mode === "sing" ? <Face info={singInfo} overlay={singWords} /> : mode === "beatbox" ? <Face slots={beatSlots} info={beatInfo} showFormants={false} /> : <Face />}
+        {bestiary ? (
+          <CreatureView />
+        ) : mode === "speak" ? (
+          <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
+        ) : mode === "sing" ? (
+          <Face info={singFace?.info} overlay={singFace?.words} />
+        ) : mode === "beatbox" ? (
+          <Face slots={beatFace?.slots} info={beatFace?.info} showFormants={false} />
+        ) : (
+          <Face />
+        )}
       </Suspense>
-      {mode === "beatbox" && <BeatOverlay />}
+      {mode === "beatbox" && (
+        <Suspense fallback={null}>
+          <BeatOverlay />
+        </Suspense>
+      )}
     </Screen>
-  );
-}
-
-/** Play's main button: breathe (the voice sounds while it's on), and Whisper beside it. */
-function PlayActions() {
-  const hold = useStore((s) => s.hold);
-  const toggleBreath = useStore((s) => s.toggleBreath);
-  const voiced = useStore((s) => s.source.voiced);
-  const setSource = useStore((s) => s.setSource);
-  return (
-    <ActionBar label="Voice" onSpace={() => void toggleBreath()}>
-      <PrimaryButton label="Breathe" icon="breath" playing={hold} onClick={() => void toggleBreath()} />
-      <Chip on={!voiced} onClick={() => setSource({ voiced: !voiced })}>
-        Whisper
-      </Chip>
-    </ActionBar>
-  );
-}
-
-function PlayRight() {
-  const f0 = useStore((s) => s.source.f0);
-  return (
-    <div className="right right-play">
-      <PlayActions />
-      <Screen watch className="s-tube" title="Tube" sub="Glottis to lips">
-        <TubeView />
-      </Screen>
-      <Screen watch className="s-folds" title="Vocal folds" sub="Slowed 100×">
-        <Stroboscope />
-      </Screen>
-      <Screen watch className="s-spec" title="Spectrum">
-        <SpectrumView />
-      </Screen>
-      <Screen className="s-vowels" title="Vowels" sub="F1 / F2">
-        <VowelMap />
-      </Screen>
-      <Screen className="s-voice" title="Voice">
-        <VoiceControls />
-      </Screen>
-      <Screen className="s-keys" title="Keys" sub={`${Math.round(f0)} Hz`} tools={<MidiButton />}>
-        <Keys />
-      </Screen>
-    </div>
   );
 }
 
@@ -212,17 +207,22 @@ export function App() {
         <DuetPage id={show} />
       </Suspense>
     );
+  // Standalone web app uses the clean dedicated SpeakStudio UI; DAW plugin keeps its legacy Wall
+  if (!inPlugin) return <SpeakStudio />;
   return <Wall />;
 }
 
 function Wall() {
   const mode = useStore((s) => s.mode);
+  const style = useStore((s) => s.view.style);
   return (
-    <div className={`app text-colors mode-${mode}${inPlugin ? " in-plugin" : ""}`}>
+    <div className={`app text-colors mode-${mode} style-${style}${inPlugin ? " in-plugin" : ""}`}>
       <TopBar />
       <main className={`wall wall-${mode}`}>
         <LeftScreen />
-        {mode === "play" ? <PlayRight /> : mode === "speak" ? <SpeakRight /> : mode === "sing" ? <SingRight /> : mode === "beatbox" ? <BeatboxRight /> : <BestiaryRight />}
+        <Suspense fallback={<div className={`right right-${mode} mode-loading`} />}>
+          {mode === "speak" ? <SpeakRight /> : mode === "play" ? <PlayRight /> : mode === "sing" ? <SingRight /> : mode === "beatbox" ? <BeatboxRight /> : <BestiaryRight />}
+        </Suspense>
       </main>
       {inPlugin && <ResizeGrip />}
     </div>

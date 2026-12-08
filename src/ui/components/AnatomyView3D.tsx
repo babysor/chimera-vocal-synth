@@ -9,10 +9,12 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Anatomy3D } from "../render/anatomy3d.ts";
+import { RealisticAnatomy3D } from "../render/realistic3d.ts";
+import { BiomechTracker, drawRealisticHud } from "../render/realisticHud.ts";
 import { Petting } from "../render/petting.ts";
 import { drawReadouts } from "../render/readouts.ts";
 import { recording } from "../../song/record.ts";
-import { Glow, label } from "../render/vector.ts";
+import { Glow, handle, label, ring } from "../render/vector.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { sameBody } from "../body.ts";
 import { useStore } from "../store.ts";
@@ -21,9 +23,11 @@ import { useModel } from "../useModel.ts";
 import { cssScale } from "../useCanvas.ts";
 import { V } from "../colors.ts";
 import { articulatorSlots, tractInfo, type InfoFn, type OverlayFn, type SlotsFn } from "./AnatomyView.tsx";
-import type { ViewFlags } from "../render/anatomy.ts";
-import type { HumanArtic } from "../../wasm/engine.ts";
+import { faceHandles, type HandleId, type ViewFlags } from "../render/anatomy.ts";
+import { ARTIC_KEYS, type HumanArtic } from "../../wasm/engine.ts";
 import type { TelemetryMessage } from "../../worklet/protocol.ts";
+
+const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 
 /**
  * A head driven by something other than the live engine (the duet page's recordings): its own
@@ -61,6 +65,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const model = useModel();
+  const realistic = useStore((s) => !props.feed && s.view.style === "realistic");
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -75,22 +80,38 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       setFailed(true);
       return;
     }
-    // the palette's sRGB values go straight through, as on the 2D screens
-    gl.outputColorSpace = THREE.LinearSRGBColorSpace;
+    if (realistic) {
+      gl.outputColorSpace = THREE.SRGBColorSpace;
+      gl.toneMapping = THREE.ACESFilmicToneMapping;
+      gl.toneMappingExposure = 1.18;
+    } else {
+      // the palette's sRGB values go straight through, as on the 2D screens
+      gl.outputColorSpace = THREE.LinearSRGBColorSpace;
+    }
     gl.setClearColor(0x000000, 1);
-    const r = new Anatomy3D();
-    r.centred = !readoutsRef.current;
-    r.facing = feedRef.current?.facing ?? 1;
-    const glow = new Glow();
-    const camera = r.camera;
+    const vecRenderer = realistic ? null : new Anatomy3D();
+    const realRenderer = realistic ? new RealisticAnatomy3D() : null;
+    const biomech = realistic ? new BiomechTracker() : null;
+    if (vecRenderer) {
+      vecRenderer.centred = !readoutsRef.current;
+      vecRenderer.facing = feedRef.current?.facing ?? 1;
+    }
+    if (realRenderer) {
+      realRenderer.initEnv(gl);
+      realRenderer.centred = !readoutsRef.current;
+      realRenderer.facing = feedRef.current?.facing ?? 1;
+    }
+    const active = realRenderer ?? vecRenderer!;
+    const glow = realistic ? null : new Glow();
+    const camera = active.camera;
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.rotateSpeed = 0.7;
     controls.zoomSpeed = 0.8;
     controls.screenSpacePanning = true;
-    controls.minDistance = 20;
-    controls.maxDistance = 220;
+    controls.minDistance = realistic ? 12 : 20;
+    controls.maxDistance = realistic ? 90 : 220;
 
     // camera moves (the opening turn from the side view, double-click home): orbit round the target
     const tween = { on: false, t: 0, dur: 1, p0: new THREE.Vector3(), q0: new THREE.Vector3(), p1: new THREE.Vector3(), q1: new THREE.Vector3() };
@@ -124,11 +145,146 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
     const home = () => {
       const m = feedRef.current?.model ?? model.current;
       if (m) {
-        const p = r.poses(m);
+        const p = active.poses(m);
         moveTo(p.home, p.target, 0.9);
       }
     };
-    canvas.addEventListener("dblclick", home);
+
+    // ---- Interactive 3D control handles (Tongue body, Tongue tip, Jaw, Lips, Soft palate, Larynx)
+    // Projected onto the 2D overlay canvas; grabbing a handle temporarily pauses OrbitControls and
+    // raycasts smoothly onto the z = 0 midsagittal plane so dragging works from any 3D camera angle.
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const midPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+    const camPlane = new THREE.Plane();
+    const hitPt = new THREE.Vector3();
+    const camDir = new THREE.Vector3();
+    let projHandles: { id: HandleId; label: string; x: number; y: number; bx: number; by: number }[] = [];
+    let hoverHandle: HandleId | null = null;
+    let dragHandle: { id: HandleId; start: { x: number; y: number }; artic: HumanArtic; pointerId: number } | null = null;
+
+    const screenToBody = (clientX: number, clientY: number, fallbackPos?: { x: number; y: number }): { x: number; y: number } | null => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      // If camera is nearly parallel to z=0 (straight front/back), intersect camera-facing plane through handle
+      camera.getWorldDirection(camDir);
+      const plane = Math.abs(camDir.z) > 0.18
+        ? midPlane
+        : camPlane.setFromNormalAndCoplanarPoint(camDir.clone().negate(), hitPt.set(fallbackPos?.x ?? 3, fallbackPos?.y ?? 6, 0));
+      if (!raycaster.ray.intersectPlane(plane, hitPt)) return null;
+      return { x: hitPt.x, y: hitPt.y };
+    };
+
+    const pickHandle = (clientX: number, clientY: number): HandleId | null => {
+      if (feedRef.current) return null;
+      const rect = canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      let best: HandleId | null = null;
+      let bd = 24; // 24 px hit radius
+      for (const h of projHandles) {
+        const d = Math.hypot(h.x - sx, h.y - sy);
+        if (d < bd) {
+          bd = d;
+          best = h.id;
+        }
+      }
+      return best;
+    };
+
+    const onHandleDown = (e: PointerEvent) => {
+      if (e.button !== 0 || feedRef.current) return;
+      const id = pickHandle(e.clientX, e.clientY);
+      if (!id) return;
+      const hObj = projHandles.find((h) => h.id === id);
+      const p = screenToBody(e.clientX, e.clientY, hObj ? { x: hObj.bx, y: hObj.by } : undefined);
+      if (!p) return;
+      // Take ownership away from OrbitControls while dragging an articulator handle
+      controls.enabled = false;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      canvas.setPointerCapture?.(e.pointerId);
+      const st = useStore.getState();
+      dragHandle = { id, start: p, artic: { ...st.artic }, pointerId: e.pointerId };
+      hoverHandle = id;
+      canvas.style.cursor = "grabbing";
+      if (!st.started) void (st.mode === "play" && !st.hold ? st.toggleBreath() : st.start());
+    };
+
+    const onHandleMove = (e: PointerEvent) => {
+      if (feedRef.current) return;
+      if (!dragHandle) {
+        const id = pickHandle(e.clientX, e.clientY);
+        if (id !== hoverHandle) {
+          hoverHandle = id;
+          canvas.style.cursor = id ? "grab" : "";
+        }
+        return;
+      }
+      e.stopImmediatePropagation();
+      const m = model.current;
+      if (!m) return;
+      const p = screenToBody(e.clientX, e.clientY, dragHandle.start);
+      if (!p) return;
+      const t = m.tract;
+      const k = t.scale;
+      const dx = (p.x - dragHandle.start.x) / k;
+      const dy = (p.y - dragHandle.start.y) / k;
+      const set = useStore.getState().setArtic;
+      const a0 = dragHandle.artic;
+      switch (dragHandle.id) {
+        case "tongue": {
+          const q = t.unP(p.x, p.y);
+          set({ tbX: clamp(q.x, -3.5, 4.5), tbY: clamp(q.y, 2.5, 10.2) });
+          break;
+        }
+        case "tip": {
+          const q = t.unP(p.x, p.y);
+          set({ ttX: clamp(q.x, 1.5, 7.6), ttY: clamp(q.y, 4.0, 10.6) }, false);
+          break;
+        }
+        case "jaw":
+          set({ jaw: clamp(a0.jaw - dy, -0.1, 2.6) });
+          break;
+        case "lips":
+          if (e.shiftKey) set({ lipWidth: clamp(a0.lipWidth + dx * 0.6, 0, 1) });
+          else set({ lipAp: clamp(a0.lipAp - dy * 1.2, -0.4, 2.4), lipProt: clamp(a0.lipProt + dx, -0.2, 1.5) });
+          break;
+        case "velum":
+          set({ velum: clamp(a0.velum - dy * 0.9, 0, 1.4) });
+          break;
+        case "larynx":
+          set({ larynx: clamp(a0.larynx + dy, -1.6, 1.6) });
+          break;
+      }
+    };
+
+    const onHandleUp = (e: PointerEvent) => {
+      if (!dragHandle) return;
+      canvas.releasePointerCapture?.(dragHandle.pointerId);
+      dragHandle = null;
+      controls.enabled = true;
+      hoverHandle = pickHandle(e.clientX, e.clientY);
+      canvas.style.cursor = hoverHandle ? "grab" : "";
+    };
+
+    const onDblClick = (e: MouseEvent) => {
+      const id = pickHandle(e.clientX, e.clientY);
+      if (id === "tip") {
+        useStore.getState().setArtic({}, true);
+        return;
+      }
+      home();
+    };
+
+    // Capture phase ensures handle grabs intercept before OrbitControls begins rotating
+    canvas.addEventListener("pointerdown", onHandleDown, { capture: true });
+    window.addEventListener("pointermove", onHandleMove);
+    window.addEventListener("pointerup", onHandleUp);
+    window.addEventListener("pointercancel", onHandleUp);
+    canvas.addEventListener("dblclick", onDblClick);
 
     // petting: a mouse wiggled over the top of the head (no button down: that turns the head)
     const pet = new Petting();
@@ -163,7 +319,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       canvas.height = Math.max(1, Math.round(h * dpr));
       gl.setPixelRatio(dpr);
       gl.setSize(Math.max(1, w), Math.max(1, h), false);
-      r.resize(Math.max(1, w), Math.max(1, h));
+      active.resize(Math.max(1, w), Math.max(1, h));
     };
     const ro = new ResizeObserver(fit);
     ro.observe(wrap);
@@ -172,6 +328,8 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
     let fTick = 0;
     let formants: number[] = [];
     let epoch = -1;
+    // Continuous biological motion smoothing (eliminates telemetry step jumps & abrupt rest snaps)
+    let smoothA: HumanArtic | null = null;
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       // the face's expression keeps real time (a held note lasts as long at a low frame rate)
@@ -180,33 +338,49 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       if (maxDpr() !== dpr) fit();
       const st = useStore.getState();
       const feed = feedRef.current;
-      let tele: TelemetryMessage | null, a: HumanArtic;
+      let tele: TelemetryMessage | null, rawA: HumanArtic;
       if (feed) {
         const fr = feed.frame();
         if (fr.epoch !== epoch) {
           epoch = fr.epoch;
-          r.resetMotion();
+          smoothA = null;
+          active.resetMotion();
+          biomech?.reset();
         }
         tele = fr.tele;
-        a = tele ? VoiceModel.articFromArray(tele.t.artic) : fr.artic;
+        rawA = tele ? VoiceModel.articFromArray(tele.t.artic) : fr.artic;
       } else {
         tele = engine.latest && sameBody(engine.latest.body, st.body) ? engine.latest : null;
-        a = tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
+        // While dragging a handle before audio starts, follow st.artic directly so drags feel instant
+        rawA = dragHandle && !st.started ? st.artic : tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
       }
+      if (!smoothA) {
+        smoothA = { ...rawA };
+      } else {
+        // Silky soft-tissue inertia: ultra-tight 18 ms while dragging, 42 ms organic glide during speech
+        const tau = dragHandle ? 0.018 : 0.042;
+        const alpha = 1 - Math.exp(-Math.max(0.001, dt) / tau);
+        for (const key of ARTIC_KEYS) {
+          smoothA[key] += (rawA[key] - smoothA[key]) * alpha;
+        }
+      }
+      const a = smoothA;
       // recording a clip: the head without the measurements
       const clean = !feed && recording.on;
       const view = feed ? feed.view : clean ? { ...st.view, calipers: false, grid: false } : (viewRef.current ?? st.view);
-      r.face.content = pet.content;
-      r.face.update(tele, elapsed);
+      if (vecRenderer) {
+        vecRenderer.face.content = pet.content;
+        vecRenderer.face.update(tele, elapsed);
+      }
       const m = feed ? feed.model : model.current;
       if (m && w > 0 && h > 0) {
         if (posed !== m) {
-          const p = r.poses(m);
+          const p = active.poses(m);
           if (!posed) {
-            // open on the 2D view's side view, then turn to show the face
+            // open on the 2D view's side view, then turn to show the face / tongue sculpture
             camera.position.copy(p.side);
             controls.target.copy(p.target);
-            moveTo(p.home, p.target, 1.6);
+            moveTo(p.home, p.target, realistic ? 1.1 : 1.6);
           } else {
             // another body: keep the view, centred on the new head
             off.copy(p.target).sub(posedTarget);
@@ -216,7 +390,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
           posedTarget.copy(p.target);
           posed = m;
         } else if (refit) {
-          const p = r.poses(m);
+          const p = active.poses(m);
           moveTo(p.home, p.target, 0.4);
         }
         refit = false;
@@ -225,29 +399,73 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         const f = m.frame(a);
         const readouts = readoutsRef.current && !clean;
         if (readouts && (++fTick % 4 === 0 || formants.length === 0)) formants = m.transfer(a).formants;
-        r.update(m, f, a, tele, view, dt);
-        gl.render(r.scene, camera);
+        const bio = realRenderer && biomech ? biomech.update(a, f, tele, dt) : null;
+        if (realRenderer) realRenderer.update(m, f, a, tele, view, dt, bio);
+        else vecRenderer!.update(m, f, a, tele, view, dt);
+        gl.render(active.scene, camera);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalCompositeOperation = "source-over";
         ctx.fillStyle = "#000";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
         cssScale(ctx, w, h);
-        if (r.caliper) {
-          const [cx, cy] = r.project(r.caliper.x, r.caliper.y, r.caliper.z);
-          label(ctx, r.caliper.area <= 0.0005 ? "CLOSED" : `${r.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
+        if (vecRenderer?.caliper) {
+          const [cx, cy] = vecRenderer.project(vecRenderer.caliper.x, vecRenderer.caliper.y, vecRenderer.caliper.z);
+          label(ctx, vecRenderer.caliper.area <= 0.0005 ? "CLOSED" : `${vecRenderer.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
         }
-        if (readouts) {
+        if (realRenderer && bio && readouts && view.calipers) {
+          const calls = realRenderer.callouts(a, f, tele, bio.tipSpeed);
+          const slots = slotsRef.current(m, a, f, formants, tele);
+          const soundVal = slots[0]?.label === "Sound" && slots[0].value !== "-" ? slots[0].value : null;
+          drawRealisticHud(ctx, w, h, bio, tele, calls, {
+            sound: soundVal,
+            formants: formantsRef.current ? formants : [],
+            f0: tele ? tele.t.f0 : null,
+            voicing: tele ? tele.t.voicing : 0,
+            pLung: tele ? tele.t.pLung : 0,
+            jaw: a.jaw,
+            velumOpen: f.velumPort > 0.02,
+          });
+        }
+        // Project & draw interactive 3D articulator control handles (hidden during duet replay, clip recording, or when toggled off)
+        const showHandles = !feed && !clean && (st.view.handles !== false);
+        if (showHandles) {
+          const hs = faceHandles(m, f, a);
+          const colMap: Record<HandleId, string> = realistic
+            ? { tongue: "#ff7a90", jaw: "#f26464", lips: "#ff9ab2", velum: "#f5efe9", tip: "#c084fc", larynx: "#a78bfa" }
+            : { tongue: V.green, jaw: V.red, lips: V.pink, velum: V.white, tip: V.blueMid, larynx: V.blueMid };
+          const sizeMap: Record<HandleId, number> = { tongue: 8, jaw: 7, lips: 7, velum: 6, tip: 5, larynx: 5 };
+          projHandles = [];
+          for (const hdl of hs) {
+            const [hx, hy] = active.project(hdl.pos.x, hdl.pos.y, 0);
+            projHandles.push({ id: hdl.id, label: hdl.label, x: hx, y: hy, bx: hdl.pos.x, by: hdl.pos.y });
+            if (hx < 8 || hx > w - 8 || hy < 8 || hy > h - 8) continue;
+            const isAct = hdl.id === dragHandle?.id || hdl.id === hoverHandle;
+            handle(ctx, hx, hy, colMap[hdl.id], sizeMap[hdl.id] + (isAct ? 2 : 0), isAct ? 1 : 0.85);
+            if (isAct) {
+              ring(ctx, hx, hy, 24, colMap[hdl.id], 1, { alpha: 0.78 });
+              const lx = hx + 28 > w - 90 ? hx - 28 : hx + 28;
+              const align = hx + 28 > w - 90 ? "right" : "left";
+              label(ctx, hdl.label.toUpperCase(), lx, Math.max(16, hy - 14), { size: 12, color: colMap[hdl.id], ls: 0.14, align });
+            }
+          }
+        } else {
+          projHandles = [];
+        }
+        // Classic WarGames readouts only in Vector style (Realistic uses its own clean bottom telemetry strip)
+        if (readouts && !realistic) {
           const info = infoRef.current(m, f, tele).map((s) => s.toUpperCase());
           const slots = slotsRef.current(m, a, f, formants, tele);
-          drawReadouts(ctx, { w, h, compact: r.compact, slotX: w - Math.min(340, w * 0.42), slotY: h - Math.min(236, h * 0.3) }, formantsRef.current ? formants : [], info, slots);
+          drawReadouts(ctx, { w, h, compact: active.compact, slotX: w - Math.min(340, w * 0.42), slotY: h - Math.min(236, h * 0.3) }, formantsRef.current ? formants : [], info, slots);
         }
-        overlayRef.current?.(ctx, r.faceView(m, f, a), m, f, a, { w, h, dt });
-        // the hearts start beside the crown on the side the face looks to, and drift that way
-        crown = r.crown(m);
-        pet.update(elapsed, [crown.x + r.facing * 7 * crown.cmPx, crown.y + 0.5 * crown.cmPx], crown.cmPx);
-        pet.draw(ctx, r.facing, crown.cmPx);
-        glow.apply(canvas, ctx, dpr);
+        overlayRef.current?.(ctx, active.faceView(m, f, a), m, f, a, { w, h, dt });
+        if (vecRenderer) {
+          // the hearts start beside the crown on the side the face looks to, and drift that way
+          crown = vecRenderer.crown(m);
+          pet.update(elapsed, [crown.x + vecRenderer.facing * 7 * crown.cmPx, crown.y + 0.5 * crown.cmPx], crown.cmPx);
+          pet.draw(ctx, vecRenderer.facing, crown.cmPx);
+        }
+        glow?.apply(canvas, ctx, dpr);
       }
       raf = requestAnimationFrame(loop);
     };
@@ -255,16 +473,21 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
-      canvas.removeEventListener("dblclick", home);
+      canvas.removeEventListener("pointerdown", onHandleDown, { capture: true });
+      window.removeEventListener("pointermove", onHandleMove);
+      window.removeEventListener("pointerup", onHandleUp);
+      window.removeEventListener("pointercancel", onHandleUp);
+      canvas.removeEventListener("dblclick", onDblClick);
       canvas.removeEventListener("pointermove", onHover);
       canvas.removeEventListener("pointerleave", offHead);
+      canvas.style.cursor = "";
       controls.dispose();
-      r.dispose();
+      active.dispose();
       gl.dispose();
       // browsers allow few live WebGL contexts: give this one back now, not at garbage collection
       gl.forceContextLoss();
     };
-  }, [model]);
+  }, [model, realistic]);
 
   if (failed)
     return (
