@@ -74,6 +74,10 @@ pub struct GlottisParams {
     /// Slow 0.5 Hz physiological drift depth modulating OQ and zipper spread (0.0..0.12).
     /// Never couples into cycle period so micro-F0 stays clean.
     pub source_drift: f64,
+    /// Voicing-gated headroom-scaled transglottal pressure ΔP coupling (0.0..1.5).
+    pub dp_couple: f64,
+    /// Headroom-scaled voicing onset/offset adduction breathing (0.0..1.5).
+    pub onset_couple: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -103,6 +107,8 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     posterior_gap: 0.0,
     skew2: 0.78,
     source_drift: 0.04,
+    dp_couple: 0.0,
+    onset_couple: 0.0,
 };
 
 #[derive(Clone, Debug)]
@@ -150,6 +156,9 @@ pub struct ParametricGlottis {
     zip_sharp: f64,
     zip_slope_end: f64,
     zip_post: f64,
+    dp_acc: f64,
+    dp_cnt: u32,
+    dp_cycle: f64,
     zip_ready: bool,
 }
 
@@ -194,6 +203,9 @@ impl ParametricGlottis {
             zip_sharp: 0.78,
             zip_slope_end: 0.5 * PI * 0.78,
             zip_post: 0.0,
+            dp_acc: 0.0,
+            dp_cnt: 0,
+            dp_cycle: 6.4 * CM_H2O,
             zip_ready: false,
         }
     }
@@ -203,6 +215,9 @@ impl ParametricGlottis {
         self.phase = 0.0;
         self.voicing_sm = 0.0;
         self.dp_sm = 0.0;
+        self.dp_acc = 0.0;
+        self.dp_cnt = 0;
+        self.dp_cycle = 6.4 * CM_H2O;
         self.zip_ready = false;
     }
 
@@ -217,6 +232,10 @@ impl ParametricGlottis {
     pub fn next(&mut self, dp: f64) -> f64 {
         let p = self.params;
         self.dp_sm += self.dp_coef * (dp - self.dp_sm);
+        if p.kinematic_zipper && self.voicing_sm > 0.45 {
+            self.dp_acc += dp;
+            self.dp_cnt += 1;
+        }
 
         // drift and vibrato evaluated at a decimated rate (pitch modulation is slow)
         self.drift_counter -= 1;
@@ -266,6 +285,15 @@ impl ParametricGlottis {
             self.cycle_period_scale = clamp(self.cycle_period_scale, 0.55, 1.8);
             self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - p.diplophonia * 0.35 * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
             if p.kinematic_zipper {
+                if self.dp_cnt > 16 {
+                    self.dp_cycle = self.dp_acc / self.dp_cnt as f64;
+                } else {
+                    // During unvoiced stops/pauses, relax toward modal ΔP so the first voiced
+                    // cycle after a stop never inherits zero closure pressure.
+                    self.dp_cycle = 6.4 * CM_H2O;
+                }
+                self.dp_acc = 0.0;
+                self.dp_cnt = 0;
                 self.update_zipper_cache(p);
                 self.zip_ready = true;
             }
@@ -314,27 +342,53 @@ impl ParametricGlottis {
         a
     }
 
-    /// Update cached 4-slice physical zipper constants at the 32-sample control tick (~3 kHz).
+    /// Update cached 4-slice physical zipper constants pitch-synchronously at glottal closure.
     #[inline]
     fn update_zipper_cache(&mut self, p: GlottisParams) {
         let sd = self.src_drift.step() * p.source_drift;
         let eff_delta = p.effort - 0.5;
-        let mut oq_mean = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd, 0.28, 0.93);
+        let oq_base = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd, 0.28, 0.93);
+        // Scale dynamic OQ expansion by remaining closed-phase headroom so male (OQ ~0.63)
+        // gets natural H1-H2 breathing without pushing female (OQ ~0.82) into whisper.
+        let headroom = clamp((0.91 - oq_base) / 0.30, 0.22, 1.0);
+        let dp_norm = clamp(self.dp_cycle / (6.4 * CM_H2O), 0.30, 1.40);
+        let dp_drop = js_max(0.0, 1.0 - dp_norm);
+        let dp_lift = js_max(0.0, dp_norm - 1.0);
+        let v_soft = 1.0 - smoothstep(0.15, 0.90, self.voicing_sm);
+
+        let mut oq_mean = clamp(
+            oq_base
+                + headroom * p.dp_couple * (0.24 * dp_drop - 0.06 * dp_lift)
+                + headroom * p.onset_couple * (0.18 * v_soft),
+            0.25,
+            0.93,
+        );
         oq_mean = js_min(0.94, oq_mean + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
         if p.fry > 0.0 {
             // High-speed glottography (#190): physiological creak sits near OQ 0.14–0.18, not 0.28.
             oq_mean = oq_mean * (1.0 - p.fry) + 0.16 * p.fry;
         }
-        let skew = clamp(p.skew + p.mucosal_lag - 0.08 * sd, 0.48, 0.80);
-        // Steep mucosal closing edge before physical zipper spread (effort firms closure cleanly)
-        let sharp = clamp(p.skew2 + 0.35 * (p.closure_sharpness - 0.35) + 0.12 * eff_delta - 0.25 * sd, 0.30, 0.96);
+        let skew = clamp(p.skew + p.mucosal_lag - 0.08 * sd - p.dp_couple * 0.05 * dp_drop, 0.45, 0.80);
+        // Steep mucosal closing edge before physical zipper spread (effort & ΔP firm closure cleanly)
+        let sharp = clamp(
+            p.skew2
+                + 0.35 * (p.closure_sharpness - 0.35)
+                + 0.12 * eff_delta
+                - 0.25 * sd
+                - p.dp_couple * (0.26 * dp_drop - 0.08 * dp_lift)
+                - p.onset_couple * (0.22 * v_soft),
+            0.24,
+            0.96,
+        );
         let slope_end = 0.5 * PI * sharp;
 
         // Convert physical zipper closure duration (ms) & contact fillet (ms) into phase units via f0
         // so the spectral rolloff knee f_c ≈ 0.44 / zip_ms stays invariant across Male 85–130 Hz & Female 165–220 Hz!
         let f0_ref = clamp(self.f0_now, 55.0, 420.0);
-        let zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd), 0.04, 0.65);
-        let fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta), 0.02, 0.30);
+        let dyn_zip = 1.0 + p.dp_couple * (0.65 * dp_drop - 0.15 * dp_lift) + p.onset_couple * (0.55 * v_soft);
+        let dyn_fil = 1.0 + p.dp_couple * (0.50 * dp_drop - 0.12 * dp_lift) + p.onset_couple * (0.45 * v_soft);
+        let zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd) * js_max(0.50, dyn_zip), 0.04, 0.75);
+        let fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta) * js_max(0.50, dyn_fil), 0.02, 0.35);
         let zip_ph = clamp(f0_ref * zip_ms * 1e-3, 0.004, 0.12);
         let eps_ph = clamp(f0_ref * fil_ms * 1e-3, 0.002, 0.06);
 

@@ -78,9 +78,9 @@ const F0_COUPLING_CLAMP_CM: f64 = 2.4;
 
 /// Spoken-English symmetric effort law and passive subglottal-pressure → F0 coupling (experiment 226).
 const SPOKEN_EFFORT_SHAPE: (f64, f64) = (0.40, -0.25);
-/// Male spoken English (`open_phase` near 0): extra closure so 1–4 kHz is not a soft pulse.
-/// Kept well below the tension > 0.60 cliff (that term is untouched; tension stays 0.5).
-const MALE_SHARP_ADD: f64 = 0.15;
+/// Male spoken English (`open_phase` near 0): gentle presence offset under the open-nose zipper
+/// glottis (lowered from 0.15 so male 2–4 kHz stays balanced while keeping 1–2 kHz crisp).
+const MALE_SHARP_ADD: f64 = 0.09;
 /// Falling breath used to darken the male closure (`effort_sharp_slope` 0.40). Frozen at 0.
 const MALE_DOWN_SLOPE: f64 = 0.0;
 /// Phrase-final roughness added over the last quarter of the breath span. Below diplophonia (0.5)
@@ -107,8 +107,8 @@ const SONORANT_SHEEN_CUT: f64 = 0.50;
 const SONORANT_SHADE_SCALE: f64 = 0.60;
 /// Lung-pressure fraction removed on a voiced nasal (0 keeps nasal murmur unchoked).
 const NASAL_PRESSURE_CUT: f64 = 0.0;
-/// Spoken-English closed-phase sheen scale (paired with the physical zipper glottis).
-const SPOKEN_SHEEN_SCALE: f64 = 0.86;
+/// Spoken-English closed-phase sheen scale (paired with the dynamic zipper glottis).
+const SPOKEN_SHEEN_SCALE: f64 = 0.78;
 /// Spoken-English acoustic pharynx length multiplier (matches `body.pharynx * 1.07` on the
 /// lower pharynx without altering oral consonant geometry, turbulence scaling, or singing).
 const SPOKEN_PHARYNX_SCALE: f64 = 1.055;
@@ -133,20 +133,26 @@ pub struct ZipperConfig {
     pub posterior_gap: f64,
     pub skew2: f64,
     pub source_drift: f64,
+    pub dp_couple: f64,
+    pub onset_couple: f64,
+    pub tail_creak: f64,
 }
 
 impl ZipperConfig {
-    /// Everyday conversational crisp-warm spoken English (Track A F / `fusion_pharynx7`).
+    /// Everyday conversational crisp-warm spoken English (`B1_dyn_wall_msharp`).
     pub fn conversational(male: bool) -> Self {
         Self {
             enabled: true,
             mucosal_lag: if male { 0.02 } else { 0.01 },
-            zipper_wedge: 0.21,
-            adduction_bias: 0.01,
-            return_fillet_ms: 0.08,
+            zipper_wedge: 0.24,
+            adduction_bias: if male { 0.035 } else { 0.015 },
+            return_fillet_ms: 0.095,
             posterior_gap: 0.00,
-            skew2: 0.70,
+            skew2: if male { 0.649 } else { 0.66 },
             source_drift: 0.0,
+            dp_couple: 0.65,
+            onset_couple: 0.60,
+            tail_creak: 0.28,
         }
     }
 
@@ -161,6 +167,9 @@ impl ZipperConfig {
             posterior_gap: 0.00,
             skew2: if male { 0.80 } else { 0.72 },
             source_drift: 0.0,
+            dp_couple: 0.25,
+            onset_couple: 0.30,
+            tail_creak: 0.0,
         }
     }
 
@@ -169,21 +178,24 @@ impl ZipperConfig {
         Self {
             enabled: false,
             mucosal_lag: 0.02,
-            zipper_wedge: 0.21,
-            adduction_bias: 0.01,
-            return_fillet_ms: 0.08,
+            zipper_wedge: 0.24,
+            adduction_bias: 0.015,
+            return_fillet_ms: 0.095,
             posterior_gap: 0.0,
-            skew2: 0.70,
+            skew2: 0.66,
             source_drift: 0.0,
+            dp_couple: 0.0,
+            onset_couple: 0.0,
+            tail_creak: 0.0,
         }
     }
 }
 /// Spoken-English pharynx wall: relaxed neck soft tissue (widens B1 toward physiological
 /// conversational bandwidth and tames 500–1000 Hz without dulling F2/F3). Singing, creatures
 /// and the constructor never read this; `set_spoken_english(false)` writes [`WALL_CHEEK`] back.
-const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.05, resistance: 3050.0, stiffness: 3.0e5 };
+const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.00, resistance: 3250.0, stiffness: 3.0e5 };
 /// Spoken-English oral wall: damped oral cheek/floor tissue.
-const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.32, resistance: 1750.0, stiffness: 3.0e5 };
+const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.30, resistance: 1950.0, stiffness: 3.0e5 };
 
 /// Spoken-English closure. Copies only, so it can run while the glottis parameters are borrowed.
 fn shape_spoken_closure(source: VoiceSource, open_phase: f64, oq_offset: f64, slopes: (f64, f64), spoken: bool, male: bool, effort: f64) -> (f64, f64, f64) {
@@ -679,6 +691,8 @@ impl HumanVoice {
         gp.posterior_gap = cfg.posterior_gap;
         gp.skew2 = cfg.skew2;
         gp.source_drift = cfg.source_drift;
+        gp.dp_couple = cfg.dp_couple;
+        gp.onset_couple = cfg.onset_couple;
     }
 
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
@@ -1158,6 +1172,16 @@ impl HumanVoice {
                 gp.posterior_gap = clamp(self.zipper.posterior_gap + 0.12 * br_delta + 0.015 * tail, 0.0, 0.10);
                 gp.skew2 = clamp(self.zipper.skew2 + 0.25 * t_delta + 0.20 * b_delta - 0.18 * son, 0.30, 0.95);
                 gp.source_drift = self.zipper.source_drift;
+                gp.dp_couple = self.zipper.dp_couple;
+                gp.onset_couple = self.zipper.onset_couple;
+                if self.zipper.tail_creak > 0.0 {
+                    let p_cm = self.source.pressure * self.gate;
+                    let low_p = smoothstep(6.8, 4.4, p_cm);
+                    let creak = self.zipper.tail_creak * tail * low_p;
+                    let base_dip = if self.source.roughness > 0.5 { (self.source.roughness - 0.5) * 1.4 } else { 0.0 };
+                    gp.diplophonia = js_max(base_dip, 0.28 * creak);
+                    gp.fry = js_max(self.source.fry, 0.15 * creak);
+                }
             }
             // Voicing is ~0 while the folds are abducted, so a fricative or a stop burst does not
             // take the sheen. The closed-phase gate inside the airway does the rest.
