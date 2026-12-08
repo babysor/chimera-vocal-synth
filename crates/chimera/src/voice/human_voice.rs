@@ -98,6 +98,17 @@ const FEMALE_SHEEN_TAIL: f64 = 0.50;
 /// Idempotent: applied from [`HumanVoice::gain_base`], not stacked. Baseline male peak was 0.69.
 const MALE_LEVEL: f64 = 0.62;
 const FEMALE_LEVEL: f64 = 0.60;
+/// Share of closure sharpness removed on a spoken nasal or approximant.
+const SONORANT_SHARP_CUT: f64 = 0.42;
+/// Share of the closed-phase sheen removed on a spoken nasal or approximant.
+const SONORANT_SHEEN_CUT: f64 = 0.50;
+/// Lung-pressure fraction removed on a voiced nasal.
+const NASAL_PRESSURE_CUT: f64 = 0.12;
+/// Spoken-English closed-phase sheen scale (paired with the physical zipper glottis).
+const SPOKEN_SHEEN_SCALE: f64 = 0.86;
+/// Spoken-English acoustic pharynx length multiplier (matches `body.pharynx * 1.07` on the
+/// lower pharynx without altering oral consonant geometry, turbulence scaling, or singing).
+const SPOKEN_PHARYNX_SCALE: f64 = 1.055;
 /// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
 fn male_anatomy(open_phase: f64) -> bool {
     open_phase < 0.02
@@ -108,6 +119,62 @@ const SCORED_F0_GLIDE: f64 = 0.03;
 /// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
 /// F0 pulse shorter than itself. `source.glide` (60 ms) is not this path.
 const SPOKEN_SCORED_F0_GLIDE: f64 = 0.022;
+/// Birkholz–Titze raised-cosine + millisecond triangular zipper vocal-fold profile for spoken speech.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZipperConfig {
+    pub enabled: bool,
+    pub mucosal_lag: f64,
+    pub zipper_wedge: f64,
+    pub adduction_bias: f64,
+    pub return_fillet_ms: f64,
+    pub posterior_gap: f64,
+    pub skew2: f64,
+    pub source_drift: f64,
+}
+
+impl ZipperConfig {
+    /// Everyday conversational crisp-warm spoken English (Track A F / `fusion_pharynx7`).
+    pub fn conversational(male: bool) -> Self {
+        Self {
+            enabled: true,
+            mucosal_lag: if male { 0.02 } else { 0.01 },
+            zipper_wedge: 0.21,
+            adduction_bias: 0.01,
+            return_fillet_ms: 0.08,
+            posterior_gap: 0.00,
+            skew2: 0.70,
+            source_drift: 0.0,
+        }
+    }
+
+    /// High-clarity Lombard noise-stress spoken profile.
+    pub fn lombard(male: bool) -> Self {
+        Self {
+            enabled: true,
+            mucosal_lag: if male { 0.03 } else { 0.02 },
+            zipper_wedge: if male { 0.16 } else { 0.18 },
+            adduction_bias: if male { -0.01 } else { 0.00 },
+            return_fillet_ms: if male { 0.06 } else { 0.07 },
+            posterior_gap: 0.00,
+            skew2: if male { 0.80 } else { 0.72 },
+            source_drift: 0.0,
+        }
+    }
+
+    /// Disabled (legacy cosine-power glottis for singing, creatures, beatbox, and non-English).
+    pub fn off() -> Self {
+        Self {
+            enabled: false,
+            mucosal_lag: 0.02,
+            zipper_wedge: 0.21,
+            adduction_bias: 0.01,
+            return_fillet_ms: 0.08,
+            posterior_gap: 0.0,
+            skew2: 0.70,
+            source_drift: 0.0,
+        }
+    }
+}
 /// Spoken-English pharynx wall: Ishizaka, French & Flanagan 1975 neck (2.4 g/cm², 2320 dyn·s/cm³).
 /// Singing, creatures and the constructor never read this. `set_spoken_english(false)` writes
 /// [`WALL_CHEEK`] back. Stiffness stays with the cheek.
@@ -394,6 +461,8 @@ pub struct HumanVoice {
     /// Breath-span of the scheduled spoken phrase (voice clock). Empty until a breath gesture arrives.
     phrase_t0: f64,
     phrase_t1: f64,
+    /// Kinematic zipper glottis configuration (disabled by default; enabled in spoken English).
+    zipper: ZipperConfig,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -478,6 +547,7 @@ impl HumanVoice {
             phrase_rough: PHRASE_ROUGH,
             phrase_t0: f64::MAX,
             phrase_t1: 0.0,
+            zipper: ZipperConfig::off(),
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -594,6 +664,36 @@ impl HumanVoice {
         smoothstep(0.72, 0.90, (t - self.phrase_t0) / span)
     }
 
+    /// Configure the Birkholz–Titze kinematic zipper glottis directly.
+    pub fn set_zipper_config(&mut self, cfg: ZipperConfig) {
+        self.zipper = cfg;
+        let gp = &mut self.glottis.params;
+        gp.kinematic_zipper = cfg.enabled;
+        gp.mucosal_lag = cfg.mucosal_lag;
+        gp.zipper_wedge = cfg.zipper_wedge;
+        gp.adduction_bias = cfg.adduction_bias;
+        gp.return_fillet_ms = cfg.return_fillet_ms;
+        gp.posterior_gap = cfg.posterior_gap;
+        gp.skew2 = cfg.skew2;
+        gp.source_drift = cfg.source_drift;
+    }
+
+    /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
+    fn sonorant_shade(&self) -> f64 {
+        let Some(frame) = self.airway.frame.as_ref() else { return 0.0 };
+        let k2 = self.airway.body.scale * self.airway.body.scale;
+        let nasal = smoothstep(0.04 * k2, 0.18 * k2, frame.velum_port);
+        let mut oral_min = f64::INFINITY;
+        for a in &self.airway.or_min {
+            if *a < oral_min {
+                oral_min = *a;
+            }
+        }
+        let approx = smoothstep(0.04 * k2, 0.09 * k2, oral_min) * (1.0 - smoothstep(1.40 * k2, 2.10 * k2, oral_min));
+        let voice = smoothstep(0.35, 0.70, self.glottis.voicing);
+        voice * nasal.max(approx)
+    }
+
     /// Spoken-English voice profile (experiments 220, 223, 225, 226 and 234), or the constructor defaults.
     ///
     /// On: jitter and shimmer floor 0 (roughness still adds both; a 0.5% jitter floor moved
@@ -617,7 +717,7 @@ impl HumanVoice {
     /// Epilarynx belongs to the next articulation: turning the profile off leaves it.
     pub fn set_spoken_english(&mut self, on: bool) {
         self.spoken = on;
-        self.sheen_scale = 1.0;
+        self.sheen_scale = if on { SPOKEN_SHEEN_SCALE } else { 1.0 };
         self.phrase_rough = PHRASE_ROUGH;
         self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
         if !on {
@@ -655,6 +755,10 @@ impl HumanVoice {
         // Spoken damping only. Off, and any voice that never turns this on, keeps WALL_CHEEK,
         // which is what the tubes were built with, so singing and the default voice stay put.
         self.airway.set_pharynx_oral_walls(if on { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK }, if on { SPOKEN_ORAL_WALL } else { WALL_CHEEK });
+        self.airway.set_spoken_nasal(on);
+        self.airway.set_spoken_noise(on);
+        self.airway.set_spoken_pharynx_scale(if on { SPOKEN_PHARYNX_SCALE } else { 1.0 });
+        self.set_zipper_config(if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() });
         // Experiment 225 sealed the closed phase. A posterior gap (experiment 233 probes at
         // scale 0.20 and 1.60) raised Praat harmonicity, and 2.4× glottal-jet gain barely moved
         // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08
@@ -960,6 +1064,9 @@ impl HumanVoice {
         }
         self.clock += dt;
         // contact constraint on the frame computed anyway; re-apply only if a correction was made
+        if self.spoken {
+            self.airway.set_glottal_drive(self.glottis.voicing, self.glottis.params.abduction);
+        }
         let x = self.artic.x;
         self.airway.apply(&x, dt);
         if self.enforce_contacts() {
@@ -997,6 +1104,18 @@ impl HumanVoice {
             crate::airway::network::tiny(&mut self.p_lung_now);
         }
         self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
+        if self.spoken {
+            if let Some(frame) = self.airway.frame.as_ref() {
+                let k2 = self.airway.body.scale * self.airway.body.scale;
+                let nasal = smoothstep(0.06 * k2, 0.20 * k2, frame.velum_port);
+                let voice = smoothstep(0.40, 0.75, self.glottis.voicing);
+                let keep = 1.0 - NASAL_PRESSURE_CUT * nasal * voice;
+                if keep < 1.0 {
+                    self.p_lung *= keep;
+                    self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
+                }
+            }
+        }
         // vocal effort follows the pressure actually applied: a harder breath (a louder sung note)
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
         self.glottis.params.effort = effort_at(self.source.pressure * self.gate);
@@ -1014,12 +1133,29 @@ impl HumanVoice {
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
+        let son = if self.spoken { self.sonorant_shade() } else { 0.0 };
+        if son > 0.0 {
+            self.glottis.params.closure_sharpness *= 1.0 - SONORANT_SHARP_CUT * son;
+        }
         if self.spoken {
             let tail = self.phrase_tail(t);
             let rough = js_min(0.45, self.source.roughness + tail * self.phrase_rough);
             let gp = &mut self.glottis.params;
             gp.jitter = self.jitter_floor + 0.0245 * rough;
             gp.shimmer = self.shimmer_floor + 0.22 * rough;
+            if self.zipper.enabled {
+                let t_delta = self.source.tension - 0.5;
+                let b_delta = self.source.brightness - DEFAULT_SOURCE.brightness;
+                let br_delta = self.source.breathiness - 0.08;
+                gp.kinematic_zipper = true;
+                gp.adduction_bias = clamp(self.zipper.adduction_bias - 0.16 * t_delta + 0.22 * br_delta + 0.04 * tail, -0.15, 0.18);
+                gp.mucosal_lag = clamp(self.zipper.mucosal_lag + 0.06 * b_delta, -0.08, 0.10);
+                gp.zipper_wedge = clamp(self.zipper.zipper_wedge * (1.0 - 0.35 * b_delta) * (1.0 + 0.35 * son + 0.22 * tail), 0.05, 0.55);
+                gp.return_fillet_ms = clamp(self.zipper.return_fillet_ms * (1.0 - 0.35 * b_delta) * (1.0 + 0.30 * son + 0.20 * tail), 0.02, 0.28);
+                gp.posterior_gap = clamp(self.zipper.posterior_gap + 0.12 * br_delta + 0.015 * tail, 0.0, 0.10);
+                gp.skew2 = clamp(self.zipper.skew2 + 0.25 * t_delta + 0.20 * b_delta - 0.18 * son, 0.30, 0.95);
+                gp.source_drift = self.zipper.source_drift;
+            }
             // Voicing is ~0 while the folds are abducted, so a fricative or a stop burst does not
             // take the sheen. The closed-phase gate inside the airway does the rest.
             let voice = js_min(1.0, js_max(0.0, self.glottis.voicing));
@@ -1027,7 +1163,8 @@ impl HumanVoice {
             // The first 80 ms of pressure used to phonate a schwa Whisper heard as "a" / "to".
             let age = t - self.phrase_t0;
             let onset = smoothstep(0.045, 0.090, age);
-            self.airway.net.set_sheen_gain(base * self.sheen_scale * (1.0 + boost * tail) * voice * onset);
+            let sheen = base * self.sheen_scale * (1.0 + boost * tail) * voice * onset;
+            self.airway.net.set_sheen_gain(if son > 0.0 { sheen * (1.0 - SONORANT_SHEEN_CUT * son) } else { sheen });
         } else if self.airway.net.sheen_gain() > 0.0 {
             self.airway.net.set_sheen_gain(0.0);
         }

@@ -30,6 +30,28 @@ const JET_SPREAD: f64 = 0.17;
 /// The narrowest point's frication fades in below this area (cm², at body scale 1, scaled by
 /// scale²) and is full below 0.35 of it.
 pub const FRICATION_FADE_AREA: f64 = 0.9;
+/// Nasal-tube viscous multiplier the constructor builds. Spoken English raises it;
+/// singing, creatures and `set_spoken_english(false)` write this back.
+const NASAL_VISCOUS: f64 = 2.5;
+/// Spoken-English nasal mucosa. The constructor wall (mass 1, R 3000, k 1e6) barely
+/// moves at speech frequencies, and v1's milder loss (viscous 5, aperture 0.625,
+/// pole at 2.2 kHz) only took the 3.5–6 kHz nasal error from about +9 dB to +2 / +6 dB.
+/// This setting is heavier mucosa, a smaller nostril, and a lower pole.
+const SPOKEN_NASAL_WALL: WallParams = WallParams { mass: 1.0, resistance: 6200.0, stiffness: 3.5e5 };
+/// Between v1 (5.0, murmur almost unchanged) and the 7.5 that pushed the
+/// female nasal below the speakers at 250 Hz.
+const SPOKEN_NASAL_VISCOUS: f64 = 6.0;
+const SPOKEN_NOSE_APERTURE: f64 = 0.625;
+/// 1.8 kHz: v1's 2.2 kHz left 2–3.5 kHz near +6 dB, and 1.5 kHz with the
+/// heavier wall drove 3.5–6 kHz about 2 dB under the speakers.
+const SPOKEN_NOSE_LP_HZ: f64 = 1800.0;
+const NASAL_PERIMETER: f64 = 3.2;
+const SPOKEN_NASAL_PERIMETER: f64 = 4.0;
+/// How far spoken constriction and teeth noise fall while the folds are
+/// vibrating and adducted. Voiceless /f θ s ʃ/ stay at the 2.10× / 1.55× gains:
+/// their abduction is already past the gate. 0.58 leaves about 0.42 (−7.5 dB)
+/// on /v ð z ʒ/, where the same gains were +9 dB at 3.5–6 kHz.
+const SPOKEN_VOICED_NOISE_CUT: f64 = 0.50;
 /// The band the teeth source's Re² gain was levelled on (Hz).
 const TEETH_LEVEL_HZ: f64 = 5000.0;
 const TEETH_HIGHPASS_HZ: f64 = 1200.0;
@@ -185,6 +207,18 @@ pub struct HumanAirway {
     pub dx_stable: f64,
     /// noise gains (tunable)
     pub noise_gain: NoiseGains,
+    /// Last constriction/teeth multiplier from glottal state. 1 leaves those
+    /// gains bit-identical. Spoken English writes it in `update_noise`.
+    pub voice_noise_scale: f64,
+    /// When false, `update_noise` does not read glottal state and does not scale.
+    spoken_noise: bool,
+    /// Copied at control rate, before `apply`, and only while spoken English is on.
+    glottal_voicing: f64,
+    glottal_abduction: f64,
+    /// Acoustic pharynx length multiplier (1.0 = constructor/singing default, bit-identical).
+    /// Spoken English uses 1.055 (equivalent to +7% lower pharynx) to warm low-mid cavity
+    /// resonance without changing oral consonant places or 1/k³ turbulence scaling.
+    spoken_pharynx_scale: f64,
     /// max area change rate (cm²/s, body-scaled): a physiological guard against geometric jumps
     pub max_area_rate: f64,
     /// additional rate per cm² of current area (1/s)
@@ -266,7 +300,7 @@ impl HumanAirway {
                 a * k * k
             })
             .collect();
-        let nasal = net.add_tube(TubeSpec::new("nasal", n_na, na_len, Area::Profile(na_areas)).wall(Some(WALL_NASAL)).perimeter(3.2).viscous(2.5));
+        let nasal = net.add_tube(TubeSpec::new("nasal", n_na, na_len, Area::Profile(na_areas)).wall(Some(WALL_NASAL)).perimeter(NASAL_PERIMETER).viscous(NASAL_VISCOUS));
         // three sections where they fit the time step: a child's 1.5 cm fossa in a 64 kHz airway
         // (a 16 or 32 kHz device) had 0.49 cm sections, Courant number 1.09, and the voice rang 3x loud
         let n_fo = js_max(1.0, js_min(3.0, (2.0 * k / dx_min).floor())) as usize;
@@ -333,6 +367,11 @@ impl HumanAirway {
             // stay put, hers (k = 0.9) rise ×1.37, a child's (k = 0.74) ×2.47. Glottal aspiration
             // is the fold's own jet and is not part of that scale.
             noise_gain: constructor_noise_gain(k),
+            voice_noise_scale: 1.0,
+            spoken_noise: false,
+            glottal_voicing: 0.0,
+            glottal_abduction: 0.0,
+            spoken_pharynx_scale: 1.0,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,
@@ -352,6 +391,50 @@ impl HumanAirway {
     pub fn set_pharynx_oral_walls(&mut self, pharynx: WallParams, oral: WallParams) {
         self.net.set_tube_wall(self.pharynx, pharynx);
         self.net.set_tube_wall(self.oral, oral);
+    }
+
+    /// Spoken-English nasal loss: mucosa, a higher viscous factor, a smaller nostril,
+    /// and a high-frequency pole on nasal radiation. `false` restores the constructor
+    /// tube (wall, viscous 2.5, full aperture, no pole), which is what singing and a
+    /// voice that never calls this already have. No allocation.
+    pub fn set_spoken_nasal(&mut self, on: bool) {
+        if on {
+            self.net.set_tube_wall(self.nasal, SPOKEN_NASAL_WALL);
+            self.net.set_tube_viscous(self.nasal, SPOKEN_NASAL_VISCOUS);
+            self.net.set_tube_perimeter(self.nasal, SPOKEN_NASAL_PERIMETER);
+            self.net.set_nose_radiation(self.rad_nose, SPOKEN_NOSE_APERTURE, SPOKEN_NOSE_LP_HZ);
+        } else {
+            self.net.set_tube_wall(self.nasal, WALL_NASAL);
+            self.net.set_tube_viscous(self.nasal, NASAL_VISCOUS);
+            self.net.set_tube_perimeter(self.nasal, NASAL_PERIMETER);
+            self.net.set_nose_radiation(self.rad_nose, 1.0, 0.0);
+        }
+    }
+
+    /// Spoken-English turbulence follows the folds. Off restores scale 1 and
+    /// `update_noise` stops reading glottal state, which is the constructor path.
+    pub fn set_spoken_noise(&mut self, on: bool) {
+        self.spoken_noise = on;
+        if !on {
+            self.voice_noise_scale = 1.0;
+        }
+    }
+
+    /// Glottal state for the noise scale, sampled before this control's `apply`.
+    pub fn set_glottal_drive(&mut self, voicing: f64, abduction: f64) {
+        self.glottal_voicing = voicing;
+        self.glottal_abduction = abduction;
+    }
+
+    /// Acoustic pharynx length multiplier applied only in the wave solver.
+    /// `1.0` leaves the constructor/singing path bit-identical. No allocation.
+    pub fn set_spoken_pharynx_scale(&mut self, scale: f64) {
+        self.spoken_pharynx_scale = scale.clamp(0.85, 1.25);
+    }
+
+    /// Current acoustic pharynx length multiplier.
+    pub fn spoken_pharynx_scale(&self) -> f64 {
+        self.spoken_pharynx_scale
     }
 
     /// Internal branch index helpers
@@ -465,7 +548,7 @@ impl HumanAirway {
         // (against the teeth) and the UI's overlays map sections to places in the head with them.
         self.ph_len = ph_len;
         self.or_len = or_len;
-        let ph_sim = js_max(ph_len, self.n_ph as f64 * self.dx_stable);
+        let ph_sim = js_max(ph_len * self.spoken_pharynx_scale, self.n_ph as f64 * self.dx_stable);
         let or_sim = js_max(or_len, self.n_or as f64 * self.dx_stable);
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
@@ -500,6 +583,26 @@ impl HumanAirway {
         // narrowest open point: its jet makes frication noise. Every weight below is a smooth function
         // of geometry so sources fade in/out instead of toggling (toggling = audible noise bursts).
         let k2 = self.body.scale * self.body.scale;
+        // Voiceless fricatives are abducted, so this stays 1 and the gains below
+        // are the spoken 2.10× / 1.55× figures unchanged. A vibrating, adducted
+        // glottis through an oral slit (/v ð z ʒ/) scales the supraglottal sources
+        // down. The epilarynx is narrow on a vowel too, so the gate is the oral
+        // tube only. The glottal-jet source is never scaled.
+        let mut oral_min = f64::INFINITY;
+        for a in &self.or_min {
+            if *a > 0.0 && *a < oral_min {
+                oral_min = *a;
+            }
+        }
+        let noise_vs = if self.spoken_noise {
+            let vibrating = smooth(0.28, 0.58, self.glottal_voicing);
+            let adducted = 1.0 - smooth(0.12 * k2, 0.22 * k2, self.glottal_abduction);
+            let narrow = if oral_min.is_finite() { smooth(0.02 * k2, 0.07 * k2, oral_min) * (1.0 - smooth(0.85 * k2, 1.5 * k2, oral_min)) } else { 0.0 };
+            1.0 - SPOKEN_VOICED_NOISE_CUT * vibrating * adducted * narrow
+        } else {
+            1.0
+        };
+        self.voice_noise_scale = noise_vs;
         let w_area = if min_i >= 0 { 1.0 - smooth(0.35 * k2, FRICATION_FADE_AREA * k2, min_a) } else { 0.0 };
         if w_area > 0.0 {
             let n_ph_i = n_ph as isize;
@@ -566,7 +669,11 @@ impl HumanAirway {
                 } else {
                     fwd
                 };
-                list.push(NoiseSpec::new(src as usize, inject as usize, bwd as usize, g.constriction * w_area * w_lat_c * comp * self_comp).band(lp, hp));
+                let mut cgain = g.constriction * w_area * w_lat_c * comp * self_comp;
+                if noise_vs != 1.0 {
+                    cgain *= noise_vs;
+                }
+                list.push(NoiseSpec::new(src as usize, inject as usize, bwd as usize, cgain).band(lp, hp));
                 // a jet that leaves its channel at the teeth doesn't strike them. /θ/ stays inside
                 // 1.4 body-cm of them, its release included (to 1.38); /s/ stays beyond 1.6 (the
                 // female's, the closer one). The old ramp from 1.0 caught /θ/'s release and gave it
@@ -595,7 +702,11 @@ impl HumanAirway {
                         // diluted by a band the lips then radiate harder (experiment 200).
                         let mut spread = sqrt(TEETH_LEVEL_HZ / js_max(top, TEETH_HIGHPASS_HZ));
                         spread *= sqrt(10500.0 / js_max(top, 4500.0));
-                        list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, g.teeth * wt * spread).band(top, TEETH_HIGHPASS_HZ));
+                        let mut tgain = g.teeth * wt * spread;
+                        if noise_vs != 1.0 {
+                            tgain *= noise_vs;
+                        }
+                        list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, tgain).band(top, TEETH_HIGHPASS_HZ));
                     }
                 }
             }

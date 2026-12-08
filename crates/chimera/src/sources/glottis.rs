@@ -7,8 +7,15 @@
 //!  - transglottal pressure must exceed the phonation threshold (≈2–3 cmH₂O),
 //!  - wide abduction (voiceless consonants, /h/) stops vibration.
 
-use crate::math::{Drift, PI, Rng, TAU, clamp, cos, exp, js_max, js_min, pow, sin, smoothstep};
+use crate::math::{Drift, PI, Rng, TAU, clamp, cos, exp, js_max, js_min, pow, sin, smoothstep, sqrt};
 use crate::physics::CM_H2O;
+
+/// 4-point Gauss-Legendre quadrature nodes and weights on [0, 1] along the membranous fold
+/// length (y = 0 anterior commissure -> y = 1 posterior vocal process).
+const GL_Y: [f64; 4] = [0.06943184420297371, 0.33000947820757187, 0.6699905217924281, 0.9305681557970263];
+const GL_W: [f64; 4] = [0.17392742256872692, 0.3260725774312731, 0.3260725774312731, 0.17392742256872692];
+/// Precomputed longitudinal bowing amplitude sin(pi * (0.08 + 0.84 * y_i)).
+const GL_BOW: [f64; 4] = [0.42048828412516396, 0.9467164552087643, 0.9467164552087643, 0.42048828412516396];
 
 #[derive(Clone, Copy, Debug)]
 pub struct GlottisParams {
@@ -48,6 +55,25 @@ pub struct GlottisParams {
     /// bifurcation 0..1: a logistic map drives per-cycle period and amplitude. Rising values walk
     /// through period doubling (subharmonics, ~0.3), period four (~0.55) into deterministic chaos (>0.62).
     pub chaos: f64,
+    /// Enable Titze-Birkholz raised-cosine + millisecond triangular zipper closure glottis.
+    /// Default `false` keeps singing, creatures, beatbox, and non-English bit-identical.
+    pub kinematic_zipper: bool,
+    /// Open-phase skewness bias added to `skew` (~-0.06..+0.08).
+    pub mucosal_lag: f64,
+    /// Physical anterior-to-posterior triangular zipper closure duration in milliseconds (~0.10..0.38 ms).
+    /// Sets a natural spectral knee f_c ~ 0.44 / zip_ms (1.4–3.5 kHz): crisp 1–2 kHz, smooth 3–6 kHz rolloff.
+    pub zipper_wedge: f64,
+    /// Open-quotient bias added to modal OQ (-0.12 pressed .. +0.14 warm conversational).
+    pub adduction_bias: f64,
+    /// Physical tissue contact compression fillet in milliseconds (~0.04..0.16 ms, F0-invariant).
+    pub return_fillet_ms: f64,
+    /// Posterior triangular cartilaginous gap weight near vocal process (0.0..0.10).
+    pub posterior_gap: f64,
+    /// Closing-edge mucosal steepness floor (0.35..0.95) before zipper rounding.
+    pub skew2: f64,
+    /// Slow 0.5 Hz physiological drift depth modulating OQ and zipper spread (0.0..0.12).
+    /// Never couples into cycle period so micro-F0 stays clean.
+    pub source_drift: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -69,6 +95,14 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     diplophonia: 0.0,
     closure: 0.0,
     chaos: 0.0,
+    kinematic_zipper: false,
+    mucosal_lag: 0.02,
+    zipper_wedge: 0.22,
+    adduction_bias: 0.04,
+    return_fillet_ms: 0.08,
+    posterior_gap: 0.0,
+    skew2: 0.78,
+    source_drift: 0.04,
 };
 
 #[derive(Clone, Debug)]
@@ -105,6 +139,17 @@ pub struct ParametricGlottis {
     closure_sm: f64,
     amp_sm: f64,
     sm_coef: f64,
+    // Kinematic zipper control-rate cached slice constants (updated every 32 samples only when enabled)
+    src_drift: Drift,
+    zip_tp: [f64; 4],
+    zip_inv_tp: [f64; 4],
+    zip_inv_tc: [f64; 4],
+    zip_eps_a2: [f64; 4],
+    zip_fl_end: [f64; 4],
+    zip_inv_1m_fl: [f64; 4],
+    zip_sharp: f64,
+    zip_slope_end: f64,
+    zip_post: f64,
 }
 
 /// Constructor voicing-gate pole (Hz). Spoken English raises it to 45.
@@ -138,6 +183,16 @@ impl ParametricGlottis {
             closure_sm: 0.0,
             amp_sm: 0.0,
             sm_coef: 1.0 - exp(-1.0 / (0.004 * fs)),
+            src_drift: Drift::new(fs / 32.0, 0.5, 9187),
+            zip_tp: [0.4; 4],
+            zip_inv_tp: [2.5; 4],
+            zip_inv_tc: [5.0; 4],
+            zip_eps_a2: [0.002; 4],
+            zip_fl_end: [0.001; 4],
+            zip_inv_1m_fl: [1.0; 4],
+            zip_sharp: 0.78,
+            zip_slope_end: 0.5 * PI * 0.78,
+            zip_post: 0.0,
         }
     }
 
@@ -171,6 +226,9 @@ impl ParametricGlottis {
             }
             let cents = p.vibrato_depth * sin(TAU * self.vib_phase) + p.drift * self.drift_value;
             self.pitch_factor = pow(2.0, cents / 1200.0);
+            if p.kinematic_zipper {
+                self.update_zipper_cache(p);
+            }
         }
         let mut f0 = p.f0 * self.pitch_factor;
         // fry pulls the rate down toward ~45 Hz
@@ -209,21 +267,34 @@ impl ParametricGlottis {
             self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - p.diplophonia * 0.35 * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
         }
 
-        // pulse shape within the cycle
-        let mut oq = clamp(p.open_quotient - 0.18 * (p.effort - 0.5), 0.25, 0.98);
-        // the chink is left out: it's a gap behind folds that still meet
-        oq = js_min(0.98, oq + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
-        if p.fry > 0.0 {
-            oq = oq * (1.0 - p.fry) + 0.28 * p.fry;
-        }
-        let mut pulse = shape(self.phase, oq, p.skew, p.closure_sharpness);
-        if p.fry > 0.3 {
-            // second, weaker pulse shortly after the first (double pulsing typical of fry)
-            let ph2 = self.phase - 0.38;
-            if ph2 > 0.0 {
-                pulse += 0.55 * smoothstep(0.3, 0.8, p.fry) * shape(ph2, oq * 0.8, p.skew, p.closure_sharpness);
+        let mut pulse = if p.kinematic_zipper {
+            let mut pz = self.zipper_pulse(self.phase);
+            if p.fry > 0.3 {
+                let ph2 = self.phase - 0.38;
+                if ph2 > 0.0 {
+                    pz += 0.55 * smoothstep(0.3, 0.8, p.fry) * self.zipper_pulse(ph2);
+                }
             }
-        }
+            pz
+        } else {
+            // pulse shape within the cycle
+            let mut oq = clamp(p.open_quotient - 0.18 * (p.effort - 0.5), 0.25, 0.98);
+            // the chink is left out: it's a gap behind folds that still meet
+            oq = js_min(0.98, oq + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
+            if p.fry > 0.0 {
+                oq = oq * (1.0 - p.fry) + 0.28 * p.fry;
+            }
+            let mut pl = shape(self.phase, oq, p.skew, p.closure_sharpness);
+            if p.fry > 0.3 {
+                // second, weaker pulse shortly after the first (double pulsing typical of fry)
+                let ph2 = self.phase - 0.38;
+                if ph2 > 0.0 {
+                    pl += 0.55 * smoothstep(0.3, 0.8, p.fry) * shape(ph2, oq * 0.8, p.skew, p.closure_sharpness);
+                }
+            }
+            pl
+        };
+        let _ = &mut pulse;
         let effort_scale = 0.45 + 0.75 * p.effort;
         let sc = self.sm_coef;
         self.amp_sm += sc * (p.amplitude * effort_scale - self.amp_sm);
@@ -234,6 +305,91 @@ impl ParametricGlottis {
         let a = js_max(0.0, vib + statics);
         self.area = a;
         a
+    }
+
+    /// Update cached 4-slice physical zipper constants at the 32-sample control tick (~3 kHz).
+    #[inline]
+    fn update_zipper_cache(&mut self, p: GlottisParams) {
+        let sd = self.src_drift.step() * p.source_drift;
+        let eff_delta = p.effort - 0.5;
+        let mut oq_mean = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd, 0.28, 0.93);
+        oq_mean = js_min(0.94, oq_mean + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
+        if p.fry > 0.0 {
+            oq_mean = oq_mean * (1.0 - p.fry) + 0.28 * p.fry;
+        }
+        let skew = clamp(p.skew + p.mucosal_lag - 0.08 * sd, 0.48, 0.80);
+        // Steep mucosal closing edge before physical zipper spread (effort firms closure cleanly)
+        let sharp = clamp(p.skew2 + 0.35 * (p.closure_sharpness - 0.35) + 0.12 * eff_delta - 0.25 * sd, 0.30, 0.96);
+        let slope_end = 0.5 * PI * sharp;
+
+        // Convert physical zipper closure duration (ms) & contact fillet (ms) into phase units via f0
+        // so the spectral rolloff knee f_c ≈ 0.44 / zip_ms stays invariant across Male 85–130 Hz & Female 165–220 Hz!
+        let f0_ref = clamp(self.f0_now, 55.0, 420.0);
+        let zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd), 0.04, 0.65);
+        let fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta), 0.02, 0.30);
+        let zip_ph = clamp(f0_ref * zip_ms * 1e-3, 0.004, 0.12);
+        let eps_ph = clamp(f0_ref * fil_ms * 1e-3, 0.002, 0.06);
+
+        self.zip_sharp = sharp;
+        self.zip_slope_end = slope_end;
+        self.zip_post = clamp(p.posterior_gap, 0.0, 0.12);
+
+        for i in 0..4 {
+            let oq_i = clamp(oq_mean + zip_ph * (GL_Y[i] - 0.5), 0.25, 0.95);
+            let tp = oq_i * skew;
+            let tc = js_max(0.04, oq_i - tp);
+            let eps_a = js_max(0.008, slope_end * (eps_ph / tc));
+            let eps_a2 = eps_a * eps_a;
+            let u_end = (1.0 - tp) / tc;
+            let rc_end = js_max(-2.0, -slope_end * js_max(0.0, u_end - 1.0));
+            let fl_end = 0.5 * (rc_end + sqrt(rc_end * rc_end + eps_a2));
+
+            self.zip_tp[i] = tp;
+            self.zip_inv_tp[i] = 1.0 / tp;
+            self.zip_inv_tc[i] = 1.0 / tc;
+            self.zip_eps_a2[i] = eps_a2;
+            self.zip_fl_end[i] = fl_end;
+            self.zip_inv_1m_fl[i] = 1.0 / js_max(0.20, 1.0 - fl_end);
+        }
+    }
+
+    /// Birkholz-Titze raised-cosine opening + millisecond triangular zipper closure pulse (0..1).
+    /// Broad raised-cosine opening preserves warm 80–300 Hz H1; steep mucosal closing preserves
+    /// 1–2.5 kHz clarity; progressive anterior-to-posterior zipper (zip_ms) + C^inf contact fillet
+    /// rolls off harsh 3.5–6 kHz buzz cleanly without muffling vowels.
+    #[inline]
+    fn zipper_pulse(&self, ph: f64) -> f64 {
+        const W_BOW: [f64; 4] = [
+            GL_W[0] * GL_BOW[0],
+            GL_W[1] * GL_BOW[1],
+            GL_W[2] * GL_BOW[2],
+            GL_W[3] * GL_BOW[3],
+        ];
+        const INV_W_SUM: f64 = 1.0 / (W_BOW[0] + W_BOW[1] + W_BOW[2] + W_BOW[3]);
+        let sharp = self.zip_sharp;
+        let one_m_sharp = 1.0 - sharp;
+        let slope_end = self.zip_slope_end;
+        let post = self.zip_post;
+
+        let mut area = 0.0;
+        for i in 0..4 {
+            let tp = self.zip_tp[i];
+            let p_i = if ph < tp {
+                0.5 - 0.5 * cos(PI * ph * self.zip_inv_tp[i])
+            } else {
+                let u = (ph - tp) * self.zip_inv_tc[i];
+                let raw = if u <= 1.0 {
+                    one_m_sharp * (0.5 + 0.5 * cos(PI * u)) + sharp * cos(0.5 * PI * u)
+                } else {
+                    js_max(-2.0, -slope_end * (u - 1.0))
+                };
+                let sm = 0.5 * (raw + sqrt(raw * raw + self.zip_eps_a2[i]));
+                js_max(0.0, sm - self.zip_fl_end[i]) * self.zip_inv_1m_fl[i]
+            };
+            let y = GL_Y[i];
+            area += W_BOW[i] * (p_i + post * y * y * (1.0 - p_i));
+        }
+        area * INV_W_SUM
     }
 
     pub fn cycle_phase(&self) -> f64 {

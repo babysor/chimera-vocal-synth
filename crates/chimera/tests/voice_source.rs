@@ -78,7 +78,11 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(oral.stiffness, 3.0e5);
         assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK), "piriform fossa stays the cheek");
         assert_eq!(v.airway.net.tube_wall(v.airway.trachea), Some(chimera::physics::WALL_TRACHEA));
-        assert_eq!(v.airway.net.tube_wall(v.airway.nasal), Some(chimera::physics::WALL_NASAL));
+        let nasal = v.airway.net.tube_wall(v.airway.nasal).expect("spoken nasal mucosa wall");
+        assert_eq!(nasal.resistance, 6200.0);
+        assert_eq!(nasal.stiffness, 3.5e5);
+        assert!(v.glottis.params.kinematic_zipper);
+        assert!((v.airway.spoken_pharynx_scale() - 1.055).abs() < 1e-9);
         assert_eq!(v.chink_scale(), 0.0);
         let oq = if body.open_phase < 0.02 { 0.0 } else { 0.08 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
@@ -233,4 +237,71 @@ fn subglottal_pressure_lifts_f0_and_a_cutoff_is_clamped() {
     let unclamped = plain * pow(2.0, 0.45 * (0.5 - 7.2) / 12.0);
     assert!((cut - clamped).abs() < 1e-3, "{cut} vs clamped {clamped}");
     assert!((cut - unclamped).abs() > 1.0, "cutoff must not take the full pressure dive");
+}
+
+#[test]
+fn kinematic_zipper_off_is_bit_identical_to_constructor_default() {
+    use chimera::anatomy::human::{ArticKey, ArticPatch, BODY_FEMALE};
+    for body in [BODY_MALE, BODY_FEMALE] {
+        let mut a = HumanVoice::new(48000.0, body, 2);
+        let mut b = HumanVoice::new(48000.0, body, 2);
+        b.set_spoken_english(true);
+        b.set_spoken_english(false);
+        assert!(!b.glottis.params.kinematic_zipper);
+        assert_eq!(b.airway.spoken_pharynx_scale(), 1.0);
+        // Epilarynx belongs to the next articulation (per contract); restore rest epilarynx = 0
+        let mut rest = ArticPatch::default();
+        rest.set(ArticKey::Epilarynx, 0.0);
+        b.set_articulation(&rest, None);
+        b.artic.snap(&rest);
+        let x = b.artic.x;
+        b.airway.apply(&x, 0.0);
+        b.airway.net.snap_to_targets();
+        a.set_gate(1.0);
+        b.set_gate(1.0);
+        let mut oa = vec![0.0f32; 9600];
+        let mut ob = vec![0.0f32; 9600];
+        a.render(&mut oa);
+        b.render(&mut ob);
+        assert_eq!(oa, ob, "set_spoken_english(false) must be bit-identical for {}", body.name);
+    }
+}
+
+#[test]
+fn kinematic_zipper_holds_across_rates_and_block_sizes() {
+    use chimera::anatomy::human::BODY_FEMALE;
+    use chimera::voice::human_voice::oversample_for;
+    // Block-size independence with kinematic zipper + spoken pharynx scale active
+    let mut v1 = HumanVoice::new(48000.0, BODY_MALE, 2);
+    let mut v2 = HumanVoice::new(48000.0, BODY_MALE, 2);
+    v1.set_spoken_english(true);
+    v2.set_spoken_english(true);
+    v1.set_gate(1.0);
+    v2.set_gate(1.0);
+    let mut o1 = vec![0.0f32; 4800];
+    let mut o2 = vec![0.0f32; 4800];
+    for c in o1.chunks_mut(128) {
+        v1.render(c);
+    }
+    for c in o2.chunks_mut(37) {
+        v2.render(c);
+    }
+    assert_eq!(o1, o2, "kinematic zipper must be block-size independent");
+    assert!(o1.iter().all(|x| x.is_finite()) && o1.iter().any(|x| x.abs() > 0.01));
+
+    // Device sample-rate stability 16 kHz – 96 kHz
+    for &fs in &[16000.0, 24000.0, 44100.0, 48000.0, 96000.0] {
+        for body in [BODY_MALE, BODY_FEMALE] {
+            let mut v = HumanVoice::new(fs, body, oversample_for(fs));
+            v.set_spoken_english(true);
+            v.set_gate(1.0);
+            let mut out = vec![0.0f32; (fs * 0.25) as usize];
+            for c in out.chunks_mut(128) {
+                v.render(c);
+            }
+            let peak = out.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            assert!(out.iter().all(|x| x.is_finite()), "NaN at fs={fs} {}", body.name);
+            assert!(peak > 0.005 && peak < 1.0, "bad peak {peak} at fs={fs} {}", body.name);
+        }
+    }
 }

@@ -360,6 +360,14 @@ pub struct AirwayNetwork {
     lip_rad: i32,
     /// Area scale of that aperture inside L and R only (1 = section area).
     lip_rad_scale: f64,
+    /// Nostril radiator (-1 until spoken English names it). Scale 1 and a zero
+    /// low-pass coefficient leave that radiator on the geometric, unfiltered path.
+    nose_rad: i32,
+    nose_rad_scale: f64,
+    /// One-pole coefficient on nasal radiated flow. 0 skips the filter, so the
+    /// sample is bit-identical to the unfiltered sum.
+    nose_lp_coef: f64,
+    nose_lp: f64,
 
     // --- sources/boundaries ---
     noise: Vec<NoiseSource>,
@@ -484,6 +492,10 @@ impl AirwayNetwork {
             rad_prev_total: 0.0,
             lip_rad: -1,
             lip_rad_scale: 1.0,
+            nose_rad: -1,
+            nose_rad_scale: 1.0,
+            nose_lp_coef: 0.0,
+            nose_lp: 0.0,
             noise: Vec::with_capacity(16),
             noise_next: Vec::with_capacity(16),
             rng: Rng::new(12345),
@@ -765,6 +777,98 @@ impl AirwayNetwork {
         self.lip_rad_scale = scale;
     }
 
+    /// Nostril aperture and a one-pole on that radiator's flow.
+    ///
+    /// `scale` 1 and `lp_hz` 0 leave the geometric, unfiltered load: the step
+    /// does not touch the sample. `lp_hz` is the extra high-frequency loss the
+    /// constant-resistance viscous term (referenced at 700 Hz) does not provide.
+    /// The coefficient is computed once here. No allocation.
+    pub fn set_nose_radiation(&mut self, rad: usize, scale: f64, lp_hz: f64) {
+        self.nose_rad = rad as i32;
+        self.nose_rad_scale = scale;
+        if lp_hz > 0.0 {
+            self.nose_lp_coef = 1.0 - exp((-2.0 * PI * lp_hz) / self.fs);
+        } else {
+            self.nose_lp_coef = 0.0;
+            self.nose_lp = 0.0;
+        }
+    }
+
+    /// Viscous-loss multiplier of one tube. Every section, or `None` if they differ.
+    pub fn tube_viscous(&self, tube: Tube) -> Option<f64> {
+        if tube.n == 0 || tube.first + tube.n > self.visc_f.len() {
+            return None;
+        }
+        let f = self.visc_f[tube.first];
+        for i in 1..tube.n {
+            if self.visc_f[tube.first + i] != f {
+                return None;
+            }
+        }
+        Some(f)
+    }
+
+    /// Replace one tube's viscous-loss multiplier. `half_r` is rebuilt from this
+    /// on the next sample, so a live change does not allocate and does not click
+    /// through a geometry step. Nodes built with the tube keep the new factor.
+    pub fn set_tube_viscous(&mut self, tube: Tube, factor: f64) {
+        assert!(self.finalized, "network not finalized");
+        let end = tube.first + tube.n;
+        assert!(end <= self.visc_f.len(), "tube is outside the network");
+        for k in tube.first..end {
+            self.visc_f[k] = factor;
+        }
+    }
+
+    /// Perimeter relative to a circle of the same area. Wall area and the
+    /// viscous term both read this, and both are rebuilt on the next sample.
+    pub fn set_tube_perimeter(&mut self, tube: Tube, factor: f64) {
+        assert!(self.finalized, "network not finalized");
+        let end = tube.first + tube.n;
+        assert!(end <= self.wall_perim.len(), "tube is outside the network");
+        let p = factor * 2.0 * sqrt(PI);
+        for k in tube.first..end {
+            self.wall_perim[k] = p;
+        }
+    }
+
+    /// Perimeter factor of one tube, or `None` if the sections differ.
+    pub fn tube_perimeter(&self, tube: Tube) -> Option<f64> {
+        if tube.n == 0 || tube.first + tube.n > self.wall_perim.len() {
+            return None;
+        }
+        let p = self.wall_perim[tube.first];
+        for i in 1..tube.n {
+            if self.wall_perim[tube.first + i] != p {
+                return None;
+            }
+        }
+        Some(p / (2.0 * sqrt(PI)))
+    }
+
+    /// Area scale of the nostril load (1 = the nasal section's own area).
+    pub fn nose_aperture(&self) -> f64 {
+        self.nose_rad_scale
+    }
+
+    /// One-pole coefficient on nasal radiated flow (0 = filter bypassed).
+    pub fn nose_lp_coef(&self) -> f64 {
+        self.nose_lp_coef
+    }
+
+    /// Nasal radiated flow, low-passed when spoken English has asked for it.
+    /// Coefficient 0 returns `flow` unchanged.
+    #[inline]
+    fn nasal_radiated(&mut self, rad_i: i32, flow: f64) -> f64 {
+        if rad_i == self.nose_rad && self.nose_lp_coef > 0.0 {
+            self.nose_lp += self.nose_lp_coef * (flow - self.nose_lp);
+            tiny(&mut self.nose_lp);
+            self.nose_lp
+        } else {
+            flow
+        }
+    }
+
     /// Replace the yielding-wall mass, resistance and stiffness of one tube.
     ///
     /// Nodes built rigid stay rigid. Displacement and velocity are left as they are, so a live
@@ -946,7 +1050,7 @@ impl AirwayNetwork {
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let sheen = [self.sheen_hp, self.sheen_lp1, self.sheen_lp2].iter().filter(|x| is_denormal(**x)).count();
-        arrays + noise + sheen + is_denormal(self.rad_prev_total) as usize
+        arrays + noise + sheen + is_denormal(self.rad_prev_total) as usize + is_denormal(self.nose_lp) as usize
     }
 
     /// Zero whatever has decayed to nothing, each on its own. The flush above waits for the whole
@@ -984,6 +1088,7 @@ impl AirwayNetwork {
         tiny(&mut self.sheen_hp);
         tiny(&mut self.sheen_lp1);
         tiny(&mut self.sheen_lp2);
+        tiny(&mut self.nose_lp);
     }
 
     /// Replace the set of turbulence noise sources (called at control rate). Filter states of
@@ -1319,11 +1424,12 @@ impl AirwayNetwork {
                     }
                 }
                 if rr >= 0 {
-                    let rr = rr as usize;
+                    let idx = rr as usize;
                     // sealed aperture: let the radiated flow die away smoothly (no derivative step)
-                    self.rad_ul[rr] *= 0.995;
-                    self.rad_u[rr] = self.rad_ul[rr];
-                    rad_total += self.rad_ul[rr];
+                    self.rad_ul[idx] *= 0.995;
+                    self.rad_u[idx] = self.rad_ul[idx];
+                    let flow = self.rad_ul[idx];
+                    rad_total += self.nasal_radiated(rr, flow);
                 }
                 continue;
             }
@@ -1344,6 +1450,12 @@ impl AirwayNetwork {
                 let mut a = if self.area[k] > 1e-4 { self.area[k] } else { 1e-4 };
                 if rad_i == self.lip_rad && self.lip_rad_scale != 1.0 {
                     a *= self.lip_rad_scale;
+                    if a < 1e-4 {
+                        a = 1e-4;
+                    }
+                }
+                if rad_i == self.nose_rad && self.nose_rad_scale != 1.0 {
+                    a *= self.nose_rad_scale;
                     if a < 1e-4 {
                         a = 1e-4;
                     }
@@ -1369,7 +1481,7 @@ impl AirwayNetwork {
                 self.rad_ul[r] = ul;
                 let ur = 0.5 * (ul_prev + ul) + g * (p_new + p_old);
                 self.rad_u[r] = ur;
-                rad_total += ur;
+                rad_total += self.nasal_radiated(rad_i, ur);
             }
         }
         let out = (rad_total - self.rad_prev_total) * inv_t;
