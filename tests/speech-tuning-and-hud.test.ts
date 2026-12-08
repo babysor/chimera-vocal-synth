@@ -188,7 +188,68 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(names).toContain("genioglossus");
     expect(names).toContain("hyoid-bone");
     expect(names).toContain("hypoglossal-nerves");
-    expect(meshCount).toBeGreaterThanOrEqual(25);
+    expect(names).toContain("nasal-cavity");
+    expect(names).toContain("hard-palate");
+    expect(names).toContain("soft-palate");
+    expect(names).toContain("face-upper");
+    expect(names).toContain("face-lower");
+
+    // Verify anatomical placement: nasal cavity sits above hard palate and ends under nose tip,
+    // and upper face cutaway never jumps back into posterior cranium (x < 0).
+    const boxByName = (meshName: string) => {
+      let found: any = null;
+      r.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.name === meshName) found = obj;
+      });
+      expect(found).not.toBeNull();
+      found.geometry.computeBoundingBox();
+      return found.geometry.boundingBox!;
+    };
+    const nasalBox = boxByName("nasal-cavity");
+    const palateBox = boxByName("hard-palate");
+    const upperFaceBox = boxByName("face-upper");
+    const lowerFaceBox = boxByName("face-lower");
+    expect(nasalBox.min.x).toBeGreaterThan(-2.5);
+    expect(nasalBox.max.x).toBeLessThan(9.0);
+    expect(nasalBox.max.y).toBeGreaterThan(palateBox.max.y + 2.0);
+    expect(upperFaceBox.min.x).toBeGreaterThan(0);
+    expect(upperFaceBox.min.y).toBeGreaterThan(lowerFaceBox.max.y);
+
+    // When nasalOpen is false (Nasal OFF), zero airflow particles may enter the nasal vault (y > 10.6)
+    const nasalPose = { ...NEUTRAL, velum: 1.0 };
+    const nasalFrame = model.frame(nasalPose);
+    expect(nasalFrame.velumPort).toBeGreaterThan(0.1);
+    const fakeTele: any = {
+      t: {
+        gate: 1.0,
+        pLung: 8.0,
+        voicing: 0.9,
+        f0: 120,
+        velumPort: 0.5,
+        outRms: 0.1,
+        flow: new Float32Array(20),
+        pressureRms: new Float32Array(20),
+        glottalArea: new Float32Array([0.2]),
+      },
+    };
+    r.update(model, nasalFrame, nasalPose, fakeTele, { pressure: true, particles: true, grid: false, calipers: true, throat: true, nasalOpen: false }, 0.016);
+    let flowPts: any = null;
+    r.scene.traverse((obj) => {
+      if (obj instanceof THREE.Points) flowPts = obj;
+    });
+    expect(flowPts).not.toBeNull();
+    const fp = flowPts.geometry.getAttribute("position");
+    let maxYOff = -Infinity;
+    for (let i = 0; i < fp.count; i++) maxYOff = Math.max(maxYOff, fp.getY(i));
+    expect(maxYOff).toBeLessThan(10.6);
+
+    // When nasalOpen is true and velum is open, nasal airflow particles do stream through the nasal vault (y > 11.2)
+    r.update(model, nasalFrame, nasalPose, fakeTele, { pressure: true, particles: true, grid: false, calipers: true, throat: true, nasalOpen: true }, 0.016);
+    let maxYOn = -Infinity;
+    for (let i = 0; i < fp.count; i++) maxYOn = Math.max(maxYOn, fp.getY(i));
+    expect(maxYOn).toBeGreaterThan(11.2);
+
+    expect(meshCount).toBeGreaterThanOrEqual(28);
     expect(totalVerts).toBeGreaterThan(35000);
     r.dispose();
     model.dispose();

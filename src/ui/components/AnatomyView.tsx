@@ -5,6 +5,7 @@ import { Glow } from "../render/vector.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { sameBody } from "../body.ts";
 import { useStore } from "../store.ts";
+import { useSpeech } from "../speech.ts";
 import { VoiceModel } from "../analysis.ts";
 import { useModel } from "../useModel.ts";
 import { cssScale } from "../useCanvas.ts";
@@ -97,7 +98,8 @@ export function AnatomyView(props: { slots?: SlotsFn; info?: InfoFn; showFormant
       if (Math.min(2, window.devicePixelRatio || 1) !== dpr) fit();
       const st = useStore.getState();
       const tele = engine.latest && sameBody(engine.latest.body, st.body) ? engine.latest : null;
-      const a = tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
+      const rawA = tele ? VoiceModel.articFromArray(tele.t.artic) : st.artic;
+      const a = (useSpeech.getState().tuning.nasalOpen ?? 1) >= 0.5 ? rawA : { ...rawA, velum: 0 };
       r.face.update(tele, elapsed);
       const m = model.current;
       if (m && w > 0 && h > 0) {

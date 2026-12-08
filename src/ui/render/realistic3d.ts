@@ -595,16 +595,16 @@ export class RealisticAnatomy3D {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Sculptural 3/4 oblique camera framing centered on the CT tongue + translucent throat & mouth. */
+  /** Sculptural 3/4 oblique camera framing centered on the CT tongue + translucent throat, mouth & nasal cavity. */
   poses(model: VoiceModel): { target: THREE.Vector3; side: THREE.Vector3; home: THREE.Vector3 } {
     const k = model.tract.scale;
-    const center = new THREE.Vector3(2.9 * k, 5.95 * k, 0);
-    const dist = 25.5 * k;
+    const center = new THREE.Vector3(2.9 * k, 6.45 * k, 0);
+    const dist = 27.2 * k;
     const target = center.clone();
-    const side = new THREE.Vector3(center.x, center.y + 0.8 * k, dist);
+    const side = new THREE.Vector3(center.x, center.y + 0.6 * k, dist);
     const home = new THREE.Vector3(
       center.x + dist * 0.44,
-      center.y + 1.8 * k,
+      center.y + 1.6 * k,
       dist * 0.84 * this.facing,
     );
     return { target, side, home };
@@ -631,7 +631,7 @@ export class RealisticAnatomy3D {
     };
   }
 
-  callouts(a: HumanArtic, f: HumanFrame, tele: TelemetryMessage | null, tipSpeed: number): CalloutItem[] {
+  callouts(a: HumanArtic, f: HumanFrame, tele: TelemetryMessage | null, tipSpeed: number, nasalEnabled = true): CalloutItem[] {
     const [tx, ty] = this.project(this.tipWorld.x, this.tipWorld.y, this.tipWorld.z);
     const [vx, vy] = this.project(this.velumWorld.x, this.velumWorld.y, this.velumWorld.z);
     const [gx, gy] = this.project(this.glottisWorld.x, this.glottisWorld.y, this.glottisWorld.z);
@@ -645,7 +645,7 @@ export class RealisticAnatomy3D {
       {
         x: vx,
         y: vy,
-        text: f.velumPort > 0.02 ? "VELUM · OPEN" : "VELUM · SHUT",
+        text: !nasalEnabled ? "VELUM · LOCKED OFF" : f.velumPort > 0.02 ? "VELUM · OPEN" : "VELUM · SHUT",
         align: "right",
       },
     ];
@@ -665,11 +665,12 @@ export class RealisticAnatomy3D {
     f: HumanFrame,
     a: HumanArtic,
     tele: TelemetryMessage | null,
-    view: ViewFlags & { throat?: boolean },
+    view: ViewFlags & { throat?: boolean; nasalOpen?: boolean },
     dt: number,
     bio?: BiomechTelemetry | null,
   ): void {
     const k = model.tract.scale;
+    const nasalEnabled = view.nasalOpen !== false;
 
     // 1. Align & scale BodyParts3D CT assembly to current body (male/female/child)
     this.bp3dGroup.position.set(BP3D_OX * k, BP3D_OY * k, 0);
@@ -688,13 +689,17 @@ export class RealisticAnatomy3D {
     const showThroat = view.throat !== false;
     this.tract.group.visible = showThroat;
     if (showThroat) {
-      this.tract.update(model, f, a, tele, this.facing);
+      this.tract.update(model, f, a, tele, this.facing, nasalEnabled);
     }
 
-    // 3. Callout anchor updates
+    // 3. Callout anchor updates (velumWorld at true uvula / velopharyngeal port tip, not hard-palate root)
     this.tipWorld.set(f.tip.x, f.tip.y, 0);
-    const vTip = f.velum[f.velum.length - 1];
-    if (vTip) this.velumWorld.set(vTip.x, vTip.y, 0);
+    const vHalf = Math.floor(f.velum.length / 2);
+    const vTop = f.velum[Math.max(0, vHalf - 1)];
+    const vBot = f.velum[Math.min(f.velum.length - 1, vHalf)];
+    if (vTop && vBot) {
+      this.velumWorld.set((vTop.x + vBot.x) * 0.5, (vTop.y + vBot.y) * 0.5, 0);
+    }
     this.glottisWorld.set(f.glottis.x, f.glottis.y + 0.5 * k, 0);
 
     // 4. Acoustic Pressure Glow along the vocal tract lumen
@@ -723,24 +728,47 @@ export class RealisticAnatomy3D {
       (orb.material as THREE.MeshBasicMaterial).opacity = lvl * 0.30;
     }
 
-    // 5. Airflow Particles streaming up the translucent throat and out through the lips
+    // 5. Airflow Particles streaming up the translucent throat and out through lips (and nasal cavity when velum opens!)
     const flowArr = tele?.t.flow;
     const activeFlow = view.particles && !!tele && tele.t.gate > 0.02 && grid.length > 2;
     this.flowPoints.visible = activeFlow;
     if (activeFlow) {
       const speedMul = Math.max(0.25, Math.min(2.8, tele!.t.pLung / 7));
+      const effPort = nasalEnabled ? (tele ? tele.t.velumPort : f.velumPort) : 0;
+      const nasalShare = effPort > 0.02 ? Math.min(0.65, effPort / (effPort + 0.28)) : 0;
+      const nasalPath: readonly [number, number][] = [
+        [-1.15 * k, 9.55 * k],
+        [-0.75 * k, 11.15 * k],
+        [1.15 * k, 12.10 * k],
+        [3.60 * k, 12.25 * k],
+        [6.15 * k, 11.90 * k],
+        [8.20 * k, 11.18 * k],
+      ];
       for (let i = 0; i < FLOW_COUNT; i++) {
         let ph = this.flowPhase[i] + dt * 0.95 * speedMul;
         if (ph >= 1) ph -= 1;
         this.flowPhase[i] = ph;
-        const gi = Math.min(grid.length - 1, Math.floor(ph * (grid.length - 1)));
-        const g = grid[gi];
         const lat = this.flowLat[i];
-        const spread = Math.min(1.2, Math.sqrt(Math.max(0.05, g.area) / Math.PI)) * k * 0.65;
-        const jitter = flowArr && flowArr.length ? Math.min(0.24, Math.abs(flowArr[Math.min(flowArr.length - 1, Math.floor(ph * flowArr.length))]) / 1200) : 0;
-        this.flowPos[i * 3] = g.mid.x + Math.sin(ph * 28 + i) * jitter * k;
-        this.flowPos[i * 3 + 1] = g.mid.y + Math.cos(ph * 22 + i) * jitter * k;
-        this.flowPos[i * 3 + 2] = lat * spread;
+        const useNasal = nasalShare > 0 && ((i * 37) % 100) / 100 < nasalShare && ph > 0.44;
+        if (useNasal) {
+          const nu = Math.min(1, (ph - 0.44) / 0.56);
+          const nf = nu * (nasalPath.length - 1);
+          const ni = Math.min(nasalPath.length - 2, Math.floor(nf));
+          const fr = nf - ni;
+          const x = nasalPath[ni][0] + (nasalPath[ni + 1][0] - nasalPath[ni][0]) * fr;
+          const y = nasalPath[ni][1] + (nasalPath[ni + 1][1] - nasalPath[ni][1]) * fr;
+          this.flowPos[i * 3] = x + Math.sin(ph * 24 + i) * 0.14 * k;
+          this.flowPos[i * 3 + 1] = y + Math.cos(ph * 18 + i) * 0.18 * k;
+          this.flowPos[i * 3 + 2] = lat * 0.62 * k;
+        } else {
+          const gi = Math.min(grid.length - 1, Math.floor(ph * (grid.length - 1)));
+          const g = grid[gi];
+          const spread = Math.min(1.2, Math.sqrt(Math.max(0.05, g.area) / Math.PI)) * k * 0.65;
+          const jitter = flowArr && flowArr.length ? Math.min(0.24, Math.abs(flowArr[Math.min(flowArr.length - 1, Math.floor(ph * flowArr.length))]) / 1200) : 0;
+          this.flowPos[i * 3] = g.mid.x + Math.sin(ph * 28 + i) * jitter * k;
+          this.flowPos[i * 3 + 1] = g.mid.y + Math.cos(ph * 22 + i) * jitter * k;
+          this.flowPos[i * 3 + 2] = lat * spread;
+        }
       }
       this.flowGeom.attributes.position.needsUpdate = true;
     }

@@ -18,6 +18,7 @@ import { Glow, handle, label, ring } from "../render/vector.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { sameBody } from "../body.ts";
 import { useStore } from "../store.ts";
+import { useSpeech } from "../speech.ts";
 import { VoiceModel } from "../analysis.ts";
 import { useModel } from "../useModel.ts";
 import { cssScale } from "../useCanvas.ts";
@@ -364,7 +365,8 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
           smoothA[key] += (rawA[key] - smoothA[key]) * alpha;
         }
       }
-      const a = smoothA;
+      const nasalOn = (useSpeech.getState().tuning.nasalOpen ?? 1) >= 0.5;
+      const a = nasalOn ? smoothA : { ...smoothA, velum: 0 };
       // recording a clip: the head without the measurements
       const clean = !feed && recording.on;
       const view = feed ? feed.view : clean ? { ...st.view, calipers: false, grid: false } : (viewRef.current ?? st.view);
@@ -400,7 +402,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         const readouts = readoutsRef.current && !clean;
         if (readouts && (++fTick % 4 === 0 || formants.length === 0)) formants = m.transfer(a).formants;
         const bio = realRenderer && biomech ? biomech.update(a, f, tele, dt) : null;
-        if (realRenderer) realRenderer.update(m, f, a, tele, view, dt, bio);
+        if (realRenderer) realRenderer.update(m, f, a, tele, { ...view, nasalOpen: nasalOn }, dt, bio);
         else vecRenderer!.update(m, f, a, tele, view, dt);
         gl.render(active.scene, camera);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -414,7 +416,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
           label(ctx, vecRenderer.caliper.area <= 0.0005 ? "CLOSED" : `${vecRenderer.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
         }
         if (realRenderer && bio && readouts && view.calipers) {
-          const calls = realRenderer.callouts(a, f, tele, bio.tipSpeed);
+          const calls = realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn);
           const slots = slotsRef.current(m, a, f, formants, tele);
           const soundVal = slots[0]?.label === "Sound" && slots[0].value !== "-" ? slots[0].value : null;
           drawRealisticHud(ctx, w, h, bio, tele, calls, {
@@ -424,7 +426,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
             voicing: tele ? tele.t.voicing : 0,
             pLung: tele ? tele.t.pLung : 0,
             jaw: a.jaw,
-            velumOpen: f.velumPort > 0.02,
+            velumOpen: nasalOn && f.velumPort > 0.02,
           });
         }
         // Project & draw interactive 3D articulator control handles (hidden during duet replay, clip recording, or when toggled off)

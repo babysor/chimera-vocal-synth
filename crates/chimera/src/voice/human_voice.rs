@@ -1313,7 +1313,11 @@ impl HumanVoice {
         out.or_len = self.airway.or_len;
         out.flow.clear();
         out.flow.extend(self.flow_sm.iter().map(|x| *x as f32));
-        out.velum_port = self.airway.frame.as_ref().map_or(0.0, |f| f.velum_port);
+        out.velum_port = if self.airway.nasal_enabled() {
+            self.airway.frame.as_ref().map_or(0.0, |f| f.velum_port)
+        } else {
+            0.0
+        };
         out.f0 = self.glottis.f0_now;
         out.voicing = self.glottis.voicing;
         out.p_lung = self.p_lung_now / CM_H2O; // the pressure applied, not the ramp's target
