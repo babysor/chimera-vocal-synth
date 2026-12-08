@@ -263,6 +263,10 @@ export interface PlanOptions {
   intonation?: Intonation;
   /** pitch excursion for stressed syllables (fraction) */
   accent?: number;
+  /** gesture overlap multiplier (1.25 in spoken English) */
+  overlap?: number;
+  /** spoken-English phrase-final breathy taper abduction (cm², default 0.025) */
+  phraseTaper?: number;
   /** the last segment is held open-ended (a sung note): no end-of-breath release */
   openEnd?: boolean;
   /** a sung phrase (planSong sets it): consonants given a pitch hold it, and pitch ramps shrink

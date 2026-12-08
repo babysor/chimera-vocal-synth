@@ -129,6 +129,30 @@ export interface VoiceSource {
   brightness: number;
 }
 
+/** Live spoken-English voice stack tuning variables (Exps 200–239+). */
+export interface SpeechTuning {
+  /** Posterior glottal chink scale (0 = sealed spoken English, 1 = constructor chink) */
+  chinkScale: number;
+  /** Modal open-quotient offset (0 male / +0.08 female in spoken English) */
+  oqOffset: number;
+  /** Passive subglottal-pressure → F0 coupling (st/cmH₂O; 0.45 spoken English) */
+  f0PerCm: number;
+  /** Symmetric effort → closure sharpness slope (0.40 spoken English) */
+  effortSharp: number;
+  /** Closed-phase 1.5–4.5 kHz sheen scale (1.0 = spoken baseline, 0 = off) */
+  sheenScale: number;
+  /** Phrase-final roughness ramp over last quarter (0.15 spoken English) */
+  phraseRough: number;
+  /** Articulator damping ratio ζ (1.15 overdamped in spoken English, 1.0 critical) */
+  articZeta: number;
+  /** Flanagan lip radiation aperture scale (1.5× spoken English, 1.0 geometric) */
+  lipRad: number;
+  /** Pharynx/oral wall resistance scale (1.0 = Ishizaka neck 2320 / tensed cheek 1060) */
+  wallDamping: number;
+  /** Spoken-English turbulence boost scale (1.0 = 2.10×/1.55×/1.40× spoken baseline) */
+  turbScale: number;
+}
+
 export interface VoiceTelemetry {
   artic: Float32Array;
   phAreas: Float32Array;

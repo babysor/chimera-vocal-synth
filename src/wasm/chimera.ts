@@ -15,25 +15,72 @@ export interface ChimeraExports {
   [name: string]: Fn | WebAssembly.Memory;
 }
 
+export interface BootProgress {
+  phase: "download" | "compile" | "ready";
+  /** 0..1 progress within initChimera */
+  fraction: number;
+  loaded?: number;
+  total?: number;
+}
+
 let module: WebAssembly.Module | null = null;
 let exports: ChimeraExports | null = null;
 let loading: Promise<void> | null = null;
 
+/** Stream-fetch bytes while reporting real byte progress. */
+async function fetchWithProgress(url: string, onProgress?: (p: BootProgress) => void): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`engine: ${url}: HTTP ${res.status}`);
+  const headerLen = Number(res.headers.get("content-length") ?? "0");
+  // Fallback estimate (~1.75 MB uncompressed wasm) when server omits Content-Length
+  const total = headerLen > 0 ? headerLen : 1_750_000;
+  if (!res.body || !onProgress) {
+    const buf = await res.arrayBuffer();
+    onProgress?.({ phase: "download", fraction: 0.72, loaded: buf.byteLength, total: buf.byteLength });
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      const dlFrac = Math.min(0.98, loaded / Math.max(total, loaded));
+      onProgress({ phase: "download", fraction: dlFrac * 0.72, loaded, total: headerLen > 0 ? headerLen : undefined });
+    }
+  }
+  const merged = new Uint8Array(loaded);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.byteLength;
+  }
+  onProgress({ phase: "download", fraction: 0.72, loaded, total: loaded });
+  return merged.buffer;
+}
+
 /** Compile and instantiate the engine (once). `source`: the wasm bytes or a URL (default: the bundled build). */
-export function initChimera(source?: BufferSource | string): Promise<void> {
+export function initChimera(source?: BufferSource | string, onProgress?: (p: BootProgress) => void): Promise<void> {
   if (loading) return loading;
   loading = (async () => {
     let mod: WebAssembly.Module;
-    if (source && typeof source !== "string") mod = await WebAssembly.compile(source);
-    else {
+    if (source && typeof source !== "string") {
+      onProgress?.({ phase: "compile", fraction: 0.75 });
+      mod = await WebAssembly.compile(source);
+    } else {
       const url = source ?? (await import("./chimera.wasm?url")).default;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`engine: ${url}: HTTP ${res.status}`);
-      mod = await WebAssembly.compile(await res.arrayBuffer());
+      const bytes = await fetchWithProgress(url, onProgress);
+      onProgress?.({ phase: "compile", fraction: 0.78 });
+      mod = await WebAssembly.compile(bytes);
     }
     if (WebAssembly.Module.imports(mod).length) throw new Error("engine: the wasm module must not have imports");
+    onProgress?.({ phase: "compile", fraction: 0.92 });
     exports = (await WebAssembly.instantiate(mod, {})).exports as unknown as ChimeraExports;
     module = mod;
+    onProgress?.({ phase: "ready", fraction: 1 });
   })();
   loading.catch(() => (loading = null)); // a failed load may be retried
   return loading;

@@ -1,6 +1,6 @@
 /** Messages between the main thread and the CHIMERA AudioWorklet. */
 import type { HumanArtic } from "../wasm/types.ts";
-import type { VoiceSource, VoiceTelemetry } from "../wasm/types.ts";
+import type { VoiceSource, SpeechTuning, VoiceTelemetry } from "../wasm/types.ts";
 import type { Intonation, Segment, PlannedSegment } from "../wasm/types.ts";
 import type { Gesture } from "../wasm/types.ts";
 import type { CreatureTelemetry } from "../wasm/types.ts";
@@ -20,6 +20,8 @@ export type ToWorklet =
   | { type: "source"; values: Partial<VoiceSource> }
   /** spoken-English voice profile (CLI `say_phrases`); off restores the constructor voice */
   | { type: "spokenEnglish"; on: boolean }
+  /** live overrides for the spoken-English physics & voice-quality stack */
+  | { type: "speechTuning"; values: Partial<SpeechTuning> }
   | { type: "gate"; level: number }
   | { type: "telemetry"; enabled: boolean }
   /** gestures planned on the main thread with times relative to "now" (the worklet adds its clock) */

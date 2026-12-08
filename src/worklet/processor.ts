@@ -24,6 +24,7 @@ type Exports = { memory: WebAssembly.Memory } & Record<string, Fn>;
 
 const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness"];
+const SPEECH_TUNING_KEYS = ["chinkScale", "oqOffset", "f0PerCm", "effortSharp", "sheenScale", "phraseRough", "articZeta", "lipRad", "wallDamping", "turbScale"];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
 
@@ -129,6 +130,15 @@ class ChimeraProcessor extends AudioWorkletProcessor {
       case "spokenEnglish":
         x.engine_set_spoken_english(h, m.on ? 1 : 0);
         break;
+      case "speechTuning": {
+        const v = this.values();
+        for (const [k, val] of Object.entries(m.values)) {
+          const i = SPEECH_TUNING_KEYS.indexOf(k);
+          if (i >= 0 && typeof val === "number") v[i] = val;
+        }
+        x.engine_set_speech_tuning(h);
+        break;
+      }
       case "gate":
         x.engine_set_gate(h, m.level);
         break;

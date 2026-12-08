@@ -38,7 +38,7 @@ use chimera::anatomy::human::{ArticPatch, BodyMix, N_ARTIC};
 use chimera::control::score::{Gesture, Label, N_CONTROL, Targets};
 use chimera::engine::{Engine, MAX_SCHEDULE};
 use chimera::phonetics::beatbox::{BeatStep, MAX_BEAT_STEPS};
-use chimera::voice::human_voice::{SourcePatch, TELE_LABELS, VoiceTelemetry};
+use chimera::voice::human_voice::{SourcePatch, SpeechTuningPatch, TELE_LABELS, VoiceTelemetry};
 
 pub const GESTURE_RECORD: usize = 272;
 pub const STEP_RECORD: usize = 48;
@@ -268,6 +268,30 @@ pub unsafe extern "C" fn engine_set_source(h: *mut Handle) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn engine_set_spoken_english(h: *mut Handle, on: u32) {
     handle!(h).engine.set_spoken_english(on != 0);
+}
+
+/// Spoken-English live tuning overrides in the value area (NaN: unchanged):
+/// chinkScale, oqOffset, f0PerCm, effortSharp, sheenScale, phraseRough, articZeta, lipRad, wallDamping, turbScale.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
+    let h = handle!(h);
+    let v = &h.values;
+    let p = SpeechTuningPatch {
+        chink_scale: opt(v[0]),
+        oq_offset: opt(v[1]),
+        f0_per_cm: opt(v[2]),
+        effort_sharp: opt(v[3]),
+        sheen_scale: opt(v[4]),
+        phrase_rough: opt(v[5]),
+        artic_zeta: opt(v[6]),
+        lip_rad: opt(v[7]),
+        wall_damping: opt(v[8]),
+        turb_scale: opt(v[9]),
+    };
+    h.engine.set_speech_tuning(&p);
 }
 
 /// # Safety

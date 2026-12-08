@@ -10,7 +10,7 @@ import { preferPlaybackSession } from "./session.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage, PlannedMessage, CreatureTelemetryMessage } from "../worklet/protocol.ts";
 import type { BodyMix } from "../wasm/types.ts";
 import type { HumanArtic } from "../wasm/types.ts";
-import type { VoiceSource } from "../wasm/types.ts";
+import type { VoiceSource, SpeechTuning } from "../wasm/types.ts";
 
 type Listener = (t: TelemetryMessage) => void;
 
@@ -477,6 +477,13 @@ export class AudioEngine {
   setSpokenEnglish(on: boolean): void {
     this.flushPending();
     this.send({ type: "spokenEnglish", on });
+  }
+
+  /** Apply live spoken-English tuning variables (chink, OQ, Psub→F0, sheen, damping, walls, turbulence). */
+  setSpeechTuning(values: Partial<SpeechTuning>): void {
+    if (inPlugin) return;
+    this.flushPending();
+    this.send({ type: "speechTuning", values });
   }
 
   /** Send coalesced artic, source and creature params now (the frame flush does this too). */

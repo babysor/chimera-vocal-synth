@@ -140,6 +140,33 @@ fn glottal_shape(s: VoiceSource, effort: f64) -> (f64, f64) {
     (sharp, skew)
 }
 
+/// Partial live tuning overrides for the spoken-English voice stack (Exps 200–239+).
+/// Unset fields keep whatever `set_spoken_english` or the constructor set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpeechTuningPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chink_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oq_offset: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f0_per_cm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_sharp: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheen_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phrase_rough: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artic_zeta: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_rad: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_damping: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turb_scale: Option<f64>,
+}
+
 /// `Partial<VoiceSource>`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -360,6 +387,10 @@ pub struct HumanVoice {
     spoken: bool,
     /// `open_phase` near 0 (adult male template). Female and child keep the softer source.
     male_presence: bool,
+    /// Live multiplier on closed-phase sheen (1.0 = spoken-English baseline).
+    sheen_scale: f64,
+    /// Live phrase-final roughness ramp over the last quarter of the phrase (`PHRASE_ROUGH` default).
+    phrase_rough: f64,
     /// Breath-span of the scheduled spoken phrase (voice clock). Empty until a breath gesture arrives.
     phrase_t0: f64,
     phrase_t1: f64,
@@ -443,6 +474,8 @@ impl HumanVoice {
             scored_f0_glide: SCORED_F0_GLIDE,
             spoken: false,
             male_presence,
+            sheen_scale: 1.0,
+            phrase_rough: PHRASE_ROUGH,
             phrase_t0: f64::MAX,
             phrase_t1: 0.0,
         };
@@ -584,6 +617,8 @@ impl HumanVoice {
     /// Epilarynx belongs to the next articulation: turning the profile off leaves it.
     pub fn set_spoken_english(&mut self, on: bool) {
         self.spoken = on;
+        self.sheen_scale = 1.0;
+        self.phrase_rough = PHRASE_ROUGH;
         self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
         if !on {
             self.phrase_t0 = f64::MAX;
@@ -638,6 +673,67 @@ impl HumanVoice {
             self.airway.apply(&x, 0.0);
             self.airway.net.snap_to_targets();
         }
+    }
+
+    /// Apply live spoken-English tuning overrides without allocating.
+    /// Leaves unspecified fields untouched so calling with defaults stays bit-identical.
+    pub fn set_speech_tuning(&mut self, t: &SpeechTuningPatch) {
+        if let Some(c) = t.chink_scale {
+            self.chink_scale = clamp(c, 0.0, 2.0);
+        }
+        if let Some(oq) = t.oq_offset {
+            self.open_quotient_offset = clamp(oq, -0.20, 0.25);
+        }
+        if let Some(f0c) = t.f0_per_cm {
+            self.f0_per_cm = clamp(f0c, 0.0, 2.0);
+        }
+        if let Some(es) = t.effort_sharp {
+            let es = clamp(es, 0.0, 1.0);
+            if self.spoken || es > 0.0 {
+                let oq_s = self.speech_effort.map(|x| x.1).unwrap_or(SPOKEN_EFFORT_SHAPE.1);
+                self.speech_effort = Some((es, oq_s));
+            }
+        }
+        if let Some(sh) = t.sheen_scale {
+            self.sheen_scale = clamp(sh, 0.0, 3.0);
+        }
+        if let Some(pr) = t.phrase_rough {
+            self.phrase_rough = clamp(pr, 0.0, 0.45);
+        }
+        if let Some(z) = t.artic_zeta {
+            let z = clamp(z, 0.6, 2.0);
+            self.artic.set_zeta_all(z);
+            if self.spoken {
+                self.artic.set_zeta(ArticKey::Labiodental, 1.0);
+            }
+        }
+        if let Some(lr) = t.lip_rad {
+            let rl = self.airway.rad_lips;
+            self.airway.net.set_lip_radiation(rl, clamp(lr, 0.5, 2.5));
+        }
+        if let Some(wd) = t.wall_damping {
+            let wd = clamp(wd, 0.3, 2.5);
+            let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
+            let mut or = if self.spoken { SPOKEN_ORAL_WALL } else { WALL_CHEEK };
+            ph.resistance *= wd;
+            or.resistance *= wd;
+            self.airway.set_pharynx_oral_walls(ph, or);
+        }
+        if let Some(ts) = t.turb_scale {
+            let ts = clamp(ts, 0.2, 2.5);
+            let mut gain = constructor_noise_gain(self.airway.body.scale);
+            if self.spoken {
+                gain.constriction *= 2.10 * ts;
+                gain.teeth *= 1.55 * ts;
+                gain.glottis *= 1.40 * ts;
+            } else {
+                gain.constriction *= ts;
+                gain.teeth *= ts;
+                gain.glottis *= ts;
+            }
+            self.airway.noise_gain = gain;
+        }
+        self.apply_source();
     }
 
     /// Add gestures (times on the voice clock).
@@ -920,7 +1016,7 @@ impl HumanVoice {
         self.glottis.params.skew = skew;
         if self.spoken {
             let tail = self.phrase_tail(t);
-            let rough = js_min(0.45, self.source.roughness + tail * PHRASE_ROUGH);
+            let rough = js_min(0.45, self.source.roughness + tail * self.phrase_rough);
             let gp = &mut self.glottis.params;
             gp.jitter = self.jitter_floor + 0.0245 * rough;
             gp.shimmer = self.shimmer_floor + 0.22 * rough;
@@ -931,7 +1027,7 @@ impl HumanVoice {
             // The first 80 ms of pressure used to phonate a schwa Whisper heard as "a" / "to".
             let age = t - self.phrase_t0;
             let onset = smoothstep(0.045, 0.090, age);
-            self.airway.net.set_sheen_gain(base * (1.0 + boost * tail) * voice * onset);
+            self.airway.net.set_sheen_gain(base * self.sheen_scale * (1.0 + boost * tail) * voice * onset);
         } else if self.airway.net.sheen_gain() > 0.0 {
             self.airway.net.set_sheen_gain(0.0);
         }
