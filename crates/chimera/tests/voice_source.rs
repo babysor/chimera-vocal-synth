@@ -70,11 +70,11 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         v.set_spoken_english(true);
         let pharynx = v.airway.net.tube_wall(v.airway.pharynx).expect("spoken pharynx wall");
         let oral = v.airway.net.tube_wall(v.airway.oral).expect("spoken oral wall");
-        assert_eq!(pharynx.mass, 2.4);
-        assert_eq!(pharynx.resistance, 2320.0);
+        assert_eq!(pharynx.mass, 2.05);
+        assert_eq!(pharynx.resistance, 3050.0);
         assert_eq!(pharynx.stiffness, 3.0e5);
-        assert_eq!(oral.mass, 1.5);
-        assert_eq!(oral.resistance, 1060.0);
+        assert_eq!(oral.mass, 1.32);
+        assert_eq!(oral.resistance, 1750.0);
         assert_eq!(oral.stiffness, 3.0e5);
         assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK), "piriform fossa stays the cheek");
         assert_eq!(v.airway.net.tube_wall(v.airway.trachea), Some(chimera::physics::WALL_TRACHEA));
@@ -303,5 +303,33 @@ fn kinematic_zipper_holds_across_rates_and_block_sizes() {
             assert!(out.iter().all(|x| x.is_finite()), "NaN at fs={fs} {}", body.name);
             assert!(peak > 0.005 && peak < 1.0, "bad peak {peak} at fs={fs} {}", body.name);
         }
+    }
+}
+
+#[test]
+fn spoken_voiceless_stop_release_is_audible_and_finite() {
+    use chimera::anatomy::human::BodyMix;
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    for (body, f0) in [("male", 84.5), ("female", 168.0)] {
+        let mix: BodyMix = body.into();
+        let plan = plan_utterance(
+            &tokenize_ipa("pˈɑt"),
+            &PlanOptions { body: mix, t0: 0.05, f0: Some(f0), rate: Some(0.86), english_speech: true, ..Default::default() },
+        );
+        let mut v = HumanVoice::new(48000.0, mix.body(), 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(f0));
+        v.schedule(&plan.gestures);
+        let mut out = vec![0.0f32; (48000.0 * (plan.end + 0.15)).round() as usize];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        assert!(out.iter().all(|x| x.is_finite()), "{body} /pɑt/ produced NaN/Inf");
+        let p_seg = plan.segments.iter().find(|s| s.ipa == "p").expect("p segment");
+        let i0 = (p_seg.t0 * 48000.0) as usize;
+        let i1 = ((p_seg.t1 + 0.025) * 48000.0).min(out.len() as f64) as usize;
+        let peak = out[i0..i1].iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(peak > 0.005 && peak < 0.85, "{body} /p/ release peak {peak} out of range");
     }
 }

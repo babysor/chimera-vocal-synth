@@ -150,6 +150,7 @@ pub struct ParametricGlottis {
     zip_sharp: f64,
     zip_slope_end: f64,
     zip_post: f64,
+    zip_ready: bool,
 }
 
 /// Constructor voicing-gate pole (Hz). Spoken English raises it to 45.
@@ -193,6 +194,7 @@ impl ParametricGlottis {
             zip_sharp: 0.78,
             zip_slope_end: 0.5 * PI * 0.78,
             zip_post: 0.0,
+            zip_ready: false,
         }
     }
 
@@ -201,6 +203,7 @@ impl ParametricGlottis {
         self.phase = 0.0;
         self.voicing_sm = 0.0;
         self.dp_sm = 0.0;
+        self.zip_ready = false;
     }
 
     /// One-pole rate of the voicing gate (Hz). The constructor uses [`DEFAULT_VOICE_POLE_HZ`].
@@ -226,9 +229,6 @@ impl ParametricGlottis {
             }
             let cents = p.vibrato_depth * sin(TAU * self.vib_phase) + p.drift * self.drift_value;
             self.pitch_factor = pow(2.0, cents / 1200.0);
-            if p.kinematic_zipper {
-                self.update_zipper_cache(p);
-            }
         }
         let mut f0 = p.f0 * self.pitch_factor;
         // fry pulls the rate down toward ~45 Hz
@@ -265,6 +265,13 @@ impl ParametricGlottis {
             self.cycle_period_scale = 1.0 + p.jitter * self.rng.gauss() + p.diplophonia * 0.08 * alt + chaos_p;
             self.cycle_period_scale = clamp(self.cycle_period_scale, 0.55, 1.8);
             self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - p.diplophonia * 0.35 * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
+            if p.kinematic_zipper {
+                self.update_zipper_cache(p);
+                self.zip_ready = true;
+            }
+        } else if p.kinematic_zipper && !self.zip_ready {
+            self.update_zipper_cache(p);
+            self.zip_ready = true;
         }
 
         let mut pulse = if p.kinematic_zipper {
@@ -315,7 +322,8 @@ impl ParametricGlottis {
         let mut oq_mean = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd, 0.28, 0.93);
         oq_mean = js_min(0.94, oq_mean + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
         if p.fry > 0.0 {
-            oq_mean = oq_mean * (1.0 - p.fry) + 0.28 * p.fry;
+            // High-speed glottography (#190): physiological creak sits near OQ 0.14–0.18, not 0.28.
+            oq_mean = oq_mean * (1.0 - p.fry) + 0.16 * p.fry;
         }
         let skew = clamp(p.skew + p.mucosal_lag - 0.08 * sd, 0.48, 0.80);
         // Steep mucosal closing edge before physical zipper spread (effort firms closure cleanly)

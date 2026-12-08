@@ -52,6 +52,9 @@ const SPOKEN_NASAL_PERIMETER: f64 = 4.0;
 /// their abduction is already past the gate. 0.58 leaves about 0.42 (−7.5 dB)
 /// on /v ð z ʒ/, where the same gains were +9 dB at 3.5–6 kHz.
 const SPOKEN_VOICED_NOISE_CUT: f64 = 0.50;
+/// Transient release burst gain multiplier for sealed voiceless spoken stops (/p t k/).
+/// Decays over ~18 ms so steady fricatives, voiced stops, and vowels are untouched.
+const SPOKEN_PTK_BURST: f64 = 1.2;
 /// The band the teeth source's Re² gain was levelled on (Hz).
 const TEETH_LEVEL_HZ: f64 = 5000.0;
 const TEETH_HIGHPASS_HZ: f64 = 1200.0;
@@ -219,6 +222,10 @@ pub struct HumanAirway {
     /// Spoken English uses 1.055 (equivalent to +7% lower pharynx) to warm low-mid cavity
     /// resonance without changing oral consonant places or 1/k³ turbulence scaling.
     spoken_pharynx_scale: f64,
+    /// Armed state for sealed voiceless oral stop closure and 18 ms release burst envelope.
+    /// Zero while `spoken_noise` is false (singing, beatbox, creatures stay bit-identical).
+    stop_armed: f64,
+    burst_env: f64,
     /// max area change rate (cm²/s, body-scaled): a physiological guard against geometric jumps
     pub max_area_rate: f64,
     /// additional rate per cm² of current area (1/s)
@@ -372,6 +379,8 @@ impl HumanAirway {
             glottal_voicing: 0.0,
             glottal_abduction: 0.0,
             spoken_pharynx_scale: 1.0,
+            stop_armed: 0.0,
+            burst_env: 0.0,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,
@@ -417,6 +426,8 @@ impl HumanAirway {
         self.spoken_noise = on;
         if !on {
             self.voice_noise_scale = 1.0;
+            self.stop_armed = 0.0;
+            self.burst_env = 0.0;
         }
     }
 
@@ -453,17 +464,17 @@ impl HumanAirway {
             base[3].copy_from_slice(&self.or_min);
         }
         self.base_dt = dt;
-        self.commit(a, dt)
+        self.commit(a, dt, true)
     }
 
     /// Recompute the geometry within the same control step (after a contact correction moved an
     /// articulator), still slew-limited against the areas the step started from: re-applying
     /// without the limit let closures appear within one block, a pressure and output spike.
     pub fn reapply(&mut self, a: &HumanArtic) -> &HumanFrame {
-        self.commit(a, self.base_dt)
+        self.commit(a, self.base_dt, false)
     }
 
-    fn commit(&mut self, a: &HumanArtic, dt: f64) -> &HumanFrame {
+    fn commit(&mut self, a: &HumanArtic, dt: f64, advance_stop_env: bool) -> &HumanFrame {
         // compute into the frame kept from last time (its buffers are reused)
         let mut f = self.frame.take().unwrap_or_else(|| core::mem::take(&mut self.scratch_frame));
         self.tract.compute(a, &mut f);
@@ -553,6 +564,31 @@ impl HumanAirway {
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
         self.net.set_port_target(self.velum_port, f.velum_port);
+        if advance_stop_env {
+            if self.spoken_noise && dt > 0.0 {
+                let k2 = self.body.scale * self.body.scale;
+                let mut oral_min_raw = f64::INFINITY;
+                for &area in &self.or_min {
+                    if area < oral_min_raw {
+                        oral_min_raw = area;
+                    }
+                }
+                let abducted = self.glottal_abduction > 0.08 * k2;
+                if oral_min_raw < 0.025 * k2 && abducted {
+                    self.stop_armed = 1.0;
+                    self.burst_env = 0.0;
+                } else if self.stop_armed > 0.2 && oral_min_raw >= 0.008 * k2 {
+                    self.burst_env = 1.0;
+                    self.stop_armed = 0.0;
+                } else {
+                    self.stop_armed *= exp(-dt / 0.08);
+                    self.burst_env *= exp(-dt / 0.018);
+                }
+            } else if !self.spoken_noise {
+                self.stop_armed = 0.0;
+                self.burst_env = 0.0;
+            }
+        }
         self.update_noise(&f, a.lateral, a.labiodental);
         self.frame = Some(f);
         self.frame.as_ref().unwrap()
@@ -647,16 +683,30 @@ impl HumanAirway {
                     if b_c > b_p && w_p >= 0.9 && w_c < w_p { s_par } else { centre }
                 };
                 let behind = (f.teeth_s - s_min) / self.body.scale;
-                let (lp, hp, comp) = flat_slit_band(behind, min_a, self.net.u[src as usize].abs(), self.body.scale, labiodental);
-                // When a labiodental constriction lands on the last oral branch (fwd == src),
-                // there is no wide downstream branch to carry the dipole: injecting into `src`
-                // itself drives through the slit's own 1/A inertance and kinetic loss, choking
-                // radiated frication as the slit narrows. Compensate that self-branch load.
-                let self_comp = if fwd == src && labiodental > 0.5 {
-                    js_min(3.2, js_max(1.0, (0.75 * k2) / js_max(min_a, 0.04 * k2)))
+                let (mut lp, mut hp, comp) = flat_slit_band(behind, min_a, self.net.u[src as usize].abs(), self.body.scale, labiodental);
+                // When a labiodental constriction (or bilabial /p/ stop release) lands on the last
+                // oral branch (fwd == src), there is no wide downstream branch to carry the dipole:
+                // injecting into `src` itself drives through the slit's own 1/A inertance and kinetic
+                // loss, choking radiated frication/burst as the slit narrows. Compensate that load.
+                let bilabial_release = self.spoken_noise && self.glottal_abduction > 0.08 * k2 && labiodental <= 0.5;
+                let self_comp = if fwd == src && (labiodental > 0.5 || bilabial_release) {
+                    let cap = if labiodental > 0.5 { 3.2 } else { 2.8 };
+                    js_min(cap, js_max(1.0, (0.75 * k2) / js_max(min_a, 0.04 * k2)))
                 } else {
                     1.0
                 };
+                // Transient voiceless stop release burst: fires only during the ~18 ms release
+                // following a sealed voiceless oral closure (never on steady fricatives or vowels).
+                let burst_w = if self.spoken_noise && self.burst_env > 0.01 && self.glottal_abduction > 0.06 * k2 {
+                    self.burst_env
+                } else {
+                    0.0
+                };
+                let burst_gain = 1.0 + SPOKEN_PTK_BURST * burst_w;
+                if burst_w > 0.0 && lp < 4200.0 {
+                    lp = js_min(4200.0, lp + 1600.0 * burst_w);
+                    hp = js_max(hp, 550.0 * burst_w + hp * (1.0 - burst_w));
+                }
                 // A dental slit (~0.3–1.4 body-cm behind the incisors) opens into a tube
                 // about 0.8 cm long. That tube's quarter-wave is near 10 kHz, and injecting
                 // the jet there made /θ/ a sibilant horn. The jet is heard at the incisors.
@@ -669,7 +719,7 @@ impl HumanAirway {
                 } else {
                     fwd
                 };
-                let mut cgain = g.constriction * w_area * w_lat_c * comp * self_comp;
+                let mut cgain = g.constriction * w_area * w_lat_c * comp * self_comp * burst_gain;
                 if noise_vs != 1.0 {
                     cgain *= noise_vs;
                 }
@@ -702,7 +752,7 @@ impl HumanAirway {
                         // diluted by a band the lips then radiate harder (experiment 200).
                         let mut spread = sqrt(TEETH_LEVEL_HZ / js_max(top, TEETH_HIGHPASS_HZ));
                         spread *= sqrt(10500.0 / js_max(top, 4500.0));
-                        let mut tgain = g.teeth * wt * spread;
+                        let mut tgain = g.teeth * wt * spread * (1.0 + 0.5 * SPOKEN_PTK_BURST * burst_w);
                         if noise_vs != 1.0 {
                             tgain *= noise_vs;
                         }

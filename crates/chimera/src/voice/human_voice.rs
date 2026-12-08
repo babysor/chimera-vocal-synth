@@ -175,12 +175,12 @@ impl ZipperConfig {
         }
     }
 }
-/// Spoken-English pharynx wall: Ishizaka, French & Flanagan 1975 neck (2.4 g/cm², 2320 dyn·s/cm³).
-/// Singing, creatures and the constructor never read this. `set_spoken_english(false)` writes
-/// [`WALL_CHEEK`] back. Stiffness stays with the cheek.
-const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.4, resistance: 2320.0, stiffness: 3.0e5 };
-/// Spoken-English oral wall: Ishizaka, French & Flanagan 1975 tensed cheek (1.5 g/cm², 1060 dyn·s/cm³).
-const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.5, resistance: 1060.0, stiffness: 3.0e5 };
+/// Spoken-English pharynx wall: relaxed neck soft tissue (widens B1 toward physiological
+/// conversational bandwidth and tames 500–1000 Hz without dulling F2/F3). Singing, creatures
+/// and the constructor never read this; `set_spoken_english(false)` writes [`WALL_CHEEK`] back.
+const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.05, resistance: 3050.0, stiffness: 3.0e5 };
+/// Spoken-English oral wall: damped oral cheek/floor tissue.
+const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.32, resistance: 1750.0, stiffness: 3.0e5 };
 
 /// Spoken-English closure. Copies only, so it can run while the glottis parameters are borrowed.
 fn shape_spoken_closure(source: VoiceSource, open_phase: f64, oq_offset: f64, slopes: (f64, f64), spoken: bool, male: bool, effort: f64) -> (f64, f64, f64) {
