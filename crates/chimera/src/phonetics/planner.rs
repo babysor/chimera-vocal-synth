@@ -2804,6 +2804,31 @@ fn push_spoken_contour(
                 continue;
             }
         }
+        let last_content = (n + 1..v_idx.len()).all(|k| segs[v_idx[k]].glide_from);
+        if cont && last_content && (s.pitch_role == REDUP_FIRST_ROLE || s.pitch_role == REDUP_SECOND_ROLE) {
+            let line = f0 * decl * reg;
+            let mut k = n + 1;
+            while k < v_idx.len() && segs[v_idx[k]].glide_from {
+                k += 1;
+            }
+            let last_v = v_idx[k - 1];
+            let end_t = js_max(times[last_v].t1, coda_sonorant_end(segs, times, last_v));
+            let span = js_max(end_t - t0, dur);
+            let smooth_r = (0.28 * span).clamp(0.045, 0.080);
+            if s.pitch_role == REDUP_FIRST_ROLE {
+                // Warm lifted arch: rises smoothly into an expressive peak, then glides down
+                // across the vowel and coda sonorant without any mid-vowel step break.
+                push(gestures, t0, t0 + 0.36 * span, smooth_r, smooth_r, 1.15, line * 1.24);
+                push(gestures, t0 + 0.42 * span, end_t, smooth_r, smooth_r, 1.10, line * 0.96);
+            } else {
+                // Second word of the pair: distinctly lower, rounder scoop-and-lift into the
+                // following clause so the two words sound complementary instead of cloned.
+                push(gestures, t0, t0 + 0.44 * span, smooth_r, smooth_r, 1.10, line * 0.90);
+                push(gestures, t0 + 0.48 * span, end_t, smooth_r, smooth_r, 1.15, line * 1.10);
+            }
+            covered_until = end_t;
+            continue;
+        }
         if last && cont {
             let line = f0 * decl * reg;
             // H% on the last 40% of the nucleus, including a diphthong offglide and a
@@ -2914,6 +2939,9 @@ const TAG_QUESTION_HIGH: f64 = 1.32;
 const TAG_PITCH_ROLE: u8 = 5;
 /// English front end marks one vowel of a wh-question so the final fall covers a coda sonorant.
 const WH_FALL_ROLE: u8 = 6;
+/// English front end marks comma-separated reduplicated interjections ("Well, well,").
+const REDUP_FIRST_ROLE: u8 = 7;
+const REDUP_SECOND_ROLE: u8 = 8;
 
 fn question_curve(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);

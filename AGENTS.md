@@ -99,6 +99,9 @@ and the CLI) under a React UI. See the README.
 - **English questions distinguish discourse-led wh-questions, bare parallel alternatives, comma tags, and concave yes/no rises**
   (leaving full-NP/embedded `or` polar, standalone short yes/no questions anchored low on the auxiliary, and `Flat` cuts inside questions on the question declination slope). Check with
   `cargo test -p chimera --test english wh_questions_fall`, `a_bare_pronoun_alternative`, `a_comma_tag`, `a_function_word_question`, and `a_flat_cut_inside_a_question`.
+- **Comma-separated reduplicated English interjections use compact gaps, asymmetric timing, and smooth complementary contours**
+  (*“Well, well,”*, *“No, no,”*, *“Now, now,”* pair a brisk lifted arch with a fuller lower-anchored continuation fall-rise while leaving single interjections, sentence-final falls, explicit focus, and `word()` untouched). Check with
+  `cargo test -p chimera --test english reduplicated_interjections`.
 
 ## Checks
 

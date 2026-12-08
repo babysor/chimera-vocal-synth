@@ -3556,3 +3556,71 @@ fn english_reading_contextual_not_no_and_degree_modifiers() {
     assert!(r_not.t1 - r_not.t0 < 0.110, "pre-degree 'not' should shorten (< 110 ms), got {:.1} ms", (r_not.t1 - r_not.t0) * 1000.0);
     assert!(r_too.t1 - r_too.t0 < 0.140, "pre-head 'too' should shorten (< 140 ms), got {:.1} ms", (r_too.t1 - r_too.t0) * 1000.0);
 }
+
+#[test]
+fn reduplicated_interjections_use_asymmetric_timing_and_complementary_smooth_contours() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::english::base_of;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let phrases = g.to_phrases("\"Well, well, give it to me,\" said the Princess, \"and I will give you a kiss.\"");
+    assert!(phrases.len() >= 3);
+    assert_eq!(phrases[0].words, vec!["well"]);
+    assert_eq!(phrases[1].words, vec!["well"]);
+    assert!((phrases[0].pause - 0.025).abs() < 1e-6, "inter-word gap should be compact, got {}", phrases[0].pause);
+    assert!(phrases[1].pause <= 0.11 + 1e-6, "trailing pause should flow into clause, got {}", phrases[1].pause);
+
+    let v0 = phrases[0].segments.iter().find(|s| base_of(&s.ipa) == "ɛ").unwrap();
+    let v1 = phrases[1].segments.iter().find(|s| base_of(&s.ipa) == "ɛ").unwrap();
+    assert_eq!(v0.pitch_role, 7, "first reduplicated interjection gets lifted-arch role 7");
+    assert_eq!(v1.pitch_role, 8, "second reduplicated continuation gets lower scoop-lift role 8");
+    assert!(v0.length.unwrap() < 0.90 && v1.length.unwrap() > 1.02, "asymmetric durations: {:?} vs {:?}", v0.length, v1.length);
+
+    // Sentence-final reduplication ("No, no.") shapes the lead but keeps the final statement fall.
+    let no_no = g.to_phrases("No, no.");
+    assert_eq!(no_no.len(), 2);
+    assert!(no_no[0].segments.iter().any(|s| s.pitch_role == 7));
+    assert!(no_no[1].segments.iter().all(|s| s.pitch_role != 8), "sentence-final 'no.' must keep Statement fall");
+
+    // Triple reduplication ("No, no, no, wait.") tightens both leading gaps and marks lead/close roles.
+    let triple = g.to_phrases("No, no, no, wait.");
+    assert!(triple.len() >= 4);
+    assert!((triple[0].pause - 0.025).abs() < 1e-6 && (triple[1].pause - 0.025).abs() < 1e-6);
+    assert!(triple[0].segments.iter().any(|s| s.pitch_role == 7));
+    assert!(triple[1].segments.iter().any(|s| s.pitch_role == 7));
+    assert!(triple[2].segments.iter().any(|s| s.pitch_role == 8));
+
+    // Guards: single interjection, non-interjection repeat, explicit focus, and citation word() stay untouched.
+    for text in ["Well, I think so.", "Red, red roses.", "*Well*, well, come in."] {
+        assert!(
+            g.to_phrases(text).iter().all(|p| p.segments.iter().all(|s| s.pitch_role != 7 && s.pitch_role != 8)),
+            "should not redup-shape: {text}",
+        );
+    }
+    assert!(g.word("well", false).iter().all(|s| s.pitch_role == 0 && s.length.is_none()));
+
+    // Rendered pitch plan: first "Well" peaks higher and falls; second starts lower and rises smoothly.
+    let inputs: Vec<PhraseInput> = phrases[..3]
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(&inputs, &PlanOptions { t0: 0.08, f0: Some(100.0), rate: Some(0.86), english_speech: true, ..Default::default() });
+    let wells: Vec<_> = plan.segments.iter().filter(|s| base_of(&s.ipa) == "ɛ").take(2).collect();
+    assert_eq!(wells.len(), 2);
+    assert!(wells[1].t1 - wells[1].t0 > wells[0].t1 - wells[0].t0 + 0.030, "second 'well' should be fuller");
+    let f0_gests = |t0: f64, t1: f64| -> Vec<(f64, f64)> {
+        plan.gestures
+            .iter()
+            .filter(|g| g.label_str() == "pitch" && g.t0 >= t0 - 1e-3 && g.t0 < t1 + 1e-3)
+            .filter_map(|g| g.targets.get(ControlKey::F0).map(|hz| (hz, g.ramp_in)))
+            .collect()
+    };
+    let g0 = f0_gests(wells[0].t0, wells[0].t1);
+    let g1 = f0_gests(wells[1].t0, wells[1].t1);
+    assert!(g0.len() == 2 && g1.len() == 2, "each redup word uses 2 smooth gestures: g0={g0:?} g1={g1:?}");
+    assert!(g0[0].0 > g0[1].0 + 20.0, "first 'well' should arch high then fall: {g0:?}");
+    assert!(g1[1].0 > g1[0].0 + 14.0, "second 'well' should scoop low then rise: {g1:?}");
+    assert!(g0[0].0 > g1[0].0 + 25.0, "first peak should sit well above second onset: {g0:?} vs {g1:?}");
+    assert!(g0.iter().chain(&g1).all(|(_, r)| *r >= 0.045), "smooth ramps (>= 45 ms), got {g0:?} {g1:?}");
+}

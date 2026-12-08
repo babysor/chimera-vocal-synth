@@ -358,6 +358,12 @@ const TAG_PITCH_ROLE: u8 = 5;
 /// Pitch role that asks the statement fall to hold through a final nasal or lateral.
 /// Wh-questions reuse the statement contour; "going" was bouncing back up on /ŋ/.
 const WH_FALL_ROLE: u8 = 6;
+/// Pitch roles for comma-separated reduplicated discourse/interjection pairs ("Well, well,",
+/// "No, no,", "Now, now,"): first word takes a warm lifted arch, second settles into a
+/// rounder, lower-anchored continuation fall-rise instead of cloning the first word.
+const REDUP_FIRST_ROLE: u8 = 7;
+const REDUP_SECOND_ROLE: u8 = 8;
+const REDUPLICATED_INTERJECTIONS: &str = "well no yes now there wait come oh ah hey hush please";
 
 fn is_wh_word(w: &str) -> bool {
     listed(WH_WORDS, w.split('\'').next().unwrap_or(w))
@@ -496,6 +502,79 @@ fn mark_wh_fall(phrases: &mut [Phrase], n0: usize, question: bool) {
             let n = phrase.segments.len() - 1;
             phrase.segments[n].pitch_role = WH_FALL_ROLE;
         }
+    }
+}
+
+/// Comma-separated reduplicated interjections ("Well, well, give it to me", "No, no, wait")
+/// used to emit two identical single-word Continuation phrases with full 210-240 ms breaks.
+/// Group them into one asymmetric pair: brisker high-arch lead + snug gap + fuller, rounder
+/// lower-anchored continuation (or normal Statement/Exclamation fall if sentence-final).
+fn shape_reduplicated_interjections(phrases: &mut [Phrase]) {
+    fn single_redup(p: &Phrase) -> Option<&str> {
+        if p.words.len() != 1 || p.segments.iter().any(|s| s.pitch_role == 1 || s.dur.is_some()) {
+            return None;
+        }
+        let w = p.words[0].as_str();
+        listed(REDUPLICATED_INTERJECTIONS, w).then_some(w)
+    }
+    let mut i = 0usize;
+    while i + 1 < phrases.len() {
+        let Some(w) = single_redup(&phrases[i]) else {
+            i += 1;
+            continue;
+        };
+        if phrases[i].intonation != Intonation::Continuation {
+            i += 1;
+            continue;
+        }
+        let w_owned = w.to_string();
+        let mut end = i + 1;
+        while end < phrases.len() && single_redup(&phrases[end]) == Some(w_owned.as_str()) {
+            let tone = phrases[end].intonation;
+            if tone == Intonation::Continuation {
+                end += 1;
+            } else if matches!(tone, Intonation::Statement | Intonation::Exclamation) {
+                end += 1;
+                break;
+            } else {
+                break;
+            }
+        }
+        if end - i < 2 {
+            i += 1;
+            continue;
+        }
+        let scale_len = |s: &mut Segment, factor: f64| {
+            s.length = Some(s.length.unwrap_or(1.0) * factor);
+        };
+        let target_vowel = |segs: &[Segment]| -> Option<usize> {
+            segs.iter().position(|s| is_vowel(&s.ipa) && s.stress == Some(1))
+                .or_else(|| segs.iter().position(|s| is_vowel(&s.ipa)))
+        };
+        for k in i..end - 1 {
+            phrases[k].pause = 0.025;
+            let v_scale = if end - i >= 3 && k == i { 0.80 } else { 0.85 };
+            if let Some(vi) = target_vowel(&phrases[k].segments) {
+                phrases[k].segments[vi].stress = Some(1);
+                phrases[k].segments[vi].pitch_role = REDUP_FIRST_ROLE;
+                scale_len(&mut phrases[k].segments[vi], v_scale);
+                for s in &mut phrases[k].segments[vi + 1..] {
+                    if matches!(base_of(&s.ipa), "l" | "ɫ" | "n" | "m" | "ŋ" | "ɹ" | "r") {
+                        scale_len(s, 0.88);
+                    }
+                }
+            }
+        }
+        let last = end - 1;
+        if let Some(vi) = target_vowel(&phrases[last].segments) {
+            phrases[last].segments[vi].stress = Some(1);
+            scale_len(&mut phrases[last].segments[vi], 1.06);
+            if phrases[last].intonation == Intonation::Continuation {
+                phrases[last].segments[vi].pitch_role = REDUP_SECOND_ROLE;
+                phrases[last].pause = phrases[last].pause.min(0.11);
+            }
+        }
+        i = end;
     }
 }
 
@@ -1674,6 +1753,7 @@ impl EnglishG2P {
                 flush(part, &mut words, &mut phrases, following_is_item_list(&parts, idx), next_phrase_head(&parts, idx + 1));
                 if ends_sentence(part) {
                     apply_contrast(&mut phrases[sentence_start..]);
+                    shape_reduplicated_interjections(&mut phrases[sentence_start..]);
                     sentence_start = phrases.len();
                 }
             } else {
@@ -1682,6 +1762,7 @@ impl EnglishG2P {
         }
         flush("", &mut words, &mut phrases, false, None);
         apply_contrast(&mut phrases[sentence_start..]);
+        shape_reduplicated_interjections(&mut phrases[sentence_start..]);
         // A phrase pause is already a boundary. The hiatus stop belongs only
         // inside a phrase: across a cut, the next phrase's breath lead phonates
         // and the stop releases as a consonant ("river | eats" → beats).
