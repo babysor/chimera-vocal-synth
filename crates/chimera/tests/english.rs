@@ -3961,3 +3961,48 @@ fn english_prefix_coda_devoice_velum_coalesce_and_intervocalic_rules() {
     let his_h = h_dur("To his house.");
     assert!(heather_h > his_h + 0.025, "heather h={heather_h:.3} vs to his h={his_h:.3}");
 }
+
+#[test]
+fn connected_english_reading_adds_velar_nasal_coarticulation() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_for = |text: &str, opts: PlanOptions| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &opts)
+    };
+    let read_opts = PlanOptions { t0: 0.08, f0: Some(100.0), rate: Some(0.86), english_speech: true, ..Default::default() };
+
+    // Connected English reading emits `velum-ant` before /m n ŋ/ and `velum-car` after /m n ŋ/
+    // without touching the nasal consonants' own 0.45 velum gesture or rhotic /ɝ ɚ/.
+    let plan = plan_for("The man sang a calm tune near the burn.", read_opts.clone());
+    let ant_n = plan.gestures.iter().filter(|g| g.label_str() == "velum-ant").count();
+    let car_n = plan.gestures.iter().filter(|g| g.label_str() == "velum-car").count();
+    assert!(ant_n >= 4, "expected anticipatory velum-ant gestures before nasals, got {ant_n}");
+    assert!(car_n >= 2, "expected carryover velum-car gestures after nasals, got {car_n}");
+    for g in plan.gestures.iter().filter(|g| matches!(g.label_str(), "velum-ant" | "velum-car")) {
+        let v = g.targets.get(ControlKey::Artic(ArticKey::Velum)).expect("velum target");
+        assert!(v > 0.05 && v < 0.20, "unexpected velum coartic target {v}");
+    }
+    // Native nasal consonants keep their 0.45 velum aperture intact.
+    assert!(plan.gestures.iter().any(|g| g.label_str() == "velum" && g.targets.get(ControlKey::Artic(ArticKey::Velum)) == Some(0.45)));
+
+    // Rhotic /ɝ/ before /n/ ("burn") must not emit anticipatory nasal coarticulation.
+    let burn_plan = plan_for("The tall bird will burn.", read_opts.clone());
+    assert!(!burn_plan.gestures.iter().any(|g| g.label_str() == "velum-ant"), "rhotic /ɝ/ before /n/ must skip velum-ant");
+
+    // Typed IPA, singing, live notes, and single-word citation stay untouched.
+    let ipa_plan = plan_for("The man sang a calm tune.", PlanOptions { ipa_input: true, ..read_opts.clone() });
+    assert!(!ipa_plan.gestures.iter().any(|g| matches!(g.label_str(), "velum-ant" | "velum-car")), "typed IPA must not emit velum coartic");
+    let sung_plan = plan_for("The man sang a calm tune.", PlanOptions { sung: Some(true), ..read_opts.clone() });
+    assert!(!sung_plan.gestures.iter().any(|g| matches!(g.label_str(), "velum-ant" | "velum-car")), "singing must not emit velum coartic");
+    let live_plan = plan_for("The man sang a calm tune.", PlanOptions { open_end: Some(true), ..read_opts.clone() });
+    assert!(!live_plan.gestures.iter().any(|g| matches!(g.label_str(), "velum-ant" | "velum-car")), "live notes must not emit velum coartic");
+    let cite_plan = plan_for("man", read_opts);
+    assert!(!cite_plan.gestures.iter().any(|g| matches!(g.label_str(), "velum-ant" | "velum-car")), "single-word citation must not emit velum coartic");
+}

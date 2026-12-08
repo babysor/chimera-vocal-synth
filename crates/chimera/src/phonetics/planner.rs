@@ -1391,6 +1391,32 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 }
             }
         }
+        // Anticipatory and carryover velar nasal coarticulation on connected English vowels
+        // adjacent to /m, n, ŋ/: smoothly pre-opens / releases the velopharyngeal port without
+        // altering the nasal consonant's own 0.45 aperture or rhotic /ɝ ɚ/. Typed IPA, singing,
+        // live notes, citation words, and explicitly nasalized vowels stay untouched.
+        if connected_en
+            && !o.ipa_input
+            && o.open_end != Some(true)
+            && segs[i].nasalized != Some(true)
+            && !matches!(base_of(segs[i].ipa), "ɝ" | "ɚ")
+        {
+            let t0_v = times[i].t0;
+            let t1_v = times[i].t1;
+            let dur_v = js_max(0.02, t1_v - t0_v);
+            let next_nasal = i + 1 < segs.len() && matches!(base_of(segs[i + 1].ipa), "m" | "n" | "ŋ");
+            let prev_nasal = i > 0 && matches!(base_of(segs[i - 1].ipa), "m" | "n" | "ŋ");
+            if next_nasal {
+                let a0 = t0_v + 0.45 * dur_v;
+                let a1 = js_max(a0, t1_v - 0.012);
+                gestures.push(Gesture::new(a0, a1, 0.45 * dur_v, 0.010, 1.6, one(ArticKey::Velum, 0.12)).label("velum-ant"));
+            }
+            if prev_nasal {
+                let c0 = t0_v + 0.012;
+                let c1 = js_max(c0, t0_v + 0.45 * dur_v);
+                gestures.push(Gesture::new(c0, c1, 0.010, 0.45 * dur_v, 1.6, one(ArticKey::Velum, 0.09)).label("velum-car"));
+            }
+        }
         // after /w/: short lip rounding into the nucleus (experiment 211; softened from
         // experiment 142's strength 12 / 50 ms so the on-glide doesn't overpower the vowel).
         if spoken && i > 0 && base_of(segs[i - 1].ipa) == "w" && !segs[i].glide_from {
