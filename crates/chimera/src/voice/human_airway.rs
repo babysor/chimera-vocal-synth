@@ -163,12 +163,12 @@ fn constriction_offset(areas: &[f64], i: usize) -> f64 {
 /// Spoken-English biomimetic airway extensions (active only when `set_spoken_english(true)`):
 /// - Epiglottic vallecula side pocket (~5.0–5.5 kHz antiresonance, Takemoto et al. 2013)
 /// - Sphenoid sinus Helmholtz branch (~0.9–1.1 kHz nasal antiresonance, Dang & Honda 1994)
-/// - Passive RC viscothermal high-frequency wall boundary-layer loss (>4.2 kHz, zero DC leak)
+/// - Passive RC viscothermal high-frequency wall boundary-layer loss (>2.8 kHz, zero DC leak)
 /// - Trachea/chest-wall low-frequency wall radiation
-const SPOKEN_VALLECULA_PORT_AREA: f64 = 0.18;
-const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.07;
-const SPOKEN_THERMAL_G: f64 = 3.0e-5 * 0.70;
-const SPOKEN_THERMAL_HZ: f64 = 4200.0;
+const SPOKEN_VALLECULA_PORT_AREA: f64 = 0.24;
+const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.10;
+const SPOKEN_THERMAL_G: f64 = 3.6e-5;
+const SPOKEN_THERMAL_HZ: f64 = 2800.0;
 const SPOKEN_TRACHEA_RAD: f64 = 0.18;
 
 #[derive(Clone, Copy, Debug)]
@@ -494,7 +494,7 @@ impl HumanAirway {
     }
 
     /// Spoken-English biomimetic airway extensions: epiglottic vallecula (~5.0–5.5 kHz),
-    /// sphenoid sinus (~0.9–1.1 kHz), passive RC viscothermal wall damping (>4.2 kHz, zero DC leak),
+    /// sphenoid sinus (~0.9–1.1 kHz), passive RC viscothermal wall damping (>2.8 kHz, zero DC leak),
     /// and trachea/chest-wall low-frequency radiation. `false` restores the exact constructor airway
     /// with zero allocation so singing, beatbox, and creatures stay bit-identical.
     pub fn set_spoken_biomimetic(&mut self, on: bool) {
