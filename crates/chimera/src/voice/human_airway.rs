@@ -6,7 +6,7 @@
 
 use crate::airway::network::{AirwayNetwork, Area, NoiseSpec, PortSpec, Tube, TubeSpec};
 use crate::anatomy::human::{HumanArtic, HumanBody, HumanFrame, HumanVocalTract};
-use crate::math::{PI, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
+use crate::math::{PI, cbrt, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
 use crate::physics::{C_SOUND, CM_H2O, RHO, WALL_CHEEK, WALL_NASAL, WALL_TRACHEA, WallParams};
 
 /// The teeth source's band tops out at f = St·u/δ, the jet's speed and eddy size where it meets the
@@ -160,6 +160,17 @@ fn constriction_offset(areas: &[f64], i: usize) -> f64 {
     js_min(0.5, js_max(-0.5, -b / (2.0 * c)))
 }
 
+/// Spoken-English biomimetic airway extensions (active only when `set_spoken_english(true)`):
+/// - Epiglottic vallecula side pocket (~5.0–5.5 kHz antiresonance, Takemoto et al. 2013)
+/// - Sphenoid sinus Helmholtz branch (~0.9–1.1 kHz nasal antiresonance, Dang & Honda 1994)
+/// - Passive RC viscothermal high-frequency wall boundary-layer loss (>4.2 kHz, zero DC leak)
+/// - Trachea/chest-wall low-frequency wall radiation
+const SPOKEN_VALLECULA_PORT_AREA: f64 = 0.18;
+const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.07;
+const SPOKEN_THERMAL_G: f64 = 3.0e-5 * 0.70;
+const SPOKEN_THERMAL_HZ: f64 = 4200.0;
+const SPOKEN_TRACHEA_RAD: f64 = 0.18;
+
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseGains {
     pub glottis: f64,
@@ -177,6 +188,10 @@ pub struct HumanAirway {
     pub oral: Tube,
     pub nasal: Tube,
     pub fossa: Tube,
+    pub vallecula_cav: usize,
+    pub vallecula_port: usize,
+    pub sphenoid: usize,
+    pub sphenoid_port: usize,
     pub lungs: usize,
     pub lung_port: usize,
     /// what the lung port's resistance has over the lower airways' (dyn·s/cm⁵)
@@ -307,6 +322,15 @@ impl HumanAirway {
         // (a 16 or 32 kHz device) had 0.49 cm sections, Courant number 1.09, and the voice rang 3x loud
         let n_fo = js_max(1.0, js_min(3.0, (2.0 * k / dx_min).floor())) as usize;
         let fossa = net.add_tube(TubeSpec::new("piriform", n_fo, 2.0 * k, Area::Uniform(0.9 * k * k)).wall(Some(WALL_CHEEK)).perimeter(1.3));
+        // Spoken-English biomimetic side cavities (1 node each, CFL-safe at all device rates,
+        // dormant at construction so singing, beatbox, creatures, and set_spoken_english(false)
+        // stay bit-identical).
+        let val_vol = 0.50 * k * k * k;
+        let val_len = js_max(cbrt(val_vol), dx_min * 1.1);
+        let vallecula_cav = net.add_tube(TubeSpec::new("vallecula", 1, val_len, Area::Uniform(val_vol / val_len)).wall(Some(WALL_CHEEK)).perimeter(1.2)).first_node();
+        let sph_vol = 7.0 * k * k * k;
+        let sph_len = js_max(cbrt(sph_vol), dx_min * 1.1);
+        let sphenoid = net.add_tube(TubeSpec::new("sphenoid", 1, sph_len, Area::Uniform(sph_vol / sph_len)).wall(Some(WALL_NASAL)).perimeter(1.4)).first_node();
 
         let lungs = net.add_pressure_node("lungs");
         // half the trachea's characteristic impedance terminates its sound. That's a value for waves,
@@ -321,12 +345,20 @@ impl HumanAirway {
         // piriform fossae branch off ≈2.6 cm above the glottis
         let fossa_node = pharynx.node(((n_ph - 1) as f64).min(js_round((2.6 / 8.8) * n_ph as f64)) as usize);
         net.connect(fossa_node, fossa.first_node());
+        // vallecula pocket ≈4.2 cm above glottis (between tongue root and epiglottis)
+        let val_node = pharynx.node(((n_ph - 1) as f64).min(js_round((4.2 / 8.8) * n_ph as f64)) as usize);
+        let vallecula_port = net.add_port(val_node, vallecula_cav, PortSpec::new(0.0, 0.45 * k).kinetic(0.0, 0.0).no_half_sections());
         // maxillary sinus (Helmholtz) on the nasal cavity
         let sinus = net.add_cavity("sinus", 14.0 * k * k * k, None);
         net.add_port(nasal.node(js_round(n_na as f64 * 0.45) as usize), sinus, PortSpec::new(0.12 * k * k, 0.5 * k).kinetic(0.0, 0.0).no_half_sections());
+        // sphenoid sinus (Helmholtz, ~1 kHz) on posterior nasal roof
+        let sphenoid_port = net.add_port(nasal.node(js_round(n_na as f64 * 0.20) as usize), sphenoid, PortSpec::new(0.0, 0.45 * k).kinetic(0.0, 0.0).no_half_sections());
         let rad_lips = net.add_radiation(oral.last_node());
         let rad_nose = net.add_radiation(nasal.last_node());
         net.finalize();
+        // Keep spoken-only side cavities dormant until set_spoken_biomimetic(true)
+        net.set_branch_active(vallecula_port, false);
+        net.set_branch_active(sphenoid_port, false);
         // Pharynx then oral are contiguous and ordered glottis → lips, so a backward scan is the
         // downstream minimum. Thresholds are body-scaled cm². Mode 0 would leave the source whole.
         if VOL_GATE_MODE != 0 {
@@ -345,6 +377,10 @@ impl HumanAirway {
             oral,
             nasal,
             fossa,
+            vallecula_cav,
+            vallecula_port,
+            sphenoid,
+            sphenoid_port,
             lungs,
             lung_port,
             lung_port_excess,
@@ -441,6 +477,27 @@ impl HumanAirway {
     /// Current acoustic pharynx length multiplier.
     pub fn spoken_pharynx_scale(&self) -> f64 {
         self.spoken_pharynx_scale
+    }
+
+    /// Spoken-English biomimetic airway extensions: epiglottic vallecula (~5.0–5.5 kHz),
+    /// sphenoid sinus (~0.9–1.1 kHz), passive RC viscothermal wall damping (>4.2 kHz, zero DC leak),
+    /// and trachea/chest-wall low-frequency radiation. `false` restores the exact constructor airway
+    /// with zero allocation so singing, beatbox, and creatures stay bit-identical.
+    pub fn set_spoken_biomimetic(&mut self, on: bool) {
+        let k2 = self.body.scale * self.body.scale;
+        if on {
+            self.net.set_branch_active(self.vallecula_port, true);
+            self.net.set_port_target(self.vallecula_port, SPOKEN_VALLECULA_PORT_AREA * k2);
+            self.net.set_branch_active(self.sphenoid_port, true);
+            self.net.set_port_target(self.sphenoid_port, SPOKEN_SPHENOID_PORT_AREA * k2);
+            self.net.set_thermal_loss(SPOKEN_THERMAL_G, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
+            self.net.set_tube_wall_radiation(self.trachea, SPOKEN_TRACHEA_RAD);
+        } else {
+            self.net.set_branch_active(self.vallecula_port, false);
+            self.net.set_branch_active(self.sphenoid_port, false);
+            self.net.set_thermal_loss(0.0, 0.0, &[]);
+            self.net.set_tube_wall_radiation(self.trachea, 0.0);
+        }
     }
 
     /// Internal branch index helpers

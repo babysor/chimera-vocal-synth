@@ -330,6 +330,7 @@ pub struct AirwayNetwork {
     b_a: Vec<usize>,
     b_b: Vec<usize>,
     b_kind: Vec<u8>,
+    branch_active: Vec<bool>,
     port_specs: Vec<Option<PortSpec>>,
     pub u: Vec<f64>,
     mom: Vec<f64>,
@@ -368,6 +369,12 @@ pub struct AirwayNetwork {
     /// sample is bit-identical to the unfiltered sum.
     nose_lp_coef: f64,
     nose_lp: f64,
+
+    // --- passive RC thermal boundary-layer wall loss (0 extra nodes, zero DC leak) ---
+    th_g: f64,
+    th_alpha: f64,
+    th_node: Vec<bool>,
+    th_p: Vec<f64>,
 
     // --- sources/boundaries ---
     noise: Vec<NoiseSource>,
@@ -470,6 +477,7 @@ impl AirwayNetwork {
             b_a: Vec::new(),
             b_b: Vec::new(),
             b_kind: Vec::new(),
+            branch_active: Vec::new(),
             port_specs: Vec::new(),
             u: Vec::new(),
             mom: Vec::new(),
@@ -496,6 +504,10 @@ impl AirwayNetwork {
             nose_rad_scale: 1.0,
             nose_lp_coef: 0.0,
             nose_lp: 0.0,
+            th_g: 0.0,
+            th_alpha: 0.0,
+            th_node: Vec::new(),
+            th_p: Vec::new(),
             noise: Vec::with_capacity(16),
             noise_next: Vec::with_capacity(16),
             rng: Rng::new(12345),
@@ -674,6 +686,9 @@ impl AirwayNetwork {
         self.u = zf(b);
         self.mom = zf(b);
         self.l_prev = zf(b);
+        self.branch_active = vec![true; b];
+        self.th_node = vec![false; n];
+        self.th_p = zf(n);
         let mut degree = vec![0usize; n];
         for j in 0..b {
             degree[self.b_a[j]] += 1;
@@ -792,6 +807,78 @@ impl AirwayNetwork {
             self.nose_lp_coef = 0.0;
             self.nose_lp = 0.0;
         }
+    }
+
+    /// Enable or disable an optional side-branch port without allocating.
+    /// Recomputes `is_junction` from active branches so inactive optional ports leave the
+    /// main tract's junction floor and wave solver bit-identical.
+    pub fn set_branch_active(&mut self, branch: usize, active: bool) {
+        assert!(self.finalized, "network not finalized");
+        if self.branch_active[branch] == active {
+            return;
+        }
+        self.branch_active[branch] = active;
+        if !active {
+            self.u[branch] = 0.0;
+            self.mom[branch] = 0.0;
+            self.port_area[branch] = 0.0;
+            self.port_area_target[branch] = 0.0;
+            self.port_area_step[branch] = 0.0;
+        }
+        for k in 0..self.n_nodes {
+            let mut deg = 0usize;
+            for j in 0..self.n_branches {
+                if self.branch_active[j] && (self.b_a[j] == k || self.b_b[j] == k) {
+                    deg += 1;
+                }
+            }
+            self.is_junction[k] = deg >= 3;
+        }
+    }
+
+    /// Whether a branch is currently active in the wave solver.
+    pub fn branch_active(&self, branch: usize) -> bool {
+        self.branch_active[branch]
+    }
+
+    /// Configure passive RC thermal/viscothermal boundary-layer wall loss on selected tubes.
+    /// `g_per_cm2 <= 0` disables completely (zero overhead, bit-identical off-path).
+    pub fn set_thermal_loss(&mut self, g_per_cm2: f64, corner_hz: f64, tubes: &[Tube]) {
+        assert!(self.finalized, "network not finalized");
+        if g_per_cm2 > 0.0 && corner_hz > 0.0 {
+            self.th_g = g_per_cm2;
+            let tw = self.t * 2.0 * PI * corner_hz;
+            self.th_alpha = tw / (1.0 + tw);
+            self.th_node.fill(false);
+            for t in tubes {
+                for i in 0..t.n {
+                    let k = t.node(i);
+                    // Interior tract walls only: keep radiating aperture nodes (lips/nostrils)
+                    // on their pure Flanagan radiation load so anterior labiodental /f/ stays crisp.
+                    if self.rad_of[k] < 0 {
+                        self.th_node[k] = true;
+                    }
+                }
+            }
+        } else {
+            self.th_g = 0.0;
+            self.th_alpha = 0.0;
+            self.th_node.fill(false);
+            self.th_p.fill(0.0);
+        }
+    }
+
+    /// Replace one tube's skin/wall radiation fraction without allocating.
+    pub fn set_tube_wall_radiation(&mut self, tube: Tube, rad: f64) {
+        assert!(self.finalized, "network not finalized");
+        for i in 0..tube.n {
+            self.wall_rad[tube.node(i)] = rad;
+        }
+    }
+
+    /// Current passive thermal wall conductance per cm² (0 = disabled).
+    pub fn thermal_loss(&self) -> f64 {
+        self.th_g
     }
 
     /// Viscous-loss multiplier of one tube. Every section, or `None` if they differ.
@@ -1045,7 +1132,7 @@ impl AirwayNetwork {
 
     /// How many of the states `flush_tiny` looks after are denormal (for tests: none should be).
     pub fn denormal_states(&self) -> usize {
-        let per_node = [&self.p, &self.wall_v, &self.wall_y, &self.vol_src1, &self.vol_src2];
+        let per_node = [&self.p, &self.wall_v, &self.wall_y, &self.vol_src1, &self.vol_src2, &self.th_p];
         let per_branch = [&self.u, &self.mom, &self.rad_ul, &self.rad_u];
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
@@ -1069,6 +1156,7 @@ impl AirwayNetwork {
             tiny(&mut self.wall_y[k]);
             tiny(&mut self.vol_src1[k]);
             tiny(&mut self.vol_src2[k]);
+            tiny(&mut self.th_p[k]);
         }
         for j in 0..self.n_branches {
             tiny(&mut self.u[j]);
@@ -1263,12 +1351,18 @@ impl AirwayNetwork {
             let p = &self.p[..n];
             let flow_sum = &mut self.flow_sum[..n];
             let inv_lsum = &mut self.inv_lsum[..n];
-            let (b_a, b_b, b_kind) = (&self.b_a[..nb], &self.b_b[..nb], &self.b_kind[..nb]);
+            let (b_a, b_b, b_kind, b_act) = (&self.b_a[..nb], &self.b_b[..nb], &self.b_kind[..nb], &self.branch_active[..nb]);
             let (u_arr, mom, l_prev, psrc) = (&mut self.u[..nb], &mut self.mom[..nb], &mut self.l_prev[..nb], &self.psrc[..nb]);
             let branch_area = &mut self.branch_area[..nb];
             let port_area = &mut self.port_area[..nb];
             let (port_area_step, port_len, port_half, port_slit, port_extra_r, port_kin, port_kex) = (&self.port_area_step[..nb], &self.port_len[..nb], &self.port_half[..nb], &self.port_slit[..nb], &self.port_extra_r[..nb], &self.port_kin[..nb], &self.port_kex[..nb]);
             for j in 0..nb {
+                if !b_act[j] {
+                    u_arr[j] = 0.0;
+                    mom[j] = 0.0;
+                    branch_area[j] = 0.0;
+                    continue;
+                }
                 let a = b_a[j];
                 let b = b_b[j];
                 let l: f64;
@@ -1442,8 +1536,22 @@ impl AirwayNetwork {
                 }
             }
             let r = self.rad_of[k];
+            let th_active = self.th_g > 0.0 && self.th_node[k];
+            let g_th = if th_active {
+                let sa = if self.area[k] > min_a { self.sqrt_a[k] } else { sqrt(min_a) };
+                self.th_g * self.wall_perim[k] * sa * self.dx[k] * (1.0 - self.th_alpha)
+            } else {
+                0.0
+            };
             if r < 0 {
-                self.p[k] += (t / c) * self.flow_sum[k];
+                if th_active {
+                    let ci = c * inv_t;
+                    let p_new = (ci * self.p[k] + self.flow_sum[k] + g_th * self.th_p[k]) / (ci + g_th);
+                    self.p[k] = p_new;
+                    self.th_p[k] += self.th_alpha * (p_new - self.th_p[k]);
+                } else {
+                    self.p[k] += (t / c) * self.flow_sum[k];
+                }
             } else {
                 let rad_i = r;
                 let r = r as usize;
@@ -1475,8 +1583,15 @@ impl AirwayNetwork {
                 // unstable at small apertures. U_L lives at integer steps; the node sees its mean.
                 let h = t / (2.0 * lr);
                 let g = 0.5 / rr;
-                let p_new = (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev) / (c * inv_t + 0.5 * h + g);
+                let p_new = if th_active {
+                    (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev + g_th * self.th_p[k]) / (c * inv_t + 0.5 * h + g + g_th)
+                } else {
+                    (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev) / (c * inv_t + 0.5 * h + g)
+                };
                 self.p[k] = p_new;
+                if th_active {
+                    self.th_p[k] += self.th_alpha * (p_new - self.th_p[k]);
+                }
                 let ul = ul_prev + h * (p_old + p_new);
                 self.rad_ul[r] = ul;
                 let ur = 0.5 * (ul_prev + ul) + g * (p_new + p_old);
@@ -1565,6 +1680,9 @@ impl AirwayNetwork {
         let mut r = vec![0.0; nb];
         let mut open = vec![false; nb];
         for j in 0..nb {
+            if !self.branch_active[j] {
+                continue;
+            }
             let a = self.b_a[j];
             let b = self.b_b[j];
             let ia = 1.0 / js_max(a_t[a], 1e-6);
@@ -1632,5 +1750,7 @@ impl AirwayNetwork {
         self.rad_ul.fill(0.0);
         self.rad_l_prev.fill(0.0);
         self.rad_prev_total = 0.0;
+        self.nose_lp = 0.0;
+        self.th_p.fill(0.0);
     }
 }

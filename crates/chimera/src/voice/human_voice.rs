@@ -775,6 +775,7 @@ impl HumanVoice {
         self.airway.set_spoken_nasal(on);
         self.airway.set_spoken_noise(on);
         self.airway.set_spoken_pharynx_scale(if on { SPOKEN_PHARYNX_SCALE } else { 1.0 });
+        self.airway.set_spoken_biomimetic(on);
         self.set_zipper_config(if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() });
         // Experiment 225 sealed the closed phase. A posterior gap (experiment 233 probes at
         // scale 0.20 and 1.60) raised Praat harmonicity, and 2.4× glottal-jet gain barely moved

@@ -102,7 +102,7 @@ and the CLI) under a React UI. See the README.
 - **Comma-separated reduplicated English interjections use compact gaps, asymmetric timing, and smooth complementary contours**
   (*“Well, well,”*, *“No, no,”*, *“Now, now,”* pair a brisk lifted arch with a fuller lower-anchored continuation fall-rise while leaving single interjections, sentence-final falls, explicit focus, and `word()` untouched). Check with
   `cargo test -p chimera --test english reduplicated_interjections`.
-- **Spoken English uses the voicing-gated pitch-synchronous Birkholz–Titze dynamic zipper glottis (ΔP + onset/offset + low-OQ tail creak), B1 soft-tissue walls, an open 3.8 kHz nasal cavity (no nasal pressure cut), +5.5% acoustic pharynx length, and voiceless stop release burst compensation**
+- **Spoken English uses the voicing-gated pitch-synchronous Birkholz–Titze dynamic zipper glottis (ΔP + onset/offset + low-OQ tail creak), B1 soft-tissue walls, an open 3.8 kHz nasal cavity (no nasal pressure cut), epiglottic vallecula + sphenoid sinus side cavities, passive RC viscothermal wall loss (>4.2 kHz), trachea/chest wall radiation, +5.5% acoustic pharynx length, and voiceless stop release burst compensation**
   (keeping `set_spoken_english(false)` — singing, beatbox, creatures, oral consonant geometry, and `1/k³` turbulence scaling — bit-identical to the constructor default). Check with
   `cargo test -p chimera --test voice_source` and `cargo test -p chimera --test fricative_spectra`.
 

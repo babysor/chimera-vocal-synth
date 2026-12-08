@@ -83,6 +83,9 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert!(v.glottis.params.kinematic_zipper);
         assert!(v.glottis.params.dp_couple > 0.0 && v.glottis.params.onset_couple > 0.0);
         assert!((v.airway.spoken_pharynx_scale() - 1.055).abs() < 1e-9);
+        assert!(v.airway.net.branch_active(v.airway.vallecula_port));
+        assert!(v.airway.net.branch_active(v.airway.sphenoid_port));
+        assert!(v.airway.net.thermal_loss() > 0.0);
         assert_eq!(v.chink_scale(), 0.0);
         let oq = if body.open_phase < 0.02 { 0.0 } else { 0.08 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
@@ -109,6 +112,9 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert!((v.source.glide - 0.06).abs() < 1e-12, "the performer's glide stays 60 ms");
 
         v.set_spoken_english(false);
+        assert!(!v.airway.net.branch_active(v.airway.vallecula_port));
+        assert!(!v.airway.net.branch_active(v.airway.sphenoid_port));
+        assert_eq!(v.airway.net.thermal_loss(), 0.0);
         assert_eq!(v.airway.net.tube_wall(v.airway.pharynx), Some(chimera::physics::WALL_CHEEK));
         assert_eq!(v.airway.net.tube_wall(v.airway.oral), Some(chimera::physics::WALL_CHEEK));
         assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK));
