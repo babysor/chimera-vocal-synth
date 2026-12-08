@@ -3624,3 +3624,38 @@ fn reduplicated_interjections_use_asymmetric_timing_and_complementary_smooth_con
     assert!(g0[0].0 > g1[0].0 + 25.0, "first peak should sit well above second onset: {g0:?} vs {g1:?}");
     assert!(g0.iter().chain(&g1).all(|(_, r)| *r >= 0.045), "smooth ramps (>= 45 ms), got {g0:?} {g1:?}");
 }
+
+#[test]
+fn connected_english_reading_adds_vowel_inherent_spectral_change() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    let g = g2p();
+    let plan_for = |text: &str, opts: PlanOptions| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &opts)
+    };
+    let read_opts = PlanOptions { t0: 0.08, f0: Some(100.0), rate: Some(0.86), english_speech: true, ..Default::default() };
+
+    // Connected English reading emits `visc-on` on long tense /i u/ and `visc-off` on long lax/open monophthongs.
+    let plan = plan_for("The green sheet sat on the smooth planks.", read_opts.clone());
+    let on_n = plan.gestures.iter().filter(|g| g.label_str() == "visc-on").count();
+    let off_n = plan.gestures.iter().filter(|g| g.label_str() == "visc-off").count();
+    assert!(on_n >= 2, "expected visc-on for long tense /i u/, got {on_n}");
+    assert!(off_n >= 2, "expected visc-off for long lax/open /æ ɑ/, got {off_n}");
+    for g in plan.gestures.iter().filter(|g| matches!(g.label_str(), "visc-on" | "visc-off")) {
+        assert!(g.targets.has(ArticKey::TbX) && g.targets.has(ArticKey::TbY) && g.targets.has(ArticKey::Jaw));
+        assert!(!g.targets.has(ArticKey::LipProt) && !g.targets.has(ArticKey::TtY));
+    }
+
+    // Typed IPA, singing, and single-word citation forms stay untouched (zero visc-* gestures).
+    let ipa_plan = plan_for("The green sheet sat on the smooth planks.", PlanOptions { ipa_input: true, ..read_opts.clone() });
+    assert!(!ipa_plan.gestures.iter().any(|g| g.label_str().starts_with("visc-")), "typed IPA must not emit VISC");
+    let sung_plan = plan_for("The green sheet sat on the smooth planks.", PlanOptions { sung: Some(true), ..read_opts.clone() });
+    assert!(!sung_plan.gestures.iter().any(|g| g.label_str().starts_with("visc-")), "singing must not emit VISC");
+    let cite_plan = plan_for("planks", read_opts);
+    assert!(!cite_plan.gestures.iter().any(|g| g.label_str().starts_with("visc-")), "single-word citation must not emit VISC");
+}

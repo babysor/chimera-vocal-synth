@@ -66,6 +66,14 @@ const CONNECTED_OVERLAP: f64 = 1.25;
 /// Share of the way a connected-speech stress-0 lax vowel (`/ɪ ɛ ʊ/`) moves toward schwa
 /// on [`SPACE_KEYS`]. Phrase-final nuclei, tense `/i u/`, and stressed vowels stay put.
 const LAX_SCHWA_BLEND: f64 = 0.28;
+/// Vowel-inherent spectral change (VISC, Nearey & Assmann 1986; Hillenbrand 1995) for
+/// connected English monophthongs longer than [`VISC_MIN_DUR`]: tense `/i u/` begin with a
+/// subtle centralized on-glide (`[ɪi, ʊu]`) over their first 30%, while lax/open monophthongs
+/// (`/ɪ ɛ æ ʌ ɑ ɔ ʊ/`) hold their core target for 56% and then glide gently toward central
+/// schwa plus half that share toward the following vowel on tongue body and jaw.
+const VISC_MIN_DUR: f64 = 0.085;
+const VISC_BLEND: f64 = 0.16;
+const VISC_NEXT_SHARE: f64 = 0.50;
 /// Phrase-final lengthening cap for a spoken English vowel (s, experiment 220).
 const SPOKEN_VOWEL_CAP: f64 = 0.31;
 /// Below this segment length (s), a fixed 40–60 ms ramp swallows the phone.
@@ -1344,6 +1352,47 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             gestures.push(Gesture::new(onset, times[i].t1, js_min(hold_in, 0.045), r_out, 1.0, lips).label(if goose { "GOOSE lips after s" } else { "GOAT lips after s" }));
         }
         gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, vowel_targets).label(segs[i].ipa));
+        // Vowel-inherent spectral change (VISC) for long connected English monophthongs:
+        // prevents >85 ms vowels from freezing on a flat synthetic boxcar while keeping the
+        // calibrated nucleus target intact across the core. Typed IPA, singing, live notes,
+        // citation words, diphthongs, and s-rounded GOOSE/GOAT stay untouched.
+        if connected_en
+            && !o.ipa_input
+            && o.open_end != Some(true)
+            && !segs[i].glide_from
+            && !(i + 1 < segs.len() && segs[i + 1].glide_from)
+            && !rounded_after_s
+            && let Some(sch) = lax_schwa.as_ref()
+        {
+            let vdur = times[i].t1 - times[i].t0;
+            if vdur > VISC_MIN_DUR {
+                let b = base_of(segs[i].ipa);
+                if matches!(b, "i" | "u") {
+                    let mut tg = Targets::default();
+                    for k in [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw] {
+                        if let (Some(x), Some(c)) = (vowel_targets.get(k), sch.get(k)) {
+                            tg.set(k, x + VISC_BLEND * (c - x));
+                        }
+                    }
+                    let t_end = times[i].t0 + 0.30 * vdur;
+                    gestures.push(Gesture::new(times[i].t0, t_end, 0.025, 0.045, 1.3, tg).label("visc-on"));
+                } else if matches!(b, "ɪ" | "ɛ" | "æ" | "ʌ" | "ɑ" | "ɔ" | "ʊ") {
+                    let next_v = (n + 1 < v_idx.len()).then(|| segs[v_idx[n + 1]].vowel).flatten();
+                    let mut tg = Targets::default();
+                    for k in [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw] {
+                        if let (Some(x), Some(c)) = (vowel_targets.get(k), sch.get(k)) {
+                            let mut dst = x + VISC_BLEND * (c - x);
+                            if let Some(nv) = next_v.as_ref().and_then(|v| v.get(k)) {
+                                dst += VISC_NEXT_SHARE * VISC_BLEND * (nv - x);
+                            }
+                            tg.set(k, dst);
+                        }
+                    }
+                    let t_start = times[i].t0 + 0.56 * vdur;
+                    gestures.push(Gesture::new(t_start, times[i].t1, 0.045, 0.030, 1.3, tg).label("visc-off"));
+                }
+            }
+        }
         // after /w/: short lip rounding into the nucleus (experiment 211; softened from
         // experiment 142's strength 12 / 50 ms so the on-glide doesn't overpower the vowel).
         if spoken && i > 0 && base_of(segs[i - 1].ipa) == "w" && !segs[i].glide_from {
