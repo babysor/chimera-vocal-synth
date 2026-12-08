@@ -1320,8 +1320,6 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             };
             r_out = js_max(0.01, k * span);
         }
-        // /h ɦ/ is the following vowel whispered, so that vowel's posture starts with the
-        // /h/ (experiment 147 did open vowels only; experiment 210 extends it to all nuclei).
         let h_vowel = spoken && !segs[i].glide_from && i > 0 && matches!(base_of(segs[i - 1].ipa), "h" | "ɦ");
         let (hold0, hold_in) = if h_vowel {
             (times[i - 1].t0, 0.025)
@@ -1465,17 +1463,101 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 add_oral(&def.targets, t0, stop_end(t0), 1.55 * fast, def.ipa)
             }
             Manner::Stop => {
-                let c = t0 + js_min(stop_closure_delay(def.place, prev_seg, spoken && o.english_speech), js_max(0.0, dur - 0.03));
-                add_oral(&def.targets, c, stop_end(c), 1.55 * fast, def.ipa)
-            }
-            Manner::Nasal => add_oral(&def.targets, t0 + js_min(nasal_closure_delay(def.place, o.english_speech), js_max(0.0, dur - 0.03)), t1, 1.55 * fast, def.ipa),
-            Manner::Tap => {
-                // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
+                let bilab_after_labiodental = reading_english
+                    && def.place == "bilabial"
+                    && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|d| d.place == "labiodental");
+                let c = if bilab_after_labiodental {
+                    t0 - 0.014
+                } else {
+                    t0 + js_min(stop_closure_delay(def.place, prev_seg, spoken && o.english_speech), js_max(0.0, dur - 0.03))
+                };
                 let mut tg = def.targets;
-                if let Some(v) = tg.get(ArticKey::TtY) {
-                    tg.set(ArticKey::TtY, v - TAP_CONTACT_DROP);
+                let end = stop_end(c);
+                let mut velar_front_x = None;
+                if reading_english && def.place == "velar"
+                    && let Some(nv) = segs.get(i + 1)
+                    && let Some(vt) = nv.vowel.as_ref()
+                    && matches!(base_of(nv.ipa), "i" | "ɪ" | "e" | "ɛ" | "æ")
+                {
+                    let fx = js_min(3.55, js_max(3.25, vt.get(ArticKey::TbX).unwrap_or(3.25)));
+                    tg.set(ArticKey::TbX, fx);
+                    velar_front_x = Some(fx);
                 }
-                add_oral(&tg, t0, t1, TAP_SPEED * fast, def.ipa)
+                add_oral(&tg, c, end, 1.55 * fast, def.ipa);
+                if let Some(fx) = velar_front_x {
+                    gestures.push(
+                        Gesture::new(
+                            js_max(t0 - 0.024, c - 0.022),
+                            js_max(c + 0.010, end - 0.015),
+                            0.018,
+                            0.015,
+                            12.0,
+                            one(ArticKey::TbX, fx),
+                        )
+                        .speed(1.55 * fast)
+                        .label("velar-front"),
+                    );
+                }
+                clear_labiodental_on_bilabial(reading_english, def, prev_seg, t0, fast, gestures);
+                delay_tip_closure_after_short_coronal_vowel(reading_english, &segs, &times, i, def, &mut gestures[seg_first_gesture..]);
+            }
+            Manner::Nasal => {
+                let bilab_after_labiodental = reading_english
+                    && def.place == "bilabial"
+                    && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|d| d.place == "labiodental");
+                let c = if bilab_after_labiodental {
+                    t0 - 0.014
+                } else {
+                    t0 + js_min(nasal_closure_delay(def.place, o.english_speech), js_max(0.0, dur - 0.03))
+                };
+                add_oral(&def.targets, c, t1, 1.55 * fast, def.ipa);
+                clear_labiodental_on_bilabial(reading_english, def, prev_seg, t0, fast, gestures);
+                delay_tip_closure_after_short_coronal_vowel(reading_english, &segs, &times, i, def, &mut gestures[seg_first_gesture..]);
+            }
+            Manner::Tap => {
+                let prev_open = reading_english
+                    && def.ipa == "ɾ"
+                    && prev_seg.and_then(|p| p.vowel.as_ref()).is_some_and(|v| {
+                        v.get(ArticKey::Jaw).unwrap_or(0.6) > 1.35 || v.get(ArticKey::TbX).unwrap_or(3.0) < 2.55
+                    });
+                if prev_open {
+                    // Spoken English alveolar tap aims at true contact (unlike /l/'s 9.43) so
+                    // the blade seals briefly against the airway slew limiter. Back/open vowels
+                    // (/ɑ ʌ ɔ/) raise only the jaw (leaving tongue body unshifted so vowel
+                    // formants stay intact); front/close vowels keep the calibrated lighter tap.
+                    let mut dom = Targets::default();
+                    for &k in &[ArticKey::TtX, ArticKey::TtY] {
+                        if let Some(x) = def.targets.get(k) {
+                            dom.set(k, x);
+                        }
+                    }
+                    if !dom.is_empty() {
+                        gestures.push(
+                            Gesture::new(t0 - 0.015, js_max(t0 + 0.010, t1 + 0.008), 0.010, 0.010, 40.0, dom)
+                                .speed(6.0 * fast)
+                                .label(def.ipa),
+                        );
+                    }
+                    gestures.push(
+                        Gesture::new(
+                            t0 - 0.014,
+                            js_max(t0 + 0.010, t1 + 0.008),
+                            0.012,
+                            0.012,
+                            12.0,
+                            one(ArticKey::Jaw, 0.65),
+                        )
+                        .speed(4.0 * fast)
+                        .label("tap-jaw"),
+                    );
+                } else {
+                    // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
+                    let mut tg = def.targets;
+                    if let Some(v) = tg.get(ArticKey::TtY) {
+                        tg.set(ArticKey::TtY, v - TAP_CONTACT_DROP);
+                    }
+                    add_oral(&tg, t0, t1, TAP_SPEED * fast, def.ipa)
+                }
             }
             Manner::Trill => {
                 let n = js_max(2.0, js_round(dur * TRILL_HZ));
@@ -1554,7 +1636,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let mut a = t0;
                 let mut b = t1;
                 if spoken && o.english_speech && def.ipa == "ɹ" {
-                    a = t0 - 0.018;
+                    let early_r = if reading_english && prev_seg.is_some_and(|p| p.vowel.is_some()) {
+                        let pd = times[i - 1].t1 - times[i - 1].t0;
+                        if pd < 0.070 { js_max(0.0, js_min(0.018, pd - 0.045)) } else { 0.018 }
+                    } else {
+                        0.018
+                    };
+                    a = t0 - early_r;
                     if next_vowel {
                         // After a rhotic nucleus ("every", "memory"), release earlier so F2 rises
                         // and F3 recovers into a clear non-rhotic /i/ instead of syllabic ER.
@@ -1582,7 +1670,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // labiodental slit is in place, and the open tract is an /h/ ("fine" → "hand").
                 // Land the slit 25 ms early so the jet changes place without an open gap.
                 let mut fric_speed = 1.3;
-                if spoken && def.ipa == "f" && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(voiceless_fric_before_f) {
+                if reading_english && matches!(def.ipa, "f" | "v")
+                    && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|d| d.place == "bilabial")
+                {
+                    // Labiodental >= 0.5 unlocks bilabial lip closure (ap_eff = INFINITY). After /m p b/,
+                    // start after t0 so the 8 ms early lead does not blow the preceding lips open.
+                    a = t0 + 0.012;
+                    fric_speed = 1.6;
+                } else if spoken && def.ipa == "f" && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(voiceless_fric_before_f) {
                     a = js_max(times[i - 1].t0 + 0.02, t0 - CROSS_FRIC_F_LEAD);
                 } else if spoken && def.ipa == "f"
                     && prev_seg.is_some_and(|p| p.vowel.is_some() || p.def.as_ref().is_some_and(|d| matches!(d.manner, Manner::Approximant | Manner::Nasal)))
@@ -1616,12 +1711,27 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 let from = js_min(a, b - 0.02);
                 // Let the lip tuck release as the next tongue groove forms. Both /v/
                 // oral gestures own only the lip, so phonation retains its original clock.
+                let clear_bilab_lab = reading_english
+                    && matches!(def.ipa, "f" | "v")
+                    && segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| d.place == "bilabial");
                 if spoken && o.english_speech && !o.ipa_input && def.ipa == "v" && !s.word_end
                     && segs.get(i + 1).is_some_and(|n| n.ipa == "z" && n.word_end)
                 {
                     b = js_max(t0 + 0.010, b - LIP_RELEASE_LEAD);
+                } else if clear_bilab_lab {
+                    // Hold labiodental contact right up to the bilabial boundary so the early
+                    // lip seal is already shut before the lower-lip tuck releases.
+                    b = js_max(t0 + 0.010, b - 0.002);
                 }
                 add_oral(&def.targets, from, b, fric_speed * fast, def.ipa);
+                if clear_bilab_lab {
+                    for g in &mut gestures[seg_first_gesture..] {
+                        if g.targets.has(ArticKey::Labiodental) {
+                            g.release_hold = Some(0.0);
+                            g.ramp_out = js_min(g.ramp_out, 0.010);
+                        }
+                    }
+                }
                 if spoken && o.english_speech && !o.ipa_input && def.ipa == "z" && s.word_end
                     && prev_seg.is_some_and(|p| p.ipa == "v" && !p.word_end)
                 {
@@ -1642,7 +1752,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         gestures.push(tip);
                     }
                 }
-                if spoken && o.english_speech && def.ipa == "v" {
+                if spoken && o.english_speech && def.ipa == "v" && !clear_bilab_lab {
                     if let Some(lip) = def.targets.get(ArticKey::LipAp) {
                         let mut tg = one(ArticKey::LipAp, lip);
                         // A rounded vowel's strength-1 gesture reaches back across /v/ when a
@@ -1716,10 +1826,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             // before a voiced one. 60 ms early, same 30 ms ramp, puts the port near closed
             // at the affricate's start without a step.
             let before_voiceless_affricate = next.is_some_and(|d| d.manner == Manner::Affricate && d.voicing == Voicing::Voiceless);
-            let seal = if before_voiced_stop {
+            let before_fricative = reading_english && !s.word_end && next.is_some_and(|d| d.manner == Manner::Fricative);
+            let short_voiced_stop = reading_english && before_voiced_stop && times.get(i + 1).is_some_and(|nx| nx.t1 - nx.t0 < 0.055);
+            let seal = if before_voiced_stop && !short_voiced_stop {
                 t1 - 0.005
             } else if before_voiceless_affricate {
                 t1 - NASAL_VOICELESS_AFFRICATE_SEAL
+            } else if before_fricative {
+                t1 - 0.038
             } else {
                 t1 - 0.02
             };
@@ -1834,13 +1948,23 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 } else {
                     UNASPIRATED_ABDUCTION
                 };
-                let g = Gesture::new(t0 + open_frac * dur, t1 + past, 0.035, ramp_out, 6.0, one(ControlKey::ABDUCTION, abd)).label("aspiration");
+                let (abd_open, abd_ramp_in) = if reading_english
+                    && def.manner == Manner::Stop
+                    && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|d| d.voicing == Voicing::Voiced && d.manner == Manner::Fricative)
+                {
+                    let ri = 0.020;
+                    (js_max(t0 + ri, t0 + open_frac * dur), ri)
+                } else {
+                    (t0 + open_frac * dur, 0.035)
+                };
+                let g = Gesture::new(abd_open, t1 + past, abd_ramp_in, ramp_out, 6.0, one(ControlKey::ABDUCTION, abd)).label("aspiration");
                 voiced_again = g.end();
                 gestures.push(g);
             } else {
                 let mut end = t1 + 0.005;
                 let mut from = t0 - 0.015;
                 let mut ramp_in = 0.03;
+                let ramp_out = 0.03;
                 let prev_sonorant = prev_seg.is_some_and(|p| {
                     p.vowel.is_some()
                         || p.def.as_ref().is_some_and(|d| {
@@ -1871,7 +1995,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         }
                     }
                 }
-                gestures.push(Gesture::new(from, end, ramp_in, 0.03, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
+                gestures.push(Gesture::new(from, end, ramp_in, ramp_out, 6.0, one(ControlKey::ABDUCTION, 0.3)).label("voiceless"));
             }
         } else if def.ipa == "ð" && def.manner == Manner::Stop {
             let open = if spoken && o.english_speech { DH_OPENING } else { 0.035 };
@@ -1913,7 +2037,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             // Plain IPA / non-English keeps immediate fold opening (delay 0) unless overridden.
             let mut delay = if spoken {
                 match def.ipa {
-                    "z" => o.z_open_delay.unwrap_or(if o.english_speech { 0.06 } else { 0.0 }),
+                    "z" => o.z_open_delay.unwrap_or(if o.english_speech {
+                        if reading_english && !next_vowel { 0.015 } else { 0.06 }
+                    } else {
+                        0.0
+                    }),
                     "v" => o.v_open_delay.unwrap_or(if o.english_speech { 0.018 } else { 0.0 }),
                     _ => 0.0,
                 }
@@ -1926,6 +2054,19 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             }
             let open_at = js_min(t0 - 0.015 + delay, t1 - 0.02);
             gestures.push(Gesture::new(open_at, t1, 0.03, 0.03, 3.0, one(ControlKey::ABDUCTION, opening)).label("voiced frication"));
+            if reading_english
+                && def.ipa == "z"
+                && !next_vowel
+                && dur > 0.045
+                && segs.get(i + 1).and_then(|n| n.def.as_ref()).is_some_and(|d| {
+                    d.voicing == Voicing::Voiceless && matches!(d.manner, Manner::Stop | Manner::Affricate)
+                })
+            {
+                gestures.push(
+                    Gesture::new(t0 + 0.48 * dur, t1, 0.02, 0.02, 3.0, one(ControlKey::ABDUCTION, 0.24))
+                        .label("z-devoice"),
+                );
+            }
             if v_late {
                 let (breath, w, hold) = if v_strong {
                     (V_SUPPORT_BREATH_LATE, V_SUPPORT_BREATH_LATE_W, V_SUPPORT_LATE_HOLD)
@@ -3605,6 +3746,64 @@ fn unstressed_aspiration_tail(vowel_dur: f64, rate: f64) -> (f64, f64) {
     let ramp_store = if rate > 1.0 { ramp_final * rate } else { ramp_final };
     (js_max(0.0, past), ramp_store)
 }
+fn clear_labiodental_on_bilabial(
+    reading_english: bool,
+    def: &PhonemeDef,
+    prev_seg: Option<&Seg<'_>>,
+    t0: f64,
+    fast: f64,
+    gestures: &mut Vec<Gesture>,
+) {
+    if reading_english
+        && def.place == "bilabial"
+        && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|d| d.place == "labiodental")
+    {
+        gestures.push(
+            Gesture::new(
+                t0 - 0.002,
+                t0 + 0.025,
+                0.008,
+                0.012,
+                40.0,
+                one(ArticKey::Labiodental, 0.0),
+            )
+            .speed(4.0 * fast)
+            .label("bilab-clear-lab"),
+        );
+    }
+}
+
+fn delay_tip_closure_after_short_coronal_vowel(
+    reading_english: bool,
+    segs: &[Seg<'_>],
+    times: &[Span],
+    i: usize,
+    def: &PhonemeDef,
+    seg_gestures: &mut [Gesture],
+) {
+    if !reading_english || !def.dominant.contains(&ArticKey::TtY) || i < 2 {
+        return;
+    }
+    if segs[i - 1].vowel.is_none() || (times[i - 1].t1 - times[i - 1].t0) >= 0.075 {
+        return;
+    }
+    if !segs[i - 2].def.as_ref().is_some_and(|d| {
+        d.dominant.contains(&ArticKey::TtY)
+            && !matches!(d.manner, Manner::Fricative | Manner::Affricate)
+    }) {
+        return;
+    }
+    let min_t0 = times[i - 1].t0 + 0.045;
+    for g in seg_gestures.iter_mut() {
+        if g.strength >= 8.0 && (g.targets.has(ArticKey::TtX) || g.targets.has(ArticKey::TtY)) {
+            if g.t0 < min_t0 && g.t1 > min_t0 + 0.008 {
+                g.t0 = min_t0;
+            }
+            g.ramp_in = js_min(g.ramp_in, 0.016);
+        }
+    }
+}
+
 const TAP_CONTACT_DROP: f64 = 0.30;
 const TAP_SPEED: f64 = 4.0;
 

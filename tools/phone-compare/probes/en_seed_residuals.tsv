@@ -1,0 +1,40 @@
+# English residual-error acceptance probe sampled from Seed-TTS Eval EN (CC0 Common Voice).
+# Columns: group<TAB>id<TAB>target_phone<TAB>text
+# Not a frozen hill-climb judge (leaves tools/asr/sentences.tsv untouched).
+# 100% disjoint from tools/asr/sentences.tsv (train & held) and en_gaps.tsv.
+# Run with:
+#   python3 tools/phone-compare/probe_gaps.py out/hill/seed-residuals --probes tools/phone-compare/probes/en_seed_residuals.tsv
+# Groups (27 sentences x 2 voices = 54 wavs):
+#   dem_link      : P0 demonstrative that/this/had guards & remaining this+V / ideal edges
+#   flap_onset    : intervocalic flap /ɾ/ ("body -> valley") & short-utterance onset stops
+#   coda_z_d      : word-final -s/-z/-d/-ed coda drops and voicing flips
+#   g2p_morph     : CMUdict morphological OOVs & suffix G2P rules (P1 targets)
+#   fric_onset    : weak initial /h/, /v/, /θ/ and unstressed un- prefix
+#   boundary_link : cross-word linking & cluster boundaries
+dem_link	dl01	DH	During that time, the first district elected its own representative.
+dem_link	dl02	DH	While this solution was workable, it was hardly ideal.
+dem_link	dl03	DH	If my stepfather sold this old sculpture, he'd probably become a millionaire.
+dem_link	dl04	DH	This app is not ready for everyday use.
+dem_link	dl05	DH	I had a memo from Art today.
+flap_onset	fo01	T	His designs often incorporate elements of body horror.
+flap_onset	fo02	T	Catch as catch can.
+flap_onset	fo03	T	Rated M for mature.
+flap_onset	fo04	T	Elsa knitted furiously.
+coda_z_d	cz01	Z	Eventually the nomenclature was standardized to the conventions used today.
+coda_z_d	cz02	Z	After the war, May returned to work in the textiles industry.
+coda_z_d	cz03	Z	Alone, he considers taking his own life.
+coda_z_d	cz04	Z	Castle bids farewell to his associates and faces his death without fear.
+coda_z_d	cz05	Z	Why Born Enslaved!
+g2p_morph	gm01	S	The snake slithered toward the shaded boulders under the cliff.
+g2p_morph	gm02	S	Any tutting that's required, I'll attend to myself.
+g2p_morph	gm03	S	Her farces were produced on New York and London stages.
+g2p_morph	gm04	S	One key is for encryption, the other one for decryption.
+g2p_morph	gm05	S	The people listed below have featured on Gabonese stamps since independence.
+fric_onset	fr01	V	The heather was on fire, and you could see a thin blue smoke rising up slowly.
+fric_onset	fr02	V	Her works lean toward the tragic, within a hostile society of vice and violence.
+fric_onset	fr03	V	I thought about the difficulties in translation that might arise.
+fric_onset	fr04	V	The salesman was like the rest of them, untrustworthy.
+boundary_link	bl01	R	This pepperoni tastes off, she said.
+boundary_link	bl02	R	A sip of tea revives his tired friend.
+boundary_link	bl03	R	With skin and hair completely, thoroughly out and out.
+boundary_link	bl04	R	The crown is conical, becoming a narrow rounded dome with age.

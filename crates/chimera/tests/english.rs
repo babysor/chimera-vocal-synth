@@ -3659,3 +3659,305 @@ fn connected_english_reading_adds_vowel_inherent_spectral_change() {
     let cite_plan = plan_for("planks", read_opts);
     assert!(!cite_plan.gestures.iter().any(|g| g.label_str().starts_with("visc-")), "single-word citation must not emit VISC");
 }
+
+#[test]
+fn connected_english_reading_contextual_that_this_and_had() {
+    let g = g2p();
+
+    // Citation word() entries remain unaffected.
+    assert!(g.word("that", true).iter().any(|s| base_of(&s.ipa) == "ə" && s.stress == Some(0)));
+    assert!(g.word("this", true).iter().all(|s| s.stress != Some(1) && s.length.is_none()));
+    assert!(g.word("had", true).iter().any(|s| base_of(&s.ipa) == "ə" && s.stress == Some(0)));
+
+    let word_segs = |text: &str, target: &str| {
+        for p in g.to_phrases(text) {
+            let mut wi = 0usize;
+            let mut cur = Vec::new();
+            for s in p.segments {
+                let end = s.word_end == Some(true);
+                cur.push(s);
+                if end {
+                    if p.words.get(wi).map(String::as_str) == Some(target) {
+                        return cur;
+                    }
+                    cur.clear();
+                    wi += 1;
+                }
+            }
+        }
+        panic!("word {target:?} not found in {text:?}");
+    };
+
+    // Demonstrative "that" (determiner, preposition object, phrase-final) keeps full /æ/ + light stress.
+    for text in [
+        "During that time, we worked.",
+        "That same year, it opened.",
+        "They were familiar with that wind.",
+        "I had a poke at that and failed.",
+        "I am sure I am right about that.",
+    ] {
+        let segs = word_segs(text, "that");
+        let v = segs.iter().find(|s| base_of(&s.ipa) == "æ").unwrap_or_else(|| panic!("expected /æ/ for 'that' in {text:?}: {segs:?}"));
+        assert_eq!((v.stress, v.pitch_role), (Some(1), 3), "{text}");
+    }
+
+    // Complementizer and relative pronoun "that" stay weak /ðət/.
+    for text in [
+        "It left a greenish streak that glowed for some seconds.",
+        "History teaches us that humans do not learn from history.",
+        "It seemed the ordained order of things that dogs should work.",
+    ] {
+        let segs = word_segs(text, "that");
+        let v = segs.iter().find(|s| base_of(&s.ipa) == "ə").unwrap_or_else(|| panic!("expected /ə/ for complementizer 'that' in {text:?}: {segs:?}"));
+        assert_eq!(v.stress, Some(0), "{text}");
+    }
+
+    // Demonstrative "this" keeps light stress and protects coda /s/ before initial /s/.
+    let this_sol = word_segs("While this solution was workable, it passed.", "this");
+    let ih = this_sol.iter().find(|s| base_of(&s.ipa) == "ɪ").unwrap();
+    let coda_s = this_sol.last().unwrap();
+    assert_eq!((ih.stress, ih.pitch_role), (Some(1), 3));
+    assert_eq!(coda_s.length, Some(0.68));
+    let this_app = word_segs("This app is not ready.", "this");
+    assert_eq!(this_app.last().unwrap().length, None);
+
+    // Lexical main-verb "had" keeps full /æ/ + light stress; past-perfect auxiliary stays weak /həd/.
+    for text in ["I had a memo from Art today.", "The children had school that day.", "We had to leave early."] {
+        let segs = word_segs(text, "had");
+        let v = segs.iter().find(|s| base_of(&s.ipa) == "æ").unwrap_or_else(|| panic!("expected /æ/ for lexical 'had' in {text:?}: {segs:?}"));
+        assert_eq!((v.stress, v.pitch_role), (Some(1), 3), "{text}");
+    }
+    for text in ["They had left before our arrival.", "He had been working all day.", "The industry had become huge."] {
+        let segs = word_segs(text, "had");
+        let v = segs.iter().find(|s| base_of(&s.ipa) == "ə").unwrap_or_else(|| panic!("expected /ə/ for auxiliary 'had' in {text:?}: {segs:?}"));
+        assert_eq!(v.stress, Some(0), "{text}");
+    }
+}
+
+#[test]
+fn english_morphological_oov_suffixes_and_ideal_hiatus() {
+    use chimera::phonetics::english::{base_of, letter_to_sound};
+    let g = g2p();
+
+    assert_eq!(base_ipa(&g.word("slithered", false)), "slɪðɚd");
+    assert_eq!(base_ipa(&g.word("tutting", false)), "tʌtɪŋ");
+    let farces = base_ipa(&g.word("farces", false));
+    assert!(farces.starts_with("fɑɹs") && farces.ends_with('z') && farces.len() > "fɑɹsz".len(), "farces: {farces}");
+    assert_eq!(base_ipa(&g.word("decryption", false)), "dɪkɹɪpʃən");
+
+    let subgenre = g.word("subgenre", false);
+    assert_eq!(base_ipa(&subgenre[..3]), "sʌb");
+    assert_eq!(subgenre[1].stress, Some(2));
+    assert!(base_ipa(&subgenre).contains("ʒɑnɹə"), "subgenre: {}", base_ipa(&subgenre));
+
+    let gabonese = g.word("gabonese", false);
+    assert_eq!(base_ipa(&gabonese), "gʌbəniz");
+    let g_stresses: Vec<_> = gabonese.iter().filter_map(|s| s.stress).filter(|&st| matches!(st, 0 | 1 | 2)).collect();
+    let v_stresses: Vec<_> = gabonese
+        .iter()
+        .filter(|s| matches!(base_of(&s.ipa), "ʌ" | "ə" | "i"))
+        .filter_map(|s| s.stress)
+        .collect();
+    assert_eq!(v_stresses, vec![2, 0, 1], "gabonese stresses: {g_stresses:?}");
+    let g_lts = letter_to_sound("gabonese");
+    assert!(base_ipa(&g_lts).ends_with("iz") && g_lts.iter().rev().find(|s| base_of(&s.ipa) == "i").and_then(|s| s.stress) == Some(1));
+
+    let sotho = letter_to_sound("sotho");
+    assert!(base_ipa(&sotho).ends_with("oʊ"), "sotho: {}", base_ipa(&sotho));
+
+    // Unstressed word-initial diphthong after a vowel ("hardly ideal") gets a soft glottal separation,
+    // shorter than stressed hiatus ("river eats"), while citation "ideal" has no glottal stop.
+    assert!(!g.word("ideal", false).iter().any(|s| s.ipa == "ʔ"));
+    let soft_phrase = g.to_phrases("Hardly ideal.");
+    let soft_glot = soft_phrase[0].segments.iter().find(|s| s.ipa == "ʔ").expect("soft glottal before ideal");
+    let full_phrase = g.to_phrases("The river eats.");
+    let full_glot = full_phrase[0].segments.iter().find(|s| s.ipa == "ʔ").expect("glottal before eats");
+    assert!(soft_glot.dur.unwrap() < full_glot.dur.unwrap() - 0.010, "soft {:?} vs full {:?}", soft_glot.dur, full_glot.dur);
+}
+
+#[test]
+fn english_flap_onset_weak_for_coarticulation_and_tap_guard() {
+    use chimera::phonetics::english::base_of;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let word_segs = |text: &str, target: &str| {
+        g.to_phrases(text)
+            .into_iter()
+            .flat_map(|p| {
+                let mut words = p.words.into_iter();
+                p.segments
+                    .split_inclusive(|s| s.word_end == Some(true))
+                    .map(|slice| (words.next().unwrap_or_default(), slice.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .find(|(w, _)| w == target)
+            .map(|(_, s)| s)
+            .unwrap()
+    };
+
+    // Weak pre-consonantal "for" reduces to 2 segments [f, ɚ] with length 0.68; prevocalic & citation keep [f, ɔ, ɹ].
+    let for_weak = word_segs("Rated M for Mature.", "for");
+    assert_eq!(base_ipa(&for_weak), "fɚ");
+    assert_eq!(for_weak.len(), 2);
+    assert_eq!(for_weak[1].length, Some(0.68));
+    let for_prevoc = word_segs("Wait for apples.", "for");
+    assert_eq!(base_ipa(&for_prevoc), "fəɹ");
+    assert_eq!(for_prevoc.len(), 3);
+    assert!(for_prevoc.iter().all(|s| s.length.is_none()));
+    assert_eq!(base_ipa(&g.word("for", false)), "fɔɹ");
+
+    // Sentence-final "can" stays unreduced with terminal punctuation.
+    let final_can = word_segs("Catch as catch can.", "can");
+    assert_eq!(base_of(&final_can[1].ipa), "æ");
+    assert_eq!(final_can[1].stress, Some(1));
+    let modal_can = word_segs("I can go.", "can");
+    assert_eq!(modal_can[1].stress, Some(0));
+
+    let plan_for = |text: &str| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &PlanOptions { t0: 0.08, f0: Some(100.0), rate: Some(0.86), english_speech: true, ..Default::default() })
+    };
+
+    // Front velar coarticulation before front vowels ("catch"), absent before back vowels ("go").
+    assert!(plan_for("Catch as catch can.").gestures.iter().any(|ges| ges.label_str() == "velar-front"));
+    assert!(!plan_for("Go slow.").gestures.iter().any(|ges| ges.label_str() == "velar-front"));
+
+    // Cross-word labiodental release on following bilabial ("live by").
+    assert!(plan_for("Live by it.").gestures.iter().any(|ges| ges.label_str() == "bilab-clear-lab"));
+
+    // `tap-jaw` fires after open back/low vowel ("body") while non-open ("steady") keeps the calibrated tap alone.
+    assert!(plan_for("The body.").gestures.iter().any(|ges| ges.label_str() == "tap-jaw"));
+    assert!(!plan_for("Steady.").gestures.iter().any(|ges| ges.label_str() == "tap-jaw"));
+}
+
+#[test]
+fn english_prefix_coda_devoice_velum_coalesce_and_intervocalic_rules() {
+    use chimera::phonetics::english::base_of;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let word_segs = |text: &str, target: &str| {
+        g.to_phrases(text)
+            .into_iter()
+            .flat_map(|p| {
+                let mut words = p.words.into_iter();
+                p.segments
+                    .split_inclusive(|s| s.word_end == Some(true))
+                    .map(|slice| (words.next().unwrap_or_default(), slice.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .find(|(w, _)| w == target)
+            .map(|(_, s)| s)
+            .unwrap()
+    };
+    let plan_for = |text: &str| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &PlanOptions { t0: 0.08, f0: Some(100.0), rate: Some(0.86), english_speech: true, ..Default::default() })
+    };
+
+    // Productive negative `un-` keeps /ʌ/, while non-productive lexical `un-` stays reduced /ə/.
+    assert_eq!(base_of(&word_segs("The boy is untrustworthy.", "untrustworthy")[0].ipa), "ʌ");
+    for (sent, word) in [
+        ("Wait until tomorrow.", "until"),
+        ("Go unless busy.", "unless"),
+    ] {
+        assert_eq!(base_of(&word_segs(sent, word)[0].ipa), "ə", "{word}");
+    }
+
+    // Reduced `en-` prefix uses /ɪ/ in connected speech while citation word() keeps CMUdict /ɛ/.
+    assert_eq!(base_of(&word_segs("Why Born Enslaved.", "enslaved")[0].ipa), "ɪ");
+    assert_eq!(base_of(&g.word("enslaved", false)[0].ipa), "ɛ");
+    let enslaved_plan = plan_for("Why Born Enslaved.");
+    let enslaved_ih = enslaved_plan.segments.iter().find(|s| base_of(&s.ipa) == "ɪ").expect("enslaved /ɪ/");
+    assert!(enslaved_ih.t1 - enslaved_ih.t0 >= 0.068, "word-initial ɪ+N floor: {:.3}s", enslaved_ih.t1 - enslaved_ih.t0);
+
+    // CMUdict `re-` inconsistency aligns `revives` to stem `revive` (/ɪ/) in connected reading.
+    assert_eq!(base_of(&word_segs("Cold tea revives.", "revives")[1].ipa), "ɪ");
+    assert_eq!(base_of(&g.word("revives", false)[1].ipa), "i");
+
+    // Cross-word /t/ after /ɔ/ stays an unflapped alveolar stop (and compresses slightly), unlike "Got it."
+    let thought = word_segs("I thought about it.", "thought");
+    assert_eq!(base_of(&thought.last().unwrap().ipa), "t");
+    let got = word_segs("Got it.", "got");
+    assert_eq!(base_of(&got.last().unwrap().ipa), "ɾ");
+    let thought_plan = plan_for("I thought about it.");
+    let thought_t = thought_plan.segments.iter().find(|s| base_of(&s.ipa) == "t").unwrap();
+    let cite_plan = plan_for("Thought.");
+    let cite_t = cite_plan.segments.iter().find(|s| base_of(&s.ipa) == "t").unwrap();
+    assert!(thought_t.t1 - thought_t.t0 < (cite_t.t1 - cite_t.t0) * 0.80, "post-/ɔ/ t should compress: {:.3} vs {:.3}", thought_t.t1 - thought_t.t0, cite_t.t1 - cite_t.t0);
+
+    // Same-word `n z` seals velum early before the fricative; cross-word `n # ð` ("on the") does not.
+    let conv_plan = plan_for("Conventions.");
+    let conv_n = conv_plan.segments.iter().find(|s| base_of(&s.ipa) == "n").unwrap();
+    let conv_velum = conv_plan
+        .gestures
+        .iter()
+        .find(|ges| ges.label_str() == "velum" && (ges.t0 - (conv_n.t0 - 0.02)).abs() < 1e-3)
+        .expect("velum on conventions n");
+    assert!(conv_n.t1 - conv_velum.t1 >= 0.035, "same-word n+fricative velum should seal early: n.t1={} velum.t1={}", conv_n.t1, conv_velum.t1);
+    let on_the_plan = plan_for("On the floor.");
+    let on_n = on_the_plan.segments.iter().find(|s| base_of(&s.ipa) == "n").unwrap();
+    let on_velum = on_the_plan
+        .gestures
+        .iter()
+        .find(|ges| ges.label_str() == "velum" && (ges.t0 - (on_n.t0 - 0.02)).abs() < 1e-3)
+        .expect("velum on 'on' n");
+    assert!(on_n.t1 - on_velum.t1 < 0.025, "cross-word n#ð velum should not pre-seal at -38ms: on_n.t1={} velum.t1={}", on_n.t1, on_velum.t1);
+
+    // Progressive coda /z/ devoicing fires before voiceless stop ("considers taking"), not before fricative/vowel.
+    assert!(plan_for("Considers taking.").gestures.iter().any(|ges| ges.label_str() == "z-devoice"));
+    assert!(!plan_for("Gabonese stamps.").gestures.iter().any(|ges| ges.label_str() == "z-devoice"));
+    assert!(!plan_for("Hours of work.").gestures.iter().any(|ges| ges.label_str() == "z-devoice"));
+
+    // Close-vowel intervocalic /ð/ ("slithered") stays longer than open/mid-vowel /ð/ ("whether").
+    let slither_plan = plan_for("The snake slithered.");
+    let slither_dh = slither_plan.segments.iter().rfind(|s| base_of(&s.ipa) == "ð").unwrap();
+    let whether_plan = plan_for("Whether it rains.");
+    let whether_dh = whether_plan.segments.iter().find(|s| base_of(&s.ipa) == "ð").unwrap();
+    assert!(slither_dh.t1 - slither_dh.t0 > whether_dh.t1 - whether_dh.t0 + 0.015, "slither ð={:.3} vs whether ð={:.3}", slither_dh.t1 - slither_dh.t0, whether_dh.t1 - whether_dh.t0);
+
+    // Word-final s#V shortens after stops and lax monophthongs, keeping diphthong ("vice and") and n+stop ("elements of") guards intact.
+    let s_dur = |sent: &str, from_end: bool| {
+        let plan = plan_for(sent);
+        let seg = if from_end {
+            plan.segments.iter().rfind(|s| base_of(&s.ipa) == "s").unwrap()
+        } else {
+            plan.segments.iter().find(|s| base_of(&s.ipa) == "s").unwrap()
+        };
+        seg.t1 - seg.t0
+    };
+    let this_s = s_dur("This app fails.", false);
+    let assoc_s = s_dur("Associates and friends.", true);
+    let vice_s = s_dur("Vice and virtue.", false);
+    let elem_s = s_dur("Elements of style.", false);
+    assert!(this_s < vice_s - 0.015 && assoc_s < elem_s - 0.015, "this_s={this_s:.3} assoc_s={assoc_s:.3} vice_s={vice_s:.3} elem_s={elem_s:.3}");
+
+    // Post-nasal /d#t/ ("returned to") resists cross-word stop coalescence unlike post-vocalic "said to".
+    let d_dur = |sent: &str| {
+        let plan = plan_for(sent);
+        let seg = plan.segments.iter().find(|s| base_of(&s.ipa) == "d").unwrap();
+        seg.t1 - seg.t0
+    };
+    let ret_d = d_dur("Returned to work.");
+    let said_d = d_dur("Said to work.");
+    assert!(ret_d > said_d + 0.015, "returned d={ret_d:.3} vs said d={said_d:.3}");
+
+    // Word-initial primary-stressed /h/ after word-final schwa ("the heather") holds >= ~105ms base, longer than "to his".
+    let h_dur = |sent: &str| {
+        let plan = plan_for(sent);
+        let seg = plan.segments.iter().find(|s| base_of(&s.ipa) == "h").unwrap();
+        seg.t1 - seg.t0
+    };
+    let heather_h = h_dur("The heather grew.");
+    let his_h = h_dur("To his house.");
+    assert!(heather_h > his_h + 0.025, "heather h={heather_h:.3} vs to his h={his_h:.3}");
+}

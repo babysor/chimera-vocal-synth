@@ -152,6 +152,9 @@ const VOWELS: [&str; 18] = ["ɑ", "æ", "ʌ", "ə", "ɔ", "aʊ", "aɪ", "ɛ", "�
 fn is_vowel(ipa: &str) -> bool {
     VOWELS.contains(&base_of(ipa))
 }
+fn is_diphthong(ipa: &str) -> bool {
+    matches!(base_of(ipa), "aɪ" | "aʊ" | "ɔɪ" | "eɪ" | "oʊ")
+}
 /// Citation / no-context reading. The dictionary kept the rarer one of these six (verb "wind",
 /// past "read"); without a tag the common reading still wins, so `word()` stays as it was.
 fn legacy_homograph(w: &str) -> Option<&'static str> {
@@ -1246,6 +1249,114 @@ fn contextual_no(ws: &mut [Segment], said: &[String], tags: &[Pos], k: usize) {
     }
 }
 
+/// Restores a function-word vowel reduced to schwa back to full /æ/ (preserving any
+/// custom dictionary entry whose vowel was not reduced to /ə/).
+fn unreduce_ae(ws: &mut [Segment]) {
+    for s in ws.iter_mut() {
+        if is_vowel(&s.ipa) && base_of(&s.ipa) == "ə" {
+            s.ipa = variant_of("æ").to_string();
+        }
+    }
+}
+
+/// Demonstrative "that" (determiner, pronoun, or degree adverb) keeps its full /æ/ vowel
+/// and light stress; the complementizer/relative pronoun ("said that...", "things that...",
+/// "streak that glowed", "teaches us that humans") stays weak /ðət/. Non-final demonstrative
+/// "that" trims Klatt's long /æ/ (~188 ms) down to a crisp ~117 ms so it stays distinct from
+/// both "the" (/ðə/) and long content words like "last". Citation `word("that", true)` stays
+/// untouched.
+fn contextual_that(ws: &mut [Segment], said: &[String], tags: &[Pos], k: usize) {
+    let prev = k.checked_sub(1).and_then(|j| said.get(j)).map(String::as_str);
+    let prev_tag = k.checked_sub(1).and_then(|j| tags.get(j)).copied();
+    let next = said.get(k + 1).map(String::as_str);
+    let next_tag = tags.get(k + 1).copied();
+    let looks_plural_noun = next_tag == Some(Pos::Noun)
+        && next.is_some_and(|w| {
+            w.len() > 3
+                && w.ends_with('s')
+                && !w.ends_with("ss")
+                && !w.ends_with("us")
+                && !w.ends_with("is")
+                && !matches!(
+                    w,
+                    "news" | "series" | "species" | "lens" | "chaos" | "christmas" | "physics" | "politics" | "economics"
+                )
+        });
+    // Singular demonstrative "that" cannot modify a plural noun ("teaches us that humans"),
+    // nor a finite verb ("streak that glowed").
+    let det_head = next_tag.is_some_and(|t| matches!(t, Pos::Noun | Pos::Adj | Pos::Num))
+        && !(looks_plural_noun
+            && k > 0
+            && prev_tag != Some(Pos::Adp)
+            && !prev.is_some_and(|w| matches!(w, "all" | "half" | "both")));
+    let is_det = det_head
+        && (tags[k] == Pos::Det
+            || k == 0
+            || (prev_tag == Some(Pos::Adp) && !matches!(prev, Some("except" | "save" | "given")))
+            || prev.is_some_and(|w| matches!(w, "all" | "half" | "both")));
+    let is_adv = (tags[k] == Pos::Adv && next_tag.is_some_and(|t| matches!(t, Pos::Adj | Pos::Adv)))
+        || next.is_some_and(|w| listed(DEGREE_HEADS, w) || matches!(w, "bad" | "good" | "big" | "small" | "old" | "high" | "low"));
+    let is_dem_pron = k + 1 == said.len()
+        || (k == 0 && next_tag.is_some_and(|t| matches!(t, Pos::Aux | Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg)))
+        || (prev_tag == Some(Pos::Adp)
+            && !matches!(prev, Some("in" | "except" | "save" | "given"))
+            && matches!(tags[k], Pos::Det | Pos::Pron))
+        || (tags[k] == Pos::Pron
+            && prev_tag != Some(Pos::Noun)
+            && !prev.is_some_and(|w| {
+                matches!(w, "all" | "everything" | "anything" | "something" | "nothing" | "none" | "one" | "those")
+            })
+            && next_tag.is_some_and(|t| matches!(t, Pos::Aux | Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::Adp | Pos::Conj)));
+    if is_det || is_adv || is_dem_pron {
+        unreduce_ae(ws);
+        set_vowel_prosody(ws, 1, 3);
+        if k + 1 < said.len() {
+            scale_primary_vowel(ws, true, 0.62);
+        }
+    }
+}
+
+/// Demonstrative "this" keeps light stress in running speech (matching "these"/"those"
+/// without stealing nuclear pitch accent from the head noun). Before an initial /s/
+/// ("this solution", "this swallow"), its coda /s/ keeps a moderate share instead of
+/// collapsing into a single /s/ under cross-word coalescence. Citation `word("this", true)`
+/// stays untouched.
+fn contextual_this(ws: &mut [Segment], next_starts_s: bool) {
+    set_vowel_prosody(ws, 1, 3);
+    if next_starts_s
+        && let Some(last) = ws.last_mut()
+        && last.ipa == "s"
+        && last.length.is_none()
+    {
+        last.length = Some(0.68);
+    }
+}
+
+/// Lexical main-verb "had" ("I had a memo", "had school", "had to go") keeps its full /æ/
+/// vowel and light-verb stress (like "got"/"made"/"took"); past-perfect auxiliary "had"
+/// ("they had left", "had been", "had already gone") stays weak /həd/.
+fn contextual_had(ws: &mut [Segment], said: &[String], tags: &[Pos], k: usize) {
+    let Some(next) = said.get(k + 1).map(String::as_str) else { return };
+    let Some(next_tag) = tags.get(k + 1).copied() else { return };
+    if matches!(next_tag, Pos::VerbPast)
+        || matches!(next, "been" | "not" | "never" | "done" | "gone" | "seen" | "become" | "come" | "run")
+    {
+        return;
+    }
+    let nominal_obj = matches!(next_tag, Pos::Det | Pos::Noun | Pos::Adj | Pos::Num)
+        || next == "to"
+        || listed(
+            "no some any many much little few more most enough nothing something anything everything none one another such",
+            next,
+        )
+        || (tags[k] != Pos::Aux && matches!(next_tag, Pos::Pron | Pos::Adp));
+    if nominal_obj {
+        unreduce_ae(ws);
+        set_vowel_prosody(ws, 1, 3);
+        scale_primary_vowel(ws, true, 0.72);
+    }
+}
+
 /// Non-contrastive temporal, locative or discourse tails. "there" is intentionally absent
 /// (experiment 223).
 fn is_vague_adverb(w: &str) -> bool {
@@ -1543,10 +1654,11 @@ impl EnglishG2P {
                 // unfinished "We can..." still introduces more speech.
                 let final_can = w == "can"
                     && i + 1 == words.len()
-                    && listed("i you he she we they it", prev)
-                    && (delim == "." || !delim.is_empty() && delim.chars().all(|c| matches!(c, '!' | '?'))
-                        || delim.is_empty()
-                            && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
+                    && ((listed("i you he she we they it", prev)
+                        && delim.is_empty()
+                        && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
+                        || delim == "."
+                        || (!delim.is_empty() && delim.chars().all(|c| matches!(c, '!' | '?'))))
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "K AE1 N");
                 // Phrase-final stranded auxiliary: the complement is omitted, so the
                 // dictionary vowel stays full and stressed. "to be sure" / "will go"
@@ -1580,6 +1692,19 @@ impl EnglishG2P {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.ipa = variant_of("ə").to_string();
                     }
+                } else if said[k] == "for"
+                    && !focus_said[k]
+                    && spoken[k].len() == 3
+                    && spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| !is_vowel(&f.ipa))
+                {
+                    spoken[k].truncate(1);
+                    spoken[k].push(Segment {
+                        ipa: variant_of("ɚ").to_string(),
+                        stress: Some(0),
+                        length: Some(0.68),
+                        word_end: Some(true),
+                        ..Default::default()
+                    });
                 } else if said[k] == "there" && !focus_said[k] && there_unstressed(&said, &tags, k) {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(0);
@@ -1591,6 +1716,9 @@ impl EnglishG2P {
                     }
                 }
             }
+            let next_starts_s: Vec<bool> = (0..spoken.len())
+                .map(|k| spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| f.ipa == "s"))
+                .collect();
             for (k, ws) in spoken.iter_mut().enumerate() {
                 if focus_said[k] {
                     let at = ws.iter().position(|s| is_vowel(&s.ipa) && s.stress == Some(1)).or_else(|| ws.iter().position(|s| is_vowel(&s.ipa)));
@@ -1614,6 +1742,12 @@ impl EnglishG2P {
                     contextual_not(ws, &said, &tags, k);
                 } else if said[k] == "no" {
                     contextual_no(ws, &said, &tags, k);
+                } else if said[k] == "that" {
+                    contextual_that(ws, &said, &tags, k);
+                } else if said[k] == "this" {
+                    contextual_this(ws, next_starts_s[k]);
+                } else if said[k] == "had" {
+                    contextual_had(ws, &said, &tags, k);
                 }
             }
             apply_compounds(&mut spoken, &said, &tags);
@@ -1842,6 +1976,71 @@ impl EnglishG2P {
                     s.ipa = variant_of("ɐ").to_string();
                 }
             }
+            // Productive negative/reversive `un-` keeps full /ʌ/ quality (rather than schwa,
+            // which before /n/ in `untrustworthy` merges perceptually with "and").
+            if reduce
+                && let Some(rest) = clean.strip_prefix("un")
+                && rest.len() >= 2
+                && entry.starts_with("AH0 N ")
+                && !clean.starts_with("under")
+                && !matches!(
+                    clean,
+                    "unless"
+                        | "until"
+                        | "unto"
+                        | "uno"
+                        | "unify"
+                        | "union"
+                        | "unions"
+                        | "unison"
+                        | "unit"
+                        | "units"
+                        | "unite"
+                        | "united"
+                        | "unites"
+                )
+                && (self.dict.as_ref().is_some_and(|d| d.contains_key(rest)) || self.morphological(rest, 1).is_some())
+                && let Some(s) = segs.first_mut()
+                && base_of(&s.ipa) == "ə"
+            {
+                s.ipa = variant_of("ʌ").to_string();
+            }
+            // Unstressed word-initial `en-` (`EH0 N` before stem, e.g. enslaved/endure/enforce)
+            // undergoes the English weak-vowel raising to /ɪ/ before coda /n/; unreduced
+            // singing (`reduce == false`) preserves /ɛ/.
+            if reduce
+                && let Some(rest) = clean.strip_prefix("en")
+                && rest.len() >= 3
+                && entry.starts_with("EH0 N ")
+                && !matches!(clean, "ennui" | "enroute" | "enchilada" | "enrico" | "enrile" | "enrique")
+                && let Some(s) = segs.first_mut()
+                && base_of(&s.ipa) == "ɛ"
+            {
+                s.ipa = variant_of("ɪ").to_string();
+            }
+            // Inflected/derived `re-` entries in CMUdict (`revives`, `recedes`, `relieves`, `repeals`)
+            // sometimes annotate `R IY0` where the base dictionary stem (`revive`, `recede`, ...)
+            // uses `R IH0`; align in running speech so `tea revives` doesn't merge into `teary`.
+            if reduce
+                && clean.starts_with("re")
+                && entry.starts_with("R IY0 ")
+                && segs.get(1).is_some_and(|s| base_of(&s.ipa) == "i")
+                && let Some(dict) = self.dict.as_ref()
+            {
+                let has_ih_stem = ["s", "es", "ed", "d", "ing", "ly", "al", "als", "ment", "ments"].iter().any(|suf| {
+                    clean.strip_suffix(suf).is_some_and(|st| {
+                        let st_e = if matches!(*suf, "es" | "ed" | "ing" | "al" | "als") && !dict.contains_key(st) {
+                            format!("{st}e")
+                        } else {
+                            st.to_string()
+                        };
+                        dict.get(st).or_else(|| dict.get(st_e.as_str())).is_some_and(|e| e.starts_with("R IH0 "))
+                    })
+                });
+                if has_ih_stem {
+                    segs[1].ipa = variant_of("ɪ").to_string();
+                }
+            }
             return segs;
         }
         // hyphenated compounds (before possessive recovery so exact dictionary parts like
@@ -1860,6 +2059,11 @@ impl EnglishG2P {
         }
         // possessive `'s` / `s'` on a dictionary stem ("silicon's", "memory's", "womens'")
         if let Some(segs) = self.possessive(&lower, clean, pos) {
+            return segs;
+        }
+        // regular morphological derivation from a CMUdict stem (`slithered`, `tutting`, `farces`,
+        // `decryption`, `gabonese`, `subgenre`)
+        if let Some(segs) = self.morphological(clean, 0) {
             return segs;
         }
         letter_to_sound(clean)
@@ -1884,6 +2088,312 @@ impl EnglishG2P {
         append_s(&mut segs);
         Some(segs)
     }
+
+    fn lookup_stem(&self, stem: &str) -> Option<Vec<Segment>> {
+        if stem.len() < 2 || is_heteronym(stem) {
+            return None;
+        }
+        let dict = self.dict.as_ref()?;
+        let entry = legacy_homograph(stem).or_else(|| dict.get(stem).map(String::as_str))?;
+        (!entry.is_empty()).then(|| arpabet_to_segments(entry))
+    }
+
+    /// Resolves a bare/CVC stem before `-ed` or `-ing` (handling consonant doubling, silent `-e`,
+    /// and the heteronym / ambiguous non-CVC guards that protect `prised`, `seined`, `hayseed`).
+    fn resolve_cvc_stem(&self, base: &str) -> Option<Vec<Segment>> {
+        if base.len() < 2 || base.ends_with('e') {
+            return None;
+        }
+        let b = base.as_bytes();
+        let last = b[b.len() - 1];
+        let e_stem = format!("{base}e");
+        if is_heteronym(base) || is_heteronym(&e_stem) {
+            return None;
+        }
+        let doubled = b.len() >= 3 && last == b[b.len() - 2] && is_ascii_consonant(last);
+        let silent_e_first = is_ascii_vowel(b[b.len() - 2])
+            && is_ascii_consonant(last)
+            && !matches!(last, b'w' | b'x' | b'y')
+            && (b.len() < 3 || !is_ascii_vowel(b[b.len() - 3]));
+        if doubled {
+            if matches!(last, b'l' | b's' | b'f' | b'z') {
+                self.lookup_stem(base)
+                    .or_else(|| self.lookup_stem(&base[..base.len() - 1]))
+                    .or_else(|| self.lookup_stem(&e_stem))
+            } else {
+                self.lookup_stem(&base[..base.len() - 1])
+                    .or_else(|| self.lookup_stem(base))
+                    .or_else(|| self.lookup_stem(&e_stem))
+            }
+        } else if silent_e_first {
+            self.lookup_stem(&e_stem).or_else(|| {
+                let segs = self.lookup_stem(base)?;
+                let last_v = segs.iter().rev().find(|s| is_vowel(&s.ipa))?;
+                (last_v.stress == Some(0)).then_some(segs)
+            })
+        } else {
+            match (self.lookup_stem(base), self.lookup_stem(&e_stem)) {
+                (Some(a), Some(b)) if a != b => None,
+                (Some(a), _) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            }
+        }
+    }
+
+    /// Deterministic morphological decomposition against CMUdict stems before rule fallback:
+    /// `-s/-es/-ies`, `-ed/-ied/-eed`, `-ing/-ying/-cking`, `-ly/-ily/-ically`,
+    /// consonant+`t`+`ion`, `-ese`, and prefixes `sub-/de-/un-/re-`.
+    fn morphological(&self, clean: &str, depth: u8) -> Option<Vec<Segment>> {
+        let dict = self.dict.as_ref()?;
+        if depth > 0 {
+            if let Some(entry) = legacy_homograph(clean).or_else(|| dict.get(clean).map(String::as_str))
+                && !entry.is_empty()
+            {
+                return Some(arpabet_to_segments(entry));
+            }
+        }
+        if !clean.is_ascii() || clean.len() < 4 || !clean.bytes().all(|b| b.is_ascii_lowercase()) {
+            return None;
+        }
+        // -s / -es / -ies
+        if let Some(base) = clean.strip_suffix("ies")
+            && base.len() >= 2
+            && let Some(mut segs) = self.lookup_stem(&format!("{base}y"))
+        {
+            append_s(&mut segs);
+            return Some(segs);
+        }
+        if let Some(stem) = clean.strip_suffix('s')
+            && !clean.ends_with("ss")
+            && stem.len() >= 3
+            && let Some(mut segs) = self.lookup_stem(stem)
+        {
+            append_s(&mut segs);
+            return Some(segs);
+        }
+        if let Some(base) = clean.strip_suffix("es")
+            && !clean.ends_with("ees")
+            && base.len() >= 2
+        {
+            let b = base.as_bytes();
+            let stem_segs = self
+                .lookup_stem(base)
+                .filter(|segs| segs.last().is_some_and(|s| is_sibilant(&s.ipa) || is_vowel(&s.ipa)))
+                .or_else(|| {
+                    (b.len() >= 3 && b[b.len() - 1] == b[b.len() - 2] && matches!(b[b.len() - 1], b's' | b'z'))
+                        .then(|| self.lookup_stem(&base[..base.len() - 1]))
+                        .flatten()
+                        .filter(|segs| segs.last().is_some_and(|s| is_sibilant(&s.ipa)))
+                });
+            if let Some(mut segs) = stem_segs {
+                append_s(&mut segs);
+                return Some(segs);
+            }
+        }
+        // -ed / -ied / -eed
+        if let Some(base) = clean.strip_suffix("ied")
+            && base.len() >= 2
+            && let Some(mut segs) = self.lookup_stem(&format!("{base}y"))
+        {
+            append_ed(&mut segs);
+            return Some(segs);
+        }
+        if clean.ends_with("eed")
+            && clean.len() > 4
+            && let Some(mut segs) = self.lookup_stem(&clean[..clean.len() - 1])
+        {
+            append_ed(&mut segs);
+            return Some(segs);
+        }
+        if let Some(base) = clean.strip_suffix("ed")
+            && !clean.ends_with("eed")
+            && let Some(mut segs) = self.resolve_cvc_stem(base)
+        {
+            append_ed(&mut segs);
+            return Some(segs);
+        }
+        // -ing / -ying / -cking
+        if let Some(base) = clean.strip_suffix("ying")
+            && base.len() >= 2
+            && let Some(mut segs) = self.lookup_stem(&format!("{base}ie"))
+        {
+            push_seg(&mut segs, variant_of("ɪ"));
+            push_seg(&mut segs, "ŋ");
+            return Some(segs);
+        }
+        if clean.ends_with("cking")
+            && clean.len() > 6
+            && let Some(mut segs) = self.lookup_stem(&clean[..clean.len() - 4])
+        {
+            push_seg(&mut segs, variant_of("ɪ"));
+            push_seg(&mut segs, "ŋ");
+            return Some(segs);
+        }
+        if let Some(base) = clean.strip_suffix("ing")
+            && let Some(mut segs) = self.resolve_cvc_stem(base)
+        {
+            push_seg(&mut segs, variant_of("ɪ"));
+            push_seg(&mut segs, "ŋ");
+            return Some(segs);
+        }
+        // -ly / -ily / -ically
+        if let Some(base) = clean.strip_suffix("ically")
+            && base.len() >= 3
+            && let Some(mut segs) = self.lookup_stem(&format!("{base}ic"))
+        {
+            push_seg(&mut segs, "l");
+            push_seg(&mut segs, variant_of("i"));
+            return Some(segs);
+        }
+        if let Some(base) = clean.strip_suffix("ily")
+            && base.len() >= 2
+            && let Some(mut segs) = self.lookup_stem(&format!("{base}y"))
+        {
+            push_seg(&mut segs, "l");
+            push_seg(&mut segs, variant_of("i"));
+            return Some(segs);
+        }
+        if let Some(base) = clean.strip_suffix("ly")
+            && base.len() >= 2
+        {
+            if matches!(base.as_bytes().last(), Some(b'b' | b'p' | b't' | b'd' | b'g' | b'k'))
+                && let Some(mut segs) = self.lookup_stem(&format!("{base}e"))
+                && segs.len() >= 2
+                && base_of(&segs[segs.len() - 2].ipa) == "ə"
+                && segs[segs.len() - 1].ipa == "l"
+            {
+                segs.truncate(segs.len() - 2);
+                push_seg(&mut segs, "l");
+                push_seg(&mut segs, variant_of("i"));
+                return Some(segs);
+            }
+            if let Some(mut segs) = self.lookup_stem(base) {
+                if !(base.ends_with('l') && segs.last().is_some_and(|s| s.ipa == "l")) {
+                    push_seg(&mut segs, "l");
+                }
+                push_seg(&mut segs, variant_of("i"));
+                return Some(segs);
+            }
+        }
+        // consonant + t + ion ("crypt" -> "cryption" for "decryption")
+        if clean.ends_with("tion")
+            && clean.len() > 6
+            && is_ascii_consonant(clean.as_bytes()[clean.len() - 5])
+            && let Some(mut segs) = self.lookup_stem(&clean[..clean.len() - 3])
+            && segs.last().is_some_and(|s| s.ipa == "t")
+        {
+            segs.pop();
+            let affr = segs.last().is_some_and(|s| s.ipa == "s");
+            if affr {
+                segs.pop();
+                push_seg(&mut segs, "tʃ");
+            } else {
+                push_seg(&mut segs, "ʃ");
+            }
+            push_seg(&mut segs, variant_of("ə"));
+            push_seg(&mut segs, "n");
+            return Some(segs);
+        }
+        // -ese ("gabon" -> "gabonese")
+        if let Some(base) = clean.strip_suffix("ese")
+            && base.len() >= 3
+        {
+            let stem_segs = self.lookup_stem(base).or_else(|| self.lookup_stem(&format!("{base}e"))).or_else(|| {
+                let mut s = self.lookup_stem(&format!("{base}a"))?;
+                if s.last().is_some_and(|seg| is_vowel(&seg.ipa) && seg.stress == Some(0)) {
+                    s.pop();
+                }
+                Some(s)
+            });
+            if let Some(mut segs) = stem_segs {
+                let v_idxs: Vec<usize> = segs.iter().enumerate().filter(|(_, s)| is_vowel(&s.ipa)).map(|(idx, _)| idx).collect();
+                if v_idxs.len() >= 2 && segs[*v_idxs.last().unwrap()].stress == Some(1) {
+                    // Oxytone stem ("ga-BON" -> "ga-bə-NESE"): reduce the pre-tonic vowel
+                    // immediately before `-ese` so it does not steal duration/prominence.
+                    let last_v = *v_idxs.last().unwrap();
+                    if let Some(r) = reduce_vowel(&segs[last_v].ipa) {
+                        segs[last_v].ipa = r.to_string();
+                    }
+                    segs[last_v].stress = Some(0);
+                    let first_v = v_idxs[0];
+                    if base_of(&segs[first_v].ipa) == "ə" {
+                        segs[first_v].ipa = variant_of("ʌ").to_string();
+                    }
+                    segs[first_v].stress = Some(2);
+                } else {
+                    for s in segs.iter_mut() {
+                        if is_vowel(&s.ipa) && s.stress == Some(1) {
+                            s.stress = Some(2);
+                        }
+                    }
+                }
+                segs.push(Segment { ipa: variant_of("i").to_string(), stress: Some(1), ..Default::default() });
+                push_seg(&mut segs, "z");
+                return Some(segs);
+            }
+        }
+        // common prefixes sub- / de- / un- / re- (one layer over stem or inflected stem)
+        if depth == 0 {
+            for (pref, phones) in [
+                ("sub", &["s", "ʌ", "b"][..]),
+                ("de", &["d", "ɪ"][..]),
+                ("un", &["ʌ", "n"][..]),
+                ("re", &["ɹ", "i"][..]),
+            ] {
+                if let Some(rest) = clean.strip_prefix(pref)
+                    && rest.len() >= 3
+                    && let Some(mut tail) = self.morphological(rest, depth + 1)
+                {
+                    let mut out = Vec::with_capacity(phones.len() + tail.len());
+                    for (idx, &ph) in phones.iter().enumerate() {
+                        let ph = if pref == "de" && idx == 1 && is_ascii_vowel(rest.as_bytes()[0]) {
+                            "i"
+                        } else {
+                            ph
+                        };
+                        let ipa = variant_of(ph).to_string();
+                        let stress = if pref == "sub" && is_vowel(ph) { Some(2) } else { Some(0) };
+                        out.push(Segment { ipa, stress, ..Default::default() });
+                    }
+                    out.append(&mut tail);
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Known English heteronyms whose CMUdict entry stores only one reading; morphological stripping
+/// skips them so inflections missing from CMUdict (`teared`, `consorts`) keep rule behavior.
+fn is_heteronym(stem: &str) -> bool {
+    matches!(
+        stem,
+        "tear"
+            | "wind"
+            | "lead"
+            | "read"
+            | "wound"
+            | "bow"
+            | "row"
+            | "sow"
+            | "live"
+            | "close"
+            | "use"
+            | "consort"
+            | "present"
+            | "record"
+            | "dove"
+            | "bass"
+    )
+}
+
+fn is_ascii_vowel(b: u8) -> bool {
+    matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y')
+}
+
+fn is_ascii_consonant(b: u8) -> bool {
+    b.is_ascii_lowercase() && !is_ascii_vowel(b)
 }
 
 fn is_sibilant(ipa: &str) -> bool {
@@ -1904,6 +2414,20 @@ fn append_s(segs: &mut Vec<Segment>) {
         }
         Some("p" | "t" | "k" | "f" | "θ") => push_seg(segs, "s"),
         Some(_) => push_seg(segs, "z"),
+        None => {}
+    }
+}
+
+/// Appends the English `-ed` voicing allomorph: /ɪd/ after /t d/, /t/ after voiceless
+/// obstruents, /d/ otherwise.
+fn append_ed(segs: &mut Vec<Segment>) {
+    match segs.last().map(|s| s.ipa.as_str()) {
+        Some("t" | "d") => {
+            push_seg(segs, variant_of("ɪ"));
+            push_seg(segs, "d");
+        }
+        Some("p" | "k" | "f" | "θ" | "s" | "ʃ" | "tʃ") => push_seg(segs, "t"),
+        Some(_) => push_seg(segs, "d"),
         None => {}
     }
 }
@@ -1994,9 +2518,14 @@ fn apply_allophones(segs: &mut Vec<Segment>) {
         // reduced vowel ("got it", "at a", "put it"): a full vowel keeps /t d/
         // ("slid on"). Word-initial stops stay stops ("were disputing").
         let next_reduced = licenses_cross_word_flap(&next.ipa);
+        let prev_retracted_ao = base_of(&prev.ipa) == "ɔ";
         let s = &mut segs[i];
         let cross_word_full = s.word_end == Some(true) && !next_reduced;
-        if (s.ipa == "t" || s.ipa == "d") && pv && nv && !next_stressed && !prev_word_end && !s.component_start && !cross_word_full {
+        // Cross-word voiceless /t/ after low-back /ɔ/ ("thought about", "bought a") fails
+        // alveolar tap seal behind the retracted dorsum (`minA ~ 0.12`, sounding like /l/);
+        // keep a crisp light /t/ across the boundary while leaving same-word /ɾ/ ("water") intact.
+        let cross_word_back_ao_t = s.word_end == Some(true) && s.ipa == "t" && prev_retracted_ao;
+        if (s.ipa == "t" || s.ipa == "d") && pv && nv && !next_stressed && !prev_word_end && !s.component_start && !cross_word_full && !cross_word_back_ao_t {
             s.ipa = "ɾ".into();
         }
     }
@@ -2067,10 +2596,15 @@ fn apply_vowel_junctures(phrase: &mut Phrase, weak_article: bool) {
             vowel.ipa = variant_of("i").to_owned();
         }
         start = i;
-        if before_vowel && is_vowel(&segs[i - 1].ipa) && matches!(segs[i].stress, Some(1) | Some(2)) {
+        if before_vowel
+            && is_vowel(&segs[i - 1].ipa)
+            && (matches!(segs[i].stress, Some(1) | Some(2)) || is_diphthong(&segs[i].ipa))
+        {
             // A word ending in an unstressed vowel can still carry an earlier
-            // stress ("river eats"). Keep its full glottal attack.
-            at.push((i, previous_word_all_unstressed(segs, i)));
+            // stress ("river eats"). Keep its full glottal attack. An unstressed
+            // word-initial diphthong ("hardly ideal") gets a soft separation so
+            // the preceding vowel does not swallow the onglide.
+            at.push((i, segs[i].stress == Some(0) || previous_word_all_unstressed(segs, i)));
         }
     }
     for (i, soft) in at.into_iter().rev() {
@@ -2187,7 +2721,7 @@ type Rule = (&'static str, &'static str, &'static str, &'static str);
 #[rustfmt::skip]
 const RULES: &[Rule] = &[
     ("", "tion", "", "ʃ ə n"), ("", "sion", "", "ʒ ə n"), ("", "ture", "", "tʃ ɚ"), ("", "ough", "#", "oʊ"), ("", "augh", "", "ɔ"),
-    ("", "igh", "", "aɪ"), ("", "eigh", "", "eɪ"), ("", "tch", "", "tʃ"), ("", "dge", "", "dʒ"), ("", "sch", "", "s k"),
+    ("", "igh", "", "aɪ"), ("", "eigh", "", "eɪ"), ("", "tch", "", "tʃ"), ("", "dge", "", "dʒ"), ("", "sch", "", "s k"), ("", "ese", "#", "i z"),
     ("", "ch", "", "tʃ"), ("", "sh", "", "ʃ"), ("", "th", "", "θ"), ("", "ph", "", "f"), ("", "wh", "", "w"), ("", "ck", "", "k"),
     ("", "ng", "#", "ŋ"), ("", "ng", "", "ŋ g"), ("", "qu", "", "k w"), ("#", "kn", "", "n"), ("#", "wr", "", "ɹ"), ("", "gh", "", ""),
     ("", "ee", "", "i"), ("", "ea", "", "i"), ("", "oo", "", "u"), ("", "ou", "", "aʊ"), ("", "ow", "#", "oʊ"), ("", "ow", "", "aʊ"),
@@ -2195,8 +2729,8 @@ const RULES: &[Rule] = &[
     ("", "ie", "#", "aɪ"), ("", "ie", "", "i"), ("", "ei", "", "eɪ"), ("", "ey", "#", "i"), ("", "oa", "", "oʊ"), ("", "ue", "#", "u"),
     ("", "er", "#", "ɚ"), ("", "er", "C", "ɝ"), ("", "ir", "", "ɝ"), ("", "ur", "", "ɝ"), ("", "or", "", "ɔ ɹ"), ("", "ar", "", "ɑ ɹ"),
     ("", "le", "#", "ə ɫ"), ("", "ed", "#", "d"), ("", "es", "#", "z"), ("C", "s", "#", "s"), ("V", "s", "#", "z"), ("", "y", "#", "i"),
-    ("#", "y", "", "j"), ("C", "y", "", "aɪ"), ("", "e", "#", ""),
-    ("", "a", "CV", "eɪ"), ("", "a", "", "æ"), ("", "e", "", "ɛ"), ("", "i", "CV", "aɪ"), ("", "i", "", "ɪ"), ("", "o", "CV", "oʊ"),
+    ("#", "y", "", "j"), ("C", "y", "CC", "ɪ"), ("C", "y", "C#", "ɪ"), ("C", "y", "", "aɪ"), ("", "e", "#", ""),
+    ("", "a", "CV", "eɪ"), ("", "a", "", "æ"), ("", "e", "", "ɛ"), ("", "i", "CV", "aɪ"), ("", "i", "", "ɪ"), ("", "o", "#", "oʊ"), ("", "o", "CV", "oʊ"),
     ("", "o", "", "ɑ"), ("", "u", "CV", "u"), ("", "u", "", "ʌ"), ("", "y", "", "ɪ"),
     ("", "c", "e", "s"), ("", "c", "i", "s"), ("", "c", "y", "s"), ("", "c", "", "k"), ("", "g", "e", "dʒ"), ("", "g", "i", "dʒ"), ("", "g", "", "g"),
     ("", "x", "", "k s"), ("", "j", "", "dʒ"), ("", "q", "", "k"), ("", "b", "", "b"), ("", "d", "", "d"), ("", "f", "", "f"), ("", "h", "", "h"),
@@ -2240,6 +2774,7 @@ fn starts_with_at(word: &[u16], i: usize, g: &str) -> bool {
     word.len() >= i + g.len() && word[i..i + g.len()].iter().zip(g).all(|(a, b)| *a == *b as u16)
 }
 pub fn letter_to_sound(word: &str) -> Vec<Segment> {
+    let orig = word;
     let word: Vec<u16> = word.encode_utf16().collect();
     let mut phones: Vec<&'static str> = Vec::new();
     let mut i = 0usize;
@@ -2266,17 +2801,21 @@ pub fn letter_to_sound(word: &str) -> Vec<Segment> {
             i += 1;
         }
     }
-    // stress the first vowel (crude but serviceable)
-    let mut stressed = false;
+    let vowel_idxs: Vec<usize> = phones.iter().enumerate().filter(|(_, ipa)| is_vowel(ipa)).map(|(idx, _)| idx).collect();
+    let stress_at = if orig.ends_with("ese") && orig.len() >= 6 {
+        vowel_idxs.last().copied()
+    } else if (orig.ends_with("tion") || orig.ends_with("sion")) && orig.len() > 6 && vowel_idxs.len() >= 2 {
+        Some(vowel_idxs[vowel_idxs.len() - 2])
+    } else {
+        vowel_idxs.first().copied()
+    };
     phones
         .into_iter()
-        .map(|ipa| {
+        .enumerate()
+        .map(|(idx, ipa)| {
             let v = is_vowel(ipa);
-            let seg = Segment { ipa: ipa.to_string(), stress: Some(if v && !stressed { 1 } else { 0 }), ..Default::default() };
-            if v {
-                stressed = true;
-            }
-            seg
+            let s = if v && stress_at == Some(idx) { 1 } else { 0 };
+            Segment { ipa: ipa.to_string(), stress: Some(s), ..Default::default() }
         })
         .collect()
 }

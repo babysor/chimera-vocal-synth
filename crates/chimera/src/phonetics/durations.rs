@@ -335,7 +335,7 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                     p *= 0.8; // polysyllabic shortening
                 }
                 if stress == 0 {
-                    if connected_en && !between_vl && !link_rhotic {
+                    if connected_en && !between_vl && !link_rhotic && !(is_diphthong(&s.ipa) && word_has_stress[word[i]]) {
                         min *= EN_UNSTRESSED_MIN;
                         p *= scale.unstressed.unwrap_or(EN_UNSTRESSED_P);
                         if !word_has_stress[word[i]] {
@@ -383,11 +383,12 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                         p *= EN_SONORANT_FORTIS;
                     }
                 }
-                // vowel next to vowel
-                if i + 1 < n && inf[i + 1].vowel {
+                // vowel next to vowel (same word when reading connected English: cross-word hiatus uses `ʔ` when stressed,
+                // and must not crush an unstressed word-initial diphthong like "hardly ideal")
+                if i + 1 < n && (!(connected_en && reading_english) || word[i + 1] == word[i]) && inf[i + 1].vowel {
                     p *= 1.2;
                 }
-                if i > 0 && inf[i - 1].vowel {
+                if i > 0 && (!(connected_en && reading_english) || word[i - 1] == word[i]) && inf[i - 1].vowel {
                     p *= 0.7;
                 }
                 let mut d = min + (inh - min) * p;
@@ -437,6 +438,22 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 {
                     d = SHORT_SCHWA_AFTER_FORTIS_MS;
                 }
+            if english_speech
+                && reading_english
+                && connected_en
+                && s.ipa.starts_with('ɪ')
+                && stress == 0
+                && i > 0
+                && word[i - 1] != word[i]
+                && i + 1 < n
+                && word[i + 1] == word[i]
+                && inf[i + 1].manner == Some(Manner::Nasal)
+                && s.dur.is_none()
+                && s.length.is_none()
+                && d < 66.0
+            {
+                d = 66.0;
+            }
                 return d / 1000.0;
             }
             // consonants
@@ -474,6 +491,75 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             if english_speech && s.ipa == "ʒ" && s.word_end == Some(true) {
                 d *= 1.40;
             }
+            // Spoken English word-medial intervocalic /ð/ (`slithered`) at Klatt's 50 ms base
+            // (~54 ms at 0.86 rate) leaves the tongue tip short of the dental constriction;
+            // keeping ~64 ms pre-rate lets the teeth slit form while leaving `the`/`this`/post-stop /ð/ untouched.
+            if english_speech
+                && reading_english
+                && word_start.len() > 1
+                && s.ipa == "ð"
+                && i > 0
+                && i + 1 < n
+                && word[i - 1] == word[i]
+                && word[i + 1] == word[i]
+                && inf[i - 1].vowel
+                && matches!(super::english::base_of(&segs[i - 1].ipa), "i" | "ɪ" | "u" | "ʊ")
+                && inf[i + 1].vowel
+                && s.dur.is_none()
+                && s.length.is_none()
+            {
+                d = d.max(64.0);
+            }
+            // Cross-word /t/ after /ɔ/ before a reduced vowel (`thought about`): lighten stop hold
+            // to match conversational boundary timing without relapping into /l/.
+            if english_speech
+                && reading_english
+                && word_start.len() > 1
+                && s.ipa == "t"
+                && s.word_end == Some(true)
+                && i > 0
+                && i + 1 < n
+                && super::english::base_of(&segs[i - 1].ipa) == "ɔ"
+                && inf[i + 1].vowel
+                && segs[i + 1].stress == Some(0)
+                && s.dur.is_none()
+                && s.length.is_none()
+            {
+                d *= 0.68;
+            }
+            // Word-final coda /z/ after a same-word sonorant (`conventions`, `textiles`) loses
+            // turbulence under cluster + weak-coda compression; restore ~84–93 ms so plurals stay distinct.
+            if english_speech
+                && reading_english
+                && connected_en
+                && s.ipa == "z"
+                && s.word_end == Some(true)
+                && i > 0
+                && word[i - 1] == word[i]
+                && matches!(inf[i - 1].manner, Some(Manner::Nasal | Manner::Lateral | Manner::Approximant))
+                && s.dur.is_none()
+                && s.length.is_none()
+            {
+                d *= 1.32;
+            }
+            // Word-initial /h/ before a primary-stressed vowel after a preceding schwa (`the heather`)
+            // needs full aspiration span after lip unrounding so early rounded friction does not read
+            // as /w/ (leaving unstressed `to his` untouched).
+            if english_speech
+                && reading_english
+                && connected_en
+                && matches!(s.ipa.as_str(), "h" | "ɦ")
+                && i > 0
+                && word[i - 1] != word[i]
+                && super::english::base_of(&segs[i - 1].ipa) == "ə"
+                && i + 1 < n
+                && word[i + 1] == word[i]
+                && segs[i + 1].stress == Some(1)
+                && s.dur.is_none()
+                && s.length.is_none()
+            {
+                d = d.max(105.0);
+            }
             d / 1000.0
         })
         .collect();
@@ -510,6 +596,32 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
     // `reading_english` is false). An explicit `dur` or `length` keeps its span.
     let connected_en = english_speech && word_start.len() > 1;
     if connected_en && reading_english {
+        // Word-final /s/ before a vowel-initial word (`associates and`, `tastes off`, `this app`):
+        // trimming from full 105 ms onset length avoids resyllabifying onto the next word,
+        // while preserving /nts # V/ (`elements of`) and post-diphthong /s/ (`vice and`).
+        for i in 0..n.saturating_sub(1) {
+            if word[i] != word[i + 1]
+                && segs[i].ipa == "s"
+                && inf[i + 1].vowel
+                && segs[i].dur.is_none()
+                && segs[i].length.is_none()
+            {
+                let post_stop = i > 0
+                    && word[i - 1] == word[i]
+                    && inf[i - 1].manner == Some(Manner::Stop)
+                    && !(i >= 2 && word[i - 2] == word[i] && inf[i - 2].manner == Some(Manner::Nasal));
+                let post_lax_mono = i > 0
+                    && word[i - 1] == word[i]
+                    && inf[i - 1].vowel
+                    && !(i >= 2 && word[i - 2] == word[i] && inf[i - 2].vowel)
+                    && matches!(super::english::base_of(&segs[i - 1].ipa), "ɪ" | "ɛ" | "æ" | "ʌ" | "ə" | "ɐ");
+                if post_stop {
+                    durs[i] *= 0.64;
+                } else if post_lax_mono {
+                    durs[i] *= 0.74;
+                }
+            }
+        }
         for i in 0..n.saturating_sub(1) {
             if word[i] == word[i + 1] || inf[i].vowel || inf[i + 1].vowel {
                 continue;
@@ -517,7 +629,11 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             if segs[i].dur.is_some() || segs[i + 1].dur.is_some() || segs[i].length.is_some() || segs[i + 1].length.is_some() {
                 continue;
             }
-            let Some((f0, f1)) = cross_word_coalesce(inf[i].manner, inf[i + 1].manner, coalesce_base(&segs[i].ipa), coalesce_base(&segs[i + 1].ipa)) else {
+            let (b0, b1) = (coalesce_base(&segs[i].ipa), coalesce_base(&segs[i + 1].ipa));
+            if (b0, b1) == ("d", "t") && i > 0 && word[i - 1] == word[i] && inf[i - 1].manner == Some(Manner::Nasal) {
+                continue;
+            }
+            let Some((f0, f1)) = cross_word_coalesce(inf[i].manner, inf[i + 1].manner, b0, b1) else {
                 continue;
             };
             durs[i] *= f0;
