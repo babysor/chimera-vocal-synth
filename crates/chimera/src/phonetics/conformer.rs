@@ -1080,26 +1080,87 @@ impl ConformerModel {
                 plan.gestures = kept;
             }
         }
-        // Gentle statement-final breath taper (triggers Birkholz-Titze zipper glottis natural tail creak)
-        if (cfg.end_br - 1.0).abs() > 1e-4 && !has_q && plan.end > 0.45 {
-            let t_start = (plan.end - 0.220).max(0.20);
-            let span = (plan.end - t_start).max(0.05);
-            for g in plan.gestures.iter_mut() {
-                if g.label_str() == "burst-breath" {
-                    continue;
-                }
-                if let Some(bv) = g.targets.get(ControlKey::BREATH) {
-                    let tm = 0.5 * (g.t0 + g.t1);
-                    if tm > t_start {
-                        let u = ((tm - t_start) / span).clamp(0.0, 1.0);
-                        let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
-                        let mul = 1.0 + (cfg.end_br - 1.0) * s;
-                        g.targets.set(ControlKey::BREATH, bv * mul);
-                    }
-                }
+        // Gentle statement-final breath taper (splits phrase-long carrier "breath" over the final 220 ms
+        // so Birkholz-Titze zipper glottis natural tail creak actually engages without touching earlier speech)
+        apply_statement_end_breath_taper(plan, cfg.end_br, has_q);
+        true
+    }
+}
+
+/// Apply a smooth cosine statement-final breath taper over the last 220 ms of `plan`.
+/// Splits phrase-long carrier `BREATH` gestures (> 120 ms) into an untouched prefix plus smooth 25 ms
+/// partition-of-unity knots across `[t_start .. g.t1]`, avoiding the midpoint bug where phrase-long
+/// carriers were missed completely. Leaves `burst-breath` and `v-support` untouched.
+fn apply_statement_end_breath_taper(plan: &mut Plan, end_br: f64, has_q: bool) {
+    if (end_br - 1.0).abs() <= 1e-4 || has_q || plan.end <= 0.45 {
+        return;
+    }
+    let t_start = (plan.end - 0.220).max(0.20);
+    let span = (plan.end - t_start).max(0.05);
+    let eval_mul = |t: f64| -> f64 {
+        if t <= t_start {
+            1.0
+        } else {
+            let u = ((t - t_start) / span).clamp(0.0, 1.0);
+            let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
+            (1.0 + (end_br - 1.0) * s).clamp(0.70, 1.35)
+        }
+    };
+
+    let mut extra: Vec<Gesture> = Vec::new();
+    let mut drop_idx: Vec<bool> = vec![false; plan.gestures.len()];
+    for (gi, g) in plan.gestures.iter_mut().enumerate() {
+        let lb = g.label_str();
+        if lb == "burst-breath" || lb == "v-support" {
+            continue;
+        }
+        let Some(bv) = g.targets.get(ControlKey::BREATH) else { continue };
+        let dur = g.t1 - g.t0;
+        if dur > 0.12 && g.t1 > t_start {
+            let dt = 0.025f64;
+            let split_a = t_start.max(g.t0);
+            let tail_dur = (g.t1 - split_a).max(1e-4);
+            let n_steps = ((tail_dur / dt).round() as usize).max(2);
+            let step = tail_dur / n_steps as f64;
+            if split_a > g.t0 + 1e-4 {
+                let mut pre = g.clone();
+                pre.t1 = split_a;
+                pre.ramp_out = step;
+                extra.push(pre);
+            }
+            for k in 0..=n_steps {
+                let tk = split_a + step * k as f64;
+                let r_in = if k == 0 {
+                    if split_a > g.t0 + 1e-4 { step } else { g.ramp_in }
+                } else {
+                    step
+                };
+                let r_out = if k == n_steps { g.ramp_out } else { step };
+                let mut gk = g.clone();
+                gk.t0 = tk;
+                gk.t1 = tk;
+                gk.ramp_in = r_in;
+                gk.ramp_out = r_out;
+                gk.targets.set(ControlKey::BREATH, bv * eval_mul(tk));
+                extra.push(gk);
+            }
+            drop_idx[gi] = true;
+        } else {
+            let tm = 0.5 * (g.t0 + g.t1);
+            if tm > t_start {
+                g.targets.set(ControlKey::BREATH, bv * eval_mul(tm));
             }
         }
-        true
+    }
+    if !extra.is_empty() {
+        let mut kept = Vec::with_capacity(plan.gestures.len() + extra.len());
+        for (gi, g) in plan.gestures.drain(..).enumerate() {
+            if !drop_idx[gi] {
+                kept.push(g);
+            }
+        }
+        kept.extend(extra);
+        plan.gestures = kept;
     }
 }
 
@@ -1611,23 +1672,6 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
         }
     }
     if let Some(end_br) = ov.end_br {
-        if (end_br - 1.0).abs() > 1e-4 && !ov.has_q && plan.end > 0.45 {
-            let t_start = (plan.end - 0.220).max(0.20);
-            let span = (plan.end - t_start).max(0.05);
-            for g in plan.gestures.iter_mut() {
-                if g.label_str() == "burst-breath" {
-                    continue;
-                }
-                if let Some(bv) = g.targets.get(ControlKey::BREATH) {
-                    let tm = 0.5 * (g.t0 + g.t1);
-                    if tm > t_start {
-                        let u = ((tm - t_start) / span).clamp(0.0, 1.0);
-                        let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
-                        let mul = 1.0 + (end_br - 1.0) * s;
-                        g.targets.set(ControlKey::BREATH, bv * mul);
-                    }
-                }
-            }
-        }
+        apply_statement_end_breath_taper(plan, end_br, ov.has_q);
     }
 }

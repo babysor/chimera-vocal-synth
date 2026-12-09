@@ -108,3 +108,47 @@ fn conformer_plan_renders_stably_at_16k_and_48k() {
         assert!(peak > 0.01 && peak < 2.5, "unexpected peak {peak} at fs={fs}");
     }
 }
+
+#[test]
+fn statement_end_breath_taper_splits_phrase_carrier_without_touching_midpoint() {
+    use chimera::control::score::GestureScore;
+    use chimera::phonetics::conformer::{ExternalProsodyOverride, apply_external_override};
+
+    let (_, g2p) = load_model_and_g2p();
+    // Ends on a voiced vowel (no final stop burst-breath) so tail carrier taper is directly observable.
+    let phrases = g2p.to_phrases("Still they betrayed no intention to stay.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let base_plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(84.5), rate: Some(1.18), english_speech: true, ..Default::default() },
+    );
+    let mut tapered = base_plan.clone();
+    apply_external_override(
+        &mut tapered,
+        &ExternalProsodyOverride { end_br: Some(0.84), has_q: false, ..Default::default() },
+    );
+
+    let mut s_base = GestureScore::new();
+    s_base.add_all(&base_plan.gestures);
+    let mut s_tap = GestureScore::new();
+    s_tap.add_all(&tapered.gestures);
+
+    let t_mid = 0.5 * base_plan.end;
+    let b_mid_base = s_base.blend(ControlKey::BREATH, t_mid).value;
+    let b_mid_tap = s_tap.blend(ControlKey::BREATH, t_mid).value;
+    assert!(
+        (b_mid_tap - b_mid_base).abs() < 1e-6,
+        "midpoint breath must stay untouched: base={b_mid_base} tap={b_mid_tap}"
+    );
+
+    let t_tail = base_plan.end - 0.02;
+    let b_tail_base = s_base.blend(ControlKey::BREATH, t_tail).value;
+    let b_tail_tap = s_tap.blend(ControlKey::BREATH, t_tail).value;
+    assert!(
+        b_tail_tap < b_tail_base * 0.90,
+        "tail carrier breath must actually taper: base={b_tail_base} tap={b_tail_tap}"
+    );
+}

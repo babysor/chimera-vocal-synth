@@ -90,7 +90,7 @@ class G384Engine:
         self.cfg = dict(
             a_macro=0.78, macro_sigma=0.26, a_f0=0.58, a_f0_str=0.34,
             slope_gain=0.66, f0_gain=1.16, post_ac_gain=1.10,
-            a_art=0.25, dc_3=0.15, g_ex=0.18, dc_ex=0.15, end_br=0.80,
+            a_art=0.25, dc_3=0.15, g_ex=0.18, dc_ex=0.15, end_br=0.84,
             unpunct_break_prob=0.58, unpunct_break_dur=0.065, min_chunk_words=3,
         )
         self.load(ckpt_path, ckpt2_path)
