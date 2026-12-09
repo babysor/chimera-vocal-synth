@@ -2895,6 +2895,12 @@ fn out_of_list_verbs_are_tagged_and_phrased() {
     assert_eq!(words("The hogs were fed chopped corn and garbage."), "the hogs were fed chopped corn and garbage");
     // "sold" is already on the irregular list, so this held-out sentence keeps its subject break.
     assert_eq!(words("The girl at the booth sold fifty bonds."), "the girl at the booth | sold fifty bonds");
+    // A verb-lemma word tagged as a noun (e.g. clause-final "on-demand spend") must not trigger a
+    // heavy-subject break that strands the noun alone as a trailing phrase.
+    assert_eq!(
+        words("Additional usage beyond limits consumes Other Models quota or on-demand spend."),
+        "additional usage beyond limits consumes other models quota or on-demand spend"
+    );
 }
 
 #[test]

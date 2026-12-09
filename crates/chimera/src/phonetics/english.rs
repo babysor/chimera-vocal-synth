@@ -861,6 +861,25 @@ fn clause_between(words: &[String], tags: &[Pos], a: usize, b: usize) -> bool {
     (a + 1..b).any(|j| word_in_cut_list(PHRASE_CLAUSE, &words[j], tags[j]))
 }
 
+fn is_nominal_false_finite(words: &[String], tags: &[Pos], i: usize) -> bool {
+    tags.get(i) == Some(&Pos::Noun) && i + 1 == words.len()
+}
+
+fn first_finite_tagged(words: &[String], tags: &[Pos]) -> Option<usize> {
+    for i in 0..words.len() {
+        if i > 0 && words[i - 1] == "to" {
+            continue;
+        }
+        if is_nominal_false_finite(words, tags, i) {
+            continue;
+        }
+        if is_finite_verb(words, i) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// Where the subject pause goes. The old lemma list wins when it already found a verb, so the
 /// Harvard sentences keep their breaks. A tag adds a verb the list missed when it is an *-ed*
 /// form ("designed", "repaired"), moves the break out of a relative clause, or prefers a real
@@ -869,7 +888,7 @@ fn phrasing_verb(words: &[String], tags: &[Pos]) -> Option<usize> {
     if tags.len() != words.len() {
         return first_finite(words);
     }
-    let old = first_finite(words);
+    let old = first_finite_tagged(words, tags);
     let pos = first_pos_main(words, tags);
     match (old, pos) {
         (None, Some(p)) if words[p].ends_with("ed") => Some(p),
