@@ -154,6 +154,13 @@ struct MlpHead {
     l2: Linear,
 }
 
+#[derive(Clone)]
+struct PauseHead {
+    l1: Linear,
+    l2: Linear,
+    l3: Linear,
+}
+
 pub struct ConformerModel {
     pub d_model: usize,
     pub n_blocks: usize,
@@ -177,6 +184,8 @@ pub struct ConformerModel {
     head_dur: MlpHead,
     head_br: MlpHead,
     head_art: MlpHead,
+    head_art4_extra: Option<MlpHead>,
+    head_pause: Option<PauseHead>,
 }
 
 struct Reader<'a> {
@@ -255,9 +264,14 @@ impl<'a> Reader<'a> {
 
 impl ConformerModel {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 8 || &bytes[0..8] != b"CHCF0001" {
-            return Err("Invalid CHCF0001 header".into());
+        if bytes.len() < 8 {
+            return Err("Invalid CHCF header".into());
         }
+        let is_v2 = match &bytes[0..8] {
+            b"CHCF0001" => false,
+            b"CHCF0002" => true,
+            _ => return Err("Invalid CHCF0001/CHCF0002 header".into()),
+        };
         let mut rd = Reader::new(&bytes[8..]);
         let d_model = rd.u32()? as usize;
         let n_blocks = rd.u32()? as usize;
@@ -318,13 +332,43 @@ impl ConformerModel {
         let head_br = MlpHead { l1: rd.linear(64, d_model)?, l2: rd.linear(1, 64)? };
         let head_art = MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? };
 
+        let (head_art4_extra, head_pause) = if is_v2 {
+            let flags = rd.u32()?;
+            let ex = if (flags & 1) != 0 {
+                Some(MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? })
+            } else {
+                None
+            };
+            let hp = if (flags & 2) != 0 {
+                Some(PauseHead {
+                    l1: rd.linear(160, d_model)?,
+                    l2: rd.linear(80, 160)?,
+                    l3: rd.linear(2, 80)?,
+                })
+            } else {
+                None
+            };
+            (ex, hp)
+        } else {
+            (None, None)
+        };
+
         Ok(Self {
             d_model, n_blocks, n_heads, kernel,
             e_base, e_man, e_tone, e_stress, e_pr, e_pos,
             in_l, in_ln, blocks,
             gru_l0_f, gru_l0_r, gru_l1_f, gru_l1_r, post_ln,
             head_f0, head_dur, head_br, head_art,
+            head_art4_extra, head_pause,
         })
+    }
+
+    pub fn has_7ch(&self) -> bool {
+        self.head_art4_extra.is_some()
+    }
+
+    pub fn has_pause(&self) -> bool {
+        self.head_pause.is_some()
     }
 
     fn run_gru_dir(g: &GruDir, seq: &[Vec<f32>], reverse: bool) -> Vec<Vec<f32>> {
@@ -513,9 +557,7 @@ impl ConformerModel {
         }
     }
 
-    /// Forward pass from pre-encoded categorical `[6]` and continuous `[24]` features per segment.
-    /// Returns `[f32; 17]` per segment: `[f0_on, f0_mid, f0_off, log_dur, breath, artic_3pt(12)]`.
-    pub fn predict_encoded(&self, cat: &[[usize; 6]], cont: &[[f32; 24]]) -> Vec<[f32; 17]> {
+    fn encode_hidden(&self, cat: &[[usize; 6]], cont: &[[f32; 24]]) -> Vec<Vec<f32>> {
         let t_len = cat.len();
         if t_len == 0 {
             return Vec::new();
@@ -563,35 +605,53 @@ impl ConformerModel {
         let r1 = Self::run_gru_dir(&self.gru_l1_r, &l0, true);
 
         let mut h = vec![0.0f32; d];
-        let mut h_ln = vec![0.0f32; d];
+        let mut hs = vec![vec![0.0f32; d]; t_len];
+        for t in 0..t_len {
+            for j in 0..hid {
+                h[j] = x[t][j] + f1[t][j];
+                h[hid + j] = x[t][hid + j] + r1[t][j];
+            }
+            self.post_ln.apply_into(&h, &mut hs[t]);
+        }
+        hs
+    }
+
+    /// Forward pass from pre-encoded categorical `[6]` and continuous `[24]` features per segment.
+    /// Returns `[f32; 17]` per segment plus optional `[f32; 12]` 4-ch extra vowel splines (`CHCF0002`).
+    pub fn predict_encoded_full(
+        &self,
+        cat: &[[usize; 6]],
+        cont: &[[f32; 24]],
+    ) -> (Vec<[f32; 17]>, Option<Vec<[f32; 12]>>) {
+        let hs = self.encode_hidden(cat, cont);
+        let t_len = hs.len();
+        if t_len == 0 {
+            return (Vec::new(), None);
+        }
         let mut m128 = vec![0.0f32; 128];
         let mut m64 = vec![0.0f32; 64];
         let mut out_f0 = [0.0f32; 3];
         let mut out_dur = [0.0f32; 1];
         let mut out_br = [0.0f32; 1];
         let mut out_art = [0.0f32; 12];
+        let mut out_ex = [0.0f32; 12];
         let mut preds = Vec::with_capacity(t_len);
+        let mut extras = self.head_art4_extra.as_ref().map(|_| Vec::with_capacity(t_len));
 
-        for t in 0..t_len {
-            for j in 0..hid {
-                h[j] = x[t][j] + f1[t][j];
-                h[hid + j] = x[t][hid + j] + r1[t][j];
-            }
-            self.post_ln.apply_into(&h, &mut h_ln);
-
-            self.head_f0.l1.apply(&h_ln, &mut m128);
+        for h_ln in &hs {
+            self.head_f0.l1.apply(h_ln, &mut m128);
             for v in m128.iter_mut() { *v = silu_f32(*v); }
             self.head_f0.l2.apply(&m128, &mut out_f0);
 
-            self.head_dur.l1.apply(&h_ln, &mut m128);
+            self.head_dur.l1.apply(h_ln, &mut m128);
             for v in m128.iter_mut() { *v = silu_f32(*v); }
             self.head_dur.l2.apply(&m128, &mut out_dur);
 
-            self.head_br.l1.apply(&h_ln, &mut m64);
+            self.head_br.l1.apply(h_ln, &mut m64);
             for v in m64.iter_mut() { *v = silu_f32(*v); }
             self.head_br.l2.apply(&m64, &mut out_br);
 
-            self.head_art.l1.apply(&h_ln, &mut m128);
+            self.head_art.l1.apply(h_ln, &mut m128);
             for v in m128.iter_mut() { *v = silu_f32(*v); }
             self.head_art.l2.apply(&m128, &mut out_art);
 
@@ -603,8 +663,176 @@ impl ConformerModel {
                 row[5 + k] = 0.38 * tanh_f32(out_art[k]);
             }
             preds.push(row);
+
+            if let (Some(hx), Some(ex_vec)) = (&self.head_art4_extra, &mut extras) {
+                hx.l1.apply(h_ln, &mut m128);
+                for v in m128.iter_mut() { *v = silu_f32(*v); }
+                hx.l2.apply(&m128, &mut out_ex);
+                let mut ex_row = [0.0f32; 12];
+                for k in 0..12 {
+                    ex_row[k] = 0.35 * tanh_f32(out_ex[k]);
+                }
+                ex_vec.push(ex_row);
+            }
         }
-        preds
+        (preds, extras)
+    }
+
+    /// Forward pass from pre-encoded categorical `[6]` and continuous `[24]` features per segment.
+    /// Returns `[f32; 17]` per segment: `[f0_on, f0_mid, f0_off, log_dur, breath, artic_3pt(12)]`.
+    pub fn predict_encoded(&self, cat: &[[usize; 6]], cont: &[[f32; 24]]) -> Vec<[f32; 17]> {
+        self.predict_encoded_full(cat, cont).0
+    }
+
+    /// Predict per-segment `(pause_prob, expected_pause_dur_s)` using the `CHCF0002` `HeadPause`.
+    pub fn predict_pause_encoded(&self, cat: &[[usize; 6]], cont: &[[f32; 24]]) -> Option<Vec<(f32, f32)>> {
+        let hp = self.head_pause.as_ref()?;
+        let hs = self.encode_hidden(cat, cont);
+        let mut m160 = vec![0.0f32; 160];
+        let mut m80 = vec![0.0f32; 80];
+        let mut out2 = [0.0f32; 2];
+        let mut res = Vec::with_capacity(hs.len());
+        for h_ln in &hs {
+            hp.l1.apply(h_ln, &mut m160);
+            for v in m160.iter_mut() { *v = silu_f32(*v); }
+            hp.l2.apply(&m160, &mut m80);
+            for v in m80.iter_mut() { *v = silu_f32(*v); }
+            hp.l3.apply(&m80, &mut out2);
+            let prob = sigmoid_f32(out2[0]);
+            let dur = 0.45 * sigmoid_f32(out2[1]);
+            res.push((prob, prob * dur));
+        }
+        Some(res)
+    }
+
+    /// Zero-auto-cut neural phrasing in pure Rust (`CHCF0002` `HeadPause`):
+    /// Takes punctuation-only phrases (from `EnglishG2P::to_phrases_raw`), splits overly long
+    /// unpunctuated clauses (`>= 7` words) only at high-confidence neural prosodic boundaries
+    /// (keeping chunks `>= 3` words), and modulates explicit punctuation pauses contextually.
+    pub fn rephrase_english_raw(&self, phrases: &[Phrase], is_female: bool) -> Vec<Phrase> {
+        if phrases.is_empty() || self.head_pause.is_none() {
+            return phrases.to_vec();
+        }
+        let dummy_plan = Plan::default();
+        let (cat, cont, flat) = encode_english_phrases(phrases, &dummy_plan, is_female);
+        let Some(pauses) = self.predict_pause_encoded(&cat, &cont) else {
+            return phrases.to_vec();
+        };
+        if pauses.len() != flat.len() || flat.is_empty() {
+            return phrases.to_vec();
+        }
+
+        let min_w = 3usize;
+        let p_thr = 0.58f32;
+        let d_thr = 0.065f32;
+        let mut out: Vec<Phrase> = Vec::with_capacity(phrases.len() + 2);
+        let mut offset = 0usize;
+
+        for (p_idx, ph) in phrases.iter().enumerate() {
+            let n_seg = ph.segments.len();
+            let is_last_phrase = p_idx + 1 == phrases.len();
+            let mut word_spans: Vec<(usize, usize, usize)> = Vec::new();
+            let mut ws = 0usize;
+            for (i, s) in ph.segments.iter().enumerate() {
+                if s.word_end == Some(true) || i + 1 == n_seg {
+                    word_spans.push((ws, i + 1, offset + i));
+                    ws = i + 1;
+                }
+            }
+            let n_w = word_spans.len();
+
+            // Modulate explicit punctuation pause at end of non-final phrases
+            let mut final_pause = ph.pause;
+            if !is_last_phrase && n_seg > 0 {
+                let end_si = offset + n_seg - 1;
+                if end_si < pauses.len() {
+                    let (pred_p, pred_d) = pauses[end_si];
+                    let pred_d = pred_d as f64;
+                    if ph.intonation == Intonation::Continuation {
+                        final_pause = if pred_p >= 0.30 {
+                            (0.65 * pred_d + 0.35 * ph.pause).clamp(0.04, 0.32)
+                        } else {
+                            0.04
+                        };
+                    } else if matches!(
+                        ph.intonation,
+                        Intonation::Statement | Intonation::Question | Intonation::Exclamation
+                    ) {
+                        final_pause = (0.50 * pred_d + 0.50 * ph.pause).clamp(0.16, 0.42);
+                    }
+                }
+            }
+
+            // Split long unpunctuated declarative clauses (>= 7 words) at best neural prosodic break
+            let mut split_points: Vec<(usize, f64)> = Vec::new();
+            if n_w >= 7 && !matches!(ph.intonation, Intonation::Question | Intonation::Exclamation) {
+                let mut start_w = 0usize;
+                while n_w - start_w >= 7 {
+                    let lo_w = start_w + min_w;
+                    let hi_w = n_w - min_w;
+                    let mut best_wi: Option<usize> = None;
+                    let mut best_score = 0.0f32;
+                    let mut best_dur = 0.0f32;
+                    for wi in lo_w..=hi_w {
+                        let sfl_i = word_spans[wi - 1].2;
+                        if sfl_i >= pauses.len() {
+                            continue;
+                        }
+                        let (pr, du) = pauses[sfl_i];
+                        if pr >= p_thr && du >= d_thr {
+                            let sc = pr * (0.5 + du);
+                            if sc > best_score {
+                                best_score = sc;
+                                best_wi = Some(wi);
+                                best_dur = du;
+                            }
+                        }
+                    }
+                    let Some(wi) = best_wi else { break };
+                    split_points.push((wi, (best_dur as f64).clamp(0.08, 0.22)));
+                    start_w = wi;
+                }
+            }
+
+            if split_points.is_empty() {
+                let mut cloned = ph.clone();
+                cloned.pause = final_pause;
+                out.push(cloned);
+            } else {
+                let mut prev_w = 0usize;
+                for &(sp_w, sp_dur) in &split_points {
+                    let s0 = word_spans[prev_w].0;
+                    let s1 = word_spans[sp_w - 1].1;
+                    let w_slice = if ph.words.len() == n_w {
+                        ph.words[prev_w..sp_w].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    out.push(Phrase {
+                        segments: ph.segments[s0..s1].to_vec(),
+                        intonation: Intonation::Continuation,
+                        pause: sp_dur,
+                        words: w_slice,
+                    });
+                    prev_w = sp_w;
+                }
+                let s0 = word_spans[prev_w].0;
+                let s1 = word_spans[n_w - 1].1;
+                let w_slice = if ph.words.len() == n_w {
+                    ph.words[prev_w..n_w].to_vec()
+                } else {
+                    Vec::new()
+                };
+                out.push(Phrase {
+                    segments: ph.segments[s0..s1].to_vec(),
+                    intonation: ph.intonation,
+                    pause: final_pause,
+                    words: w_slice,
+                });
+            }
+            offset += n_seg;
+        }
+        out
     }
 
     /// End-to-end pure-Rust feature encoding + Conformer F0 prosody application on a planned English utterance.
@@ -662,7 +890,7 @@ impl ConformerModel {
             base_f0
         };
 
-        let preds = self.predict_encoded(&cat, &cont);
+        let (preds, extras) = self.predict_encoded_full(&cat, &cont);
 
         // Linear slope-vs-accent detrend across voiced sonorants
         let mut son_ts = Vec::new();
@@ -972,112 +1200,163 @@ impl ConformerModel {
             }
         }
 
-        // Optional 3-pt neural vowel articulation (TbX, TbY, Jaw; optionally LipProt)
+        // Optional 3-pt neural vowel articulation:
+        // When CHCF0002 head_art4_extra is present (and cfg.g_ex > 0), applies full 7-channel physically-clamped
+        // vowel splines [TbX, TbY, Jaw, LipAp, LipWidth, Root, Epilarynx]; otherwise falls back to 3-ch CHCF0001.
         if cfg.a_art > 0.0 {
-            use crate::anatomy::human::ArticKey;
-            let vkeys = [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw, ArticKey::LipProt];
-            struct VSpec {
-                d_on: [f64; 4],
-                d_mid: [f64; 4],
-                d_off: [f64; 4],
-            }
-            let mut vsplines: Vec<VSpec> = Vec::new();
-            for (i, s) in flat.iter().enumerate() {
-                if !s.is_vowel {
-                    continue;
-                }
-                let mut d_on = [0.0f64; 4];
-                let mut d_mid = [0.0f64; 4];
-                let mut d_off = [0.0f64; 4];
-                for j in 0..4 {
-                    let p0 = preds[i][5 + j] as f64;
-                    let p1 = preds[i][9 + j] as f64;
-                    let p2 = preds[i][13 + j] as f64;
-                    let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
-                    d_on[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
-                    d_mid[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
-                    d_off[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
-                }
-                if cfg.art_no_lip {
-                    d_on[3] = 0.0;
-                    d_mid[3] = 0.0;
-                    d_off[3] = 0.0;
-                }
-                if s.is_diph {
-                    let mut m0 = [0.0f64; 4];
-                    let mut m1 = [0.0f64; 4];
-                    for j in 0..4 {
-                        m0[j] = 0.5 * (d_on[j] + d_mid[j]);
-                        m1[j] = 0.5 * (d_mid[j] + d_off[j]);
-                    }
-                    vsplines.push(VSpec { d_on, d_mid: m0, d_off: d_mid });
-                    vsplines.push(VSpec { d_on: d_mid, d_mid: m1, d_off });
-                } else {
-                    vsplines.push(VSpec { d_on, d_mid, d_off });
-                }
-            }
-            let vowel_segs: Vec<(f64, f64, String)> = plan
-                .segments
-                .iter()
-                .filter(|s| s.kind == "vowel")
-                .map(|s| (s.t0, s.t1, s.ipa.clone()))
-                .collect();
-            let mut used = vec![false; plan.gestures.len()];
-            let mut new_gs: Vec<Gesture> = Vec::new();
-            for (vi, (st0, st1, sipa)) in vowel_segs.iter().enumerate() {
-                if vi >= vsplines.len() {
-                    break;
-                }
-                let sp = &vsplines[vi];
-                let gi = plan.gestures.iter().enumerate().position(|(k, g)| {
-                    !used[k]
-                        && (g.strength - 1.0).abs() < 1e-4
-                        && g.label_str() == sipa.as_str()
-                        && (g.t1 - *st1).abs() < 0.03
-                        && (g.t0 - *st0).abs() < 0.08
-                });
-                let Some(gi) = gi else { continue };
-                used[gi] = true;
-                let g = plan.gestures[gi].clone();
-                let a0 = g.t0;
-                let t_end = g.t1.max(a0 + 0.012);
-                let dur = t_end - a0;
-                let build_tgt = |ds: [f64; 4]| {
-                    let mut tg = g.targets;
-                    for (j, &ak) in vkeys.iter().enumerate() {
-                        if ds[j].abs() > 1e-6 {
-                            if let Some(base_v) = tg.get(ak) {
-                                tg.set(ak, base_v + ds[j]);
+            if let (Some(ex12), true) = (&extras, cfg.g_ex > 0.0) {
+                let mut ssplines: Vec<ExternalSegSpline> = Vec::new();
+                let mut si = 0usize;
+                for (i, s) in flat.iter().enumerate() {
+                    if s.is_vowel {
+                        let mut v0 = [0.0f64; 8];
+                        let mut v1 = [0.0f64; 8];
+                        let mut v2 = [0.0f64; 8];
+                        for j in 0..3 {
+                            let p0 = preds[i][5 + j] as f64;
+                            let p1 = preds[i][9 + j] as f64;
+                            let p2 = preds[i][13 + j] as f64;
+                            let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
+                            v0[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
+                            v1[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
+                            v2[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
+                        }
+                        for j in 0..4 {
+                            let e0 = ex12[i][j] as f64;
+                            let e1 = ex12[i][4 + j] as f64;
+                            let e2 = ex12[i][8 + j] as f64;
+                            let edc = 0.25 * e0 + 0.50 * e1 + 0.25 * e2;
+                            v0[3 + j] = cfg.g_ex * ((e0 - edc) + cfg.dc_ex * edc);
+                            v1[3 + j] = cfg.g_ex * ((e1 - edc) + cfg.dc_ex * edc);
+                            v2[3 + j] = cfg.g_ex * ((e2 - edc) + cfg.dc_ex * edc);
+                        }
+                        if s.is_diph {
+                            let mut m0 = [0.0f64; 8];
+                            let mut m1 = [0.0f64; 8];
+                            for j in 0..8 {
+                                m0[j] = 0.5 * (v0[j] + v1[j]);
+                                m1[j] = 0.5 * (v1[j] + v2[j]);
                             }
+                            ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1 });
+                            ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2 });
+                        } else {
+                            ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2 });
                         }
                     }
-                    tg
-                };
-                let t_on1 = a0 + 0.10 * dur;
-                let t_mid = a0 + 0.50 * dur;
-                let t_off0 = a0 + 0.90 * dur;
-                let r_mid = 0.40 * dur;
-                let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on)).label(g.label_str());
-                let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid)).label(g.label_str());
-                let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off)).label(g.label_str());
-                if let Some(spd) = g.speed {
-                    g1 = g1.speed(spd);
-                    g2 = g2.speed(spd);
-                    g3 = g3.speed(spd);
+                    si += if s.is_diph { 2 } else { 1 };
                 }
-                new_gs.push(g1);
-                new_gs.push(g2);
-                new_gs.push(g3);
-            }
-            if !new_gs.is_empty() {
-                let mut kept = Vec::with_capacity(plan.gestures.len() + new_gs.len());
-                for (k, g) in plan.gestures.drain(..).enumerate() {
-                    if !used[k] {
-                        kept.push(g);
+                if !ssplines.is_empty() {
+                    apply_external_override(
+                        plan,
+                        &ExternalProsodyOverride { seg_splines: Some(ssplines), ..Default::default() },
+                    );
+                }
+            } else {
+                use crate::anatomy::human::ArticKey;
+                let vkeys = [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw, ArticKey::LipProt];
+                struct VSpec {
+                    d_on: [f64; 4],
+                    d_mid: [f64; 4],
+                    d_off: [f64; 4],
+                }
+                let mut vsplines: Vec<VSpec> = Vec::new();
+                for (i, s) in flat.iter().enumerate() {
+                    if !s.is_vowel {
+                        continue;
+                    }
+                    let mut d_on = [0.0f64; 4];
+                    let mut d_mid = [0.0f64; 4];
+                    let mut d_off = [0.0f64; 4];
+                    for j in 0..4 {
+                        let p0 = preds[i][5 + j] as f64;
+                        let p1 = preds[i][9 + j] as f64;
+                        let p2 = preds[i][13 + j] as f64;
+                        let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
+                        d_on[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
+                        d_mid[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
+                        d_off[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
+                    }
+                    if cfg.art_no_lip {
+                        d_on[3] = 0.0;
+                        d_mid[3] = 0.0;
+                        d_off[3] = 0.0;
+                    }
+                    if s.is_diph {
+                        let mut m0 = [0.0f64; 4];
+                        let mut m1 = [0.0f64; 4];
+                        for j in 0..4 {
+                            m0[j] = 0.5 * (d_on[j] + d_mid[j]);
+                            m1[j] = 0.5 * (d_mid[j] + d_off[j]);
+                        }
+                        vsplines.push(VSpec { d_on, d_mid: m0, d_off: d_mid });
+                        vsplines.push(VSpec { d_on: d_mid, d_mid: m1, d_off });
+                    } else {
+                        vsplines.push(VSpec { d_on, d_mid, d_off });
                     }
                 }
-                kept.extend(new_gs);
-                plan.gestures = kept;
+                let vowel_segs: Vec<(f64, f64, String)> = plan
+                    .segments
+                    .iter()
+                    .filter(|s| s.kind == "vowel")
+                    .map(|s| (s.t0, s.t1, s.ipa.clone()))
+                    .collect();
+                let mut used = vec![false; plan.gestures.len()];
+                let mut new_gs: Vec<Gesture> = Vec::new();
+                for (vi, (st0, st1, sipa)) in vowel_segs.iter().enumerate() {
+                    if vi >= vsplines.len() {
+                        break;
+                    }
+                    let sp = &vsplines[vi];
+                    let gi = plan.gestures.iter().enumerate().position(|(k, g)| {
+                        !used[k]
+                            && (g.strength - 1.0).abs() < 1e-4
+                            && g.label_str() == sipa.as_str()
+                            && (g.t1 - *st1).abs() < 0.03
+                            && (g.t0 - *st0).abs() < 0.08
+                    });
+                    let Some(gi) = gi else { continue };
+                    used[gi] = true;
+                    let g = plan.gestures[gi].clone();
+                    let a0 = g.t0;
+                    let t_end = g.t1.max(a0 + 0.012);
+                    let dur = t_end - a0;
+                    let build_tgt = |ds: [f64; 4]| {
+                        let mut tg = g.targets;
+                        for (j, &ak) in vkeys.iter().enumerate() {
+                            if ds[j].abs() > 1e-6 {
+                                if let Some(base_v) = tg.get(ak) {
+                                    tg.set(ak, base_v + ds[j]);
+                                }
+                            }
+                        }
+                        tg
+                    };
+                    let t_on1 = a0 + 0.10 * dur;
+                    let t_mid = a0 + 0.50 * dur;
+                    let t_off0 = a0 + 0.90 * dur;
+                    let r_mid = 0.40 * dur;
+                    let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on)).label(g.label_str());
+                    let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid)).label(g.label_str());
+                    let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off)).label(g.label_str());
+                    if let Some(spd) = g.speed {
+                        g1 = g1.speed(spd);
+                        g2 = g2.speed(spd);
+                        g3 = g3.speed(spd);
+                    }
+                    new_gs.push(g1);
+                    new_gs.push(g2);
+                    new_gs.push(g3);
+                }
+                if !new_gs.is_empty() {
+                    let mut kept = Vec::with_capacity(plan.gestures.len() + new_gs.len());
+                    for (k, g) in plan.gestures.drain(..).enumerate() {
+                        if !used[k] {
+                            kept.push(g);
+                        }
+                    }
+                    kept.extend(new_gs);
+                    plan.gestures = kept;
+                }
             }
         }
         // Gentle statement-final breath taper (splits phrase-long carrier "breath" over the final 220 ms
@@ -1185,18 +1464,20 @@ pub struct ProsodyConfig {
     pub a_art: f64,
     pub art_no_lip: bool,
     pub dc_keep: f64,
+    pub g_ex: f64,
+    pub dc_ex: f64,
 }
 
 impl Default for ProsodyConfig {
     fn default() -> Self {
         Self {
-            a_f0: 0.54,
-            a_f0_str: Some(0.30),
+            a_f0: 0.58,
+            a_f0_str: Some(0.34),
             a_macro: Some(0.78),
             macro_sigma_s: 0.26,
             slope_gain: 0.66,
-            f0_gain: 1.10,
-            post_ac_gain: 1.06,
+            f0_gain: 1.16,
+            post_ac_gain: 1.10,
             f0_strength: 4.0,
             f0_dt: 0.010,
             q_guard: true,
@@ -1204,10 +1485,12 @@ impl Default for ProsodyConfig {
             preserve_cf0: false,
             use_mul_3pt: false,
             a_br: 0.0,
-            end_br: 0.88,
+            end_br: 0.84,
             a_art: 0.25,
             art_no_lip: true,
             dc_keep: 0.15,
+            g_ex: 0.18,
+            dc_ex: 0.15,
         }
     }
 }

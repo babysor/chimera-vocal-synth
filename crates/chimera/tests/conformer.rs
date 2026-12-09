@@ -152,3 +152,41 @@ fn statement_end_breath_taper_splits_phrase_carrier_without_touching_midpoint() 
         "tail carrier breath must actually taper: base={b_tail_base} tap={b_tail_tap}"
     );
 }
+
+#[test]
+fn chcf0002_provides_7ch_vowel_coarticulation_and_zero_auto_cut_head_pause() {
+    use chimera::anatomy::human::ArticKey;
+    let (model, g2p) = load_model_and_g2p();
+    assert!(model.has_7ch(), "expected CHCF0002 model to carry 7-ch head_art4_extra");
+    assert!(model.has_pause(), "expected CHCF0002 model to carry zero-auto-cut head_pause");
+
+    let text = "Additional usage beyond limits consumes Other Models quota or on-demand spend.";
+    let raw = g2p.to_phrases_raw(text);
+    assert_eq!(raw.len(), 1, "raw G2P must not insert hardcoded auto-cuts");
+
+    let rephrased = model.rephrase_english_raw(&raw, false);
+    assert!(!rephrased.is_empty());
+    for p in &rephrased {
+        assert!(
+            p.words.len() >= 3,
+            "neural phrasing must never isolate trailing words like 'spend': {:?}",
+            p.words
+        );
+    }
+
+    let inputs: Vec<PhraseInput> = rephrased
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let mut plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(84.5), rate: Some(1.18), english_speech: true, ..Default::default() },
+    );
+    let applied = model.apply_english_prosody(&rephrased, &mut plan, false, 84.5, false, &ProsodyConfig::default());
+    assert!(applied);
+    assert!(
+        plan.gestures.iter().any(|g| g.targets.has(ControlKey::Artic(ArticKey::Epilarynx))
+            || g.targets.has(ControlKey::Artic(ArticKey::Root))),
+        "expected CHCF0002 7-ch vowel splines to modulate Root/Epilarynx"
+    );
+}

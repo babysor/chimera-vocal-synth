@@ -10,9 +10,9 @@ const DICT = gunzipSync(readFileSync(`${ROOT}public/data/cmudict.txt.gz`)).toStr
 const CHCF = new Uint8Array(gunzipSync(readFileSync(`${ROOT}public/data/prosody-en.chcf.gz`)));
 
 await initChimera(WASM);
-const { EnglishG2P, planPhrases } = await import("../src/wasm/engine.ts");
+const { EnglishG2P, planPhrases, rephraseEnglishRaw } = await import("../src/wasm/engine.ts");
 
-describe("pure-Rust R5 C256 neural prosody in WASM", () => {
+describe("pure-Rust CHCF0002 C256 neural prosody & phrasing in WASM", () => {
   test("modulates connected English reading and preserves IPA, singing, questions, and short lines", () => {
     const g2p = new EnglishG2P();
     g2p.setDictionaryText(DICT);
@@ -31,10 +31,21 @@ describe("pure-Rust R5 C256 neural prosody in WASM", () => {
     const t0 = performance.now();
     const neuralPlan = planPhrases(phrases, opts);
     const ms = performance.now() - t0;
-    console.log(`[WASM R5 C256] planPhrases latency: ${ms.toFixed(1)} ms (${neuralPlan.gestures.length} gestures)`);
+    console.log(`[WASM CHCF0002 C256] planPhrases latency: ${ms.toFixed(1)} ms (${neuralPlan.gestures.length} gestures)`);
 
     expect(neuralPlan.gestures.some((g) => g.label === "ctrl-f0")).toBe(true);
+    expect(neuralPlan.gestures.some((g) => g.targets.epilarynx !== undefined || g.targets.root !== undefined)).toBe(true);
     expect(neuralPlan.end).toBeCloseTo(rulePlan.end, 6);
+
+    // Zero-auto-cut neural phrasing via Pure-Rust CHCF0002 HeadPause
+    const rawLong = g2p.toPhrasesRaw("Additional usage beyond limits consumes Other Models quota or on-demand spend.");
+    expect(rawLong.length).toBe(1);
+    const rephrased = rephraseEnglishRaw(rawLong, false);
+    expect(rephrased).not.toBeNull();
+    expect(rephrased!.length).toBeGreaterThanOrEqual(1);
+    for (const p of rephrased!) {
+      expect((p.words ?? []).length).toBeGreaterThanOrEqual(3);
+    }
     for (const g of neuralPlan.gestures) {
       expect(Number.isFinite(g.t0)).toBe(true);
       expect(Number.isFinite(g.t1)).toBe(true);

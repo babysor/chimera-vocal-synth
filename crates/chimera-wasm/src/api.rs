@@ -171,7 +171,7 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.g2p.load_dict(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
-        // raw CHCF0001 bytes, base64, already decompressed by the page (prosody-en.chcf.gz)
+        // raw CHCF0001/CHCF0002 bytes, base64, already decompressed by the page (prosody-en.chcf.gz)
         "enProsodyLoad" => {
             let raw = decode_b64(&arg::<String>(req, "b64")?)?;
             st.en_prosody = Some(ConformerModel::from_bytes(&raw)?);
@@ -180,6 +180,16 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
         "enProsodyClear" => {
             st.en_prosody = None;
             Ok(json!(true))
+        }
+        // Pure-Rust CHCF0002 zero-auto-cut neural phrasing (returns null if HeadPause isn't loaded)
+        "enRephraseRaw" => {
+            let Some(ref model) = st.en_prosody else { return Ok(json!(null)); };
+            if !model.has_pause() {
+                return Ok(json!(null));
+            }
+            let phrases: Vec<chimera::phonetics::english::Phrase> = arg(req, "phrases")?;
+            let female: bool = arg::<Option<bool>>(req, "female")?.unwrap_or(false);
+            to_json(&model.rephrase_english_raw(&phrases, female))
         }
         "g2pPhrases" => to_json(&st.g2p.to_phrases(&arg::<String>(req, "text")?)),
         "g2pPhrasesRaw" => to_json(&st.g2p.to_phrases_raw(&arg::<String>(req, "text")?)),

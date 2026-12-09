@@ -363,6 +363,11 @@ export function planPhrasesWithOverride(
   });
 }
 
+/** Pure-Rust CHCF0002 zero-auto-cut neural phrasing fallback (returns null if HeadPause isn't loaded). */
+export function rephraseEnglishRaw(phrases: Phrase[], female: boolean): Phrase[] | null {
+  return call<Phrase[] | null>("enRephraseRaw", { phrases, female });
+}
+
 /**
  * Default English neural controller for GUI: routes punctuation-only phrases through local GPU
  * G384 (12.8M PL-BERT + HeadPause neural phrasing + F0 + 7-ch vowel splines) via `/api/prosody-g384`.

@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix, Intonation, SpeechTuning } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planPhrases, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
+import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
@@ -308,6 +308,12 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
         });
         if (g384) {
           return speakPhrases(g384.phrases, { ...o, ipaInput: false, englishSpeech: true, preplanned: g384.plan });
+        }
+        // Offline fallback: Pure-Rust CHCF0002 zero-auto-cut HeadPause + 7-ch vowel prosody!
+        const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
+        const rustNeural = rephraseEnglishRaw(rawPhrases, female);
+        if (rustNeural && rustNeural.length) {
+          return speakPhrases(rustNeural, { ...o, ipaInput: false, englishSpeech: true });
         }
       }
     }
