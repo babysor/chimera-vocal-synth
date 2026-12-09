@@ -32,18 +32,16 @@ from param_space import (
     LASER_STAGE1_KEYS,
     MUFFLE_RISK_KEYS,
     PROSODY_KEYS,
-    STAGE1_KEYS,
     TRACT_KEYS,
     V5_AFFINE_KEYS,
     V5_COSINE_KEYS,
+    WALL_DAMP_KEYS,
     all_specs,
     blend_profile,
     default_u,
     profile_to_u,
-    u_to_profile,
     u_to_z,
     z_to_profile,
-    z_to_u,
 )
 from tts_losses import (
     ModernTTSLossEngine,
@@ -265,6 +263,7 @@ def analytical_warm_start(
     stock_wavs = [base_dir / f"a_{i}.wav" for i in range(len(targets))]
     trimmed_s, _, _, _, _ = loss_engine._prep_batch_gpu(stock_wavs)
     spec_s = loss_engine.spectral_features_24k_batch(trimmed_s, n_scales=2)
+    src_s_list = loss_engine._gpu_source_stats_batch(trimmed_s, [sex] * len(targets))
 
     for i, t in enumerate(targets):
         sw = stock_wavs[i]
@@ -370,9 +369,10 @@ def analytical_warm_start(
         "pharynxScale": pharynx_vtln,
         "oralScale": oral_vtln,
         "f0Decl": f0_decl_est,
+        "f0Gain": float(np.clip(target_iqr / max(stock_iqr, 1.5), 0.78, 1.52)),
     }
 
-    # Ridge-regressed orthogonal vowel-space affine warm-start (only active Laser dims)
+    # Ridge-regressed 2x2 vowel-space affine warm-start
     if len(vowel_rows) >= 10:
         arr = np.asarray(vowel_rows, dtype=np.float64)
         dx, dy, dj = arr[:, 0], arr[:, 1], arr[:, 2]
@@ -385,9 +385,12 @@ def analytical_warm_start(
         reg = np.diag([1.6, 1.6, 2.2])
         bx = np.linalg.solve(X.T @ X + reg, X.T @ tgt_dtb_x)
         by = np.linalg.solve(X.T @ X + reg, X.T @ tgt_dtb_y)
-        init_patch["vowelTbXX"] = float(np.clip(1.0 + 0.40 * bx[0], 0.86, 1.15))
+        init_patch["vowelTbXx"] = float(np.clip(1.0 + 0.40 * bx[0], 0.86, 1.15))
+        init_patch["vowelTbXy"] = float(np.clip(0.35 * bx[1], -0.14, 0.14))
         init_patch["vowelTbXShift"] = float(np.clip(0.40 * bx[2], -0.16, 0.16))
-        init_patch["vowelTbYY"] = float(np.clip(1.0 + 0.40 * by[1], 0.86, 1.15))
+        init_patch["vowelTbYx"] = float(np.clip(0.35 * by[0], -0.14, 0.14))
+        init_patch["vowelTbYy"] = float(np.clip(1.0 + 0.40 * by[1], 0.86, 1.15))
+        init_patch["vowelTbYShift"] = float(np.clip(0.40 * by[2], -0.15, 0.15))
         Xj = np.stack([dj, np.ones_like(dj)], axis=1)
         bj = np.linalg.solve(Xj.T @ Xj + np.diag([1.6, 2.2]), Xj.T @ tgt_djaw)
         init_patch["vowelJawScale"] = float(np.clip(1.0 + 0.40 * bj[0], 0.86, 1.16))
@@ -396,31 +399,22 @@ def analytical_warm_start(
             r3_rh = float(np.median(arr[rh, 5]))
             init_patch["rhoticCurl"] = float(np.clip(1.0 - 0.9 * r3_rh, 0.82, 1.24))
 
-    # Analytical glottal HNR & H1-H2 dynamic warm-start (calibrated for ASP_LOW_BASE = 900 dyn/cm^2)
+    # Analytical glottal full + 1.5-4 kHz sub-band HNR & H1-H2 warm-start
     stock_hnr = float(np.median(s_hnrs)) if s_hnrs else 13.5
     hnr_excess = stock_hnr - target_hnr
     if hnr_excess > 0.8:
-        init_patch["openAspLow"] = float(np.clip(0.14 * (hnr_excess - 0.5), 0.08, 0.65))
+        init_patch["openAspLow"] = float(np.clip(0.14 * (hnr_excess - 0.5), 0.08, 0.70))
+    t_b1 = [t.gpu_src_stats["hnr_b1"] for t in targets if t.gpu_src_stats is not None]
+    s_b1 = [s["hnr_b1"] for s in src_s_list]
+    if t_b1 and s_b1:
+        b1_excess = float(np.median(s_b1) - np.median(t_b1))
+        if b1_excess > 1.2:
+            init_patch["openAspiration"] = float(np.clip(0.32 * (b1_excess - 0.8), 0.25, 2.20))
     stock_h12s = float(np.median(s_h12s)) if s_h12s else 3.2
     if target_h1h2_std > stock_h12s + 0.5:
         init_patch["f0TiltCouple"] = float(np.clip(0.20 * (target_h1h2_std - stock_h12s), 0.12, 0.55))
 
     return f0_hz_init, accent_est, rate_est, per_utt_rate, init_patch
-
-
-def estimate_prosody_anchor(
-    targets: list[TargetCache],
-    chimera_bin: Path,
-    sex: str,
-    tmp_dir: Path,
-    num_jobs: int = 16,
-) -> tuple[float, float, float, dict[str, float], float, float]:
-    """Backwards-compatible wrapper returning `(f0, accent, rate, per_utt_rate, pharynx_vtln, oral_vtln)`."""
-    engine = ModernTTSLossEngine(load_wavlm_layers=False)
-    f0, acc, rate, pur, patch = analytical_warm_start(
-        targets, chimera_bin, engine, sex, tmp_dir, num_jobs=num_jobs
-    )
-    return f0, acc, rate, pur, patch.get("pharynxScale", 1.0), patch.get("oralScale", 1.0)
 
 
 class _OnlineGPSurrogate:
@@ -528,11 +522,15 @@ def clone_speaker(
         for t, feat in zip(targets, l13_l):
             t.wavlm_l13 = feat
 
-    # Target speaker L2-normalized centroid across all fit clips (optimizes cross-utterance speaker identity!)
+    # Target speaker L2-normalized centroids across all fit clips (WavLM-SV + ECAPA2)
     tgt_cen_cm = np.mean([t.sv_emb_cm for t in targets], axis=0)
     tgt_cen_cm = tgt_cen_cm / (np.linalg.norm(tgt_cen_cm) + 1e-12)
     tgt_cen_raw = np.mean([t.sv_emb_raw for t in targets], axis=0)
     tgt_cen_raw = tgt_cen_raw / (np.linalg.norm(tgt_cen_raw) + 1e-12)
+    tgt_ec2_cen: np.ndarray | None = None
+    if all(t.ecapa2_emb_cm is not None for t in targets):
+        e_cen = np.mean([t.ecapa2_emb_cm for t in targets], axis=0)
+        tgt_ec2_cen = e_cen / (np.linalg.norm(e_cen) + 1e-12)
 
     own_utmos = use_rich_loss and utmos_scorer is None
     if own_utmos:
@@ -553,10 +551,10 @@ def clone_speaker(
             )
             if verbose:
                 print(
-                    f"  [Stage 0 Analytical] f0={f0_hz_init:.1f}Hz acc={accent_est:.3f} rate={rate_est:.3f} "
+                    f"  [Stage 0 Analytical] f0={f0_hz_init:.1f}Hz acc={accent_est:.3f} f0G={warm_patch.get('f0Gain',1):.2f} "
                     f"ph={warm_patch.get('pharynxScale',1):.3f} or={warm_patch.get('oralScale',1):.3f} "
-                    f"tbXX/YY=({warm_patch.get('vowelTbXX',1):.2f},{warm_patch.get('vowelTbYY',1):.2f}) "
-                    f"aspLo={warm_patch.get('openAspLow',0):.2f} decl={warm_patch.get('f0Decl',0.195):.3f}",
+                    f"tbXx/Yy=({warm_patch.get('vowelTbXx',1):.2f},{warm_patch.get('vowelTbYy',1):.2f}) "
+                    f"asp={warm_patch.get('openAspiration',0):.2f} aspLo={warm_patch.get('openAspLow',0):.2f}",
                     flush=True,
                 )
 
@@ -569,13 +567,15 @@ def clone_speaker(
                 if key in MUFFLE_RISK_KEYS:
                     return 2.6
                 if key in CLEAN_GLOTTAL_KEYS:
-                    return 0.40
+                    return 0.32
+                if key in WALL_DAMP_KEYS:
+                    return 0.50
                 if key in V5_COSINE_KEYS:
                     return 0.55
                 if key in V5_AFFINE_KEYS:
-                    return 0.75
+                    return 0.70
                 if key in PROSODY_KEYS:
-                    return 0.60
+                    return 0.50
                 if key in TRACT_KEYS or key == "f0Hz":
                     return 0.90
                 return source_prior_mult
@@ -639,9 +639,9 @@ def clone_speaker(
                     utmos_scorer=utmos_scorer,
                     utmos_floor=utmos_floor,
                 )
-                # Anchor floor relative to each speaker's own clean baseline (-0.08 tolerance blocks v3.3 muffling without freezing SV!)
-                min_fl = 3.05 if aligned else 3.44
-                u_fl = [min(utmos_floor, max(min_fl, float(s["utmos"]) - 0.08)) for s in base_scores]
+                # Anchor floor tightly to each speaker's own clean baseline (-0.04 preserves crisp naturalness!)
+                min_fl = 3.15 if aligned else 3.54
+                u_fl = [min(utmos_floor, max(min_fl, float(s["utmos"]) - 0.04)) for s in base_scores]
                 m_cl = [float(s["dtw_mel_l1_db"]) + 0.22 for s in base_scores]
                 shutil.rmtree(base_chk_dir, ignore_errors=True)
                 return u_fl, m_cl
@@ -731,18 +731,25 @@ def clone_speaker(
                     chunk = scores[ci * n_u : (ci + 1) * n_u]
                     raw_loss = float(np.mean([s["loss"] for s in chunk]))
                     sys_band = float(np.mean(band_w * np.abs(np.mean([s["band_signed"] for s in chunk], axis=0))))
-                    # Cross-utterance speaker-centroid SV cosine (directly drives unseen 6-Spk ID & SV!)
+                    # Cross-utterance speaker-centroid SV cosine (WavLM-SV + ECAPA2)
                     c_embs_cm = np.mean([s["emb_cm"] for s in chunk], axis=0)
                     c_embs_cm = c_embs_cm / (np.linalg.norm(c_embs_cm) + 1e-12)
                     cen_cm = float(np.dot(c_embs_cm, tgt_cen_cm))
                     c_embs_raw = np.mean([s["emb_raw"] for s in chunk], axis=0)
                     c_embs_raw = c_embs_raw / (np.linalg.norm(c_embs_raw) + 1e-12)
                     cen_raw = float(np.dot(c_embs_raw, tgt_cen_raw))
-                    cen_loss = 3.60 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw))
-                    # Physical anatomical pharynx/oral length ratio guard: prevents extreme opposite-direction drift
+                    ec2_cen_cm = 0.0
+                    if tgt_ec2_cen is not None and all(s.get("ecapa2_emb_cm") is not None for s in chunk):
+                        c_ec2 = np.mean([s["ecapa2_emb_cm"] for s in chunk], axis=0)
+                        c_ec2 = c_ec2 / (np.linalg.norm(c_ec2) + 1e-12)
+                        ec2_cen_cm = float(np.dot(c_ec2, tgt_ec2_cen))
+                        cen_loss = 2.80 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw)) + 2.60 * (1.0 - ec2_cen_cm)
+                    else:
+                        cen_loss = 3.60 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw))
+                    # Physical anatomical pharynx/oral length ratio guard: keeps vocal tract proportions realistic
                     ph_v = float(cand_profiles[ci].get("pharynxScale", 1.0))
                     or_v = float(cand_profiles[ci].get("oralScale", 1.0))
-                    ratio_pen = 1.0 * (math.log(max(ph_v, 0.5) / max(or_v, 0.5)) ** 2)
+                    ratio_pen = 4.2 * (math.log(max(ph_v, 0.5) / max(or_v, 0.5)) ** 2)
                     prior = prior_weight * float(np.mean(dim_prior_w * ((zs[ci] - z_def) ** 2))) + ratio_pen
                     fitness[ci] = raw_loss + cen_loss + 0.34 * sys_band + prior
                     cand_metrics.append(
@@ -752,13 +759,17 @@ def clone_speaker(
                             "sv_cos_cm": float(np.mean([s["sv_cos_cm"] for s in chunk])),
                             "sv_cos_raw": float(np.mean([s["sv_cos_raw"] for s in chunk])),
                             "sv_cen_cm": cen_cm,
+                            "ecapa2_cos_cm": float(np.mean([s["ecapa2_cos_cm"] for s in chunk])),
+                            "ecapa2_cen_cm": ec2_cen_cm,
                             "dtw_mel_l1_db": float(np.mean([s["dtw_mel_l1_db"] for s in chunk])),
                             "mr_stft_loss": float(np.mean([s["mr_stft_loss"] for s in chunk])),
                             "ltas_mean_l1_db": float(np.mean([s["ltas_mean_l1_db"] for s in chunk])),
                             "band_l1_db": float(np.mean([s["band_l1_db"] for s in chunk])),
                             "wavlm_l13_dtw": float(np.mean([s["wavlm_l13_dtw"] for s in chunk])),
                             "fmt_cent_err": float(np.mean([s["fmt_cent_err"] for s in chunk])),
+                            "lpc_sharp_err": float(np.mean([s["lpc_sharp_err"] for s in chunk])),
                             "hnr_err_db": float(np.mean([s["hnr_err_db"] for s in chunk])),
+                            "b1_hnr_err_db": float(np.mean([s["b1_hnr_err_db"] for s in chunk])),
                             "utmos": float(np.mean([s["utmos"] for s in chunk])),
                         }
                     )
@@ -839,9 +850,10 @@ def clone_speaker(
                     history.append(rec)
                     if verbose and (gen == 0 or (gen + 1) % 2 == 0 or gen == n_iters - 1):
                         print(
-                            f"  [{stage_name} {gen+1:02d}/{n_iters}] tot={rec['total']:.2f} sv_cm={rec['sv_cos_cm']:.4f} "
-                            f"cen={rec['sv_cen_cm']:.4f} fmt={rec['fmt_cent_err']:.3f} mel={rec['dtw_mel_l1_db']:.2f} "
-                            f"hnrE={rec['hnr_err_db']:.1f} utm={rec['utmos']:.3f} r={t_ren:.2f}s s={t_sco:.2f}s ({rec['elapsed_s']:.1f}s)",
+                            f"  [{stage_name} {gen+1:02d}/{n_iters}] tot={rec['total']:.2f} sv={rec['sv_cos_cm']:.4f} "
+                            f"ec2={rec['ecapa2_cos_cm']:.4f} fmt={rec['fmt_cent_err']:.3f} shp={rec['lpc_sharp_err']:.2f} "
+                            f"b1H={rec['b1_hnr_err_db']:.1f} mel={rec['dtw_mel_l1_db']:.2f} utm={rec['utmos']:.3f} "
+                            f"r={t_ren:.2f}s s={t_sco:.2f}s ({rec['elapsed_s']:.1f}s)",
                             flush=True,
                         )
                 return local_best_z, local_best_prof

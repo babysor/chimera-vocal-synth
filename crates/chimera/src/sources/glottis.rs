@@ -318,7 +318,10 @@ impl ParametricGlottis {
             if p.fry > 0.3 {
                 let ph2 = self.phase - 0.38;
                 if ph2 > 0.0 {
-                    pz += 0.55 * smoothstep(0.3, 0.8, p.fry) * self.zipper_pulse(ph2);
+                    // Taper the secondary double-pulse smoothly to 0 before cycle wrap so high-OQ
+                    // voices never jump discontinuously at phase = 1.0 and stay bounded in [0, 1].
+                    let wrap_taper = 1.0 - smoothstep(0.92, 1.0, self.phase);
+                    pz = js_min(1.0, pz + 0.55 * smoothstep(0.3, 0.8, p.fry) * wrap_taper * self.zipper_pulse(ph2));
                 }
             }
             pz

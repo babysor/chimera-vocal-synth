@@ -727,3 +727,137 @@ fn chassis_v5_cosine_tract_baffle_asp_low_and_vowel_affine_hold_and_reshape_clos
     assert_eq!(from_alias.vowel_dur_scale, Some(1.08));
     assert_eq!(from_alias.end_breath, Some(0.76));
 }
+
+#[test]
+fn formal_invariant_counterexamples_stay_fixed() {
+    use chimera::phonetics::conformer::{ExternalProsodyOverride, apply_external_override};
+    use chimera::phonetics::planner::{PlanOptions, VowelAffine, plan_utterance};
+    use chimera::physics::CM_H2O;
+    use chimera::sources::glottis::ParametricGlottis;
+
+    // CE-1: VowelAffine must also warp /ɔɪ/ ("boy") and /eɪɫ/ ("pale") after their target rewrites.
+    let aff = VowelAffine {
+        tb_xx: 1.22,
+        tb_yy: 0.84,
+        tb_x_shift: -0.35,
+        tb_y_shift: 0.25,
+        ..Default::default()
+    };
+    for ipa in ["bˈɔɪ", "pˈeɪl"] {
+        let segs = tokenize_ipa(ipa);
+        let p_id = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.03, f0: Some(200.0), english_speech: true, ..Default::default() });
+        let p_af = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.03, f0: Some(200.0), english_speech: true, vowel_affine: Some(aff), ..Default::default() });
+        let max_tb_diff = p_id
+            .gestures
+            .iter()
+            .zip(&p_af.gestures)
+            .flat_map(|(a, b)| a.targets.0.iter().zip(&b.targets.0))
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_tb_diff > 0.05, "CE-1 regression: VowelAffine skipped {ipa} (max_tb_diff={max_tb_diff})");
+    }
+
+    // CE-2: statement-final end_breath in [0.62, 0.70) must remain live (not clamped at 0.70).
+    let segs = tokenize_ipa("hˈɛloʊ");
+    let mut p62 = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, ..Default::default() });
+    let mut p70 = p62.clone();
+    apply_external_override(&mut p62, &ExternalProsodyOverride { end_br: Some(0.62), has_q: false, ..Default::default() });
+    apply_external_override(&mut p70, &ExternalProsodyOverride { end_br: Some(0.70), has_q: false, ..Default::default() });
+    let br_diff = p62
+        .gestures
+        .iter()
+        .zip(&p70.gestures)
+        .flat_map(|(a, b)| a.targets.0.iter().zip(&b.targets.0))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f64, f64::max);
+    assert!(br_diff > 1e-3, "CE-2 regression: end_breath=0.62 collapsed onto 0.70 (diff={br_diff})");
+
+    // CE-3: non-spoken partial profiles must not turn on spoken thermal/mucosa damping,
+    // and set_spoken_english(false) must strip cloned tract scales & setting biases.
+    let mut non_spoken = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    non_spoken.apply_voice_profile(&VoiceProfile {
+        thermal_hz: Some(1800.0),
+        mucosa_r: Some(0.55),
+        mucosa_hz: Some(720.0),
+        ..Default::default()
+    });
+    assert_eq!(non_spoken.airway.net.thermal_loss(), 0.0, "CE-3a regression: thermal_hz turned on non-spoken thermal loss");
+    assert!(!non_spoken.airway.net.mucosa_active(), "CE-3a regression: mucosa_r turned on non-spoken mucosa");
+
+    let mut clean = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut polluted = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    polluted.set_spoken_english(true);
+    polluted.apply_voice_profile(&VoiceProfile {
+        pharynx_scale: Some(1.16),
+        oral_scale: Some(0.90),
+        tract_cos1: Some(0.22),
+        tract_cos3: Some(-0.18),
+        lip_baffle: Some(1.65),
+        larynx_offset: Some(0.55),
+        fossa_scale: Some(1.30),
+        ..Default::default()
+    });
+    polluted.set_spoken_english(false);
+    clean.set_spoken_english(true);
+    clean.set_spoken_english(false);
+    let yc = render_voiced(&mut clean, 0.20, 128);
+    let yp = render_voiced(&mut polluted, 0.20, 128);
+    assert_eq!(yc, yp, "CE-3b regression: set_spoken_english(false) leaked cloned profile state");
+
+    // CE-4: kinematic zipper secondary fry pulse must stay in [0, 1] and C0-continuous across phase wrap.
+    let mut g = ParametricGlottis::new(96000.0);
+    g.params.kinematic_zipper = true;
+    g.params.f0 = 120.0;
+    g.params.open_quotient = 0.82;
+    g.params.fry = 0.80;
+    g.params.effort = 0.5;
+    g.params.amplitude = 0.25;
+    g.params.abduction = 0.0;
+    g.params.chink = 0.0;
+    g.params.posterior_gap = 0.0;
+    g.params.jitter = 0.0;
+    g.params.shimmer = 0.0;
+    g.params.source_drift = 0.0;
+    g.params.return_jitter = 0.0;
+    let effort_scale = 0.45 + 0.75 * g.params.effort;
+    let expected_cap = g.params.amplitude * effort_scale * 1.02;
+    let mut prev_a = 0.0f64;
+    let mut max_a = 0.0f64;
+    let mut max_step = 0.0f64;
+    for k in 0..8000 {
+        let a = g.next(7.2 * CM_H2O);
+        if k > 2000 {
+            max_a = max_a.max(a);
+            max_step = max_step.max((a - prev_a).abs());
+        }
+        prev_a = a;
+    }
+    assert!(max_a <= expected_cap, "CE-4 regression: fry pulse overshot amplitude ({max_a} > {expected_cap})");
+    assert!(max_step < 0.015, "CE-4 regression: fry cycle-wrap discontinuity ({max_step})");
+
+    // Female widened open_aspiration (4.5) + sheen_scale (2.8) + f0_gain (1.5) hold cleanly at 16–96 kHz.
+    let female_airy = VoiceProfile {
+        open_aspiration: Some(4.5),
+        open_asp_low: Some(1.6),
+        sheen_scale: Some(2.8),
+        chink_scale: Some(1.2),
+        posterior_gap: Some(0.06),
+        f0_gain: Some(1.5),
+        ..Default::default()
+    };
+    let clamped = female_airy.clamped();
+    assert_eq!(clamped.open_aspiration, Some(4.5));
+    assert_eq!(clamped.sheen_scale, Some(2.8));
+    assert_eq!(clamped.f0_gain, Some(1.5));
+    for &sr in &[16000.0, 48000.0, 96000.0] {
+        let mut v = HumanVoice::new(sr, BODY_FEMALE, oversample_for(sr));
+        v.set_spoken_english(true);
+        v.apply_voice_profile(&female_airy);
+        let y = render_voiced(&mut v, 0.20, 128);
+        assert!(y.iter().all(|s| s.is_finite()), "female airy profile non-finite at {sr} Hz");
+        let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-3 && peak < 1.2, "female airy profile peak={peak} at {sr} Hz");
+    }
+}

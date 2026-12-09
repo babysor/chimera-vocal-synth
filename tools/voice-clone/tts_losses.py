@@ -228,20 +228,30 @@ def extract_praat_profile(x: np.ndarray, sr: int, sex_hint: str | None = None) -
             interp_f = scipy.signal.medfilt(interp_f, kernel_size=3)
         track = [[round(float(t), 4), round(float(f), 2)] for t, f in zip(grid_t, interp_f)]
 
-    # Formants (Burg) at voiced frames
+    # Formants & bandwidths (Burg) at voiced frames
     max_formant = 5500.0 if sex == "female" else 5000.0
     formant = snd.to_formant_burg(time_step=0.01, max_number_of_formants=5, maximum_formant=max_formant)
-    f1s, f2s, f3s = [], [], []
+    f1s, f2s, f3s, b1s, b2s, b3s = [], [], [], [], [], []
     for t in times[voiced][::2]:
-        f1 = formant.get_value_at_time(1, float(t))
-        f2 = formant.get_value_at_time(2, float(t))
-        f3 = formant.get_value_at_time(3, float(t))
+        tf = float(t)
+        f1 = formant.get_value_at_time(1, tf)
+        f2 = formant.get_value_at_time(2, tf)
+        f3 = formant.get_value_at_time(3, tf)
         if np.isfinite(f1) and 180 < f1 < 1100:
             f1s.append(float(f1))
+            b1 = formant.get_bandwidth_at_time(1, tf)
+            if np.isfinite(b1) and 20 < b1 < 700:
+                b1s.append(float(b1))
         if np.isfinite(f2) and 600 < f2 < 2900:
             f2s.append(float(f2))
+            b2 = formant.get_bandwidth_at_time(2, tf)
+            if np.isfinite(b2) and 30 < b2 < 900:
+                b2s.append(float(b2))
         if np.isfinite(f3) and 1600 < f3 < 4000:
             f3s.append(float(f3))
+            b3 = formant.get_bandwidth_at_time(3, tf)
+            if np.isfinite(b3) and 40 < b3 < 1100:
+                b3s.append(float(b3))
 
     # HNR
     harm = snd.to_harmonicity_cc(time_step=0.01, minimum_pitch=f_lo)
@@ -279,6 +289,9 @@ def extract_praat_profile(x: np.ndarray, sr: int, sex_hint: str | None = None) -
         "f1_med": float(np.median(f1s)) if f1s else 500.0,
         "f2_med": float(np.median(f2s)) if f2s else 1550.0,
         "f3_med": float(np.median(f3s)) if f3s else 2600.0,
+        "b1_med": float(np.median(b1s)) if b1s else 100.0,
+        "b2_med": float(np.median(b2s)) if b2s else 170.0,
+        "b3_med": float(np.median(b3s)) if b3s else 240.0,
         "hnr_mean": hnr_mean,
         "h1h2_mean": float(np.mean(h1h2_vals)) if h1h2_vals else 0.0,
         "h1h2_std": float(np.std(h1h2_vals)) if len(h1h2_vals) >= 3 else 0.0,
@@ -416,6 +429,10 @@ class TargetCache:
     praat: dict[str, Any]
     wavlm_l13: np.ndarray | None = None  # [T_w, 768] L2-normed
     wavlm_l57: np.ndarray | None = None  # [T_w, 768] L2-normed
+    ecapa2_emb_raw: np.ndarray | None = None  # [192] L2-normed
+    ecapa2_emb_cm: np.ndarray | None = None  # [192] L2-normed
+    gpu_src_stats: dict[str, float] | None = None  # Boersma full + 3-band sub-band HNR + H1-H2
+    lpc_env_db: np.ndarray | None = None  # [T, 129] 12 kHz LPC-14 vocal-tract envelope (dB)
 
 
 class PersistentUTMOS:
@@ -455,18 +472,19 @@ class PersistentUTMOS:
                 "    paths = json.loads(ln)\n"
                 "    loaded = list(io_pool.map(load_one, paths))\n"
                 "    tensors = [prep_gpu(it) for it in loaded]\n"
-                "    buckets = collections.defaultdict(list)\n"
-                "    for idx, t in enumerate(tensors):\n"
-                "        buckets[int(t.numel())].append((idx, t))\n"
+                "    order = sorted(range(len(tensors)), key=lambda i: int(tensors[i].numel()))\n"
                 "    out = [0.0] * len(tensors)\n"
                 "    with torch.inference_mode():\n"
-                "        for items in buckets.values():\n"
-                "            for s0 in range(0, len(items), 32):\n"
-                "                chunk = items[s0:s0 + 32]\n"
-                "                bat = torch.stack([t for _, t in chunk], dim=0)\n"
-                "                scores = model(bat, 16000).reshape(-1).tolist()\n"
-                "                for (idx, _), sc in zip(chunk, scores):\n"
-                "                    out[idx] = float(sc)\n"
+                "        for s0 in range(0, len(order), 16):\n"
+                "            chunk_idx = order[s0:s0 + 16]\n"
+                "            max_l = max(int(tensors[i].numel()) for i in chunk_idx)\n"
+                "            bat = torch.zeros((len(chunk_idx), max_l), device='cuda', dtype=torch.float32)\n"
+                "            for bi, idx in enumerate(chunk_idx):\n"
+                "                t = tensors[idx]\n"
+                "                bat[bi, :int(t.numel())] = t\n"
+                "            scores = model(bat, 16000).reshape(-1).tolist()\n"
+                "            for idx, sc in zip(chunk_idx, scores):\n"
+                "                out[idx] = float(sc)\n"
                 "    print(json.dumps(out), flush=True)\n"
             )
             self.proc = subprocess.Popen(
@@ -536,6 +554,20 @@ class ModernTTSLossEngine:
             "microsoft/wavlm-base-plus-sv", local_files_only=True
         ).to(self.device).eval()
 
+        # Modern 2D+1D SOTA SV encoder (`Jenthe/ECAPA2`, IEEE TASLP 2024): fp16 backbone + fp32 STFT pre-proc
+        self.ecapa2_model: Any | None = None
+        try:
+            from huggingface_hub import hf_hub_download
+
+            ec2_path = hf_hub_download("Jenthe/ECAPA2", "ecapa2.pt", local_files_only=True)
+            ec2 = torch.jit.load(ec2_path, map_location=self.device).eval()
+            if self.device.type == "cuda":
+                ec2.half()
+                ec2.pre_processing.float()
+            self.ecapa2_model = ec2
+        except Exception:
+            self.ecapa2_model = None
+
         self.wavlm_fe = None
         self.wavlm_model = None
         if load_wavlm_layers:
@@ -554,6 +586,53 @@ class ModernTTSLossEngine:
             for _, lo, hi in PHYS_BANDS
         ]
         self.band_all_mask = torch.from_numpy((freqs >= 80.0) & (freqs < 8000.0)).to(self.device)
+
+        # Cached GPU constants for Boersma-exact full + 3-band sub-band HNR (`0-1.5k / 1.5-4k / 4-8k`)
+        self._hnr_win = 960
+        self._hnr_hop = 240
+        self._hnr_nfft = 2048
+        self._hnr_hann = torch.hann_window(self._hnr_win, device=self.device)
+        w_spec = torch.fft.rfft(self._hnr_hann, n=self._hnr_nfft)
+        w_acf = torch.fft.irfft(w_spec.real.pow(2) + w_spec.imag.pow(2), n=self._hnr_nfft)
+        self._hnr_win_acf = (w_acf / w_acf[0].clamp_min(1e-12)).clamp_min(0.08)
+        self._hnr_freqs = torch.fft.rfftfreq(self._hnr_nfft, d=1.0 / SR_SPEC, device=self.device)
+        self._hnr_sub_masks = [
+            ((self._hnr_freqs >= lo) & (self._hnr_freqs < hi)).float()
+            for lo, hi in ((50.0, 1500.0), (1500.0, 4000.0), (4000.0, 8000.0))
+        ]
+
+        # Cached GPU constants for 12 kHz 14-order Levinson-Durbin LPC vocal-tract envelope
+        # 15-tap Hann-windowed half-band sinc FIR for anti-aliased 24k -> 12k decimation
+        t_fir = np.arange(-7, 8, dtype=np.float64)
+        sinc = np.sinc(0.46 * t_fir) * np.hanning(15)
+        sinc /= np.sum(sinc)
+        self._lpc_lp_ker = torch.from_numpy(sinc.astype(np.float32)).to(self.device).view(1, 1, 15)
+        self._lpc_order = 14
+        self._lpc_win = 384  # 32 ms @ 12 kHz
+        self._lpc_hop = 128  # 10.67 ms @ 12 kHz (exact 1:1 match to 256-hop @ 24 kHz Mel!)
+        self._lpc_hann = torch.hann_window(self._lpc_win, device=self.device)
+        lags = np.arange(self._lpc_order + 1, dtype=np.float64)
+        # Gentle 60 Hz binomial/Gaussian lag-window prevents spurious zero-bandwidth poles
+        self._lpc_lag_w = torch.from_numpy(np.exp(-0.5 * (lags * 0.045) ** 2).astype(np.float32)).to(self.device)
+        self._lpc_freqs_np = np.fft.rfftfreq(256, d=1.0 / 12000.0)  # 129 bins, 0..6000 Hz
+        self._lpc_env_mask = (self._lpc_freqs_np >= 250.0) & (self._lpc_freqs_np <= 5000.0)
+        self._lpc_sharp_mask = (self._lpc_freqs_np >= 250.0) & (self._lpc_freqs_np <= 4500.0)
+        self._lpc_band_masks = {
+            "female": (
+                (self._lpc_freqs_np >= 280.0) & (self._lpc_freqs_np <= 1150.0),
+                (self._lpc_freqs_np >= 1050.0) & (self._lpc_freqs_np <= 3050.0),
+                (self._lpc_freqs_np >= 2350.0) & (self._lpc_freqs_np <= 4400.0),
+            ),
+            "male": (
+                (self._lpc_freqs_np >= 220.0) & (self._lpc_freqs_np <= 950.0),
+                (self._lpc_freqs_np >= 800.0) & (self._lpc_freqs_np <= 2500.0),
+                (self._lpc_freqs_np >= 2000.0) & (self._lpc_freqs_np <= 3900.0),
+            ),
+        }
+        self._lpc_log_hz = {
+            sex: tuple(np.log(self._lpc_freqs_np[m])[None, :] for m in ms)
+            for sex, ms in self._lpc_band_masks.items()
+        }
 
         n_workers = _effective_cpus()
         self._io_pool = ThreadPoolExecutor(max_workers=min(16, n_workers))
@@ -600,6 +679,44 @@ class ModernTTSLossEngine:
             emb = F.normalize(emb.float(), dim=-1)
             out.append(emb.cpu().numpy())
         return np.concatenate(out, axis=0)
+
+    @torch.inference_mode()
+    def ecapa2_embeddings(self, wavs_16k: list[np.ndarray]) -> np.ndarray | None:
+        """Compute L2-normalized [N, 192] ECAPA2 embeddings (length-bucketed for zero padding drift)."""
+        if self.ecapa2_model is None or not wavs_16k:
+            return None
+        lens = [len(w) for w in wavs_16k]
+        max_l = max(lens)
+        w_t = torch.zeros((len(wavs_16k), max_l), device=self.device, dtype=torch.float32)
+        for i, w in enumerate(wavs_16k):
+            w_t[i, : len(w)] = torch.from_numpy(np.ascontiguousarray(w, dtype=np.float32))
+        return self._ecapa2_forward_gpu(w_t, lens)
+
+    @torch.inference_mode()
+    def _ecapa2_forward_gpu(
+        self, w16_t: torch.Tensor, lengths_16k: list[int], batch_size: int = 32
+    ) -> np.ndarray | None:
+        """Length-bucketed GPU ECAPA2 forward (fp32 STFT pre_processing + fp16 2D/1D backbone)."""
+        if self.ecapa2_model is None or w16_t.shape[0] == 0:
+            return None
+        n_b = w16_t.shape[0]
+        # Group clips within ~125 ms (2000 samples) so attentive stats pooling sees negligible zero padding
+        buckets: dict[int, list[int]] = {}
+        for idx, l_i in enumerate(lengths_16k):
+            buckets.setdefault(int(l_i) // 2000, []).append(idx)
+        out_np: np.ndarray | None = None
+        for idxs in buckets.values():
+            for s0 in range(0, len(idxs), batch_size):
+                sub = idxs[s0 : s0 + batch_size]
+                sub_max = max(max(lengths_16k[i] for i in sub), 1600)
+                x = w16_t[sub, :sub_max].float()
+                emb = self.ecapa2_model(x)
+                emb = F.normalize(emb.float(), dim=-1).cpu().numpy()
+                if out_np is None:
+                    out_np = np.empty((n_b, emb.shape[1]), dtype=np.float32)
+                for k, orig_i in enumerate(sub):
+                    out_np[orig_i] = emb[k]
+        return out_np
 
     @torch.inference_mode()
     def wavlm_layer_features(self, wavs_16k: list[np.ndarray], batch_size: int = 16) -> tuple[list[np.ndarray], list[np.ndarray]]:
@@ -765,8 +882,12 @@ class ModernTTSLossEngine:
         wav_16k_raw = resample_audio(norm, sr, SR_WAVLM)
         wav_16k_cm = channel_match_16k(norm, sr)
         embs = self.sv_embeddings([wav_16k_raw, wav_16k_cm], batch_size=2)
+        ec2_embs = self.ecapa2_embeddings([wav_16k_raw, wav_16k_cm])
         mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(wav_24k)
         praat = extract_praat_profile(norm, sr, sex_hint=sex_hint)
+        y_trim_t = torch.from_numpy(np.ascontiguousarray(trim_active(wav_24k, SR_SPEC, pad_s=0.03), dtype=np.float32)).to(self.device)
+        gpu_src = self._gpu_source_stats_batch([y_trim_t], [str(praat["sex"])])[0]
+        lpc_env = self._gpu_lpc_env_batch([y_trim_t])[0]
         l13 = l57 = None
         if with_wavlm_layers:
             l13_l, l57_l = self.wavlm_layer_features([wav_16k_cm], batch_size=1)
@@ -788,6 +909,10 @@ class ModernTTSLossEngine:
             praat=praat,
             wavlm_l13=l13,
             wavlm_l57=l57,
+            ecapa2_emb_raw=(ec2_embs[0] if ec2_embs is not None else None),
+            ecapa2_emb_cm=(ec2_embs[1] if ec2_embs is not None else None),
+            gpu_src_stats=gpu_src,
+            lpc_env_db=lpc_env,
         )
 
     def evaluate_pair(
@@ -797,6 +922,8 @@ class ModernTTSLossEngine:
         *,
         sv_emb_raw: np.ndarray | None = None,
         sv_emb_cm: np.ndarray | None = None,
+        ecapa2_emb_raw: np.ndarray | None = None,
+        ecapa2_emb_cm: np.ndarray | None = None,
         with_wavlm_layers: bool = False,
         with_praat: bool = False,
         direct_aligned: bool = False,
@@ -806,16 +933,39 @@ class ModernTTSLossEngine:
         norm = active_rms_normalize(raw, sr)
         wav_24k = resample_audio(norm, sr, SR_SPEC)
 
+        w16_raw_cache: np.ndarray | None = None
+        w16_cm_cache: np.ndarray | None = None
         if sv_emb_raw is None or sv_emb_cm is None:
-            w16_raw = resample_audio(norm, sr, SR_WAVLM)
-            w16_cm = channel_match_16k(norm, sr)
-            embs = self.sv_embeddings([w16_raw, w16_cm], batch_size=2)
+            w16_raw_cache = resample_audio(norm, sr, SR_WAVLM)
+            w16_cm_cache = channel_match_16k(norm, sr)
+            embs = self.sv_embeddings([w16_raw_cache, w16_cm_cache], batch_size=2)
             sv_emb_raw, sv_emb_cm = embs[0], embs[1]
+        if self.ecapa2_model is not None and (ecapa2_emb_raw is None or ecapa2_emb_cm is None):
+            if w16_raw_cache is None:
+                w16_raw_cache = resample_audio(norm, sr, SR_WAVLM)
+            if w16_cm_cache is None:
+                w16_cm_cache = channel_match_16k(norm, sr)
+            ec2 = self.ecapa2_embeddings([w16_raw_cache, w16_cm_cache])
+            if ec2 is not None:
+                ecapa2_emb_raw, ecapa2_emb_cm = ec2[0], ec2[1]
 
         sv_cos_raw = float(np.dot(sv_emb_raw, target.sv_emb_raw))
         sv_cos_cm = float(np.dot(sv_emb_cm, target.sv_emb_cm))
+        ecapa2_cos_raw = (
+            float(np.dot(ecapa2_emb_raw, target.ecapa2_emb_raw))
+            if (ecapa2_emb_raw is not None and target.ecapa2_emb_raw is not None)
+            else 0.0
+        )
+        ecapa2_cos_cm = (
+            float(np.dot(ecapa2_emb_cm, target.ecapa2_emb_cm))
+            if (ecapa2_emb_cm is not None and target.ecapa2_emb_cm is not None)
+            else 0.0
+        )
 
         mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(wav_24k)
+        y_trim_t = torch.from_numpy(np.ascontiguousarray(trim_active(wav_24k, SR_SPEC, pad_s=0.03), dtype=np.float32)).to(self.device)
+        src_s = self._gpu_source_stats_batch([y_trim_t], [str(target.praat["sex"])])[0]
+        lpc_s = self._gpu_lpc_env_batch([y_trim_t])[0]
 
         # DTW alignment on 80-bin Log-Mel (10.67 ms frames)
         # Cost matrix: mean L1 in dB per frame pair (normalized)
@@ -854,10 +1004,14 @@ class ModernTTSLossEngine:
         t_min_mel = min(len(ms), len(mt))
         direct_mel_l1_db = float(np.mean(np.abs(ms[:t_min_mel] - mt[:t_min_mel]))) if t_min_mel > 0 else 20.0
 
+        lpc_env_l1, lpc_sharp_err, _ = self._score_lpc_pair(lpc_s, target.lpc_env_db, ms, mt, ii, jj, str(target.praat["sex"]))
+        src_t = target.gpu_src_stats or {}
         res: dict[str, Any] = {
             "sv_cos_raw": sv_cos_raw,
             "sv_cos_cm": sv_cos_cm,
             "sv_dist_cm": 1.0 - sv_cos_cm,
+            "ecapa2_cos_raw": ecapa2_cos_raw,
+            "ecapa2_cos_cm": ecapa2_cos_cm,
             "dtw_mel_l1_db": dtw_mel_l1_db,
             "direct_mel_l1_db": direct_mel_l1_db,
             "mr_stft_loss": mr_stft_loss,
@@ -866,6 +1020,10 @@ class ModernTTSLossEngine:
             "ltas_mean_l1_db": ltas_mean_l1_db,
             "ltas_std_l1_db": ltas_std_l1_db,
             "band_l1_db": band_l1_db,
+            "lpc_env_l1_db": lpc_env_l1,
+            "lpc_sharp_err_db": lpc_sharp_err,
+            "hnr_b1_synth": round(float(src_s.get("hnr_b1", 0.0)), 2),
+            "hnr_b1_target": round(float(src_t.get("hnr_b1", 0.0)), 2),
             "band_signed_db": {PHYS_BANDS[k][0]: round(float(band_delta[k]), 3) for k in range(len(PHYS_BANDS))},
             "synth_band_db": {PHYS_BANDS[k][0]: round(float(band_db[k]), 3) for k in range(len(PHYS_BANDS))},
             "target_band_db": {PHYS_BANDS[k][0]: round(float(target.band_db[k]), 3) for k in range(len(PHYS_BANDS))},
@@ -873,7 +1031,7 @@ class ModernTTSLossEngine:
         }
 
         if with_wavlm_layers and target.wavlm_l13 is not None and target.wavlm_l57 is not None:
-            w16_cm = channel_match_16k(norm, sr)
+            w16_cm = w16_cm_cache if w16_cm_cache is not None else channel_match_16k(norm, sr)
             l13_l, l57_l = self.wavlm_layer_features([w16_cm], batch_size=1)
             for key, s_feat, t_feat in [("wavlm_l13_dtw", l13_l[0], target.wavlm_l13), ("wavlm_l57_dtw", l57_l[0], target.wavlm_l57)]:
                 cmat = 1.0 - np.matmul(s_feat, t_feat.T)
@@ -884,9 +1042,17 @@ class ModernTTSLossEngine:
             sp = extract_praat_profile(norm, sr, sex_hint=target.praat["sex"])
             res["praat"] = {
                 "f0_err_st": round(12.0 * math.log2(max(sp["f0_median"], 1.0) / max(target.praat["f0_median"], 1.0)), 3),
+                "f0_iqr_synth": round(sp["f0_iqr_st"], 2),
+                "f0_iqr_target": round(target.praat["f0_iqr_st"], 2),
                 "f1_err_hz": round(sp["f1_med"] - target.praat["f1_med"], 1),
                 "f2_err_hz": round(sp["f2_med"] - target.praat["f2_med"], 1),
                 "f3_err_hz": round(sp["f3_med"] - target.praat["f3_med"], 1),
+                "b1_synth": round(sp["b1_med"], 1),
+                "b1_target": round(target.praat.get("b1_med", 100.0), 1),
+                "b2_synth": round(sp["b2_med"], 1),
+                "b2_target": round(target.praat.get("b2_med", 170.0), 1),
+                "b3_synth": round(sp["b3_med"], 1),
+                "b3_target": round(target.praat.get("b3_med", 240.0), 1),
                 "h1h2_mean_err_db": round(sp["h1h2_mean"] - target.praat["h1h2_mean"], 2),
                 "h1h2_std_synth": round(sp["h1h2_std"], 2),
                 "h1h2_std_target": round(target.praat["h1h2_std"], 2),
@@ -1094,37 +1260,64 @@ class ModernTTSLossEngine:
         return sv_out, l13_out
 
     @torch.inference_mode()
-    def _gpu_hnr_h1h2_batch(self, trimmed_24k: list[torch.Tensor], sex_hints: list[str]) -> list[dict[str, float]]:
-        """GPU-vectorized autocorrelation HNR & H1-H2 proxy (<2 ms/batch vs 2.2s Praat spawn)."""
-        win = 960  # 40 ms @ 24 kHz
-        hop = 240  # 10 ms @ 24 kHz
-        n_fft = 2048
-        hann = torch.hann_window(win, device=self.device)
-        freqs = torch.fft.rfftfreq(n_fft, d=1.0 / SR_SPEC, device=self.device)
-        out: list[dict[str, float]] = []
-        for y, sex in zip(trimmed_24k, sex_hints):
+    def _gpu_source_stats_batch(self, trimmed_24k: list[torch.Tensor], sex_hints: list[str]) -> list[dict[str, float]]:
+        """Single-tensor batched GPU Boersma-exact full + 3-band sub-band HNR (`0-1.5k / 1.5-4k / 4-8k`) & H1-H2."""
+        win, hop, n_fft = self._hnr_win, self._hnr_hop, self._hnr_nfft
+        fr_chunks: list[torch.Tensor] = []
+        spans: list[tuple[int, int]] = []
+        cur = 0
+        for y in trimmed_24k:
             if y.numel() < win:
-                out.append({"hnr_mean": 12.0, "h1h2_mean": 0.0, "h1h2_std": 3.5})
+                spans.append((cur, cur))
+            else:
+                fr = y.unfold(0, win, hop)
+                fr_chunks.append(fr)
+                spans.append((cur, cur + fr.shape[0]))
+                cur += fr.shape[0]
+        default_row = {"hnr_mean": 12.0, "hnr_b0": 13.0, "hnr_b1": 0.0, "hnr_b2": -6.0, "h1h2_mean": 0.0, "h1h2_std": 3.5}
+        if not fr_chunks:
+            return [dict(default_row) for _ in trimmed_24k]
+
+        fr_all = torch.cat(fr_chunks, dim=0)  # [N_tot, 960]
+        fr_en_all = fr_all.pow(2).mean(dim=1)
+        spec_all = torch.fft.rfft(fr_all * self._hnr_hann[None, :], n=n_fft, dim=1)
+        mag2_all = spec_all.real.pow(2) + spec_all.imag.pow(2)
+        acf_all = torch.fft.irfft(mag2_all, n=n_fft, dim=1)
+        # Boersma window normalization eliminates high-F0 female bias vs Praat
+        r_full_all = (acf_all / acf_all[:, :1].clamp_min(1e-12)) / self._hnr_win_acf[None, :]
+        # 3-band sub-band Boersma ACFs (evaluated at the full-band pitch lag tau*)
+        sub_r_all: list[torch.Tensor] = []
+        for bmask in self._hnr_sub_masks:
+            s_acf = torch.fft.irfft(mag2_all * bmask[None, :], n=n_fft, dim=1)
+            sub_r_all.append((s_acf / s_acf[:, :1].clamp_min(1e-12)) / self._hnr_win_acf[None, :])
+
+        out: list[dict[str, float]] = []
+        freqs = self._hnr_freqs
+        for (s0, s1), sex in zip(spans, sex_hints):
+            if s1 - s0 < 3:
+                out.append(dict(default_row))
                 continue
-            fr = y.unfold(0, win, hop)
-            fr_en = fr.pow(2).mean(dim=1)
+            fr_en = fr_en_all[s0:s1]
             thr = torch.quantile(fr_en, 0.90) * (10.0 ** (-22.0 / 10.0))
-            fr_win = fr * hann[None, :]
-            spec = torch.fft.rfft(fr_win, n=n_fft, dim=1)
-            mag2 = spec.real.pow(2) + spec.imag.pow(2)
-            acf = torch.fft.irfft(mag2, n=n_fft, dim=1)
             lag_lo = int(round(SR_SPEC / (420.0 if sex == "female" else 260.0)))
             lag_hi = int(round(SR_SPEC / (110.0 if sex == "female" else 55.0)))
-            r_slice = acf[:, lag_lo : lag_hi + 1] / acf[:, :1].clamp_min(1e-12)
+            r_slice = r_full_all[s0:s1, lag_lo : lag_hi + 1]
             r_max, lag_idx = r_slice.max(dim=1)
-            voiced = (fr_en >= thr) & (r_max > 0.35) & (r_max < 0.999)
-            if voiced.sum() < 3:
-                out.append({"hnr_mean": 12.0, "h1h2_mean": 0.0, "h1h2_std": 3.5})
+            voiced = (fr_en >= thr) & (r_max > 0.38) & (r_max < 0.998)
+            if int(voiced.sum().item()) < 3:
+                out.append(dict(default_row))
                 continue
-            r_v = r_max[voiced].clamp(0.05, 0.995)
+            r_v = r_max[voiced].clamp(0.04, 0.996)
             hnr_mean = float((10.0 * torch.log10(r_v / (1.0 - r_v))).mean().item())
-            f0_v = SR_SPEC / (lag_lo + lag_idx[voiced].float())
-            mag_db = 10.0 * torch.log10(mag2[voiced].clamp_min(1e-12))
+            tau_v = lag_lo + lag_idx[voiced]
+            v_idx = torch.nonzero(voiced, as_tuple=False).flatten() + s0
+            sub_hnrs = []
+            for sr_all in sub_r_all:
+                rb = sr_all[v_idx, tau_v].clamp(0.02, 0.994)
+                sub_hnrs.append(float((10.0 * torch.log10(rb / (1.0 - rb))).mean().item()))
+
+            f0_v = SR_SPEC / tau_v.float()
+            mag_db = 10.0 * torch.log10(mag2_all[v_idx].clamp_min(1e-12))
             bw = torch.clamp(0.22 * f0_v, min=25.0)
             m1 = (freqs[None, :] >= (f0_v - bw)[:, None]) & (freqs[None, :] <= (f0_v + bw)[:, None])
             m2 = (freqs[None, :] >= (2.0 * f0_v - bw)[:, None]) & (freqs[None, :] <= (2.0 * f0_v + bw)[:, None])
@@ -1132,14 +1325,131 @@ class ModernTTSLossEngine:
             h1 = torch.where(m1, mag_db, neg_inf).max(dim=1).values
             h2 = torch.where(m2, mag_db, neg_inf).max(dim=1).values
             valid_hh = (h1 > -5e3) & (h2 > -5e3)
-            if valid_hh.sum() >= 3:
+            if int(valid_hh.sum().item()) >= 3:
                 hh = h1[valid_hh] - h2[valid_hh]
                 h1h2_m = float(hh.mean().item())
                 h1h2_s = float(hh.std().item())
             else:
                 h1h2_m, h1h2_s = 0.0, 3.5
-            out.append({"hnr_mean": hnr_mean, "h1h2_mean": h1h2_m, "h1h2_std": h1h2_s})
+            out.append(
+                {
+                    "hnr_mean": hnr_mean,
+                    "hnr_b0": sub_hnrs[0],
+                    "hnr_b1": sub_hnrs[1],
+                    "hnr_b2": sub_hnrs[2],
+                    "h1h2_mean": h1h2_m,
+                    "h1h2_std": h1h2_s,
+                }
+            )
         return out
+
+    @torch.inference_mode()
+    def _gpu_lpc_env_batch(self, trimmed_24k: list[torch.Tensor]) -> list[np.ndarray]:
+        """Single-tensor batched GPU 14-order Levinson-Durbin LPC envelope at 12 kHz (`hop=128`, 1:1 with 24k Mel)."""
+        p = self._lpc_order
+        win, hop = self._lpc_win, self._lpc_hop
+        fr_chunks: list[torch.Tensor] = []
+        spans: list[tuple[int, int]] = []
+        cur = 0
+        for y in trimmed_24k:
+            # Anti-aliased 2:1 decimation 24 kHz -> 12 kHz + pre-emphasis (0.95)
+            y_in = y.view(1, 1, -1)
+            if y_in.shape[2] < 32:
+                spans.append((cur, cur))
+                continue
+            y12 = F.conv1d(y_in, self._lpc_lp_ker, stride=2, padding=7).squeeze(0).squeeze(0)
+            y12 = torch.cat([y12[:1], y12[1:] - 0.95 * y12[:-1]], dim=0)
+            # Center-pad like torch.stft(center=True) so frame k matches Mel frame k 1:1
+            y12 = F.pad(y12, (win // 2, win // 2))
+            if y12.numel() < win:
+                spans.append((cur, cur))
+                continue
+            fr = y12.unfold(0, win, hop)
+            fr_chunks.append(fr)
+            spans.append((cur, cur + fr.shape[0]))
+            cur += fr.shape[0]
+        if not fr_chunks:
+            return [np.zeros((1, 129), dtype=np.float32) for _ in trimmed_24k]
+
+        fr_all = torch.cat(fr_chunks, dim=0) * self._lpc_hann[None, :]  # [N_tot, 384]
+        spec = torch.fft.rfft(fr_all, n=1024, dim=1)
+        acf = torch.fft.irfft(spec.real.pow(2) + spec.imag.pow(2), n=1024, dim=1)[:, : p + 1]
+        r = acf * self._lpc_lag_w[None, :]
+        r0 = r[:, 0].clamp_min(1e-8)
+        r = r / r0[:, None]
+        r[:, 0] = 1.0 + 1e-4  # guaranteed positive-definite Toeplitz ridge
+
+        n_tot = r.shape[0]
+        a = torch.zeros((n_tot, p + 1), device=self.device, dtype=torch.float32)
+        a[:, 0] = 1.0
+        err = r[:, 0].clone()
+        for k in range(1, p + 1):
+            if k == 1:
+                acc = r[:, 1]
+            else:
+                acc = r[:, k] + (a[:, 1:k] * torch.flip(r[:, 1:k], dims=(1,))).sum(dim=1)
+            refl = (-acc / err.clamp_min(1e-7)).clamp(-0.992, 0.992)
+            if k > 1:
+                a_prev = a[:, 1:k].clone()
+                a[:, 1:k] = a_prev + refl[:, None] * torch.flip(a_prev, dims=(1,))
+            a[:, k] = refl
+            err = (err * (1.0 - refl.pow(2))).clamp_min(1e-7)
+
+        A_f = torch.fft.rfft(a, n=256, dim=1)  # [N_tot, 129], 0..6000 Hz
+        env_db = (-20.0 * torch.log10(torch.abs(A_f).clamp_min(1e-4))).cpu().numpy()
+        return [
+            env_db[s0:s1] if s1 > s0 else np.zeros((1, 129), dtype=np.float32)
+            for s0, s1 in spans
+        ]
+
+    def _score_lpc_pair(
+        self,
+        lpc_s: np.ndarray | None,
+        lpc_t: np.ndarray | None,
+        ms: np.ndarray,
+        mt: np.ndarray,
+        ii: np.ndarray,
+        jj: np.ndarray,
+        sex: str,
+    ) -> tuple[float, float, float]:
+        """Return `(lpc_env_l1_db, lpc_sharp_err_db, lpc_cent_err)` on DTW-aligned voiced frames."""
+        if lpc_s is None or lpc_t is None or len(ii) < 4 or len(lpc_s) < 2 or len(lpc_t) < 2:
+            return 0.0, 0.0, 0.0
+        ms_a = ms[ii]
+        mt_a = mt[jj]
+        # Voiced speech mask: high low-mid energy (200-2500 Hz)
+        e_t = np.mean(mt_a[:, 4:44], axis=1)
+        e_s = np.mean(ms_a[:, 4:44], axis=1)
+        v_mask = (e_t >= np.percentile(e_t, 88) - 16.0) & (e_s >= np.percentile(e_s, 88) - 18.0)
+        if int(np.sum(v_mask)) < 4:
+            return 0.0, 0.0, 0.0
+        si = np.clip(ii[v_mask], 0, len(lpc_s) - 1)
+        tj = np.clip(jj[v_mask], 0, len(lpc_t) - 1)
+        es = lpc_s[si]
+        et = lpc_t[tj]
+        # Mean-centered 250-5000 Hz LPC spectral envelope L1 (pure pitch-invariant vocal tract!)
+        em = self._lpc_env_mask
+        es_c = es[:, em] - np.mean(es[:, em], axis=1, keepdims=True)
+        et_c = et[:, em] - np.mean(et[:, em], axis=1, keepdims=True)
+        env_l1 = float(np.mean(np.abs(es_c - et_c)))
+        # Spectral peak sharpness std (250-4500 Hz): penalize overly peaky/narrow B1-B3 asymmetrically
+        sm = self._lpc_sharp_mask
+        sharp_s = float(np.mean(np.std(es[:, sm], axis=1)))
+        sharp_t = float(np.mean(np.std(et[:, sm], axis=1)))
+        sharp_err = abs(sharp_s - sharp_t) + 0.75 * max(0.0, sharp_s - sharp_t)
+        # Sex-adaptive formant peak log-frequency centroids on pitch-invariant LPC envelope
+        sex_k = "female" if sex == "female" else "male"
+        b_masks = self._lpc_band_masks[sex_k]
+        log_hzs = self._lpc_log_hz[sex_k]
+        c_errs = []
+        for bm, lhz in zip(b_masks, log_hzs):
+            ws = np.exp(0.32 * (es[:, bm] - np.max(es[:, bm], axis=1, keepdims=True)))
+            wt = np.exp(0.32 * (et[:, bm] - np.max(et[:, bm], axis=1, keepdims=True)))
+            cs_hz = np.sum(ws * lhz, axis=1) / (np.sum(ws, axis=1) + 1e-8)
+            ct_hz = np.sum(wt * lhz, axis=1) / (np.sum(wt, axis=1) + 1e-8)
+            c_errs.append(float(np.mean(np.abs(cs_hz - ct_hz))))
+        cent_err = 1.0 * c_errs[0] + 1.60 * c_errs[1] + 1.25 * c_errs[2]
+        return env_l1, sharp_err, cent_err
 
     def score_batch_fast(
         self,
@@ -1156,10 +1466,10 @@ class ModernTTSLossEngine:
         utmos_floors: list[float] | None = None,
         mel_ceilings: list[float] | None = None,
     ) -> list[dict[str, Any]]:
-        """Fast batched evaluation: GPU audio prep + async UTMOS + CUDA bf16 WavLM & STFT + Numba DTW."""
+        """Fast batched evaluation: GPU audio prep + async UTMOS + CUDA WavLM + ECAPA2 + LPC-14 + 3-band Boersma HNR."""
         assert len(wav_paths) == len(targets)
 
-        # 1. Start UTMOS daemon asynchronously FIRST so it overlaps with GPU prep + WavLM!
+        # 1. Start UTMOS daemon asynchronously FIRST so it overlaps with GPU prep + WavLM + ECAPA2!
         utmos_submitted = bool(utmos_scorer is not None and utmos_scorer.submit_wavs(wav_paths))
         praat_futures: list[Future[dict[str, Any]]] | None = None
         if use_praat:
@@ -1172,7 +1482,7 @@ class ModernTTSLossEngine:
         # 2. Load raw mono f32 in threads, then active-RMS norm + resample + channel-match + trim on GPU
         trimmed_24k_t, w16_cm_t, len_16, w16_raw_t, len_16_raw = self._prep_batch_gpu(wav_paths)
 
-        # 3. GPU forward passes (WavLM-SV + optional WavLM L1-3 + 24 kHz STFT/Mel/Bands)
+        # 3. GPU forward passes: WavLM-SV + ECAPA2 (2D+1D SV) + optional WavLM L1-3 + 24 kHz STFT/Mel + LPC-14 + 3-band HNR
         embs_cm, l13_feats = self._wavlm_forward_gpu(
             w16_cm_t, len_16, need_sv=True, need_l13=use_wavlm_l13
         )
@@ -1183,13 +1493,16 @@ class ModernTTSLossEngine:
             embs_raw, _ = self._wavlm_forward_gpu(w16_raw_t, len_16_raw, need_sv=True, need_l13=False)
             assert embs_raw is not None
         else:
-            # Fast single-FFT raw 16k from CPU prep fallback isn't needed unless fast_sv=False with uniform SR:
             prep_items = list(self._io_pool.map(self._prep_audio_worker, wav_paths))
             embs_raw = self.sv_embeddings([it[1] for it in prep_items], batch_size=32)
 
+        use_ecapa2 = self.ecapa2_model is not None and all(t.ecapa2_emb_cm is not None for t in targets)
+        ec2_cm = self._ecapa2_forward_gpu(w16_cm_t, len_16) if use_ecapa2 else None
+
         spec_batch = self.spectral_features_24k_batch(trimmed_24k_t, n_scales=2)
+        lpc_batch = self._gpu_lpc_env_batch(trimmed_24k_t)
         gpu_src_stats = (
-            self._gpu_hnr_h1h2_batch(trimmed_24k_t, [str(t.praat["sex"]) for t in targets])
+            self._gpu_source_stats_batch(trimmed_24k_t, [str(t.praat["sex"]) for t in targets])
             if (fast_source_stats and not use_praat)
             else None
         )
@@ -1215,55 +1528,25 @@ class ModernTTSLossEngine:
         praat_list: list[dict[str, Any]] | None = [f.result() for f in praat_futures] if praat_futures is not None else None
         utmos_vals: list[float] = utmos_scorer.collect_scores() if (utmos_submitted and utmos_scorer is not None) else []
 
-        # Precompute Mel bin center frequencies (Hz) & 14-quefrency DCT basis for zero-overhead
-        # pitch-invariant voiced formant-envelope & F1/F2/F3 centroid supervision (<1 ms/batch).
-        mel_lo = 2595.0 * math.log10(1.0 + 40.0 / 700.0)
-        mel_hi = 2595.0 * math.log10(1.0 + 8000.0 / 700.0)
-        mel_hz = 700.0 * (10.0 ** (np.linspace(mel_lo, mel_hi, 82)[1:-1] / 2595.0) - 1.0)
-        b_f1 = (mel_hz >= 220.0) & (mel_hz <= 960.0)
-        b_f2 = (mel_hz >= 850.0) & (mel_hz <= 2550.0)
-        b_f3 = (mel_hz >= 2150.0) & (mel_hz <= 4300.0)
-        dct_k = np.arange(1, 15, dtype=np.float64)[:, None]
-        dct_n = (np.arange(80, dtype=np.float64)[None, :] + 0.5) * (math.pi / 80.0)
-        dct_mat = np.cos(dct_k * dct_n) * math.sqrt(2.0 / 80.0)  # [14, 80]
-
-        # 6. Numba DTW alignment + loss aggregation
+        # 5. Numba DTW alignment + modern multi-ruler loss aggregation
         results: list[dict[str, Any]] = []
         for idx, tgt in enumerate(targets):
             sv_cos_cm = float(np.dot(embs_cm[idx], tgt.sv_emb_cm))
             sv_cos_raw = sv_cos_cm if fast_sv else float(np.dot(embs_raw[idx], tgt.sv_emb_raw))
+            ecapa2_cos_cm = (
+                float(np.dot(ec2_cm[idx], tgt.ecapa2_emb_cm))
+                if (ec2_cm is not None and tgt.ecapa2_emb_cm is not None)
+                else 0.0
+            )
             _, ms, mel_mean, mel_std, stft_mags, band_db = spec_batch[idx]
             mt = tgt.mel_db
             ii, jj = _dtw_align_indices(mel_costs[idx], band_ratio=0.30)
             dtw_mel = float(np.mean(np.abs(ms[ii] - mt[jj]))) if len(ii) else 20.0
 
-            # Paired voiced vocal-tract formant envelope (pitch-invariant cepstral liftering) & F1/F2/F3 centroids
-            fmt_env_l1 = 0.0
-            fmt_cent_err = 0.0
-            if len(ii) >= 4:
-                ms_a = ms[ii]
-                mt_a = mt[jj]
-                # Voiced speech mask: high low-mid energy (200-2500 Hz) relative to peak
-                e_t = np.mean(mt_a[:, 4:44], axis=1)
-                e_s = np.mean(ms_a[:, 4:44], axis=1)
-                v_mask = (e_t >= np.percentile(e_t, 88) - 16.0) & (e_s >= np.percentile(e_s, 88) - 18.0)
-                if np.sum(v_mask) >= 4:
-                    vs = ms_a[v_mask]
-                    vt = mt_a[v_mask]
-                    # Cepstral liftered envelope (quefrencies 1..14 = pure F1..F5 transfer function)
-                    cs = vs @ dct_mat.T
-                    ct = vt @ dct_mat.T
-                    fmt_env_l1 = float(np.mean(np.abs(cs - ct)))
-                    # Soft spectral-peak log-frequency centroids in F1, F2, F3/F4 subbands
-                    c_errs = []
-                    for bm in (b_f1, b_f2, b_f3):
-                        hz_b = np.log(mel_hz[bm])[None, :]
-                        ws = np.exp(0.28 * (vs[:, bm] - np.max(vs[:, bm], axis=1, keepdims=True)))
-                        wt = np.exp(0.28 * (vt[:, bm] - np.max(vt[:, bm], axis=1, keepdims=True)))
-                        cs_hz = np.sum(ws * hz_b, axis=1) / (np.sum(ws, axis=1) + 1e-8)
-                        ct_hz = np.sum(wt * hz_b, axis=1) / (np.sum(wt, axis=1) + 1e-8)
-                        c_errs.append(float(np.mean(np.abs(cs_hz - ct_hz))))
-                    fmt_cent_err = 1.0 * c_errs[0] + 1.55 * c_errs[1] + 1.20 * c_errs[2]
+            # Pitch-invariant 12 kHz LPC-14 vocal-tract envelope, bandwidth sharpness & sex-adaptive F1-F3 centroids
+            lpc_env_l1, lpc_sharp_err, fmt_cent_err = self._score_lpc_pair(
+                lpc_batch[idx], tgt.lpc_env_db, ms, mt, ii, jj, str(tgt.praat["sex"])
+            )
 
             mr_loss = 0.0
             for s_mag, t_mag in zip(stft_mags[:2], tgt.stft_mags[:2]):
@@ -1290,7 +1573,7 @@ class ModernTTSLossEngine:
                 wi, wj = _dtw_align_indices(lc_mat, band_ratio=0.30)
                 l13_dist = float(np.mean(lc_mat[wi, wj])) if len(wi) else 1.0
 
-            f1_err = f2_err = f3_err = f2_abs_hz = hnr_err = h1h2_err = 0.0
+            f1_err = f2_err = f3_err = f2_abs_hz = hnr_err = h1h2_err = b1_hnr_err = 0.0
             if praat_list is not None:
                 sp = praat_list[idx]
                 f1_err = abs(math.log(max(sp["f1_med"], 150.0) / max(tgt.praat["f1_med"], 150.0)))
@@ -1304,16 +1587,23 @@ class ModernTTSLossEngine:
                 )
             elif gpu_src_stats is not None:
                 gs = gpu_src_stats[idx]
-                hnr_err = abs(gs["hnr_mean"] - tgt.praat["hnr_mean"]) / 6.0
+                gt = tgt.gpu_src_stats or tgt.praat
+                b1_hnr_err = abs(gs["hnr_b1"] - gt.get("hnr_b1", gs["hnr_b1"]))
+                hnr_err = (
+                    0.50 * abs(gs["hnr_mean"] - gt["hnr_mean"]) / 6.0
+                    + 0.30 * abs(gs["hnr_b0"] - gt.get("hnr_b0", gs["hnr_b0"])) / 6.0
+                    + 0.90 * b1_hnr_err / 6.0
+                    + 0.40 * abs(gs["hnr_b2"] - gt.get("hnr_b2", gs["hnr_b2"])) / 6.0
+                )
                 h1h2_err = (
-                    abs(gs["h1h2_mean"] - tgt.praat["h1h2_mean"]) / 6.0
-                    + 0.55 * abs(gs["h1h2_std"] - tgt.praat["h1h2_std"]) / 4.0
+                    abs(gs["h1h2_mean"] - gt["h1h2_mean"]) / 6.0
+                    + 0.60 * abs(gs["h1h2_std"] - gt["h1h2_std"]) / 4.0
                 )
 
             utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
             eff_floor = utmos_floors[idx] if (utmos_floors is not None and idx < len(utmos_floors)) else utmos_floor
             u_drop = max(0.0, eff_floor - utmos_val)
-            utmos_pen = (5.0 * u_drop + 14.0 * (u_drop ** 2)) if utmos_vals else 0.0
+            utmos_pen = (6.5 * u_drop + 18.0 * (u_drop ** 2)) if utmos_vals else 0.0
             mel_over = max(0.0, dtw_mel - mel_ceilings[idx]) if (mel_ceilings is not None and idx < len(mel_ceilings)) else 0.0
             mel_guard_pen = 0.65 * mel_over + 0.80 * (mel_over ** 2)
             hf_drop_24 = max(0.0, -0.8 - float(band_signed[4]))
@@ -1321,20 +1611,20 @@ class ModernTTSLossEngine:
             clarity_pen = 0.28 * (hf_drop_24 ** 1.5) + 0.34 * (hf_drop_48 ** 1.5)
 
             sv_dist = (1.0 - sv_cos_cm) if fast_sv else (0.74 * (1.0 - sv_cos_cm) + 0.26 * (1.0 - sv_cos_raw))
+            sv_term = (7.20 * sv_dist + 4.80 * (1.0 - ecapa2_cos_cm)) if ec2_cm is not None else (9.20 * sv_dist)
             total = (
-                9.20 * sv_dist
+                sv_term
                 + 0.18 * dtw_mel
                 + 0.24 * mr_loss
                 + 0.12 * ltas_mean
                 + 0.06 * ltas_std
                 + 0.22 * band_l1
-                + 0.16 * fmt_env_l1
-                + 2.00 * fmt_cent_err
+                + 0.28 * lpc_env_l1
+                + 0.45 * lpc_sharp_err
+                + 2.40 * fmt_cent_err
                 + (2.00 * l13_dist if use_wavlm_l13 else 0.0)
-                + (
-                    (1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err) if use_praat else 0.0
-                )
-                + ((0.90 * hnr_err + 0.95 * h1h2_err) if (use_praat or gpu_src_stats is not None) else 0.0)
+                + ((1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err) if use_praat else 0.0)
+                + ((1.35 * hnr_err + 1.05 * h1h2_err) if (use_praat or gpu_src_stats is not None) else 0.0)
                 + utmos_pen
                 + mel_guard_pen
                 + clarity_pen
@@ -1344,18 +1634,22 @@ class ModernTTSLossEngine:
                     "loss": total,
                     "sv_cos_cm": sv_cos_cm,
                     "sv_cos_raw": sv_cos_raw,
+                    "ecapa2_cos_cm": ecapa2_cos_cm,
                     "emb_cm": embs_cm[idx],
                     "emb_raw": embs_raw[idx],
+                    "ecapa2_emb_cm": (ec2_cm[idx] if ec2_cm is not None else None),
                     "dtw_mel_l1_db": dtw_mel,
                     "mr_stft_loss": mr_loss,
                     "ltas_mean_l1_db": ltas_mean,
                     "band_l1_db": band_l1,
                     "band_signed": band_signed,
                     "wavlm_l13_dtw": l13_dist,
-                    "fmt_env_l1": fmt_env_l1,
+                    "lpc_env_l1": lpc_env_l1,
+                    "lpc_sharp_err": lpc_sharp_err,
                     "fmt_cent_err": fmt_cent_err,
                     "f2_abs_err_hz": f2_abs_hz,
                     "hnr_err_db": hnr_err * 6.0,
+                    "b1_hnr_err_db": b1_hnr_err,
                     "utmos": utmos_val,
                 }
             )

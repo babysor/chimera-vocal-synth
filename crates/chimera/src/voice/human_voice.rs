@@ -772,6 +772,8 @@ impl HumanVoice {
             self.phrase_t0 = f64::MAX;
             self.phrase_t1 = 0.0;
             self.airway.net.set_sheen_gain(0.0);
+            self.setting_bias = ArticSettingBias::default();
+            self.airway.reset_profile_scales();
         }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
@@ -822,6 +824,10 @@ impl HumanVoice {
             rest.set(ArticKey::Epilarynx, 0.8);
             self.set_articulation(&rest, None);
             self.artic.snap(&rest);
+            let x = self.artic.x;
+            self.airway.apply(&x, 0.0);
+            self.airway.net.snap_to_targets();
+        } else if self.clock == 0.0 {
             let x = self.artic.x;
             self.airway.apply(&x, 0.0);
             self.airway.net.snap_to_targets();

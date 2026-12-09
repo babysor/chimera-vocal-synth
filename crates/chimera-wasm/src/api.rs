@@ -310,6 +310,11 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                             cfg.end_br = eb.clamp(0.62, 1.05);
                         }
                     }
+                    if let Some(fg) = arg::<Option<f64>>(req, "f0Gain")? {
+                        if fg.is_finite() {
+                            cfg.post_ac_gain *= fg.clamp(0.60, 1.75);
+                        }
+                    }
                     model.apply_english_prosody(&full_phrases, &mut plan, is_female, base_f0, false, &cfg);
                 }
             }

@@ -1246,7 +1246,7 @@ fn apply_statement_end_breath_taper(plan: &mut Plan, end_br: f64, has_q: bool) {
         } else {
             let u = ((t - t_start) / span).clamp(0.0, 1.0);
             let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
-            (1.0 + (end_br - 1.0) * s).clamp(0.70, 1.35)
+            (1.0 + (end_br - 1.0) * s).clamp(0.62, 1.35)
         }
     };
 

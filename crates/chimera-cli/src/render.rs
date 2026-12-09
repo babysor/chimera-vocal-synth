@@ -97,12 +97,16 @@ fn apply_conformer_opt(
     mix: BodyMix,
     f0: f64,
     end_breath: Option<f64>,
+    f0_gain: Option<f64>,
 ) {
     if let Some(model) = conformer {
         let is_female = mix.female >= 0.5 || f0 > 145.0;
         let mut cfg = ProsodyConfig::default();
         if let Some(eb) = end_breath {
             cfg.end_br = eb;
+        }
+        if let Some(fg) = f0_gain {
+            cfg.post_ac_gain *= fg;
         }
         model.apply_english_prosody(phrases, plan, is_female, f0, false, &cfg);
     }
@@ -538,6 +542,7 @@ fn say_phrases_with_profile_and_conformer(
             mix,
             f0,
             clamped_prof.as_ref().and_then(|p| p.end_breath),
+            clamped_prof.as_ref().and_then(|p| p.f0_gain),
         );
     }
     if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
@@ -767,7 +772,7 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
             ..Default::default()
         })?,
     );
-    apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None);
+    apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None);
     if let Some(track) = align.f0_track.as_ref() {
         apply_f0_track(&mut plan.gestures, track);
     }
@@ -934,24 +939,26 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     voice.apply_voice_profile(prof);
                                 }
                                 let clamped = job_profile.as_ref().map(|p| p.clamped());
-                                let needs_replan = clamped.as_ref().is_some_and(|p| {
-                                    p.vowel_affine().is_some()
-                                        || p.f0_decl.is_some()
-                                        || p.vowel_dur_scale.is_some()
-                                        || p.end_breath.is_some()
-                                        || (cached.align.rate.is_none() && p.rate.is_some())
-                                        || (cached.align.accent.is_none() && p.accent.is_some())
-                                        || (cached.align.f0_hz.is_none() && p.f0_hz.is_some())
-                                });
+                                let needs_replan = mix != cached.mix
+                                    || clamped.as_ref().is_some_and(|p| {
+                                        p.vowel_affine().is_some()
+                                            || p.f0_decl.is_some()
+                                            || p.vowel_dur_scale.is_some()
+                                            || p.end_breath.is_some()
+                                            || p.f0_gain.is_some()
+                                            || (cached.align.rate.is_none() && p.rate.is_some())
+                                            || (cached.align.accent.is_none() && p.accent.is_some())
+                                            || (cached.align.f0_hz.is_none() && p.f0_hz.is_some())
+                                    });
                                 let dyn_plan = if needs_replan {
-                                    let p = clamped.as_ref().unwrap();
-                                    let f0_eff = cached.align.f0_hz.or(p.f0_hz).unwrap_or(cached.f0) * cached.f0_scale;
+                                    let p = clamped.as_ref();
+                                    let f0_eff = cached.align.f0_hz.or_else(|| p.and_then(|x| x.f0_hz)).unwrap_or(cached.f0) * cached.f0_scale;
                                     let rate_eff = cached
                                         .align
                                         .rate
-                                        .or_else(|| p.rate.map(|r| READING_RATE * r))
+                                        .or_else(|| p.and_then(|x| x.rate).map(|r| READING_RATE * r))
                                         .or(Some(READING_RATE));
-                                    let accent_eff = cached.align.accent.or(p.accent);
+                                    let accent_eff = cached.align.accent.or_else(|| p.and_then(|x| x.accent));
                                     let opts = match speech_style(PlanOptions {
                                         body: mix,
                                         t0: cached.align.t0.unwrap_or(0.05),
@@ -959,9 +966,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         rate: rate_eff,
                                         accent: accent_eff,
                                         english_speech: true,
-                                        vowel_affine: p.vowel_affine(),
-                                        f0_decl: p.f0_decl,
-                                        vowel_dur_scale: p.vowel_dur_scale,
+                                        vowel_affine: p.and_then(|x| x.vowel_affine()),
+                                        f0_decl: p.and_then(|x| x.f0_decl),
+                                        vowel_dur_scale: p.and_then(|x| x.vowel_dur_scale),
                                         ..Default::default()
                                     }) {
                                         Ok(o) => o,
@@ -971,7 +978,15 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         }
                                     };
                                     let mut pl = plan_phrases(&cached.inputs, &opts);
-                                    apply_conformer_opt(conformer.as_ref(), &cached.phrases, &mut pl, mix, f0_eff, p.end_breath);
+                                    apply_conformer_opt(
+                                        conformer.as_ref(),
+                                        &cached.phrases,
+                                        &mut pl,
+                                        mix,
+                                        f0_eff,
+                                        p.and_then(|x| x.end_breath),
+                                        p.and_then(|x| x.f0_gain),
+                                    );
                                     if let Some(track) = cached.align.f0_track.as_ref() {
                                         apply_f0_track(&mut pl.gestures, track);
                                     }

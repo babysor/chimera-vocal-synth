@@ -253,6 +253,11 @@ pub struct HumanAirway {
     /// Schroeder-Fant 8-mode cosine vocal-tract log-area perturbation (0 = off, bit-identical).
     profile_tract_cos: [f64; 8],
     profile_tract_cos_on: bool,
+    /// Precomputed per-section log-area weights (pharynx pre-weighted by `w_epi`; zero alloc in `commit`).
+    profile_tract_cos_ph: Vec<f64>,
+    profile_tract_cos_or: Vec<f64>,
+    /// True once any `set_profile_*` override has touched this airway (so `reset_profile_scales` is a fast no-op otherwise).
+    profile_active: bool,
     profile_thermal_scale: f64,
     profile_thermal_hz: f64,
     profile_lip_baffle: f64,
@@ -454,6 +459,9 @@ impl HumanAirway {
             profile_fossa_area_scale: 1.0,
             profile_tract_cos: [0.0; 8],
             profile_tract_cos_on: false,
+            profile_tract_cos_ph: vec![0.0; n_ph],
+            profile_tract_cos_or: vec![0.0; n_or],
+            profile_active: false,
             profile_thermal_scale: 1.0,
             profile_thermal_hz: SPOKEN_THERMAL_HZ,
             profile_lip_baffle: 1.0,
@@ -581,22 +589,27 @@ impl HumanAirway {
     ) {
         if let Some(p) = pharynx {
             self.profile_pharynx_scale = p.clamp(0.80, 1.25);
+            self.profile_active = true;
         }
         if let Some(o) = oral {
             self.profile_oral_scale = o.clamp(0.82, 1.22);
+            self.profile_active = true;
         }
         if let Some(tr) = trachea {
             let tr = tr.clamp(0.75, 1.35);
             let len = js_max(self.tr_len_base * tr, self.trachea.n as f64 * self.dx_stable);
             self.net.set_tube_length(self.trachea, len);
+            self.profile_active = true;
         }
         if let Some(na) = nasal {
             let na = na.clamp(0.75, 1.35);
             let len = js_max(self.na_len_base * na, self.nasal.n as f64 * self.dx_stable);
             self.net.set_tube_length(self.nasal, len);
+            self.profile_active = true;
         }
         if let Some(nc) = nasal_coupling {
             self.nasal_coupling = nc.clamp(0.35, 1.80);
+            self.profile_active = true;
         }
     }
 
@@ -610,6 +623,7 @@ impl HumanAirway {
     ) {
         let k2 = self.body.scale * self.body.scale;
         if let Some(vs) = vallecula_scale {
+            self.profile_active = true;
             let vs = vs.clamp(0.0, 2.5);
             if vs <= 0.0 {
                 self.net.set_branch_active(self.vallecula_port, false);
@@ -619,6 +633,7 @@ impl HumanAirway {
             }
         }
         if let Some(ss) = sphenoid_scale {
+            self.profile_active = true;
             let ss = ss.clamp(0.0, 2.5);
             if ss <= 0.0 {
                 self.net.set_branch_active(self.sphenoid_port, false);
@@ -628,6 +643,7 @@ impl HumanAirway {
             }
         }
         if let Some(ts) = thermal_loss_scale {
+            self.profile_active = true;
             self.profile_thermal_scale = ts.clamp(0.0, 2.5);
             if self.profile_thermal_scale <= 0.0 {
                 self.net.set_thermal_loss(0.0, 0.0, &[]);
@@ -640,15 +656,18 @@ impl HumanAirway {
             }
         }
         if let Some(tr) = trachea_rad {
+            self.profile_active = true;
             self.net.set_tube_wall_radiation(self.trachea, tr.clamp(0.0, 0.50));
         }
     }
 
     /// Zero-allocation speaker-profile thermal boundary-layer corner frequency override (Hz).
+    /// Only updates active thermal loss so non-spoken voices never gain hidden damping.
     pub fn set_profile_thermal_hz(&mut self, hz: Option<f64>) {
         if let Some(f) = hz {
+            self.profile_active = true;
             self.profile_thermal_hz = f.clamp(1100.0, 6500.0);
-            if self.profile_thermal_scale > 0.0 {
+            if self.profile_thermal_scale > 0.0 && self.net.thermal_loss() > 0.0 {
                 self.net.set_thermal_loss(
                     SPOKEN_THERMAL_G * self.profile_thermal_scale,
                     self.profile_thermal_hz,
@@ -661,12 +680,14 @@ impl HumanAirway {
     /// Zero-allocation speaker-profile Flanagan lip-baffle inertance multiplier.
     pub fn set_profile_lip_baffle(&mut self, baffle: Option<f64>) {
         if let Some(b) = baffle {
+            self.profile_active = true;
             self.profile_lip_baffle = b.clamp(0.45, 2.20);
             self.net.set_lip_radiation_baffle(self.profile_lip_baffle);
         }
     }
 
     /// Zero-allocation Schroeder-Fant 8-mode cosine vocal-tract log-area basis coefficients.
+    /// Precomputes per-section log-area tables in place so `commit()` runs zero trig per control step.
     pub fn set_profile_tract_cos(&mut self, coeffs: [Option<f64>; 8]) {
         let mut touched = false;
         for (i, c) in coeffs.iter().enumerate() {
@@ -676,41 +697,82 @@ impl HumanAirway {
             }
         }
         if touched {
+            self.profile_active = true;
             self.profile_tract_cos_on = self.profile_tract_cos.iter().any(|&x| x != 0.0);
+            if !self.profile_tract_cos_on {
+                self.profile_tract_cos_ph.fill(0.0);
+                self.profile_tract_cos_or.fill(0.0);
+                return;
+            }
+            let c = self.profile_tract_cos;
+            let eval_cos = |u: f64| -> f64 {
+                let c1 = cos(PI * u);
+                let mut t_prev = 1.0;
+                let mut t_cur = c1;
+                let mut sum = c[0] * t_cur;
+                let mut m = 1usize;
+                while m < 8 {
+                    let t_next = 2.0 * c1 * t_cur - t_prev;
+                    sum += c[m] * t_next;
+                    t_prev = t_cur;
+                    t_cur = t_next;
+                    m += 1;
+                }
+                clamp(sum, -0.52, 0.52)
+            };
+            let n_tot = (self.n_ph + self.n_or).max(1) as f64;
+            let d_ph = (self.n_ph.saturating_sub(1).max(1)) as f64;
+            for i in 0..self.n_ph {
+                let u = (i as f64 + 0.5) / n_tot;
+                let w_epi = smooth(0.18, 0.36, i as f64 / d_ph);
+                self.profile_tract_cos_ph[i] = eval_cos(u) * w_epi;
+            }
+            for i in 0..self.n_or {
+                let u = ((self.n_ph + i) as f64 + 0.5) / n_tot;
+                self.profile_tract_cos_or[i] = eval_cos(u);
+            }
         }
     }
 
     /// Zero-allocation speaker-profile overrides for the pharyngeal mucosal damping resonator.
+    /// Only updates an already-active mucosal resonator so non-spoken voices stay untouched.
     pub fn set_profile_mucosa(&mut self, r_scale: Option<f64>, hz: Option<f64>) {
         if r_scale.is_none() && hz.is_none() {
             return;
         }
+        self.profile_active = true;
         if let Some(rs) = r_scale {
             self.profile_mucosa_r = rs.clamp(0.35, 2.40);
         }
         if let Some(f) = hz {
             self.profile_mucosa_hz = f.clamp(450.0, 950.0);
         }
-        let r = SPOKEN_MUCOSA_R * self.profile_mucosa_r;
-        let w = 2.0 * PI * self.profile_mucosa_hz;
-        let m = SPOKEN_MUCOSA_Q * r / w;
-        let k = m * w * w;
-        self.net.set_mucosa(&[self.pharynx], m, r, k);
+        if self.net.mucosa_active() {
+            let r = SPOKEN_MUCOSA_R * self.profile_mucosa_r;
+            let w = 2.0 * PI * self.profile_mucosa_hz;
+            let m = SPOKEN_MUCOSA_Q * r / w;
+            let k = m * w * w;
+            self.net.set_mucosa(&[self.pharynx], m, r, k);
+        }
     }
 
     /// Zero-allocation speaker-profile cross-sectional area morphology multipliers.
     pub fn set_profile_area_scales(&mut self, pharynx_area: Option<f64>, oral_area: Option<f64>, oral_taper: Option<f64>, lip_area: Option<f64>) {
         if let Some(p) = pharynx_area {
             self.profile_pharynx_area_scale = p.clamp(0.55, 1.75);
+            self.profile_active = true;
         }
         if let Some(o) = oral_area {
             self.profile_oral_area_scale = o.clamp(0.55, 1.75);
+            self.profile_active = true;
         }
         if let Some(ot) = oral_taper {
             self.profile_oral_area_taper = ot.clamp(-0.45, 0.45);
+            self.profile_active = true;
         }
         if let Some(l) = lip_area {
             self.profile_lip_area_scale = l.clamp(0.50, 1.85);
+            self.profile_active = true;
         }
     }
 
@@ -719,6 +781,7 @@ impl HumanAirway {
         if len_scale.is_none() && area_scale.is_none() {
             return;
         }
+        self.profile_active = true;
         if let Some(ls) = len_scale {
             self.profile_fossa_scale = ls.clamp(0.60, 1.60);
         }
@@ -733,7 +796,12 @@ impl HumanAirway {
     }
 
     /// Reset all speaker-profile airway multipliers to exact identity (1.0).
-    pub fn reset_profile_scales(&mut self) {
+    /// Returns `true` if a profile had been active, `false` for a bit-identical no-op.
+    pub fn reset_profile_scales(&mut self) -> bool {
+        if !self.profile_active {
+            return false;
+        }
+        self.profile_active = false;
         self.profile_pharynx_scale = 1.0;
         self.profile_oral_scale = 1.0;
         self.profile_pharynx_area_scale = 1.0;
@@ -746,6 +814,8 @@ impl HumanAirway {
         self.profile_fossa_area_scale = 1.0;
         self.profile_tract_cos = [0.0; 8];
         self.profile_tract_cos_on = false;
+        self.profile_tract_cos_ph.fill(0.0);
+        self.profile_tract_cos_or.fill(0.0);
         self.profile_thermal_scale = 1.0;
         self.profile_thermal_hz = SPOKEN_THERMAL_HZ;
         self.profile_lip_baffle = 1.0;
@@ -759,6 +829,7 @@ impl HumanAirway {
         self.net.set_tube_length(self.trachea, tr_len);
         self.net.set_tube_length(self.nasal, na_len);
         self.net.set_tube_targets(self.fossa, &fo_a[..n_fo], Some(fo_len), None);
+        true
     }
 
     /// Internal branch index helpers
@@ -856,44 +927,28 @@ impl HumanAirway {
                 1.0
             };
             if voice_w > 0.0 {
-                let n_tot = (self.n_ph + self.n_or).max(1) as f64;
-                let d_ph = (self.n_ph.saturating_sub(1).max(1)) as f64;
-                let c = self.profile_tract_cos;
-                let eval_cos = |u: f64| -> f64 {
-                    let c1 = cos(PI * u);
-                    let mut t_prev = 1.0;
-                    let mut t_cur = c1;
-                    let mut sum = c[0] * t_cur;
-                    let mut m = 1usize;
-                    while m < 8 {
-                        let t_next = 2.0 * c1 * t_cur - t_prev;
-                        sum += c[m] * t_next;
-                        t_prev = t_cur;
-                        t_cur = t_next;
-                        m += 1;
-                    }
-                    clamp(sum, -0.52, 0.52)
-                };
                 for i in 0..self.n_ph {
-                    let u = (i as f64 + 0.5) / n_tot;
-                    let w_epi = smooth(0.18, 0.36, i as f64 / d_ph);
-                    let log_s = eval_cos(u) * w_epi * voice_w;
-                    let w_a = smooth(lo, hi, self.ph_areas[i]);
-                    let w_m = smooth(lo, hi, self.ph_min[i]);
-                    self.ph_areas[i] *= exp(log_s * w_a);
-                    self.ph_min[i] = js_min(self.ph_areas[i], self.ph_min[i] * exp(log_s * w_m));
+                    let log_s = self.profile_tract_cos_ph[i] * voice_w;
+                    if log_s != 0.0 {
+                        let w_a = smooth(lo, hi, self.ph_areas[i]);
+                        let w_m = smooth(lo, hi, self.ph_min[i]);
+                        self.ph_areas[i] *= exp(log_s * w_a);
+                        self.ph_min[i] = js_min(self.ph_areas[i], self.ph_min[i] * exp(log_s * w_m));
+                    }
                 }
                 let cons_guard = (1.0 - smooth(0.15, 0.55, a.labiodental))
                     * (1.0 - smooth(0.20, 0.60, a.lateral))
                     * (1.0 - smooth(8.15, 8.60, a.tt_y));
-                if cons_guard > 0.0 {
+                let or_w = cons_guard * voice_w;
+                if or_w > 0.0 {
                     for i in 0..self.n_or {
-                        let u = ((self.n_ph + i) as f64 + 0.5) / n_tot;
-                        let log_s = eval_cos(u) * cons_guard * voice_w;
-                        let w_a = smooth(lo, hi, self.or_areas[i]);
-                        let w_m = smooth(lo, hi, self.or_min[i]);
-                        self.or_areas[i] *= exp(log_s * w_a);
-                        self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * exp(log_s * w_m));
+                        let log_s = self.profile_tract_cos_or[i] * or_w;
+                        if log_s != 0.0 {
+                            let w_a = smooth(lo, hi, self.or_areas[i]);
+                            let w_m = smooth(lo, hi, self.or_min[i]);
+                            self.or_areas[i] *= exp(log_s * w_a);
+                            self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * exp(log_s * w_m));
+                        }
                     }
                 }
             }

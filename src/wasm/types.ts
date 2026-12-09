@@ -247,6 +247,7 @@ export interface VoiceProfile {
   f0Decl?: number;
   vowelDurScale?: number;
   endBreath?: number;
+  f0Gain?: number;
 }
 
 /** Speaker-specific 2×2 articulatory vowel-space affine warp (`crates/chimera/src/phonetics/planner.rs`). */

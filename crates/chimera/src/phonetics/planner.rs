@@ -976,45 +976,6 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     }
                 }
             }
-            if let (Some(af), Some(n)) = (affine.as_ref(), schwa.as_ref()) {
-                if let (Some(x), Some(y), Some(cx), Some(cy)) = (
-                    v.get(ArticKey::TbX),
-                    v.get(ArticKey::TbY),
-                    n.get(ArticKey::TbX),
-                    n.get(ArticKey::TbY),
-                ) {
-                    let dx = x - cx;
-                    let dy = y - cy;
-                    let nx = cx + af.tb_xx * dx + af.tb_xy * dy + af.tb_x_shift;
-                    let ny = cy + af.tb_yx * dx + af.tb_yy * dy + af.tb_y_shift;
-                    v.set(ArticKey::TbX, clamp(nx, 1.2, 5.4));
-                    v.set(ArticKey::TbY, clamp(ny, 4.6, 8.7));
-                }
-                if let (Some(j), Some(cj)) = (v.get(ArticKey::Jaw), n.get(ArticKey::Jaw)) {
-                    v.set(ArticKey::Jaw, clamp(cj + af.jaw_scale * (j - cj) + af.jaw_shift, -0.1, 2.6));
-                }
-                if af.lip_round != 1.0 {
-                    if let Some(lp) = v.get(ArticKey::LipProt) {
-                        v.set(ArticKey::LipProt, clamp(lp * af.lip_round, -0.1, 1.5));
-                    }
-                    if let Some(lw) = v.get(ArticKey::LipWidth) {
-                        v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * af.lip_round, 0.04, 1.0));
-                    }
-                }
-                if af.root_shift != 0.0 {
-                    if let Some(rt) = v.get(ArticKey::Root) {
-                        v.set(ArticKey::Root, clamp(rt + af.root_shift, -1.35, 1.35));
-                    }
-                }
-                if af.rhotic_curl != 1.0 && matches!(base_of(s.ipa), "ɝ" | "ɚ") {
-                    if let Some(tc) = v.get(ArticKey::TtCurl) {
-                        v.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
-                    }
-                    if let Some(rt) = v.get(ArticKey::Root) {
-                        v.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
-                    }
-                }
-            }
             if let Some(ds) = v_dur_scale {
                 s.dur *= ds;
             }
@@ -1076,6 +1037,48 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 segs[i + 1].dur = total * 0.45;
                 if let Some(ih) = ih_v {
                     segs[i + 1].vowel = Some(ih);
+                }
+            }
+        }
+        // Apply speaker 2x2 vowel-space affine warp AFTER /ɔɪ/ and /eɪɫ/ vowel substitutions so
+        // every spoken vowel (including "boy", "voice", "pale") receives the warp consistently.
+        if let (Some(af), Some(n)) = (affine.as_ref(), schwa.as_ref()) {
+            for s in &mut segs {
+                let Some(v) = s.vowel.as_mut() else { continue };
+                if let (Some(x), Some(y), Some(cx), Some(cy)) = (
+                    v.get(ArticKey::TbX),
+                    v.get(ArticKey::TbY),
+                    n.get(ArticKey::TbX),
+                    n.get(ArticKey::TbY),
+                ) {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    v.set(ArticKey::TbX, clamp(cx + af.tb_xx * dx + af.tb_xy * dy + af.tb_x_shift, 1.2, 5.4));
+                    v.set(ArticKey::TbY, clamp(cy + af.tb_yx * dx + af.tb_yy * dy + af.tb_y_shift, 4.6, 8.7));
+                }
+                if let (Some(j), Some(cj)) = (v.get(ArticKey::Jaw), n.get(ArticKey::Jaw)) {
+                    v.set(ArticKey::Jaw, clamp(cj + af.jaw_scale * (j - cj) + af.jaw_shift, -0.1, 2.6));
+                }
+                if af.lip_round != 1.0 {
+                    if let Some(lp) = v.get(ArticKey::LipProt) {
+                        v.set(ArticKey::LipProt, clamp(lp * af.lip_round, -0.1, 1.5));
+                    }
+                    if let Some(lw) = v.get(ArticKey::LipWidth) {
+                        v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * af.lip_round, 0.04, 1.0));
+                    }
+                }
+                if af.root_shift != 0.0
+                    && let Some(rt) = v.get(ArticKey::Root)
+                {
+                    v.set(ArticKey::Root, clamp(rt + af.root_shift, -1.35, 1.35));
+                }
+                if af.rhotic_curl != 1.0 && matches!(base_of(s.ipa), "ɝ" | "ɚ") {
+                    if let Some(tc) = v.get(ArticKey::TtCurl) {
+                        v.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
+                    }
+                    if let Some(rt) = v.get(ArticKey::Root) {
+                        v.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
+                    }
                 }
             }
         }

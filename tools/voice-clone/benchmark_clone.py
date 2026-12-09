@@ -35,7 +35,7 @@ import numpy as np
 from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon, clone_speaker, render_batch
 from param_space import blend_profile
 from predict_profile import predict_profile_from_targets
-from tts_losses import PHYS_BANDS, ModernTTSLossEngine, PersistentUTMOS, TargetCache, active_rms_normalize, load_mono, resample_audio
+from tts_losses import PHYS_BANDS, ModernTTSLossEngine, PersistentUTMOS, TargetCache, _effective_cpus, active_rms_normalize, load_mono, resample_audio
 
 DEFAULT_SPEAKERS: list[tuple[str, str, str]] = [
     ("ML", "male", "Deep Baritone (~83 Hz)"),
@@ -168,8 +168,8 @@ def build_listen_html(
     for spk, sex, desc in speakers:
         sp_s = per_spk_summary[spk]
         metric_line = " | ".join(
-            f"<b>{m}</b>: SV={sp_s[m]['sv_cos_cm']:.3f}, Mel={sp_s[m]['dtw_mel_l1_db']:.2f}dB, "
-            f"MR-STFT={sp_s[m]['mr_stft_loss']:.2f}, L1-3={sp_s[m]['wavlm_l13_dtw']:.3f}"
+            f"<b>{m}</b>: SV={sp_s[m]['sv_cos_cm']:.3f}, EC2={sp_s[m].get('ecapa2_cos_cm',0):.3f}, "
+            f"Mel={sp_s[m]['dtw_mel_l1_db']:.2f}dB, B1-3={sp_s[m].get('b1_synth',0):.0f}/{sp_s[m].get('b2_synth',0):.0f}/{sp_s[m].get('b3_synth',0):.0f}"
             for m in modes
         )
         cards = []
@@ -200,9 +200,10 @@ def build_listen_html(
             f"<tr><td><b>{html.escape(mode_labels[m])}</b></td>"
             f"<td>{s['sv_cos_cm']:.4f}</td>"
             f"<td>{s['spk_id_top1_pct']:.1f}%</td>"
+            f"<td>{s.get('ecapa2_cos_cm', 0.0):.4f}</td>"
+            f"<td>{s.get('ecapa2_id_top1_pct', 0.0):.1f}%</td>"
             f"<td>{s['dtw_mel_l1_db']:.2f} dB</td>"
             f"<td>{s['mr_stft_loss']:.3f}</td>"
-            f"<td>{s['ltas_mean_l1_db']:.2f} dB</td>"
             f"<td>{s['wavlm_l13_dtw']:.4f}</td>"
             f"<td>{b500:+.2f} dB</td>"
             f"<td>{s.get('utmos', 0.0):.3f}</td>"
@@ -239,14 +240,15 @@ def build_listen_html(
   <table>
     <thead>
       <tr>
-        <th>Mode (36 unseen utterances)</th>
-        <th>WavLM-SV cos (CM)</th>
-        <th>6-Spk ID Top-1</th>
-        <th>DTW Log-Mel L1</th>
-        <th>MR-STFT Loss</th>
-        <th>LTAS Mel L1</th>
-        <th>WavLM L1-3 DTW</th>
-        <th>500–1k Δ vs Human</th>
+        <th>Mode ({len(speakers) * 6} unseen utterances)</th>
+        <th>WavLM-SV (CM)</th>
+        <th>WavLM ID</th>
+        <th>ECAPA2 (CM)</th>
+        <th>ECAPA2 ID</th>
+        <th>DTW Log-Mel</th>
+        <th>MR-STFT</th>
+        <th>WavLM L1-3</th>
+        <th>500–1k Δ</th>
         <th>UTMOS</th>
         <th>Whisper WER</th>
       </tr>
@@ -277,7 +279,7 @@ def main() -> None:
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
     ap.add_argument("--no-conformer", action="store_true")
     ap.add_argument("--speakers", nargs="*", default=None, help="Optional subset of speaker IDs (e.g. FA ML)")
-    ap.add_argument("--jobs", type=int, default=48)
+    ap.add_argument("--jobs", type=int, default=_effective_cpus())
     ap.add_argument("--eval-only", action="store_true", help="Reuse existing profiles/wavs in --out-dir and only run scoring + listen.html")
     args = ap.parse_args()
 
@@ -307,6 +309,7 @@ def main() -> None:
     cloned_max_profiles: dict[str, dict[str, Any]] = {}
     cloned_bal_profiles: dict[str, dict[str, Any]] = {}
     spk_gallery_cm: dict[str, np.ndarray] = {}
+    spk_gallery_ec2: dict[str, np.ndarray] = {}
     clone_times_s: dict[str, float] = {}
 
     utmos_daemon = None if args.eval_only else PersistentUTMOS()
@@ -335,6 +338,9 @@ def main() -> None:
 
             g_emb = np.mean([t.sv_emb_cm for t in held_tgts], axis=0)
             spk_gallery_cm[spk] = g_emb / (np.linalg.norm(g_emb) + 1e-12)
+            if all(t.ecapa2_emb_cm is not None for t in held_tgts):
+                ge2 = np.mean([t.ecapa2_emb_cm for t in held_tgts], axis=0)
+                spk_gallery_ec2[spk] = ge2 / (np.linalg.norm(ge2) + 1e-12)
 
             import soundfile as sf
 
@@ -438,9 +444,15 @@ def main() -> None:
     print("\n=== Scoring unseen held-out set (WavLM-SV, MR-STFT, Log-Mel, WavLM L1-3/5-7, UTMOS, Whisper) ===", flush=True)
     gallery_spks = [s for s, _, _ in speakers]
     gallery_mat = np.stack([spk_gallery_cm[s] for s in gallery_spks], axis=0)
+    gallery_ec2_mat = (
+        np.stack([spk_gallery_ec2[s] for s in gallery_spks], axis=0)
+        if len(spk_gallery_ec2) == len(gallery_spks)
+        else None
+    )
 
     all_eval: dict[str, dict[str, list[dict[str, Any]]]] = {m: collections.defaultdict(list) for m in modes}
     spk_id_hits: dict[str, list[int]] = {m: [] for m in modes}
+    ec2_id_hits: dict[str, list[int]] = {m: [] for m in modes}
 
     for m in modes:
         wav_paths = []
@@ -452,7 +464,7 @@ def main() -> None:
                 tgts_flat.append(t)
                 spks_flat.append(spk)
 
-        # Compute channel-matched & raw SV embeddings in batch for fast speaker-ID matrix
+        # Compute channel-matched & raw WavLM-SV + ECAPA2 embeddings in batch for fast speaker-ID matrix
         from tts_losses import SR_WAVLM, channel_match_16k
 
         w16_raws, w16_cms = [], []
@@ -463,18 +475,24 @@ def main() -> None:
             w16_cms.append(channel_match_16k(norm, sr))
         embs_raw = engine.sv_embeddings(w16_raws, batch_size=32)
         embs_cm = engine.sv_embeddings(w16_cms, batch_size=32)
+        ec2_raw = engine.ecapa2_embeddings(w16_raws)
+        ec2_cm = engine.ecapa2_embeddings(w16_cms)
 
         for idx, (wp, tgt, spk) in enumerate(zip(wav_paths, tgts_flat, spks_flat)):
-            # Closed-set 6-speaker identification (all 6 speakers) and same-sex 3-speaker ID
             sims = gallery_mat @ embs_cm[idx]
             pred_spk = gallery_spks[int(np.argmax(sims))]
             spk_id_hits[m].append(1 if pred_spk == spk else 0)
+            if gallery_ec2_mat is not None and ec2_cm is not None:
+                sims_e = gallery_ec2_mat @ ec2_cm[idx]
+                ec2_id_hits[m].append(1 if gallery_spks[int(np.argmax(sims_e))] == spk else 0)
 
             res = engine.evaluate_pair(
                 wp,
                 tgt,
                 sv_emb_raw=embs_raw[idx],
                 sv_emb_cm=embs_cm[idx],
+                ecapa2_emb_raw=(ec2_raw[idx] if ec2_raw is not None else None),
+                ecapa2_emb_cm=(ec2_cm[idx] if ec2_cm is not None else None),
                 with_wavlm_layers=True,
                 with_praat=True,
                 direct_aligned=(m == "cloned_cs"),
@@ -499,6 +517,8 @@ def main() -> None:
         keys = [
             "sv_cos_raw",
             "sv_cos_cm",
+            "ecapa2_cos_raw",
+            "ecapa2_cos_cm",
             "dtw_mel_l1_db",
             "direct_mel_l1_db",
             "mr_stft_loss",
@@ -507,6 +527,10 @@ def main() -> None:
             "ltas_mean_l1_db",
             "ltas_std_l1_db",
             "band_l1_db",
+            "lpc_env_l1_db",
+            "lpc_sharp_err_db",
+            "hnr_b1_synth",
+            "hnr_b1_target",
             "wavlm_l13_dtw",
             "wavlm_l57_dtw",
         ]
@@ -515,9 +539,17 @@ def main() -> None:
             b: round(float(np.mean([x["band_signed_db"][b] for x in items])), 3) for b, _, _ in PHYS_BANDS
         }
         out["f0_abs_err_st"] = round(float(np.mean([abs(x["praat"]["f0_err_st"]) for x in items])), 3)
+        out["f0_iqr_synth"] = round(float(np.mean([x["praat"]["f0_iqr_synth"] for x in items])), 2)
+        out["f0_iqr_target"] = round(float(np.mean([x["praat"]["f0_iqr_target"] for x in items])), 2)
         out["f1_abs_err_hz"] = round(float(np.mean([abs(x["praat"]["f1_err_hz"]) for x in items])), 1)
         out["f2_abs_err_hz"] = round(float(np.mean([abs(x["praat"]["f2_err_hz"]) for x in items])), 1)
         out["f3_abs_err_hz"] = round(float(np.mean([abs(x["praat"]["f3_err_hz"]) for x in items])), 1)
+        out["b1_synth"] = round(float(np.mean([x["praat"]["b1_synth"] for x in items])), 1)
+        out["b1_target"] = round(float(np.mean([x["praat"]["b1_target"] for x in items])), 1)
+        out["b2_synth"] = round(float(np.mean([x["praat"]["b2_synth"] for x in items])), 1)
+        out["b2_target"] = round(float(np.mean([x["praat"]["b2_target"] for x in items])), 1)
+        out["b3_synth"] = round(float(np.mean([x["praat"]["b3_synth"] for x in items])), 1)
+        out["b3_target"] = round(float(np.mean([x["praat"]["b3_target"] for x in items])), 1)
         out["hnr_abs_err_db"] = round(float(np.mean([abs(x["praat"]["hnr_synth"] - x["praat"]["hnr_target"]) for x in items])), 2)
         out["hnr_synth"] = round(float(np.mean([x["praat"]["hnr_synth"] for x in items])), 2)
         out["hnr_target"] = round(float(np.mean([x["praat"]["hnr_target"] for x in items])), 2)
@@ -532,6 +564,8 @@ def main() -> None:
         flat = [x for spk, _, _ in speakers for x in all_eval[m][spk]]
         s = agg_list(flat)
         s["spk_id_top1_pct"] = round(100.0 * float(np.mean(spk_id_hits[m])), 1)
+        if ec2_id_hits[m]:
+            s["ecapa2_id_top1_pct"] = round(100.0 * float(np.mean(ec2_id_hits[m])), 1)
         u_vals = [utmos_map.get(str(audio_dir / m / f"{x['utt_id']}.wav"), utmos_map.get(f"{x['utt_id']}.wav")) for x in flat]
         u_vals = [v for v in u_vals if v is not None]
         if u_vals:
@@ -565,13 +599,15 @@ def main() -> None:
     (out_dir / "benchmark_report.json").write_text(json.dumps(report, indent=2) + "\n")
     build_listen_html(out_dir, speakers, held_by_spk, summary, per_spk_summary, modes)
 
-    print("\n================ UNSEEN 36-UTT BENCHMARK SUMMARY ================")
+    print(f"\n================ UNSEEN {len(speakers) * 6}-UTT BENCHMARK SUMMARY ================")
     for m in modes:
         s = summary[m]
         print(
-            f"{m:10s} | SV_cm={s['sv_cos_cm']:.4f} (ID={s['spk_id_top1_pct']:5.1f}%) | "
-            f"Mel={s['dtw_mel_l1_db']:.2f}dB | MR-STFT={s['mr_stft_loss']:.3f} | LTAS={s['ltas_mean_l1_db']:.2f}dB | "
-            f"L1-3={s['wavlm_l13_dtw']:.4f} | 500-1k={s['band_signed_db']['500-1k']:+.2f}dB | "
+            f"{m:12s} | SV={s['sv_cos_cm']:.4f} (ID={s['spk_id_top1_pct']:5.1f}%) | "
+            f"EC2={s['ecapa2_cos_cm']:.4f} (ID={s.get('ecapa2_id_top1_pct',0):5.1f}%) | "
+            f"Mel={s['dtw_mel_l1_db']:.2f}dB | B1-3={s['b1_synth']:.0f}/{s['b2_synth']:.0f}/{s['b3_synth']:.0f} "
+            f"(H:{s['b1_target']:.0f}/{s['b2_target']:.0f}/{s['b3_target']:.0f}) | "
+            f"HNRb1={s['hnr_b1_synth']:+.1f}(H:{s['hnr_b1_target']:+.1f}) | "
             f"UTMOS={s.get('utmos', 0.0):.3f} | WER={s['wer_pct']:.2f}% ({s['wer_detail']})"
         )
     print("\n6-Band Irreducible Signed Residual (synth - human, dB) on cloned_cs:")

@@ -323,6 +323,8 @@ export interface PlanOptions {
   vowelDurScale?: number;
   /** Speaker statement-final carrier breath taper (0.62..1.05; default 0.84, neural prosody). */
   endBreath?: number;
+  /** Speaker local F0 excursion gain around phrase declination (0.60..1.75; default 1.0, neural prosody). */
+  f0Gain?: number;
 }
 
 export function planUtterance(segments: Segment[], options: PlanOptions): Plan {
@@ -435,9 +437,42 @@ export async function planEnglishWithG384(
     f0,
   });
   if (!pros) return null;
-  const ov = pros.applied && pros.override
+  let ov = pros.applied && pros.override
     ? (options.endBreath !== undefined ? { ...pros.override, endBr: options.endBreath } : pros.override)
     : null;
+  if (ov?.f0Knots && ov.f0Knots.length >= 4 && options.f0Gain !== undefined && Math.abs(options.f0Gain - 1) > 1e-4) {
+    const fg = Math.min(1.75, Math.max(0.6, options.f0Gain));
+    const ks = ov.f0Knots;
+    const m = ks.length;
+    let tMu = 0;
+    let yMu = 0;
+    const ys = ks.map(([t, hz]) => {
+      const y = Math.log(Math.max(40, hz));
+      tMu += t;
+      yMu += y;
+      return y;
+    });
+    tMu /= m;
+    yMu /= m;
+    let num = 0;
+    let den = 1e-6;
+    for (let k = 0; k < m; k++) {
+      const dt = ks[k][0] - tMu;
+      num += dt * (ys[k] - yMu);
+      den += dt * dt;
+    }
+    const b = num / den;
+    const loHz = f0 * 0.64;
+    const hiHz = f0 * 1.78;
+    ov = {
+      ...ov,
+      f0Knots: ks.map(([t], k) => {
+        const trend = yMu + b * (t - tMu);
+        const hz = Math.exp(trend + fg * (ys[k] - trend));
+        return [t, Math.min(hiHz, Math.max(loHz, hz))] as [number, number];
+      }),
+    };
+  }
   const plan = ov ? planPhrasesWithOverride(phrases, options, ov) : base1.plan;
   return { phrases, plan, model: pros.model ?? "g384" };
 }
@@ -447,6 +482,7 @@ export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonat
     phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
     options,
     ...(options.endBreath !== undefined ? { endBreath: options.endBreath } : {}),
+    ...(options.f0Gain !== undefined ? { f0Gain: options.f0Gain } : {}),
   });
 }
 
