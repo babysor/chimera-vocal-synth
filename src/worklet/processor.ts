@@ -31,6 +31,8 @@ const VOICE_PROFILE_KEYS = [
   "larynxOffset", "epilarynx", "rootOffset", "velumBias", "jawOffset", "lipProtOffset",
   "pressure", "tension", "brightness", "breathiness", "roughness",
   "oqDelta", "chinkScale", "zipperWedgeMs", "returnFilletMs", "skew2", "mucosalLag", "sheenScale", "tailCreak",
+  "mucosaR", "mucosaHz", "pharynxAreaScale", "oralAreaScale", "lipAreaScale",
+  "dpCouple", "onsetCouple", "f0PerCm",
 ];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
@@ -106,7 +108,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
 
   /** The engine's value area, cleared to NaN ("unchanged"). */
   private values(): Float64Array {
-    return new Float64Array(this.mem, this.x.engine_values(this.h), 32).fill(NaN);
+    return new Float64Array(this.mem, this.x.engine_values(this.h), 48).fill(NaN);
   }
 
   private handle(m: ToWorklet): void {

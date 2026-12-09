@@ -6,7 +6,7 @@
 //! - acoustic responsiveness (tract lengths move formants, presets diverge cleanly)
 
 use chimera::analysis::lpc::{FormantOpts, estimate_formants};
-use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, BodyMix};
+use chimera::anatomy::human::{ArticKey, ArticPatch, BODY_FEMALE, BODY_MALE, BodyMix};
 use chimera::phonetics::ipa::tokenize_ipa;
 use chimera::phonetics::planner::{PlanOptions, plan_utterance};
 use chimera::voice::human_voice::{HumanVoice, SourcePatch, oversample_for};
@@ -101,6 +101,14 @@ fn extreme_profiles_hold_at_all_device_sample_rates() {
             mucosal_lag: Some(0.08),
             sheen_scale: Some(2.2),
             tail_creak: Some(0.70),
+            mucosa_r: Some(0.35),
+            mucosa_hz: Some(950.0),
+            pharynx_area_scale: Some(1.75),
+            oral_area_scale: Some(1.75),
+            lip_area_scale: Some(1.85),
+            dp_couple: Some(1.50),
+            onset_couple: Some(1.50),
+            f0_per_cm: Some(1.20),
             ..Default::default()
         },
         VoiceProfile {
@@ -137,6 +145,14 @@ fn extreme_profiles_hold_at_all_device_sample_rates() {
             mucosal_lag: Some(-0.06),
             sheen_scale: Some(0.0),
             tail_creak: Some(0.0),
+            mucosa_r: Some(2.40),
+            mucosa_hz: Some(450.0),
+            pharynx_area_scale: Some(0.55),
+            oral_area_scale: Some(0.55),
+            lip_area_scale: Some(0.50),
+            dp_couple: Some(0.0),
+            onset_couple: Some(0.0),
+            f0_per_cm: Some(0.0),
             ..Default::default()
         },
     ];
@@ -206,11 +222,82 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[13] = -0.4;
     buf[30] = 0.55;
     buf[31] = 0.45;
+    buf[32] = 0.80;
+    buf[33] = 710.0;
+    buf[34] = 1.18;
+    buf[35] = 0.88;
+    buf[36] = 1.10;
+    buf[37] = 0.82;
+    buf[38] = 0.74;
+    buf[39] = 0.52;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
     assert_eq!(p.larynx_offset, Some(-0.4));
     assert_eq!(p.sheen_scale, Some(0.55));
     assert_eq!(p.tail_creak, Some(0.45));
+    assert_eq!(p.mucosa_r, Some(0.80));
+    assert_eq!(p.mucosa_hz, Some(710.0));
+    assert_eq!(p.pharynx_area_scale, Some(1.18));
+    assert_eq!(p.oral_area_scale, Some(0.88));
+    assert_eq!(p.lip_area_scale, Some(1.10));
+    assert_eq!(p.dp_couple, Some(0.82));
+    assert_eq!(p.onset_couple, Some(0.74));
+    assert_eq!(p.f0_per_cm, Some(0.52));
     assert_eq!(p.oral_wall_r, None);
+}
+
+#[test]
+fn area_morphology_shifts_formants_while_preserving_consonant_seals() {
+    let measure_f1_f2 = |ph_a: f64, or_a: f64, lip_a: f64| -> (f64, f64) {
+        let mut v = HumanVoice::new(48000.0, BODY_MALE, 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(105.0));
+        v.apply_voice_profile(&VoiceProfile {
+            pharynx_area_scale: Some(ph_a),
+            oral_area_scale: Some(or_a),
+            lip_area_scale: Some(lip_a),
+            ..Default::default()
+        });
+        v.set_gate(1.0);
+        let mut out = vec![0.0f32; 24000];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        let slice: Vec<f64> = out[12000..16000].iter().map(|&x| x as f64).collect();
+        let est = estimate_formants(&slice, 48000.0, FormantOpts::default());
+        assert!(est.len() >= 2, "expected >=2 formants, got {est:?}");
+        (est[0].freq, est[1].freq)
+    };
+    let (f1_wide_ph, f2_wide_ph) = measure_f1_f2(1.45, 0.72, 0.72);
+    let (f1_wide_or, f2_wide_or) = measure_f1_f2(0.72, 1.45, 1.45);
+    assert!(
+        (f1_wide_or - f1_wide_ph).abs() + (f2_wide_or - f2_wide_ph).abs() > 80.0,
+        "orthogonal area morphology should shift vowel formants: wide_ph=({f1_wide_ph:.1}, {f2_wide_ph:.1}), wide_or=({f1_wide_or:.1}, {f2_wide_or:.1})"
+    );
+
+    // Bilabial stop seal must remain strictly 0.0 even under large positive area expansion.
+    let mut v = HumanVoice::new(48000.0, BODY_MALE, 2);
+    v.set_spoken_english(true);
+    v.apply_voice_profile(&VoiceProfile {
+        pharynx_area_scale: Some(1.65),
+        oral_area_scale: Some(1.65),
+        lip_area_scale: Some(1.75),
+        ..Default::default()
+    });
+    let mut stop = ArticPatch::default();
+    stop.set(ArticKey::LipAp, -0.2);
+    v.set_articulation(&stop, None);
+    v.artic.snap(&stop);
+    let x = v.artic.x;
+    v.airway.apply(&x, 0.0);
+    assert_eq!(v.airway.or_min.last(), Some(&0.0), "snapped bilabial stop minimum area must be 0.0");
+    assert_eq!(v.airway.or_areas.last(), Some(&0.0), "snapped bilabial stop section area must be 0.0");
+    v.set_gate(1.0);
+    let mut blk = [0.0f32; 128];
+    v.render(&mut blk);
+    let lip_min = *v.airway.or_min.last().expect("oral sections present");
+    let lip_area = *v.airway.or_areas.last().expect("oral sections present");
+    assert_eq!(lip_min, 0.0, "bilabial stop minimum area must remain sealed at 0.0");
+    assert_eq!(lip_area, 0.0, "bilabial stop section area must remain sealed at 0.0");
 }

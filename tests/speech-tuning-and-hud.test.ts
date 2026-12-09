@@ -105,7 +105,7 @@ describe("engine_set_speech_tuning (WASM)", () => {
       const h = x.engine_new(48000);
       x.engine_set_spoken_english(h, 1);
       if (patch) {
-        const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 32);
+        const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 48);
         vals.fill(NaN);
         for (const [k, v] of Object.entries(patch)) vals[Number(k)] = v;
         x.engine_set_voice_profile(h);
@@ -124,8 +124,9 @@ describe("engine_set_speech_tuning (WASM)", () => {
     const base = renderProfile();
     const noop = renderProfile({});
     for (let i = 0; i < base.length; i++) expect(noop[i]).toBe(base[i]);
-    // pharynxScale=1.12 (0), oralScale=1.06 (1), larynxOffset=-0.4 (13), zipperWedgeMs=0.30 (26)
-    const sculpted = renderProfile({ 0: 1.12, 1: 1.06, 13: -0.4, 26: 0.30 });
+    // pharynxScale=1.12 (0), oralScale=1.06 (1), larynxOffset=-0.4 (13), zipperWedgeMs=0.30 (26),
+    // mucosaR=0.80 (32), pharynxAreaScale=1.22 (34), oralAreaScale=0.85 (35), lipAreaScale=1.15 (36)
+    const sculpted = renderProfile({ 0: 1.12, 1: 1.06, 13: -0.4, 26: 0.30, 32: 0.80, 34: 1.22, 35: 0.85, 36: 1.15 });
     let maxDiff = 0;
     for (let i = 0; i < sculpted.length; i++) {
       expect(Number.isFinite(sculpted[i])).toBe(true);

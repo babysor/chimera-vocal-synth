@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from param_space import all_specs, u_to_profile
+from param_space import all_specs, default_u, u_to_profile
 from tts_losses import ModernTTSLossEngine, TargetCache
 
 FEAT_DIM = 512 + 80 + 80 + 6 + 6  # 684
@@ -149,6 +149,9 @@ def predict_profile_from_targets(
     f0_ratio = 0.96 if sex == "female" else 0.97  # CHIMERA spoken median F0 / input f0Hz
     f0_cal = float(np.clip(f0_med / f0_ratio, 62.0, 310.0))
     specs = all_specs(sex, include_f0=True)
+    if len(u_pred) < len(specs):
+        u_def = default_u(sex, include_f0=True)
+        u_pred = np.concatenate([u_pred, u_def[len(u_pred) :]], axis=0)
     # Blend predicted F0 (30%) + directly measured F0 (70%) for rock-solid pitch match
     u_pred[0] = 0.30 * float(u_pred[0]) + 0.70 * specs[0].encode(f0_cal)
 

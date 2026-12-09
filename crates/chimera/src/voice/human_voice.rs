@@ -878,6 +878,8 @@ impl HumanVoice {
         let p = profile.clamped();
         self.airway.set_profile_tract_scales(p.pharynx_scale, p.oral_scale, p.trachea_scale, p.nasal_scale, p.nasal_coupling);
         self.airway.set_profile_biomimetic_overrides(p.vallecula_scale, p.sphenoid_scale, p.thermal_loss_scale, p.trachea_rad);
+        self.airway.set_profile_mucosa(p.mucosa_r, p.mucosa_hz);
+        self.airway.set_profile_area_scales(p.pharynx_area_scale, p.oral_area_scale, p.lip_area_scale);
         if p.pharynx_wall_r.is_some() || p.oral_wall_r.is_some() || p.wall_mass_scale.is_some() {
             let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
             let mut or = if self.spoken { SPOKEN_ORAL_WALL } else { WALL_CHEEK };
@@ -951,11 +953,16 @@ impl HumanVoice {
         if let Some(s) = p.sheen_scale {
             self.sheen_scale = s;
         }
+        if let Some(f0c) = p.f0_per_cm {
+            self.f0_per_cm = f0c;
+        }
         if p.zipper_wedge_ms.is_some()
             || p.return_fillet_ms.is_some()
             || p.skew2.is_some()
             || p.mucosal_lag.is_some()
             || p.tail_creak.is_some()
+            || p.dp_couple.is_some()
+            || p.onset_couple.is_some()
         {
             let mut z = self.zipper;
             if let Some(v) = p.zipper_wedge_ms {
@@ -972,6 +979,12 @@ impl HumanVoice {
             }
             if let Some(v) = p.tail_creak {
                 z.tail_creak = v;
+            }
+            if let Some(v) = p.dp_couple {
+                z.dp_couple = v;
+            }
+            if let Some(v) = p.onset_couple {
+                z.onset_couple = v;
             }
             self.set_zipper_config(z);
         }

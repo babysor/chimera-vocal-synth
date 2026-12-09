@@ -194,6 +194,14 @@ export interface VoiceProfile {
   mucosalLag?: number;
   sheenScale?: number;
   tailCreak?: number;
+  mucosaR?: number;
+  mucosaHz?: number;
+  pharynxAreaScale?: number;
+  oralAreaScale?: number;
+  lipAreaScale?: number;
+  dpCouple?: number;
+  onsetCouple?: number;
+  f0PerCm?: number;
 }
 
 export interface VoiceTelemetry {

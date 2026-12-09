@@ -242,6 +242,11 @@ pub struct HumanAirway {
     /// All default to 1.0 (bit-identical to the stock body).
     profile_pharynx_scale: f64,
     profile_oral_scale: f64,
+    profile_pharynx_area_scale: f64,
+    profile_oral_area_scale: f64,
+    profile_lip_area_scale: f64,
+    profile_mucosa_r: f64,
+    profile_mucosa_hz: f64,
     nasal_coupling: f64,
     tr_len_base: f64,
     na_len_base: f64,
@@ -428,6 +433,11 @@ impl HumanAirway {
             spoken_pharynx_scale: 1.0,
             profile_pharynx_scale: 1.0,
             profile_oral_scale: 1.0,
+            profile_pharynx_area_scale: 1.0,
+            profile_oral_area_scale: 1.0,
+            profile_lip_area_scale: 1.0,
+            profile_mucosa_r: 1.0,
+            profile_mucosa_hz: SPOKEN_MUCOSA_HZ,
             nasal_coupling: 1.0,
             tr_len_base: tr_len,
             na_len_base: na_len,
@@ -609,10 +619,46 @@ impl HumanAirway {
         }
     }
 
+    /// Zero-allocation speaker-profile overrides for the pharyngeal mucosal damping resonator.
+    pub fn set_profile_mucosa(&mut self, r_scale: Option<f64>, hz: Option<f64>) {
+        if r_scale.is_none() && hz.is_none() {
+            return;
+        }
+        if let Some(rs) = r_scale {
+            self.profile_mucosa_r = rs.clamp(0.35, 2.40);
+        }
+        if let Some(f) = hz {
+            self.profile_mucosa_hz = f.clamp(450.0, 950.0);
+        }
+        let r = SPOKEN_MUCOSA_R * self.profile_mucosa_r;
+        let w = 2.0 * PI * self.profile_mucosa_hz;
+        let m = SPOKEN_MUCOSA_Q * r / w;
+        let k = m * w * w;
+        self.net.set_mucosa(&[self.pharynx], m, r, k);
+    }
+
+    /// Zero-allocation speaker-profile cross-sectional area morphology multipliers.
+    pub fn set_profile_area_scales(&mut self, pharynx_area: Option<f64>, oral_area: Option<f64>, lip_area: Option<f64>) {
+        if let Some(p) = pharynx_area {
+            self.profile_pharynx_area_scale = p.clamp(0.55, 1.75);
+        }
+        if let Some(o) = oral_area {
+            self.profile_oral_area_scale = o.clamp(0.55, 1.75);
+        }
+        if let Some(l) = lip_area {
+            self.profile_lip_area_scale = l.clamp(0.50, 1.85);
+        }
+    }
+
     /// Reset all speaker-profile airway multipliers to exact identity (1.0).
     pub fn reset_profile_scales(&mut self) {
         self.profile_pharynx_scale = 1.0;
         self.profile_oral_scale = 1.0;
+        self.profile_pharynx_area_scale = 1.0;
+        self.profile_oral_area_scale = 1.0;
+        self.profile_lip_area_scale = 1.0;
+        self.profile_mucosa_r = 1.0;
+        self.profile_mucosa_hz = SPOKEN_MUCOSA_HZ;
         self.nasal_coupling = 1.0;
         let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
         let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
@@ -651,6 +697,35 @@ impl HumanAirway {
         let mut f = self.frame.take().unwrap_or_else(|| core::mem::take(&mut self.scratch_frame));
         self.tract.compute(a, &mut f);
         let (ph_len, or_len) = self.tract.resample(a, &f, &mut self.ph_areas, &mut self.or_areas, Some(&mut self.ph_min), Some(&mut self.or_min));
+        if self.profile_pharynx_area_scale != 1.0 || self.profile_oral_area_scale != 1.0 || self.profile_lip_area_scale != 1.0 {
+            let k2 = self.body.scale * self.body.scale;
+            let lo = 0.25 * k2;
+            let hi = 0.85 * k2;
+            if self.profile_pharynx_area_scale != 1.0 {
+                let d_ph = (self.n_ph.saturating_sub(1).max(1)) as f64;
+                let dp = self.profile_pharynx_area_scale - 1.0;
+                for i in 0..self.n_ph {
+                    let w_epi = smooth(0.20, 0.42, i as f64 / d_ph);
+                    let w_a = smooth(lo, hi, self.ph_areas[i]);
+                    let w_m = smooth(lo, hi, self.ph_min[i]);
+                    self.ph_areas[i] *= 1.0 + dp * w_epi * w_a;
+                    self.ph_min[i] = js_min(self.ph_areas[i], self.ph_min[i] * (1.0 + dp * w_epi * w_m));
+                }
+            }
+            if self.profile_oral_area_scale != 1.0 || self.profile_lip_area_scale != 1.0 {
+                let lips_from_f = self.or_areas.len() as f64 * (1.0 - (f.lip_s - f.teeth_s) / js_max(or_len, 1e-9));
+                let do_or = self.profile_oral_area_scale - 1.0;
+                let do_lip = self.profile_lip_area_scale - 1.0;
+                for i in 0..self.n_or {
+                    let w_lip = smooth(lips_from_f - 1.5, lips_from_f + 0.5, i as f64);
+                    let d = do_or * (1.0 - w_lip) + do_lip * w_lip;
+                    let w_a = smooth(lo, hi, self.or_areas[i]);
+                    let w_m = smooth(lo, hi, self.or_min[i]);
+                    self.or_areas[i] *= 1.0 + d * w_a;
+                    self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * (1.0 + d * w_m));
+                }
+            }
+        }
         if dt > 0.0
             && let Some(base) = &self.base
         {

@@ -162,10 +162,36 @@ pub struct VoiceProfile {
     /// Phrase-final low-OQ creak strength (0.0..0.70; spoken default 0.28).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail_creak: Option<f64>,
+
+    // ---- Pharyngeal mucosal damping, orthogonal area morphology, and dynamic glottal coupling ----
+    /// Multiplier on pharyngeal mucosal resonator resistance (0.35..2.40; controls F1 boom damping).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mucosa_r: Option<f64>,
+    /// Pharyngeal mucosal resonator center frequency in Hz (450.0..950.0; spoken default 650.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mucosa_hz: Option<f64>,
+    /// Multiplier on open pharyngeal cross-sectional area above epilarynx (0.55..1.75; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pharynx_area_scale: Option<f64>,
+    /// Multiplier on open palatal/oral cross-sectional area behind incisors (0.55..1.75; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oral_area_scale: Option<f64>,
+    /// Multiplier on open anterior dental/lip cross-sectional area (0.50..1.85; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_area_scale: Option<f64>,
+    /// Transglottal ΔP coupling slope on zipper open quotient/closure (0.0..1.50; spoken default 0.65).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dp_couple: Option<f64>,
+    /// Glottal onset abduction coupling slope (0.0..1.50; spoken default 0.60).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub onset_couple: Option<f64>,
+    /// Passive subglottal-pressure → F0 coupling in semitones per cmH₂O (0.0..1.20; spoken default 0.45).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f0_per_cm: Option<f64>,
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 32;
+pub const VOICE_PROFILE_WASM_LEN: usize = 40;
 
 impl VoiceProfile {
     /// Whether no engine or planner override is set.
@@ -206,6 +232,14 @@ impl VoiceProfile {
             && self.mucosal_lag.is_none()
             && self.sheen_scale.is_none()
             && self.tail_creak.is_none()
+            && self.mucosa_r.is_none()
+            && self.mucosa_hz.is_none()
+            && self.pharynx_area_scale.is_none()
+            && self.oral_area_scale.is_none()
+            && self.lip_area_scale.is_none()
+            && self.dp_couple.is_none()
+            && self.onset_couple.is_none()
+            && self.f0_per_cm.is_none()
     }
 
     /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
@@ -249,10 +283,18 @@ impl VoiceProfile {
             mucosal_lag: c(self.mucosal_lag, -0.06, 0.08),
             sheen_scale: c(self.sheen_scale, 0.0, 2.20),
             tail_creak: c(self.tail_creak, 0.0, 0.70),
+            mucosa_r: c(self.mucosa_r, 0.35, 2.40),
+            mucosa_hz: c(self.mucosa_hz, 450.0, 950.0),
+            pharynx_area_scale: c(self.pharynx_area_scale, 0.55, 1.75),
+            oral_area_scale: c(self.oral_area_scale, 0.55, 1.75),
+            lip_area_scale: c(self.lip_area_scale, 0.50, 1.85),
+            dp_couple: c(self.dp_couple, 0.0, 1.50),
+            onset_couple: c(self.onset_couple, 0.0, 1.50),
+            f0_per_cm: c(self.f0_per_cm, 0.0, 1.20),
         }
     }
 
-    /// Decode the 32 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
+    /// Decode the 40 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
     pub fn from_wasm_slice(v: &[f64]) -> Self {
         let opt = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
         Self {
@@ -288,6 +330,14 @@ impl VoiceProfile {
             mucosal_lag: opt(29),
             sheen_scale: opt(30),
             tail_creak: opt(31),
+            mucosa_r: opt(32),
+            mucosa_hz: opt(33),
+            pharynx_area_scale: opt(34),
+            oral_area_scale: opt(35),
+            lip_area_scale: opt(36),
+            dp_couple: opt(37),
+            onset_couple: opt(38),
+            f0_per_cm: opt(39),
             ..Default::default()
         }
     }

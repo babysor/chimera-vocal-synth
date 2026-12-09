@@ -78,6 +78,16 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("skew2", 0.44, 0.86, 0.649, 0.660),
     ParamSpec("sheenScale", 0.15, 1.70, 0.78, 0.78),
     ParamSpec("tailCreak", 0.00, 0.58, 0.28, 0.28),
+    # ---- Pharyngeal mucosa damping & orthogonal area morphology (5) ----
+    ParamSpec("mucosaR", 0.38, 2.25, 1.00, 1.00, log_scale=True),
+    ParamSpec("mucosaHz", 460.0, 920.0, 650.0, 650.0, log_scale=True),
+    ParamSpec("pharynxAreaScale", 0.58, 1.70, 1.00, 1.00, log_scale=True),
+    ParamSpec("oralAreaScale", 0.58, 1.70, 1.00, 1.00, log_scale=True),
+    ParamSpec("lipAreaScale", 0.55, 1.78, 1.00, 1.00, log_scale=True),
+    # ---- Dynamic glottal coupling slopes (3) ----
+    ParamSpec("dpCouple", 0.15, 1.35, 0.65, 0.65),
+    ParamSpec("onsetCouple", 0.15, 1.35, 0.60, 0.60),
+    ParamSpec("f0PerCm", 0.10, 1.05, 0.45, 0.45),
 )
 
 # Register dimension (log-scaled F0 ratio around sex center when optimizing F0 jointly)
@@ -190,7 +200,19 @@ def sample_random_u(
 
 
 TRACT_KEYS: frozenset[str] = frozenset(
-    {"pharynxScale", "oralScale", "tracheaScale", "nasalScale", "valleculaScale", "nasalCoupling"}
+    {
+        "pharynxScale",
+        "oralScale",
+        "tracheaScale",
+        "nasalScale",
+        "valleculaScale",
+        "nasalCoupling",
+        "mucosaR",
+        "mucosaHz",
+        "pharynxAreaScale",
+        "oralAreaScale",
+        "lipAreaScale",
+    }
 )
 
 
