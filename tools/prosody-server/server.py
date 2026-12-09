@@ -26,9 +26,6 @@ import train_son8ch_heads as ts8
 
 DEFAULT_CKPTS = [
     "/tmp/bline_eval/gplb384_r7_b6a/gplb384_r7_b6a_pause.pt",
-    "/tmp/bline_eval/gplb384_r6_b6a/gplb384_r6_b6a_pause.pt",
-    "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_pause.pt",
-    "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_swa.pt",
 ]
 DEFAULT_CKPT2S = [
     "/tmp/bline_eval/gplb512_r6_b6a/gplb512_r6_b6a_swa.pt",
@@ -86,12 +83,12 @@ class G384Engine:
         self.head_pause = None
         self.model2 = None
         self.head_ex2 = None
-        # b6a911f F01_expr1_eb80 calibrated defaults
+        # b6a911f calibrated defaults
         self.cfg = dict(
             a_macro=0.78, macro_sigma=0.26, a_f0=0.58, a_f0_str=0.34,
             slope_gain=0.66, f0_gain=1.16, post_ac_gain=1.10,
             a_art=0.25, dc_3=0.15, g_ex=0.18, dc_ex=0.15, end_br=0.84,
-            unpunct_break_prob=0.58, unpunct_break_dur=0.065, min_chunk_words=3,
+            unpunct_break_prob=0.58, unpunct_break_dur=0.065,
         )
         self.load(ckpt_path, ckpt2_path)
         self._warmup()

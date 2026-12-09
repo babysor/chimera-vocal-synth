@@ -1161,168 +1161,36 @@ impl ConformerModel {
             }
         }
 
-        // Optional soft-cap on high onset pitch peaks (smooth tanh knee above q1_cap_st)
         let lo_hz = med_f0 * 0.64;
         let hi_hz = med_f0 * 1.78;
-        let ln_med = ln(med_f0);
-        let ln2_12 = ln(2.0) / 12.0;
-        let mut knots: Vec<[f64; 2]> = grid_t
+        let knots: Vec<[f64; 2]> = grid_t
             .iter()
             .zip(log_blend.iter())
-            .map(|(&tk, &lb)| {
-                let mut lb_use = lb;
-                if cfg.q1_cap_st > 0.0 {
-                    let st = (lb_use - ln_med) / ln2_12;
-                    if st > cfg.q1_cap_st {
-                        let st_c = cfg.q1_cap_st + 1.8 * tanh((st - cfg.q1_cap_st) / 1.8);
-                        lb_use = ln_med + st_c * ln2_12;
-                    }
-                }
-                [tk, exp(lb_use).clamp(lo_hz, hi_hz)]
-            })
+            .map(|(&tk, &lb)| [tk, exp(lb).clamp(lo_hz, hi_hz)])
             .collect();
 
-        // Optional cosine-ramped CF0 micro-prosody restoration (voiceless obstruent onset lift & voiced stop dip)
-        if cfg.preserve_cf0 {
-            for i in 1..flat.len() {
-                if !flat[i].is_vowel {
-                    continue;
-                }
-                let mult = match flat[i - 1].cf0_factor {
-                    f if (f - 1.0).abs() > 1e-4 => pow(f, cfg.a_f0),
-                    _ => continue,
-                };
-                let t0 = flat[i].t0;
-                let span = 0.036f64.min(flat[i].t1 - t0).max(0.012);
-                for k in knots.iter_mut() {
-                    if k[0] >= t0 && k[0] <= t0 + span {
-                        let u = (k[0] - t0) / span;
-                        let w = 0.5 * (1.0 + crate::math::cos(std::f64::consts::PI * u));
-                        let m = 1.0 + (mult - 1.0) * w;
-                        k[1] = (k[1] * m).clamp(lo_hz, hi_hz);
-                    }
-                }
-            }
-        }
+        plan.gestures.retain(|g| !g.targets.has(ControlKey::F0));
+        push_f0_spline_knots(&mut plan.gestures, &knots, cfg.f0_strength);
 
-        if cfg.use_mul_3pt {
-            // Non-destructive 3-point partition-of-unity F0 scaling on vowel "pitch" gestures:
-            // preserves 100% of native obstruent/affricate CF0 transitions & boundaries!
-            let mul_t = &grid_t;
-            let mul_v: Vec<f64> = grid_t
-                .iter()
-                .zip(knots.iter())
-                .map(|(&tk, kp)| {
-                    let idx = ((tk / 0.01 + 0.5) as usize).min(f0_base.len() - 1);
-                    let bhz = f0_base[idx].max(40.0);
-                    (kp[1] / bhz).clamp(0.68, 1.55)
-                })
-                .collect();
-            let mut extra_f0: Vec<Gesture> = Vec::new();
-            let mut drop_idx = vec![false; plan.gestures.len()];
-            for (gi, g) in plan.gestures.iter_mut().enumerate() {
-                if let Some(v) = g.targets.get(ControlKey::F0) {
-                    let dur = g.t1 - g.t0;
-                    if g.label_str() == "pitch" && dur >= 0.040 {
-                        let m0 = interp_1d(mul_t, &mul_v, g.t0 + 0.15 * dur).clamp(0.68, 1.55);
-                        let m1 = interp_1d(mul_t, &mul_v, g.t0 + 0.50 * dur).clamp(0.68, 1.55);
-                        let m2 = interp_1d(mul_t, &mul_v, g.t0 + 0.85 * dur).clamp(0.68, 1.55);
-                        if (m2 - m0).abs() > 0.008 || (m1 - 0.5 * (m0 + m2)).abs() > 0.006 {
-                            let h = 0.5 * dur;
-                            let t_mid = g.t0 + h;
-                            let mut g0 = g.clone();
-                            g0.t1 = g.t0;
-                            g0.ramp_out = h;
-                            g0.targets.set(ControlKey::F0, v * m0);
-                            let mut g1 = g.clone();
-                            g1.t0 = t_mid;
-                            g1.t1 = t_mid;
-                            g1.ramp_in = h;
-                            g1.ramp_out = h;
-                            g1.targets.set(ControlKey::F0, v * m1);
-                            let mut g2 = g.clone();
-                            g2.t0 = g.t1;
-                            g2.ramp_in = h;
-                            g2.targets.set(ControlKey::F0, v * m2);
-                            extra_f0.push(g0);
-                            extra_f0.push(g1);
-                            extra_f0.push(g2);
-                            drop_idx[gi] = true;
-                            continue;
-                        }
-                    }
-                    let tm = 0.5 * (g.t0 + g.t1);
-                    let m = interp_1d(mul_t, &mul_v, tm).clamp(0.68, 1.55);
-                    g.targets.set(ControlKey::F0, v * m);
-                }
-            }
-            if !extra_f0.is_empty() {
-                let mut kept = Vec::with_capacity(plan.gestures.len() + extra_f0.len());
-                for (gi, g) in plan.gestures.drain(..).enumerate() {
-                    if !drop_idx[gi] {
-                        kept.push(g);
-                    }
-                }
-                kept.extend(extra_f0);
-                plan.gestures = kept;
-            }
-        } else {
-            plan.gestures.retain(|g| !g.targets.has(ControlKey::F0));
-            push_f0_spline_knots(&mut plan.gestures, &knots, cfg.f0_strength);
-        }
-
-        // Optional mean-centered studio breath modulation from head_br (non-destructive on existing BREATH!)
-        if cfg.a_br > 0.0 {
-            let mut v_brs = Vec::new();
+        // 3-pt physically-clamped neural vowel splines ([TbX, TbY, Jaw] + CHCF0002 [LipAp, LipWidth, Root, Epilarynx])
+        if cfg.a_art > 0.0 {
+            let mut ssplines: Vec<ExternalSegSpline> = Vec::new();
+            let mut si = 0usize;
             for (i, s) in flat.iter().enumerate() {
                 if s.is_vowel {
-                    v_brs.push(preds[i][4] as f64);
-                }
-            }
-            if v_brs.len() >= 2 {
-                let mu = v_brs.iter().sum::<f64>() / v_brs.len() as f64;
-                let mut t_b = Vec::with_capacity(v_brs.len());
-                let mut v_b = Vec::with_capacity(v_brs.len());
-                for (i, s) in flat.iter().enumerate() {
-                    if s.is_vowel {
-                        t_b.push(0.5 * (s.t0 + s.t1));
-                        v_b.push((1.0 + cfg.a_br * (preds[i][4] as f64 - mu)).clamp(0.84, 1.18));
+                    let mut v0 = [0.0f64; 8];
+                    let mut v1 = [0.0f64; 8];
+                    let mut v2 = [0.0f64; 8];
+                    for j in 0..3 {
+                        let p0 = preds[i][5 + j] as f64;
+                        let p1 = preds[i][9 + j] as f64;
+                        let p2 = preds[i][13 + j] as f64;
+                        let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
+                        v0[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
+                        v1[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
+                        v2[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
                     }
-                }
-                for g in plan.gestures.iter_mut() {
-                    if g.label_str() == "burst-breath" {
-                        continue;
-                    }
-                    if let Some(bv) = g.targets.get(ControlKey::BREATH) {
-                        let tm = 0.5 * (g.t0 + g.t1);
-                        let m = interp_1d(&t_b, &v_b, tm).clamp(0.82, 1.20);
-                        g.targets.set(ControlKey::BREATH, bv * m);
-                    }
-                }
-            }
-        }
-
-        // Optional 3-pt neural vowel articulation:
-        // When CHCF0002 head_art4_extra is present (and cfg.g_ex > 0), applies full 7-channel physically-clamped
-        // vowel splines [TbX, TbY, Jaw, LipAp, LipWidth, Root, Epilarynx]; otherwise falls back to 3-ch CHCF0001.
-        if cfg.a_art > 0.0 {
-            if let (Some(ex12), true) = (&extras, cfg.g_ex > 0.0) {
-                let mut ssplines: Vec<ExternalSegSpline> = Vec::new();
-                let mut si = 0usize;
-                for (i, s) in flat.iter().enumerate() {
-                    if s.is_vowel {
-                        let mut v0 = [0.0f64; 8];
-                        let mut v1 = [0.0f64; 8];
-                        let mut v2 = [0.0f64; 8];
-                        for j in 0..3 {
-                            let p0 = preds[i][5 + j] as f64;
-                            let p1 = preds[i][9 + j] as f64;
-                            let p2 = preds[i][13 + j] as f64;
-                            let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
-                            v0[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
-                            v1[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
-                            v2[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
-                        }
+                    if let (Some(ex12), true) = (&extras, cfg.g_ex > 0.0) {
                         for j in 0..4 {
                             let e0 = ex12[i][j] as f64;
                             let e1 = ex12[i][4 + j] as f64;
@@ -1332,133 +1200,27 @@ impl ConformerModel {
                             v1[3 + j] = cfg.g_ex * ((e1 - edc) + cfg.dc_ex * edc);
                             v2[3 + j] = cfg.g_ex * ((e2 - edc) + cfg.dc_ex * edc);
                         }
-                        if s.is_diph {
-                            let mut m0 = [0.0f64; 8];
-                            let mut m1 = [0.0f64; 8];
-                            for j in 0..8 {
-                                m0[j] = 0.5 * (v0[j] + v1[j]);
-                                m1[j] = 0.5 * (v1[j] + v2[j]);
-                            }
-                            ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1 });
-                            ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2 });
-                        } else {
-                            ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2 });
-                        }
-                    }
-                    si += if s.is_diph { 2 } else { 1 };
-                }
-                if !ssplines.is_empty() {
-                    apply_external_override(
-                        plan,
-                        &ExternalProsodyOverride { seg_splines: Some(ssplines), ..Default::default() },
-                    );
-                }
-            } else {
-                use crate::anatomy::human::ArticKey;
-                let vkeys = [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw, ArticKey::LipProt];
-                struct VSpec {
-                    d_on: [f64; 4],
-                    d_mid: [f64; 4],
-                    d_off: [f64; 4],
-                }
-                let mut vsplines: Vec<VSpec> = Vec::new();
-                for (i, s) in flat.iter().enumerate() {
-                    if !s.is_vowel {
-                        continue;
-                    }
-                    let mut d_on = [0.0f64; 4];
-                    let mut d_mid = [0.0f64; 4];
-                    let mut d_off = [0.0f64; 4];
-                    for j in 0..4 {
-                        let p0 = preds[i][5 + j] as f64;
-                        let p1 = preds[i][9 + j] as f64;
-                        let p2 = preds[i][13 + j] as f64;
-                        let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
-                        d_on[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
-                        d_mid[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
-                        d_off[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
-                    }
-                    if cfg.art_no_lip {
-                        d_on[3] = 0.0;
-                        d_mid[3] = 0.0;
-                        d_off[3] = 0.0;
                     }
                     if s.is_diph {
-                        let mut m0 = [0.0f64; 4];
-                        let mut m1 = [0.0f64; 4];
-                        for j in 0..4 {
-                            m0[j] = 0.5 * (d_on[j] + d_mid[j]);
-                            m1[j] = 0.5 * (d_mid[j] + d_off[j]);
+                        let mut m0 = [0.0f64; 8];
+                        let mut m1 = [0.0f64; 8];
+                        for j in 0..8 {
+                            m0[j] = 0.5 * (v0[j] + v1[j]);
+                            m1[j] = 0.5 * (v1[j] + v2[j]);
                         }
-                        vsplines.push(VSpec { d_on, d_mid: m0, d_off: d_mid });
-                        vsplines.push(VSpec { d_on: d_mid, d_mid: m1, d_off });
+                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1 });
+                        ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2 });
                     } else {
-                        vsplines.push(VSpec { d_on, d_mid, d_off });
+                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2 });
                     }
                 }
-                let vowel_segs: Vec<(f64, f64, String)> = plan
-                    .segments
-                    .iter()
-                    .filter(|s| s.kind == "vowel")
-                    .map(|s| (s.t0, s.t1, s.ipa.clone()))
-                    .collect();
-                let mut used = vec![false; plan.gestures.len()];
-                let mut new_gs: Vec<Gesture> = Vec::new();
-                for (vi, (st0, st1, sipa)) in vowel_segs.iter().enumerate() {
-                    if vi >= vsplines.len() {
-                        break;
-                    }
-                    let sp = &vsplines[vi];
-                    let gi = plan.gestures.iter().enumerate().position(|(k, g)| {
-                        !used[k]
-                            && (g.strength - 1.0).abs() < 1e-4
-                            && g.label_str() == sipa.as_str()
-                            && (g.t1 - *st1).abs() < 0.03
-                            && (g.t0 - *st0).abs() < 0.08
-                    });
-                    let Some(gi) = gi else { continue };
-                    used[gi] = true;
-                    let g = plan.gestures[gi].clone();
-                    let a0 = g.t0;
-                    let t_end = g.t1.max(a0 + 0.012);
-                    let dur = t_end - a0;
-                    let build_tgt = |ds: [f64; 4]| {
-                        let mut tg = g.targets;
-                        for (j, &ak) in vkeys.iter().enumerate() {
-                            if ds[j].abs() > 1e-6 {
-                                if let Some(base_v) = tg.get(ak) {
-                                    tg.set(ak, base_v + ds[j]);
-                                }
-                            }
-                        }
-                        tg
-                    };
-                    let t_on1 = a0 + 0.10 * dur;
-                    let t_mid = a0 + 0.50 * dur;
-                    let t_off0 = a0 + 0.90 * dur;
-                    let r_mid = 0.40 * dur;
-                    let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on)).label(g.label_str());
-                    let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid)).label(g.label_str());
-                    let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off)).label(g.label_str());
-                    if let Some(spd) = g.speed {
-                        g1 = g1.speed(spd);
-                        g2 = g2.speed(spd);
-                        g3 = g3.speed(spd);
-                    }
-                    new_gs.push(g1);
-                    new_gs.push(g2);
-                    new_gs.push(g3);
-                }
-                if !new_gs.is_empty() {
-                    let mut kept = Vec::with_capacity(plan.gestures.len() + new_gs.len());
-                    for (k, g) in plan.gestures.drain(..).enumerate() {
-                        if !used[k] {
-                            kept.push(g);
-                        }
-                    }
-                    kept.extend(new_gs);
-                    plan.gestures = kept;
-                }
+                si += if s.is_diph { 2 } else { 1 };
+            }
+            if !ssplines.is_empty() {
+                apply_external_override(
+                    plan,
+                    &ExternalProsodyOverride { seg_splines: Some(ssplines), ..Default::default() },
+                );
             }
         }
         // Gentle statement-final breath taper (splits phrase-long carrier "breath" over the final 220 ms
@@ -1558,13 +1320,8 @@ pub struct ProsodyConfig {
     pub f0_strength: f64,
     pub f0_dt: f64,
     pub q_guard: bool,
-    pub q1_cap_st: f64,
-    pub preserve_cf0: bool,
-    pub use_mul_3pt: bool,
-    pub a_br: f64,
     pub end_br: f64,
     pub a_art: f64,
-    pub art_no_lip: bool,
     pub dc_keep: f64,
     pub g_ex: f64,
     pub dc_ex: f64,
@@ -1584,13 +1341,8 @@ impl Default for ProsodyConfig {
             f0_strength: 4.0,
             f0_dt: 0.010,
             q_guard: true,
-            q1_cap_st: 0.0,
-            preserve_cf0: false,
-            use_mul_3pt: false,
-            a_br: 0.0,
             end_br: 0.84,
             a_art: 0.22,
-            art_no_lip: true,
             dc_keep: 0.15,
             g_ex: 0.14,
             dc_ex: 0.12,
@@ -1609,7 +1361,6 @@ pub struct FlatSegMeta {
     pub word_end: bool,
     pub intonation: Intonation,
     pub pitch_role: u8,
-    pub cf0_factor: f64,
 }
 
 fn strip_diacritics(ipa: &str) -> String {
@@ -1859,11 +1610,6 @@ pub fn encode_english_phrases(
 
         let is_sonorant = r.is_v
             || matches!(r.base.as_str(), "m" | "n" | "ŋ" | "l" | "ɫ" | "ɹ" | "w" | "j");
-        let cf0_factor = match r.base.as_str() {
-            "p" | "t" | "k" | "f" | "θ" | "s" | "ʃ" | "tʃ" | "h" => 1.075,
-            "b" | "d" | "g" | "ɡ" => 0.970,
-            _ => 1.0,
-        };
         meta.push(FlatSegMeta {
             t0: r.t0,
             t1: r.t1,
@@ -1874,7 +1620,6 @@ pub fn encode_english_phrases(
             word_end: r.word_end,
             intonation: r.intonation,
             pitch_role: r.pitch_role,
-            cf0_factor,
         });
     }
     (cat, cont, meta)
