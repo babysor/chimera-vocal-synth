@@ -1681,6 +1681,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     t0 + js_min(stop_closure_delay(def.place, prev_seg, spoken && o.english_speech), js_max(0.0, dur - 0.03))
                 };
                 let mut tg = def.targets;
+                // Connected English velar stops adjacent to front vowels (/i ɪ e ɛ æ/) raise
+                // tongue body to 8.65 cm for a clean palatalized seal against airway slew,
+                // while back/central contexts use 8.48 cm so stops seal without palatal clicks.
+                if reading_english && def.place == "velar" {
+                    let is_front = |seg: Option<&Seg<'_>>| {
+                        seg.is_some_and(|s| s.vowel.is_some() && matches!(base_of(s.ipa), "i" | "ɪ" | "e" | "ɛ" | "æ"))
+                    };
+                    let tby = if is_front(prev_seg) || is_front(segs.get(i + 1)) { 8.65 } else { 8.48 };
+                    tg.set(ArticKey::TbY, tby);
+                }
                 let end = stop_end(c);
                 let mut velar_front_x = None;
                 if reading_english && def.place == "velar"
@@ -1729,7 +1739,12 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     && prev_seg.and_then(|p| p.vowel.as_ref()).is_some_and(|v| {
                         v.get(ArticKey::Jaw).unwrap_or(0.6) > 1.35 || v.get(ArticKey::TbX).unwrap_or(3.0) < 2.55
                     });
-                if prev_open {
+                // After a rhotic (/ɹ ɚ ɝ/), the curled tip is pulled back and misses a light
+                // alveolar tap unless it briefly uncurls (TtCurl = 0.0) and aims at full contact.
+                let prev_rhotic = reading_english
+                    && def.ipa == "ɾ"
+                    && prev_seg.is_some_and(|p| p.ipa == "ɹ" || matches!(base_of(p.ipa), "ɚ" | "ɝ"));
+                if prev_open || prev_rhotic {
                     // Spoken English alveolar tap aims at true contact (unlike /l/'s 9.43) so
                     // the blade seals briefly against the airway slew limiter. Back/open vowels
                     // (/ɑ ʌ ɔ/) raise only the jaw (leaving tongue body unshifted so vowel
@@ -1740,25 +1755,31 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                             dom.set(k, x);
                         }
                     }
+                    if prev_rhotic {
+                        dom.set(ArticKey::TtCurl, 0.0);
+                    }
+                    let min_hold = if prev_rhotic { 0.012 } else { 0.010 };
                     if !dom.is_empty() {
                         gestures.push(
-                            Gesture::new(t0 - 0.015, js_max(t0 + 0.010, t1 + 0.008), 0.010, 0.010, 40.0, dom)
+                            Gesture::new(t0 - 0.015, js_max(t0 + min_hold, t1 + 0.008), 0.010, 0.010, 40.0, dom)
                                 .speed(6.0 * fast)
                                 .label(def.ipa),
                         );
                     }
-                    gestures.push(
-                        Gesture::new(
-                            t0 - 0.014,
-                            js_max(t0 + 0.010, t1 + 0.008),
-                            0.012,
-                            0.012,
-                            12.0,
-                            one(ArticKey::Jaw, 0.65),
-                        )
-                        .speed(4.0 * fast)
-                        .label("tap-jaw"),
-                    );
+                    if prev_open {
+                        gestures.push(
+                            Gesture::new(
+                                t0 - 0.014,
+                                js_max(t0 + 0.010, t1 + 0.008),
+                                0.012,
+                                0.012,
+                                12.0,
+                                one(ArticKey::Jaw, 0.65),
+                            )
+                            .speed(4.0 * fast)
+                            .label("tap-jaw"),
+                        );
+                    }
                 } else {
                     // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
                     let mut tg = def.targets;

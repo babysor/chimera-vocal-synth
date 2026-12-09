@@ -1,3 +1,4 @@
+use chimera::anatomy::human::ArticKey;
 use chimera::phonetics::english::{EnglishG2P, base_of};
 use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
 use flate2::read::GzDecoder;
@@ -166,4 +167,90 @@ fn post_consonantal_sibilant_resists_cross_word_fricative_coalescence() {
         .expect("d z in shepherds");
     let z_ms = (z_shep[1].t1 - z_shep[1].t0) * 1000.0;
     assert!(z_ms > 65.0, "post-stop coda /z/ in shepherds collapsed to {z_ms:.1} ms");
+}
+
+#[test]
+fn front_velar_sealing_and_post_rhotic_tap_uncurl() {
+    let g = load_dict_g2p();
+    let plan_for = |text: &str, ipa_input: bool| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(
+            &inputs,
+            &PlanOptions {
+                t0: 0.08,
+                f0: Some(100.0),
+                rate: Some(0.86),
+                english_speech: true,
+                ipa_input,
+                ..Default::default()
+            },
+        )
+    };
+
+    // Velar stop adjacent to a front vowel (/æ g/ in "wagon") raises TbY to 8.65 cm;
+    // velar stop in a back/central context (/g ɑ/ in "got") uses 8.48 cm.
+    let p_front = plan_for("A red wagon rolls.", false);
+    let g_front = p_front
+        .gestures
+        .iter()
+        .find(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("g") && ges.targets.has(ArticKey::TbY))
+        .expect("velar /g/ gesture in wagon");
+    assert!(
+        (g_front.targets.get(ArticKey::TbY).unwrap() - 8.65).abs() < 1e-6,
+        "front-vowel velar /g/ TbY should be 8.65, got {:?}",
+        g_front.targets.get(ArticKey::TbY)
+    );
+
+    let p_back = plan_for("Bob got a box.", false);
+    let g_back = p_back
+        .gestures
+        .iter()
+        .find(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("g") && ges.targets.has(ArticKey::TbY))
+        .expect("velar /g/ gesture in got");
+    assert!(
+        (g_back.targets.get(ArticKey::TbY).unwrap() - 8.48).abs() < 1e-6,
+        "back-vowel velar /g/ TbY should be 8.48, got {:?}",
+        g_back.targets.get(ArticKey::TbY)
+    );
+
+    // Typed IPA stays on the calibrated consonant default (not 8.65 / 8.48).
+    let p_ipa = plan_for("A red wagon rolls.", true);
+    let g_ipa = p_ipa
+        .gestures
+        .iter()
+        .find(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("g") && ges.targets.has(ArticKey::TbY))
+        .expect("typed IPA /g/ gesture");
+    assert!(
+        (g_ipa.targets.get(ArticKey::TbY).unwrap() - 8.65).abs() > 0.05,
+        "typed IPA /g/ must keep its default TbY"
+    );
+
+    // Post-rhotic alveolar tap ("compared its") uncurls tongue tip (TtCurl = 0.0) and aims at
+    // full alveolar contact without pushing tap-jaw; open-vowel tap ("water") keeps tap-jaw.
+    let p_rhotic = plan_for("He compared its weight.", false);
+    let tap_r = p_rhotic
+        .gestures
+        .iter()
+        .find(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("ɾ"))
+        .expect("post-rhotic /ɾ/ in compared its");
+    assert_eq!(tap_r.targets.get(ArticKey::TtCurl), Some(0.0), "post-rhotic /ɾ/ must uncurl TtCurl");
+    assert!(
+        tap_r.targets.get(ArticKey::TtY).unwrap_or(0.0) > 9.45,
+        "post-rhotic /ɾ/ must target full contact TtY (> 9.45), got {:?}",
+        tap_r.targets.get(ArticKey::TtY)
+    );
+    assert!(
+        !p_rhotic.gestures.iter().any(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("tap-jaw")),
+        "post-rhotic /ɾ/ should not emit tap-jaw"
+    );
+
+    let p_open = plan_for("Cold water helps.", false);
+    assert!(
+        p_open.gestures.iter().any(|ges| ges.label.as_ref().map(|l| l.as_str()) == Some("tap-jaw")),
+        "open-vowel /ɾ/ in water must keep tap-jaw"
+    );
 }

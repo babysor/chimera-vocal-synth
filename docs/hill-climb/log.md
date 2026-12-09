@@ -6441,6 +6441,23 @@ Continued the Seed-TTS-Eval EN hill-climb (Rounds S7–S8) on top of `35fbb84` (
   - Stronger `VOICED_CODA_D = 1.32` (`2.779%`) and post-vocalic `/d#C/` `1.15x` (`2.696%`, `UTMOS100 3.6796`).
 - **Verification**: Full clean-worktree `cargo test --workspace --no-fail-fast` (`100%` pass, zero golden changes); `bun run wasm && bun test ./tests --timeout 30000` (`138/138` pass, `203,972` expects); `bun run typecheck && bun run build` (0 errors).
 
+## Spoken English — Seed-TTS-Eval EN WER Milestone 3: Front-Scoped Velar Sealing & Post-Rhotic Alveolar Tap Uncurl (kept)
+
+Landed the two `planner.rs` articulatory-control fixes verified in Rounds S6–S8 cleanly on top of `a429040` (closing the gap between trunk and the `2.657%` Seed-TTS-Eval EN measurement):
+
+- **Kept upgrades (`crates/chimera/src/phonetics/planner.rs`)**:
+  1. **Front-vowel-scoped velar stop sealing (`Manner::Stop`)**: in connected English reading (`reading_english && def.place == "velar"`), velar stops adjacent to front vowels (`/i ɪ e ɛ æ/`) set `TbY = 8.65 cm` to prevent palatalized `/æ g/ → /aɪ/` leakage (`wagon`, `dragging`, `flags`, `Vanguard`, `Kent`), while back/central contexts use `8.48 cm` so velars seal cleanly without palatal clicks. Typed IPA, singing, and live notes stay on the calibrated consonant default.
+  2. **Post-rhotic alveolar tap uncurl (`Manner::Tap`)**: after `/ɹ ɚ ɝ/` (`compared its`, `Gordon`, `party`), the curled tip uncurls (`TtCurl = 0.0`) and targets full alveolar contact (`TtX`/`TtY`, minimum hold `12 ms`) without emitting `tap-jaw`, preserving open-vowel `tap-jaw` (`water`) and typed IPA bit-identically.
+- **Added regression test**: `front_velar_sealing_and_post_rhotic_tap_uncurl` in `crates/chimera/tests/neural_g2p.rs`.
+- **Ruled out (Rounds S9–S10)**:
+  - Clean `a_dur_zm` sweep on `s8_vd125_z125`: `0.00 → 2.945% (336)`, **`0.35 → 2.657% (304)`**, `0.45 → 2.793% (320)`, `0.55 → 2.864% (320)` — `0.35` is the exact global optimum.
+  - Reduced tense-`/i/` VISC (`0.06` vs `0.11`): `2.685%` (flat/slight regression vs `2.657%`).
+  - `OVL = 0.85 / 0.90`: slightly helped Seed-TTS-Eval EN on earlier builds (`2.750%`) but regressed Stage 2 `SA80` (`3.808 → 3.795`, WER `1.50% → 2.16%`), so keeping `OVL = 1.00` (`2.657%`) wins cleanly.
+- **Verification**:
+  - Clean-worktree `cargo test --workspace --no-fail-fast`: 100% pass across all unit, integration, plugin (`57/57`), `core_alloc`, `realtime`, and golden tests (`golden_phonetics_text` 5/5, `golden_planning` 9/9, `golden_voice` 1/1, zero golden changes).
+  - `cargo run --release -q -p chimera --example bench`: `human male os=2: 41.2% of one core (1.10 ms/block)`, `os=1: 18.2% (0.49 ms/block)` (unchanged vs `a429040`).
+
+
 
 
 

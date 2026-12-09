@@ -114,6 +114,9 @@ and the CLI) under a React UI. See the README.
 - **English OOV words support the optional pure-Rust CMUdict-trained `CHGP0001` Neural G2P (`public/data/g2p-en.chgp.gz`, `crates/chimera/src/phonetics/neural_g2p.rs`), alongside dotted name initials (`A.` → `ay`), sentence-final stranded `"to?"`, copula-contraction particles, combining-prefix compounds, British `-isation` lookup, utterance-initial / pre-`/ɹ/` `"for"` guards, and post-consonantal `/s, z/` fricative coalescence protection**
   (leaving legacy `letter_to_sound()` and all `no dict` goldens bit-identical). Check with
   `cargo test -p chimera --test neural_g2p` and `cargo test -p chimera --test golden_phonetics_text`.
+- **Connected English reading seals velar stops contextually (`TbY = 8.65` adjacent to front vowels `/i ɪ e ɛ æ/`, `8.48` elsewhere) and uncurls post-rhotic alveolar taps (`TtCurl = 0.0` + full alveolar contact without `tap-jaw` after `/ɹ ɚ ɝ/`)**
+  (leaving typed IPA, singing, live notes, and open-vowel `tap-jaw` untouched). Check with
+  `cargo test -p chimera --test neural_g2p front_velar_sealing_and_post_rhotic_tap_uncurl`.
 - **Spoken English uses the voicing-gated pitch-synchronous Birkholz–Titze dynamic zipper glottis (ΔP + onset/offset + low-OQ tail creak), B1 soft-tissue walls, a non-radiated 650 Hz pharyngeal mucosal resonator (`R = 10000`, `Q = 0.9`), an open 3.8 kHz nasal cavity (no nasal pressure cut), epiglottic vallecula + sphenoid sinus side cavities, passive RC viscothermal wall loss (>2.8 kHz), trachea/chest wall radiation, +5.5% acoustic pharynx length, and voiceless stop release burst compensation**
   (keeping `set_spoken_english(false)` — singing, beatbox, creatures, oral consonant geometry, and `1/k³` turbulence scaling — bit-identical to the constructor default). Check with
   `cargo test -p chimera --test voice_source` and `cargo test -p chimera --test fricative_spectra`.
