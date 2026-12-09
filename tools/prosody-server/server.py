@@ -25,6 +25,7 @@ import train_g384_head_pause as tghp
 import train_son8ch_heads as ts8
 
 DEFAULT_CKPTS = [
+    "/tmp/bline_eval/gplb384_r7_b6a/gplb384_r7_b6a_pause.pt",
     "/tmp/bline_eval/gplb384_r6_b6a/gplb384_r6_b6a_pause.pt",
     "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_pause.pt",
     "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_swa.pt",
