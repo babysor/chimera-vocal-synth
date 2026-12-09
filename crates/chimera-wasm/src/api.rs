@@ -9,7 +9,9 @@ use chimera::control::beat_player::BeatPlayer;
 use chimera::creatures::voice::CreatureVoice;
 use chimera::math;
 use chimera::phonetics::beatbox::{self, BeatStep};
-use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
+use chimera::phonetics::conformer::{
+    ConformerModel, ExternalProsodyOverride, ProsodyConfig, apply_external_override, sample_plan_f0_frames,
+};
 use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
 use chimera::phonetics::english::{EnglishG2P, Phrase};
@@ -180,6 +182,7 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             Ok(json!(true))
         }
         "g2pPhrases" => to_json(&st.g2p.to_phrases(&arg::<String>(req, "text")?)),
+        "g2pPhrasesRaw" => to_json(&st.g2p.to_phrases_raw(&arg::<String>(req, "text")?)),
         "g2pWord" => to_json(&st.g2p.word(&arg::<String>(req, "word")?, arg::<Option<bool>>(req, "reduce")?.unwrap_or(true))),
         "zhLoad" => {
             st.mandarin.load(&arg::<String>(req, "text")?);
@@ -234,6 +237,23 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
         // how many planned segments each segment becomes (a diphthong plans as its two vowels),
         // so the UI can find a word's span in a plan's timeline
         "plannedCounts" => to_json(&arg::<Vec<String>>(req, "ipa")?.iter().map(|s| planner::expand(s).map_or(1, |p| p.len())).collect::<Vec<_>>()),
+        "planPhrasesBase" => {
+            let phrases: Vec<PhraseInput> = arg(req, "phrases")?;
+            let options: PlanOptions = arg(req, "options")?;
+            let plan = planner::plan_phrases(&phrases, &options);
+            let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
+            let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
+            let f0_frames = sample_plan_f0_frames(&plan, base_f0);
+            Ok(json!({ "plan": plan, "f0Frames": f0_frames }))
+        }
+        "planPhrasesWithOverride" => {
+            let phrases: Vec<PhraseInput> = arg(req, "phrases")?;
+            let options: PlanOptions = arg(req, "options")?;
+            let ov: ExternalProsodyOverride = arg(req, "override")?;
+            let mut plan = planner::plan_phrases(&phrases, &options);
+            apply_external_override(&mut plan, &ov);
+            to_json(&plan)
+        }
         "planPhrases" => {
             let phrases: Vec<PhraseInput> = arg(req, "phrases")?;
             let options: PlanOptions = arg(req, "options")?;

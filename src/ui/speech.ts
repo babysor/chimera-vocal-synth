@@ -5,9 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix, Intonation, SpeechTuning } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
-import { tokenizeIpa } from "../wasm/engine.ts";
-import { planPhrases, type Plan, type Segment } from "../wasm/engine.ts";
+import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planPhrases, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
@@ -207,14 +205,14 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
 
 export function speakPhrases(
   phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
-  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning },
+  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning; preplanned?: Plan },
 ): SpokenPlan {
   const st = useSpeech.getState();
   const useSpoken = o.englishSpeech === true && st.spokenProfile;
   const applyWordTuning = useSpoken && !o.ipaInput;
   engine.setSpokenEnglish(useSpoken);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
-  const plan = planPhrases(phrases, {
+  const plan = o.preplanned ?? planPhrases(phrases, {
     ...o,
     englishSpeech: o.ipaInput ? o.englishSpeech : useSpoken,
     accent: o.accent ?? (applyWordTuning ? st.accent : undefined),
@@ -270,6 +268,23 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
       await g2p.load();
     } catch {
       // dictionary unavailable: the letter-to-sound rules still work
+    }
+    const st = useSpeech.getState();
+    if (st.spokenProfile) {
+      const rawPhrases = g2p.toPhrasesRaw(text);
+      if (rawPhrases.length) {
+        const g384 = await planEnglishWithG384(text, rawPhrases, {
+          ...o,
+          englishSpeech: true,
+          accent: st.accent,
+          overlap: st.overlap,
+          phraseTaper: st.phraseTaper,
+          t0: 0,
+        });
+        if (g384) {
+          return speakPhrases(g384.phrases, { ...o, ipaInput: false, englishSpeech: true, preplanned: g384.plan });
+        }
+      }
     }
     phrases = g2p.toPhrases(text);
   }

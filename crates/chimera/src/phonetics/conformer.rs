@@ -1481,3 +1481,153 @@ fn push_f0_spline_knots(gestures: &mut Vec<Gesture>, knots: &[[f64; 2]], strengt
         gestures.push(Gesture::new(t, t, r_in, r_out, strength, tg).label("ctrl-f0"));
     }
 }
+
+/// 3-point physically-clamped segment spline for external neural prosody (e.g. G384 7-ch vowels).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSegSpline {
+    pub seg_idx: usize,
+    pub d_on: [f64; 8],
+    pub d_mid: [f64; 8],
+    pub d_off: [f64; 8],
+}
+
+/// External neural prosody payload (e.g. from local GPU G384 server) applied directly to a [`Plan`].
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalProsodyOverride {
+    #[serde(default)]
+    pub f0_knots: Option<Vec<[f64; 2]>>,
+    #[serde(default)]
+    pub f0_strength: Option<f64>,
+    #[serde(default)]
+    pub seg_splines: Option<Vec<ExternalSegSpline>>,
+    #[serde(default)]
+    pub end_br: Option<f64>,
+    #[serde(default)]
+    pub has_q: bool,
+}
+
+/// Sample a plan's baseline F0 curve on the 10 ms grid (`t = 0.00, 0.01, ...`).
+pub fn sample_plan_f0_frames(plan: &Plan, base_f0: f64) -> Vec<f64> {
+    let mut score = GestureScore::new();
+    score.add_all(&plan.gestures);
+    let n_frames = ((plan.end + 0.3) / 0.01).floor().max(1.0) as usize + 1;
+    let mut out = Vec::with_capacity(n_frames);
+    for k in 0..n_frames {
+        let t = k as f64 * 0.01;
+        let b = score.blend(ControlKey::F0, t);
+        out.push(if b.weight > 0.0 { b.value } else { base_f0 });
+    }
+    out
+}
+
+/// Apply an external neural prosody override (F0 spline + physically-clamped 7-ch vowel splines +
+/// statement-final breath taper) directly onto a planned utterance.
+pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
+    use crate::anatomy::human::{ArticKey, NEUTRAL};
+    if let Some(ref f0k) = ov.f0_knots {
+        if f0k.len() >= 2 {
+            plan.gestures.retain(|g| !g.targets.has(ControlKey::F0));
+            push_f0_spline_knots(&mut plan.gestures, f0k, ov.f0_strength.unwrap_or(4.0));
+        }
+    }
+    if let Some(ref ssplines) = ov.seg_splines {
+        let skeys = [
+            (ArticKey::TbX, 1.2, 4.6),
+            (ArticKey::TbY, 5.0, 8.8),
+            (ArticKey::Jaw, 0.05, 2.3),
+            (ArticKey::LipAp, 0.12, 2.0),
+            (ArticKey::LipWidth, 0.0, 1.0),
+            (ArticKey::Root, -0.9, 0.9),
+            (ArticKey::Epilarynx, 0.0, 1.0),
+            (ArticKey::Velum, 0.0, 0.45),
+        ];
+        let mut used = vec![false; plan.gestures.len()];
+        let mut new_gs: Vec<Gesture> = Vec::new();
+        for sp in ssplines {
+            if sp.seg_idx >= plan.segments.len() {
+                continue;
+            }
+            let seg = &plan.segments[sp.seg_idx];
+            let st0 = seg.t0;
+            let st1 = seg.t1;
+            let sipa = seg.ipa.as_str();
+            let gi = plan.gestures.iter().enumerate().position(|(k, g)| {
+                !used[k]
+                    && g.strength <= 3.0
+                    && g.label_str() == sipa
+                    && (g.t1 - st1).abs() < 0.04
+                    && (g.t0 - st0).abs() < 0.08
+                    && (g.targets.has(ControlKey::Artic(ArticKey::TbX))
+                        || g.targets.has(ControlKey::Artic(ArticKey::Jaw))
+                        || g.targets.has(ControlKey::Artic(ArticKey::LipAp))
+                        || g.targets.has(ControlKey::Artic(ArticKey::TtY)))
+            });
+            let Some(gi) = gi else { continue };
+            used[gi] = true;
+            let g = plan.gestures[gi].clone();
+            let a0 = g.t0;
+            let t_end = g.t1.max(a0 + 0.012);
+            let dur = t_end - a0;
+            let build_tgt = |ds: [f64; 8]| {
+                let mut tg = g.targets;
+                for (j, &(ak, lo, hi)) in skeys.iter().enumerate() {
+                    if ds[j].abs() > 1e-6 {
+                        let base_v = tg.get(ak).unwrap_or_else(|| NEUTRAL.get(ak));
+                        if ak == ArticKey::Velum && base_v >= 0.25 {
+                            continue;
+                        }
+                        tg.set(ak, (base_v + ds[j]).clamp(lo, hi));
+                    }
+                }
+                tg
+            };
+            let t_on1 = a0 + 0.10 * dur;
+            let t_mid = a0 + 0.50 * dur;
+            let t_off0 = a0 + 0.90 * dur;
+            let r_mid = 0.40 * dur;
+            let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on)).label(g.label_str());
+            let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid)).label(g.label_str());
+            let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off)).label(g.label_str());
+            if let Some(spd) = g.speed {
+                g1 = g1.speed(spd);
+                g2 = g2.speed(spd);
+                g3 = g3.speed(spd);
+            }
+            new_gs.push(g1);
+            new_gs.push(g2);
+            new_gs.push(g3);
+        }
+        if !new_gs.is_empty() {
+            let mut kept = Vec::with_capacity(plan.gestures.len() + new_gs.len());
+            for (k, g) in plan.gestures.drain(..).enumerate() {
+                if !used[k] {
+                    kept.push(g);
+                }
+            }
+            kept.extend(new_gs);
+            plan.gestures = kept;
+        }
+    }
+    if let Some(end_br) = ov.end_br {
+        if (end_br - 1.0).abs() > 1e-4 && !ov.has_q && plan.end > 0.45 {
+            let t_start = (plan.end - 0.220).max(0.20);
+            let span = (plan.end - t_start).max(0.05);
+            for g in plan.gestures.iter_mut() {
+                if g.label_str() == "burst-breath" {
+                    continue;
+                }
+                if let Some(bv) = g.targets.get(ControlKey::BREATH) {
+                    let tm = 0.5 * (g.t0 + g.t1);
+                    if tm > t_start {
+                        let u = ((tm - t_start) / span).clamp(0.0, 1.0);
+                        let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
+                        let mul = 1.0 + (end_br - 1.0) * s;
+                        g.targets.set(ControlKey::BREATH, bv * mul);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -134,9 +134,14 @@ export class EnglishG2P {
     this.isLoaded = true;
   }
 
-  /** Text → phrases of segments. */
+  /** Text → phrases of segments (with rule-based automatic cuts for offline fallback). */
   toPhrases(text: string): Phrase[] {
     return call("g2pPhrases", { text });
+  }
+
+  /** Text → phrases split only on explicit punctuation (zero hardcoded auto-cuts, for G384 neural phrasing). */
+  toPhrasesRaw(text: string): Phrase[] {
+    return call("g2pPhrasesRaw", { text });
   }
 
   /** One word → segments with lexical stress. `reduce`: weak forms of function words (speech). */
@@ -319,6 +324,108 @@ export function planUtterance(segments: Segment[], options: PlanOptions): Plan {
 /** How many planned segments each segment becomes (a diphthong is planned as its two vowels). */
 export function plannedCounts(ipa: string[]): number[] {
   return call("plannedCounts", { ipa });
+}
+
+export interface ExternalSegSpline {
+  segIdx: number;
+  dOn: number[];
+  dMid: number[];
+  dOff: number[];
+}
+
+export interface ExternalProsodyOverride {
+  f0Knots?: [number, number][];
+  f0Strength?: number;
+  segSplines?: ExternalSegSpline[];
+  endBr?: number;
+  hasQ?: boolean;
+}
+
+export function planPhrasesBase(
+  phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
+  options: PlanOptions,
+): { plan: Plan; f0Frames: number[] } {
+  return call("planPhrasesBase", {
+    phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
+    options,
+  });
+}
+
+export function planPhrasesWithOverride(
+  phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
+  options: PlanOptions,
+  override: ExternalProsodyOverride,
+): Plan {
+  return call("planPhrasesWithOverride", {
+    phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
+    options,
+    override,
+  });
+}
+
+/**
+ * Default English neural controller for GUI: routes punctuation-only phrases through local GPU
+ * G384 (12.8M PL-BERT + HeadPause neural phrasing + F0 + 7-ch vowel splines) via `/api/prosody-g384`.
+ * Returns `null` immediately if the G384 server is unavailable so the caller seamlessly falls back
+ * to Pure-Rust WASM C256 (`prosody-en.chcf.gz`).
+ */
+export async function planEnglishWithG384(
+  text: string,
+  phrasesRaw: Phrase[],
+  options: PlanOptions,
+  endpoint = "/api/prosody-g384",
+): Promise<{ phrases: Phrase[]; plan: Plan; model: string } | null> {
+  if (typeof fetch !== "function") return null;
+  const female = options.body.female >= 0.5 || (options.f0 !== undefined && options.f0 > 145);
+  const f0 = options.f0 ?? (female ? 168.0 : 84.5);
+  const post = async <T>(path: string, body: unknown, timeoutMs = 3000): Promise<T | null> => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${endpoint}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctl.signal,
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Pass 1: neural prosodic phrasing & pause durations (replaces hardcoded auto-cuts!)
+  const base0 = planPhrasesBase(phrasesRaw, options);
+  const reph = await post<{ phrases: Phrase[]; usedPause?: boolean }>("/rephrase", {
+    phrases: phrasesRaw,
+    planSegments: base0.plan.segments,
+    f0Frames: base0.f0Frames,
+    planEnd: base0.plan.end,
+    female,
+    f0,
+  });
+  if (!reph || !Array.isArray(reph.phrases) || reph.phrases.length === 0) return null;
+
+  // Pass 2: exact-synced G384 F0 + 7-ch vowel splines + end_br on neural-phrased timeline!
+  const phrases = reph.phrases;
+  const base1 = planPhrasesBase(phrases, options);
+  const pros = await post<{ applied: boolean; model?: string; override?: ExternalProsodyOverride }>("/prosody", {
+    text,
+    phrases,
+    planSegments: base1.plan.segments,
+    f0Frames: base1.f0Frames,
+    planEnd: base1.plan.end,
+    female,
+    f0,
+  });
+  if (!pros) return null;
+  const plan = pros.applied && pros.override
+    ? planPhrasesWithOverride(phrases, options, pros.override)
+    : base1.plan;
+  return { phrases, plan, model: pros.model ?? "g384" };
 }
 
 export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {

@@ -127,6 +127,30 @@ export default defineConfig({
       },
     },
   },
-  server: { host: "127.0.0.1", port: 5317, strictPort: true, allowedHosts: true },
-  preview: { host: "127.0.0.1", port: 5318, strictPort: true, allowedHosts: true },
+  server: {
+    host: "127.0.0.1",
+    port: 5317,
+    strictPort: true,
+    allowedHosts: true,
+    proxy: {
+      "/api/prosody-g384": {
+        target: "http://127.0.0.1:8766",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
+      },
+    },
+  },
+  preview: {
+    host: "127.0.0.1",
+    port: 5318,
+    strictPort: true,
+    allowedHosts: true,
+    proxy: {
+      "/api/prosody-g384": {
+        target: "http://127.0.0.1:8766",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
+      },
+    },
+  },
 });

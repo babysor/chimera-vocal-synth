@@ -1638,8 +1638,18 @@ impl EnglishG2P {
         self.dict = Some(m);
     }
 
-    /// Text → phrases of segments.
+    /// Text → phrases of segments (with rule-based automatic phrase cuts for offline fallback).
     pub fn to_phrases(&self, text: &str) -> Vec<Phrase> {
+        self.to_phrases_inner(text, true)
+    }
+
+    /// Text → phrases split only on explicit punctuation (no hardcoded verb/subject/preposition
+    /// auto-cuts). Used when neural phrasing (`G384` `HeadPause`) decides prosodic breaks directly.
+    pub fn to_phrases_raw(&self, text: &str) -> Vec<Phrase> {
+        self.to_phrases_inner(text, false)
+    }
+
+    fn to_phrases_inner(&self, text: &str, auto_cuts: bool) -> Vec<Phrase> {
         let mut phrases: Vec<Phrase> = Vec::new();
         let straight = text.replace('’', "'");
         let dashes = spoken_dashes(&straight, self.dict.as_ref());
@@ -1819,9 +1829,9 @@ impl EnglishG2P {
             // does not exhale). A heavy subject keeps 140 ms. Longer clauses,
             // subordinators, and commas keep a continuation break.
             let n0 = phrases.len();
-            let verb_at = phrasing_verb(&said, &tags);
-            let soft = suppress_internal_cuts(&said, &tags);
-            let mut cuts = phrase_cuts(&said, &tags);
+            let verb_at = if auto_cuts { phrasing_verb(&said, &tags) } else { None };
+            let soft = if auto_cuts { suppress_internal_cuts(&said, &tags) } else { false };
+            let mut cuts = if auto_cuts { phrase_cuts(&said, &tags) } else { Vec::new() };
             if soft {
                 for c in &mut cuts {
                     let tail = said.len() - c.0;
@@ -1858,7 +1868,7 @@ impl EnglishG2P {
                     pause,
                     words: said[or_at..].to_vec(),
                 });
-            } else if !push_cut_phrases(phrases, &segs, &said, &cuts, intonation, pause, soft) {
+            } else if auto_cuts && !push_cut_phrases(phrases, &segs, &said, &cuts, intonation, pause, soft) {
                 if let Some(at) = heavy_subject(&said, verb_at)
                     && let Some(cut) = word_cut(&segs, at)
                     && cut < segs.len()
@@ -1880,6 +1890,8 @@ impl EnglishG2P {
                 } else {
                     phrases.push(Phrase { segments: segs, intonation, pause, words: said });
                 }
+            } else if !auto_cuts {
+                phrases.push(Phrase { segments: segs, intonation, pause, words: said });
             }
             // A short subject can have its own accent without a full continuation
             // pause. Preserve all phrase boundaries, including a later preposition.
