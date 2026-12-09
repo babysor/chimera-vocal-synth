@@ -6419,6 +6419,28 @@ Established the official 1,088-utterance `Seed-TTS-Eval EN` benchmark (`openai/w
   - Global `CODA_D = 1.25` (caused `monuments surround` / `pokestat` regressions) and blanket `NO_FLAP_EN` (regressed Blind Held `3.424%`).
 - **Verification**: Full clean-worktree `cargo test --workspace --no-fail-fast` passed 100% (`100/100` `english`, `5/5` `conformer`, `5/5` `golden_phonetics_text`, `9/9` `golden_planning`, `3/3` `neural_g2p`, `57/57` `chimera-plugin`, `core_alloc`, `realtime`, `the_voice_holds`, all audio/geometry goldens unchanged).
 
+## Spoken English — Seed-TTS-Eval EN WER Milestone 2: Voiced Coda `/d/` & Post-Stop `/z/` Protection + CLI/WASM Neural G2P Auto-Load (kept)
+
+Continued the Seed-TTS-Eval EN hill-climb (Rounds S7–S8) on top of `35fbb84` (`2.799%` -> **`2.657%` Official Mean / `2.575%` Corpus, `80.0%` Perfect**):
+
+- **Root-cause diagnosis**:
+  - In `durations.rs`, Klatt's base duration for `/t/` had previously been boosted `1.25x` (`93.75/62.5 ms`), whereas voiced `/d/` remained at `75/50 ms` and collapsed under double-cluster compression (`!word_initial * 0.85`, `prev_c && next_c * 0.5`), erasing regular past-tense `-ed` after consonants (`returned to`, `turned`, `compared`, `found`).
+  - Similarly, word-final coda `/z/` already had a `1.32x` boost after sonorants (`conventions`, `textiles`), but not after stops (`shepherds`, `dogs`, `jobs`).
+  - Front-vowel-scoped velar sealing (`TbY = 8.65` adjacent to front vowels `i ɪ e ɛ æ`, `8.48` elsewhere) outperformed global `8.65` on both Blind Held-Out (`3.097% → 3.035%`) and `UTMOS100` (`3.6862 → 3.6877`).
+- **Kept upgrades**:
+  1. **Voiced coda `/d/` `1.25x` & post-stop `/z/` `1.25x` (`crates/chimera/src/phonetics/durations.rs`)**: preserves regular past-tense `-ed` after consonants and plural/possessive `/z/` after stops in connected English reading while leaving voiceless `/t/`, citation words, typed IPA, singing, and explicit timing untouched.
+  2. **Default CLI & Browser WASM/GUI auto-load of `g2p-en.chgp.gz` (`crates/chimera-cli/src/render.rs`, `crates/chimera-wasm/src/api.rs`, `src/wasm/engine.ts`)**: loads `CHGP0001` Neural G2P automatically alongside `cmudict.txt.gz` with quiet fallback to `letter_to_sound()` if absent.
+- **Measured Seed-TTS-Eval EN progression (1,088 official utts, `openai/whisper-large-v3`, Pure-Rust `CHCF0002`)**:
+  - `s6_ovl100`: `2.799%` Mean / `2.660%` Corpus (`314`) | Dev `2.501%` / Blind Held `3.097%` (`2.791%` Corpus) | `UTMOS100 3.6862`
+  - `s7_vel_front` (front-scoped velar `8.65/8.48`): `2.794%` Mean / `2.668%` Corpus (`315`) | Dev `2.554%` / Blind Held `3.035%` (`2.757%` Corpus) | `UTMOS100 3.6877`
+  - `s7_vd125` (+ voiced coda `/d/` `1.25x`): **`2.678%` Mean / `2.592%` Corpus (`306`)** | Dev `2.530%` / **Blind Held `2.825%` (`2.621%` Corpus, `-0.210 pp`)** | `UTMOS100 3.6847`
+  - **`s8_vd125_z125` (+ post-stop `/z/` `1.25x`)**: **`2.657%` Mean (`-0.599 pp` vs `CHCF0002` baseline, `-0.844 pp` vs trunk!) / `2.575%` Corpus (`304/11805`, `-65` errors vs baseline, `-91` vs trunk!)** | Dev `2.463%` (`1.60%` net non-floor WER) / Blind Held `2.851%` (`2.655%` Corpus) | **Male `2.498%` (`2.377%` Corpus)** / Female `2.816%` | **Perfect `80.0%` (`870/1088`)** | `UTMOS100 3.6838`.
+  - Stage 2 guards (`170` utts, UTMOS22 + Whisper): `SA80 3.7999 @ 1.99%`, `D60 3.6754 (+0.0036) @ 5.32%`, `Rep30 3.7154 (+0.0081) @ 4.30% (-0.57 pp)`.
+- **Ruled out**:
+  - `SEED_H_MIN = 95` + `TAP_MS = 16 / TAP_DROP = 0.16` (`2.879%`, Blind Held `3.190%`).
+  - Stronger `VOICED_CODA_D = 1.32` (`2.779%`) and post-vocalic `/d#C/` `1.15x` (`2.696%`, `UTMOS100 3.6796`).
+- **Verification**: Full clean-worktree `cargo test --workspace --no-fail-fast` (`100%` pass, zero golden changes); `bun run wasm && bun test ./tests --timeout 30000` (`138/138` pass, `203,972` expects); `bun run typecheck && bun run build` (0 errors).
+
 
 
 

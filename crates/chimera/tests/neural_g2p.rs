@@ -146,4 +146,24 @@ fn post_consonantal_sibilant_resists_cross_word_fricative_coalescence() {
     let ss: Vec<_> = p.segments.windows(2).find(|w| w[0].ipa == "s" && w[1].ipa == "s").expect("s#s pair").to_vec();
     let coda_s_ms = (ss[0].t1 - ss[0].t0) * 1000.0;
     assert!(coda_s_ms > 55.0, "post-stop coda /s/ in skunk's spray collapsed to {coda_s_ms:.1} ms");
+
+    // Post-consonantal word-final voiced /d/ ("returned to") keeps audible closure (> 70 ms),
+    // while post-stop word-final /z/ ("shepherds know") stays audible (> 65 ms).
+    let p_ret = plan_for("May returned to work.");
+    let d_ret = p_ret
+        .segments
+        .windows(3)
+        .find(|w| w[0].ipa == "n" && w[1].ipa == "d" && w[2].ipa == "t")
+        .expect("n d t in returned to");
+    let d_ms = (d_ret[1].t1 - d_ret[1].t0) * 1000.0;
+    assert!(d_ms > 70.0, "post-nasal coda /d/ in returned to collapsed to {d_ms:.1} ms");
+
+    let p_shep = plan_for("Shepherds know all.");
+    let z_shep = p_shep
+        .segments
+        .windows(2)
+        .find(|w| w[0].ipa == "d" && w[1].ipa == "z")
+        .expect("d z in shepherds");
+    let z_ms = (z_shep[1].t1 - z_shep[1].t0) * 1000.0;
+    assert!(z_ms > 65.0, "post-stop coda /z/ in shepherds collapsed to {z_ms:.1} ms");
 }

@@ -171,6 +171,12 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.g2p.load_dict(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
+        // raw CHGP0001 bytes, base64, already decompressed by the page (g2p-en.chgp.gz)
+        "g2pNeuralLoad" => {
+            let raw = decode_b64(&arg::<String>(req, "b64")?)?;
+            st.g2p.load_neural_g2p(&raw)?;
+            Ok(json!(true))
+        }
         // raw CHCF0001/CHCF0002 bytes, base64, already decompressed by the page (prosody-en.chcf.gz)
         "enProsodyLoad" => {
             let raw = decode_b64(&arg::<String>(req, "b64")?)?;

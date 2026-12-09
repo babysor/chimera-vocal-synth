@@ -527,8 +527,9 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             {
                 d *= 0.68;
             }
-            // Word-final coda /z/ after a same-word sonorant (`conventions`, `textiles`) loses
-            // turbulence under cluster + weak-coda compression; restore ~84–93 ms so plurals stay distinct.
+            // Word-final coda /z/ after a same-word sonorant (`conventions`, `textiles`) or
+            // stop (`shepherds`, `dogs`, `jobs`) loses turbulence under cluster + weak-coda
+            // compression; restore audible duration so plurals/possessives stay distinct.
             if english_speech
                 && reading_english
                 && connected_en
@@ -536,11 +537,14 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 && s.word_end == Some(true)
                 && i > 0
                 && word[i - 1] == word[i]
-                && matches!(inf[i - 1].manner, Some(Manner::Nasal | Manner::Lateral | Manner::Approximant))
                 && s.dur.is_none()
                 && s.length.is_none()
             {
-                d *= 1.32;
+                if matches!(inf[i - 1].manner, Some(Manner::Nasal | Manner::Lateral | Manner::Approximant)) {
+                    d *= 1.32;
+                } else if inf[i - 1].manner == Some(Manner::Stop) {
+                    d *= 1.25;
+                }
             }
             // Word-initial /h/ before a primary-stressed vowel after a preceding schwa (`the heather`)
             // needs full aspiration span after lip unrounding so early rounded friction does not read
@@ -559,6 +563,22 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
                 && s.length.is_none()
             {
                 d = d.max(105.0);
+            }
+            // Post-consonantal word-final voiced /d/ (`returned`, `turned`, `compared`, `found`,
+            // `world`) lacks /t/'s 1.25x Klatt base and collapses under double-cluster compression,
+            // erasing regular past-tense `-ed`; restore 1.25x while leaving voiceless /t/ untouched.
+            if english_speech
+                && reading_english
+                && connected_en
+                && s.ipa == "d"
+                && s.word_end == Some(true)
+                && i > 0
+                && word[i - 1] == word[i]
+                && !inf[i - 1].vowel
+                && s.dur.is_none()
+                && s.length.is_none()
+            {
+                d *= 1.25;
             }
             d / 1000.0
         })

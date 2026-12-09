@@ -51,6 +51,10 @@ pub fn g2p() -> Result<EnglishG2P, String> {
         .map_err(|e| format!("{path}: {e}"))?;
     let mut g = EnglishG2P::new();
     g.load_dict(&text);
+    let ng_path = repo_path("public/data/g2p-en.chgp.gz");
+    if let Ok(bytes) = gunzip_bytes(&ng_path) {
+        let _ = g.load_neural_g2p(&bytes);
+    }
     Ok(g)
 }
 

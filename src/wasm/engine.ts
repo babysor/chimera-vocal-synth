@@ -76,6 +76,8 @@ export function skippedIpa(text: string): SkippedIpa {
 export class EnglishG2P {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
+  private neuralG2pLoading: Promise<void> | null = null;
+  private isNeuralG2pLoaded = false;
   private prosodyLoading: Promise<void> | null = null;
   private isProsodyLoaded = false;
 
@@ -88,9 +90,13 @@ export class EnglishG2P {
   }
 
   /** Load the gzipped dictionary ("word\tPHONES" lines) and, if hosted alongside it, the pure-Rust
-   *  English prosody controller (`prosody-en.chcf.gz`). Missing prosody weights fall back quietly
-   *  to rule-based planning. */
-  load(url = "/data/cmudict.txt.gz", prosodyUrl = "/data/prosody-en.chcf.gz"): Promise<void> {
+   *  English neural OOV G2P (`g2p-en.chgp.gz`) and prosody controller (`prosody-en.chcf.gz`).
+   *  Missing neural weights fall back quietly to rule-based LTS / planning. */
+  load(
+    url = "/data/cmudict.txt.gz",
+    prosodyUrl = "/data/prosody-en.chcf.gz",
+    neuralG2pUrl = "/data/g2p-en.chgp.gz",
+  ): Promise<void> {
     const dictDone = this.isLoaded
       ? Promise.resolve()
       : (this.loading ??= fetchGzText(url).then(
@@ -100,8 +106,28 @@ export class EnglishG2P {
             throw e;
           },
         ));
+    const neuralDone = this.loadNeuralG2p(neuralG2pUrl).catch(() => {});
     const prosodyDone = this.loadProsody(prosodyUrl).catch(() => {});
-    return Promise.all([dictDone, prosodyDone]).then(() => undefined);
+    return Promise.all([dictDone, neuralDone, prosodyDone]).then(() => undefined);
+  }
+
+  /** Load the gzipped pure-Rust CHGP0001 neural OOV G2P weights into WASM. */
+  loadNeuralG2p(url = "/data/g2p-en.chgp.gz"): Promise<void> {
+    if (this.isNeuralG2pLoaded) return Promise.resolve();
+    if (this.neuralG2pLoading) return this.neuralG2pLoading;
+    this.neuralG2pLoading = fetchGzBytes(url).then(
+      (bytes) => this.setNeuralG2pBytes(bytes),
+      (e) => {
+        this.neuralG2pLoading = null;
+        throw e;
+      },
+    );
+    return this.neuralG2pLoading;
+  }
+
+  setNeuralG2pBytes(bytes: Uint8Array): void {
+    call("g2pNeuralLoad", { b64: bytesToB64(bytes) });
+    this.isNeuralG2pLoaded = true;
   }
 
   /** Load the gzipped pure-Rust CHCF0001 English prosody & coarticulation weights into WASM. */
