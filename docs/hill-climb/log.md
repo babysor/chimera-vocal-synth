@@ -6457,6 +6457,21 @@ Landed the two `planner.rs` articulatory-control fixes verified in Rounds S6–S
   - Clean-worktree `cargo test --workspace --no-fail-fast`: 100% pass across all unit, integration, plugin (`57/57`), `core_alloc`, `realtime`, and golden tests (`golden_phonetics_text` 5/5, `golden_planning` 9/9, `golden_voice` 1/1, zero golden changes).
   - `cargo run --release -q -p chimera --example bench`: `human male os=2: 41.2% of one core (1.10 ms/block)`, `os=1: 18.2% (0.49 ms/block)` (unchanged vs `a429040`).
 
+## Spoken English — Seed-TTS-Eval EN Round S11: Live GPU Zero-Mean Vowel Duration Warp (`segDurMuls`) + Capacity/Physics Bounds (kept)
+
+- **Kept upgrade (`tools/prosody-server/server.py`, `src/wasm/engine.ts`)**:
+  - Wired duration-weighted zero-mean vowel rhythm contrast (`a_dur_zm = 0.35`, clipped `[0.78, 1.28]`, mirroring `apply_plan_time_warp` before F0 knot synthesis) into the Live GPU Dual-Scale Ensemble (`G512_R6 + G384_R7`) `/prosody` endpoint (`segDurMuls` in `ExternalProsodyOverride`), upgrading the Browser GUI's default GPU mode across both intelligibility and naturalness:
+    - Live GPU `G512_R6 + G384_R7` (`a_dur = 0.0` baseline): `3.088%` Mean / `2.948%` Corpus (`348/11805`) | Blind Held `3.092%` | `UTMOS100 3.6331`
+    - **Live GPU `G512_R6 + G384_R7` + `segDurMuls` (`a_dur_zm = 0.35`)**: **`2.939%` Mean (`-0.149 pp`) / `2.821%` Corpus (`333/11805`, `-15` errors)** | Dev `2.969%` / **Blind Held `2.909%` (`-0.183 pp`)** | **`UTMOS100 3.6919` (`+0.0588`, highest UTMOS100 of all Seed-TTS-Eval EN runs)** (matching earlier Stage 2 `RHY_ZM_V35` wins: `SA80 +0.010` UTMOS / `-0.50 pp` WER, `D60 -0.86 pp` WER).
+  - Pure-Rust `CHCF0002` (`a_dur_zm = 0.35`, gentler `a_art = 0.22 / g_ex = 0.14`) remains the WER champion at **`2.657%` Mean / `2.575%` Corpus (`304/11805`, `80.0%` Perfect, `1.60%` net non-floor Dev WER)** with `UTMOS100 3.6838`, while Live GPU `G512_R6 + G384_R7` + `segDurMuls` offers maximum naturalness (`UTMOS100 3.6919`) with significantly improved WER.
+- **Ruled out (diminishing returns confirmed on held-out sets)**:
+  - Overshooting alveolar tap target `TtY` from `9.68` to `9.95` on open/rhotic taps (`s11c_tap995`): regressed both Dev (`2.463% → 2.568%`) and Blind Held (`2.851% → 2.884%`), overall `2.657% → 2.726%` (`311` edits).
+  - Scaling `CHGP0001` Neural G2P (`enc_hid=160, dec_hid=320`, `1.54 MB` gz, 40 ep + EMA) + beam-3 decoding on CMUdict 5,000-word held-out val: `9.34%` PER / `64.20%` Exact (greedy) and `9.41%` PER / `64.22%` Exact (beam-3), confirming the shipped `1.00 MB` `enc_hid=128` greedy checkpoint (`9.32%` PER / `64.52%` Exact) is already at the CMUdict BiGRU-Attention optimum.
+- **Verification**:
+  - Smoke-tested live `http://127.0.0.1:8766/health` and `/prosody` (`segDurMuls` exact segment length match, clamped `[0.78, 1.28]`).
+  - Verified full clean-worktree `cargo test --workspace --no-fail-fast`, `bun run wasm && bun test ./tests --timeout 30000`, and `bun run typecheck && bun run build`.
+
+
 
 
 

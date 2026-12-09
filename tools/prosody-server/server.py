@@ -83,10 +83,11 @@ class G384Engine:
         self.head_pause = None
         self.model2 = None
         self.head_ex2 = None
-        # b6a911f calibrated defaults
+        # b6a911f calibrated defaults + zero-mean vowel duration contrast (RHY_ZM_V35)
         self.cfg = dict(
             a_macro=0.78, macro_sigma=0.26, a_f0=0.58, a_f0_str=0.34,
             slope_gain=0.66, f0_gain=1.16, post_ac_gain=1.10,
+            a_dur_zm=0.35,
             a_art=0.25, dc_3=0.15, g_ex=0.18, dc_ex=0.15, end_br=0.84,
             unpunct_break_prob=0.58, unpunct_break_dur=0.065,
         )
@@ -361,6 +362,67 @@ class G384Engine:
             return {"applied": False, "ms": round((time.time() - t0) * 1000.0, 1)}
 
         c = self.cfg
+        # Duration-weighted zero-mean vowel rhythm contrast (matches CHCF0002 RHY_ZM_V35:
+        # preserves ~1.000x utterance duration and exact consonant durations while improving
+        # both UTMOS naturalness and Seed-TTS-Eval EN / Stage 2 WER).
+        seg_muls = None
+        pj_use = pj
+        sfl_use = sfl
+        if c.get("a_dur_zm", 0.0) > 1e-6 and pj.get("segments"):
+            v_idx = [i for i, s in enumerate(sfl) if s["is_v"] and s["ipa"] not in ("ɾ", "ʔ")]
+            if len(v_idx) >= 3:
+                w_sum = sum(max(0.02, sfl[i]["base_dur"]) for i in v_idx)
+                mean_log = sum(c["a_dur_zm"] * float(pr17[i, 3]) * max(0.02, sfl[i]["base_dur"]) for i in v_idx) / max(1e-6, w_sum)
+                seg_muls_cand = []
+                for i, s in enumerate(sfl):
+                    if s["is_v"] and s["ipa"] not in ("ɾ", "ʔ"):
+                        bd = max(0.015, float(s["base_dur"]))
+                        dl = float(np.clip(c["a_dur_zm"] * float(pr17[i, 3]) - mean_log, -0.18, 0.22))
+                        sc = math.exp(dl)
+                        fl = 0.095 if s["diph"] else (0.075 if s["stress"] > 0 else 0.045)
+                        sc = max(fl / bd, min(0.230 / bd, sc))
+                        m = round(float(np.clip(sc, 0.78, 1.28)), 4)
+                    else:
+                        m = 1.0
+                    seg_muls_cand.append(m)
+                    if s["diph"]:
+                        seg_muls_cand.append(m)
+                if len(seg_muls_cand) == len(pj["segments"]) and any(abs(m - 1.0) > 1e-6 for m in seg_muls_cand):
+                    seg_muls = seg_muls_cand
+                    # Mirror Rust `apply_plan_time_warp` so F0 knots land on the warped timeline
+                    segs = pj["segments"]
+                    old_t = [0.0]; new_t = [0.0]
+                    cur_o = 0.0; cur_n = 0.0
+                    for idx_s, s in enumerate(segs):
+                        ms = max(0.5, min(2.0, float(seg_muls[idx_s])))
+                        st0 = max(float(s["t0"]), cur_o)
+                        if st0 > cur_o + 1e-9:
+                            cur_n += st0 - cur_o; cur_o = st0
+                            old_t.append(cur_o); new_t.append(cur_n)
+                        st1 = max(float(s["t1"]), st0)
+                        if st1 > cur_o + 1e-9:
+                            cur_n += (st1 - cur_o) * ms; cur_o = st1
+                            old_t.append(cur_o); new_t.append(cur_n)
+                    end_o = float(pj["end"])
+                    if end_o > cur_o + 1e-9:
+                        cur_n += end_o - cur_o; cur_o = end_o
+                        old_t.append(cur_o); new_t.append(cur_n)
+                    oa = np.array(old_t, dtype=np.float64); na = np.array(new_t, dtype=np.float64)
+                    def _map_t(tv: float) -> float:
+                        if tv <= oa[0]: return float(na[0])
+                        if tv >= oa[-1]: return float(na[-1] + (tv - oa[-1]))
+                        return float(np.interp(tv, oa, na))
+                    def _inv_t(tn: float) -> float:
+                        if tn <= na[0]: return float(oa[0])
+                        if tn >= na[-1]: return float(oa[-1] + (tn - na[-1]))
+                        return float(np.interp(tn, na, oa))
+                    w_segs = [{**s, "t0": _map_t(float(s["t0"])), "t1": _map_t(float(s["t1"]))} for s in segs]
+                    w_end = _map_t(end_o)
+                    old_f0 = pj["f0Frames"]
+                    w_f0 = [old_f0[max(0, min(len(old_f0) - 1, int(round(_inv_t(k * 0.01) * 100.0))))] for k in range(int(math.ceil(w_end * 100.0)) + 1)] if old_f0 else []
+                    pj_use = {**pj, "segments": w_segs, "f0Frames": w_f0, "end": w_end}
+                    sfl_use = ecs.plan_to_segs_flat(pj_use)
+
         ns = argparse.Namespace(
             a_macro=c["a_macro"], macro_sigma=c["macro_sigma"],
             a_f0=c["a_f0"], a_f0_str=c["a_f0_str"], a_f0_f=None,
@@ -376,7 +438,7 @@ class G384Engine:
             res_v2v=0.0, v2v_asym=False, lip_rnd=0.0, end_br=c["end_br"],
             no_q_guard=False, preserve_cf0=False,
         )
-        ov = eps.build_combined_override(pj, None, sfl, pr17, ns, {}, text=text, body=body)
+        ov = eps.build_combined_override(pj_use, None, sfl_use, pr17, ns, {}, text=text, body=body)
         ssplines = []
         si = 0
         for i, s in enumerate(sfl):
@@ -409,6 +471,7 @@ class G384Engine:
             "model": self.model_label(),
             "ms": round((time.time() - t0) * 1000.0, 1),
             "override": {
+                "segDurMuls": seg_muls,
                 "f0Knots": ov.get("f0_knots"),
                 "f0Strength": ov.get("f0_strength", 4.0),
                 "segSplines": ssplines,

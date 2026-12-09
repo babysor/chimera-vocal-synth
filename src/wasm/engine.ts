@@ -376,6 +376,7 @@ export interface ExternalSegSpline {
 }
 
 export interface ExternalProsodyOverride {
+  segDurMuls?: number[];
   f0Knots?: [number, number][];
   f0Strength?: number;
   segSplines?: ExternalSegSpline[];
