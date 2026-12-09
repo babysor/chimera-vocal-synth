@@ -275,6 +275,18 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[64] = 1.35;
     buf[65] = 3600.0;
     buf[66] = 0.75;
+    buf[67] = 0.14;
+    buf[74] = -0.11;
+    buf[75] = 1.0;
+    buf[76] = 0.82;
+    buf[77] = 1.18;
+    buf[78] = 1.22;
+    buf[79] = 1.35;
+    buf[80] = 0.78;
+    buf[81] = 62.0;
+    buf[82] = 0.28;
+    buf[83] = 1.32;
+    buf[84] = 0.88;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
@@ -310,6 +322,18 @@ fn presets_and_wasm_slice_roundtrip() {
     assert_eq!(p.lip_baffle, Some(1.35));
     assert_eq!(p.thermal_hz, Some(3600.0));
     assert_eq!(p.open_asp_low, Some(0.75));
+    assert_eq!(p.tract_cos9, Some(0.14));
+    assert_eq!(p.tract_cos16, Some(-0.11));
+    assert_eq!(p.oral_mucosa, Some(1.0));
+    assert_eq!(p.teeth_noise_scale, Some(0.82));
+    assert_eq!(p.constriction_noise_scale, Some(1.18));
+    assert_eq!(p.fossa_asym, Some(1.22));
+    assert_eq!(p.trachea_area_scale, Some(1.35));
+    assert_eq!(p.open_skew, Some(0.78));
+    assert_eq!(p.voice_pole_hz, Some(62.0));
+    assert_eq!(p.phrase_rough, Some(0.28));
+    assert_eq!(p.artic_zeta, Some(1.32));
+    assert_eq!(p.sibilant_band_scale, Some(0.88));
     assert_eq!(p.oral_wall_r, None);
 }
 
@@ -860,4 +884,181 @@ fn formal_invariant_counterexamples_stay_fixed() {
         let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(peak > 1e-3 && peak < 1.2, "female airy profile peak={peak} at {sr} Hz");
     }
+}
+
+#[test]
+fn chassis_v6_female_physics_and_phone_shift() {
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    use std::collections::BTreeMap;
+
+    // 1. Soft female LF return phase (fil_ms up to 0.80) + oral mucosa + 16-mode cosine + noise scales
+    //    must hold stably across 16 / 48 / 96 kHz and reset bit-identically on clear/non-spoken.
+    let v6 = VoiceProfile {
+        return_fillet_ms: Some(0.55),
+        zipper_wedge_ms: Some(0.90),
+        mucosa_r: Some(0.24),
+        mucosa_hz: Some(620.0),
+        oral_mucosa: Some(1.0),
+        wall_mass_scale: Some(0.65),
+        open_aspiration: Some(1.8),
+        tract_cos9: Some(0.16),
+        tract_cos12: Some(-0.14),
+        tract_cos16: Some(0.10),
+        teeth_noise_scale: Some(0.72),
+        constriction_noise_scale: Some(0.82),
+        ..Default::default()
+    };
+    let cl = v6.clamped();
+    assert_eq!(cl.return_fillet_ms, Some(0.55));
+    assert_eq!(cl.zipper_wedge_ms, Some(0.90));
+    assert_eq!(cl.mucosa_r, Some(0.24));
+    assert_eq!(cl.oral_mucosa, Some(1.0));
+    assert_eq!(cl.tract_cos9, Some(0.16));
+    assert_eq!(cl.tract_cos16, Some(0.10));
+    assert_eq!(cl.teeth_noise_scale, Some(0.72));
+    assert_eq!(cl.constriction_noise_scale, Some(0.82));
+
+    for &sr in &[16000.0, 48000.0, 96000.0] {
+        let mut v = HumanVoice::new(sr, BODY_FEMALE, oversample_for(sr));
+        v.set_spoken_english(true);
+        v.apply_voice_profile(&v6);
+        let y = render_voiced(&mut v, 0.20, 128);
+        assert!(y.iter().all(|s| s.is_finite()), "v6 profile non-finite at {sr} Hz");
+        let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-3 && peak < 1.2, "v6 profile peak={peak} at {sr} Hz");
+    }
+
+    // 2. Oral mucosa + soft mucosa_r widens F1 bandwidth (B1) in time-domain FDTD synthesis.
+    let measure_fdtd_b1 = |oral_m: f64, mr: f64| -> f64 {
+        let mut v = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(185.0));
+        v.apply_voice_profile(&VoiceProfile {
+            mucosa_r: Some(mr),
+            mucosa_hz: Some(620.0),
+            oral_mucosa: Some(oral_m),
+            ..Default::default()
+        });
+        let y = render_voiced(&mut v, 0.35, 128);
+        let slice: Vec<f64> = y[9600..14400].iter().map(|&x| x as f64).collect();
+        let est = estimate_formants(&slice, 48000.0, FormantOpts::default());
+        assert!(!est.is_empty(), "expected F1 peak from FDTD render");
+        est[0].bw
+    };
+    let b1_stiff = measure_fdtd_b1(0.0, 1.8);
+    let b1_soft_oral = measure_fdtd_b1(1.0, 0.24);
+    assert!(
+        b1_soft_oral > b1_stiff + 10.0,
+        "oral_mucosa + soft mucosa_r should widen FDTD B1: stiff={b1_stiff:.1} Hz vs soft_oral={b1_soft_oral:.1} Hz"
+    );
+
+    // 3. Reset via set_spoken_english(false) strips all v6 state bit-identically.
+    let mut clean = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut dirty = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    dirty.set_spoken_english(true);
+    dirty.apply_voice_profile(&v6);
+    dirty.set_spoken_english(false);
+    clean.set_spoken_english(true);
+    clean.set_spoken_english(false);
+    assert_eq!(render_voiced(&mut clean, 0.18, 128), render_voiced(&mut dirty, 0.18, 128));
+
+    // 4. phone_shift warps targeted vowels (exact or base IPA) while leaving other vowels untouched.
+    let mut shifts: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+    let mut ae_shift = BTreeMap::new();
+    ae_shift.insert("jaw".into(), 0.45);
+    ae_shift.insert("tbX".into(), -0.35);
+    shifts.insert("æ".into(), ae_shift);
+
+    let segs_ae = tokenize_ipa("kˈæt");
+    let p0 = plan_utterance(&segs_ae, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, ..Default::default() });
+    let p1 = plan_utterance(&segs_ae, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, phone_shift: Some(shifts.clone()), ..Default::default() });
+    let diff_ae: f64 = p0.gestures.iter().zip(&p1.gestures)
+        .flat_map(|(a, b)| a.targets.0.iter().zip(&b.targets.0))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    assert!(diff_ae > 0.30, "phone_shift should move /æ/ targets (diff={diff_ae})");
+
+    let segs_i = tokenize_ipa("kˈit");
+    let q0 = plan_utterance(&segs_i, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, ..Default::default() });
+    let q1 = plan_utterance(&segs_i, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, phone_shift: Some(shifts), ..Default::default() });
+    assert_eq!(q0.gestures.len(), q1.gestures.len());
+    for (g0, g1) in q0.gestures.iter().zip(&q1.gestures) {
+        assert_eq!(g0.t0.to_bits(), g1.t0.to_bits());
+        assert_eq!(g0.t1.to_bits(), g1.t1.to_bits());
+        for (a, b) in g0.targets.0.iter().zip(&g1.targets.0) {
+            assert_eq!(a.to_bits(), b.to_bits(), "untargeted /i/ must be bit-identical under /æ/ phone_shift");
+        }
+    }
+}
+
+#[test]
+fn chassis_v7_dynamic_tract_glottis_and_kinematics() {
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    let v7 = VoiceProfile {
+        fossa_asym: Some(1.24),
+        trachea_area_scale: Some(1.30),
+        open_skew: Some(0.72),
+        voice_pole_hz: Some(28.0),
+        phrase_rough: Some(0.28),
+        artic_zeta: Some(1.35),
+        sibilant_band_scale: Some(0.85),
+        tract_cos1: Some(0.14),
+        tract_cos10: Some(-0.12),
+        ..Default::default()
+    };
+    let cl = v7.clamped();
+    assert_eq!(cl.fossa_asym, Some(1.24));
+    assert_eq!(cl.trachea_area_scale, Some(1.30));
+    assert_eq!(cl.open_skew, Some(0.72));
+    assert_eq!(cl.voice_pole_hz, Some(28.0));
+    assert_eq!(cl.phrase_rough, Some(0.28));
+    assert_eq!(cl.artic_zeta, Some(1.35));
+    assert_eq!(cl.sibilant_band_scale, Some(0.85));
+
+    // Stability across all device sample rates (16 / 48 / 96 kHz) with asymmetric double fossa + trachea area + open_skew
+    for &sr in &[16000.0, 48000.0, 96000.0] {
+        let mut v = HumanVoice::new(sr, BODY_FEMALE, oversample_for(sr));
+        v.set_spoken_english(true);
+        v.apply_voice_profile(&v7);
+        let y = render_voiced(&mut v, 0.20, 128);
+        assert!(y.iter().all(|s| s.is_finite()), "v7 profile non-finite at {sr} Hz");
+        let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-3 && peak < 1.2, "v7 profile peak={peak} at {sr} Hz");
+    }
+
+    // open_skew must noticeably reshape glottal waveform vs stock 1.0
+    let mut v_lo = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut v_hi = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    v_lo.set_spoken_english(true);
+    v_hi.set_spoken_english(true);
+    v_lo.apply_voice_profile(&VoiceProfile { open_skew: Some(0.62), ..Default::default() });
+    v_hi.apply_voice_profile(&VoiceProfile { open_skew: Some(1.52), ..Default::default() });
+    let y_lo = render_voiced(&mut v_lo, 0.20, 128);
+    let y_hi = render_voiced(&mut v_hi, 0.20, 128);
+    let max_d = y_lo.iter().zip(&y_hi).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(max_d > 0.02, "open_skew should audibly reshape glottal pulse (max_d={max_d})");
+
+    // Reset via set_spoken_english(false) restores bit-identical clean state (including dormant fossa2_port)
+    let mut clean = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut dirty = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    dirty.set_spoken_english(true);
+    dirty.apply_voice_profile(&v7);
+    dirty.set_spoken_english(false);
+    clean.set_spoken_english(true);
+    clean.set_spoken_english(false);
+    assert_eq!(render_voiced(&mut clean, 0.18, 128), render_voiced(&mut dirty, 0.18, 128));
+
+    // velum_coart scales nasal coarticulation cleanly in connected English while keeping 1.0 bit-identical
+    let mut segs = tokenize_ipa("mˈæn hˈoʊm");
+    segs[2].word_end = Some(true);
+    let p_def = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, ..Default::default() });
+    let p_one = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, velum_coart: Some(1.0), ..Default::default() });
+    assert_eq!(p_def.gestures.len(), p_one.gestures.len());
+    let p_hi = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(200.0), english_speech: true, velum_coart: Some(2.0), ..Default::default() });
+    let has_vel_diff = p_def.gestures.iter().zip(&p_hi.gestures).any(|(a, b)| {
+        a.label_str().starts_with("velum-") && a.targets.0.iter().zip(&b.targets.0).any(|(x, y)| x.is_finite() && y.is_finite() && (x - y).abs() > 0.05)
+    });
+    assert!(has_vel_diff, "velum_coart=2.0 should boost velum-ant/velum-car gestures");
 }

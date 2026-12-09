@@ -6,6 +6,8 @@
 //! underlying body/spoken-English baseline. Every numeric field is clamped to safe physiological
 //! and CFL-safe bounds when applied; applying a profile allocates nothing.
 
+use std::collections::BTreeMap;
+
 use crate::anatomy::human::BodyMix;
 use crate::math::clamp;
 use crate::phonetics::planner::VowelAffine;
@@ -54,6 +56,9 @@ macro_rules! define_voice_profile {
             pub name: Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
             pub base: Option<BodyMix>,
+            /// Optional speaker-specific per-phoneme articulatory offsets (calibrated on speaker formants).
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub phone_shift: Option<BTreeMap<String, BTreeMap<String, f64>>>,
             $(
                 #[serde( $( alias = $pa, )? skip_serializing_if = "Option::is_none")]
                 pub $pf: Option<f64>,
@@ -68,6 +73,7 @@ macro_rules! define_voice_profile {
             /// Whether no engine or planner override is set.
             pub fn is_empty(&self) -> bool {
                 self.base.is_none()
+                    && self.phone_shift.as_ref().is_none_or(|m| m.is_empty())
                     $( && self.$pf.is_none() )*
                     $( && self.$ef.is_none() )*
             }
@@ -75,9 +81,21 @@ macro_rules! define_voice_profile {
             /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
             pub fn clamped(&self) -> Self {
                 let c = |v: Option<f64>, lo: f64, hi: f64| v.filter(|x| x.is_finite()).map(|x| clamp(x, lo, hi));
+                let phone_shift = self.phone_shift.as_ref().map(|m| {
+                    m.iter()
+                        .map(|(ph, kvs)| {
+                            let clean = kvs
+                                .iter()
+                                .filter_map(|(k, &v)| v.is_finite().then(|| (k.clone(), clamp(v, -1.6, 1.6))))
+                                .collect();
+                            (ph.clone(), clean)
+                        })
+                        .collect()
+                });
                 Self {
                     name: self.name.clone(),
                     base: self.base.map(|b| BodyMix::new(b.female, b.child)),
+                    phone_shift,
                     $( $pf: c(self.$pf, $plo, $phi), )*
                     $( $ef: c(self.$ef, $elo, $ehi), )*
                 }
@@ -96,7 +114,7 @@ macro_rules! define_voice_profile {
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 67;
+pub const VOICE_PROFILE_WASM_LEN: usize = 85;
 
 define_voice_profile! {
     engine: [
@@ -111,7 +129,7 @@ define_voice_profile! {
         // ---- Wall, viscothermal & radiation acoustics (slots 7..12) ----
         (7,  pharynx_wall_r,     0.35,    2.40),
         (8,  oral_wall_r,        0.35,    2.40),
-        (9,  wall_mass_scale,    0.60,    1.60),
+        (9,  wall_mass_scale,    0.40,    1.60),
         (10, thermal_loss_scale, 0.0,     2.50),
         (11, lip_radiation,      0.60,    2.40),
         (12, trachea_rad,        0.0,     0.50),
@@ -130,14 +148,14 @@ define_voice_profile! {
         (23, roughness,          0.0,     0.35),
         (24, oq_delta,          -0.18,    0.18),
         (25, chink_scale,        0.0,     1.50),
-        (26, zipper_wedge_ms,    0.06,    0.55),
-        (27, return_fillet_ms,   0.02,    0.24),
+        (26, zipper_wedge_ms,    0.06,    1.15),
+        (27, return_fillet_ms,   0.02,    0.80),
         (28, skew2,              0.38,    0.92),
         (29, mucosal_lag,       -0.06,    0.08),
         (30, sheen_scale,        0.0,     3.00),
         (31, tail_creak,         0.0,     0.70),
         // ---- Mucosa, area morphology, dynamic glottal coupling (slots 32..39) ----
-        (32, mucosa_r,           0.35,    2.40),
+        (32, mucosa_r,           0.14,    2.40),
         (33, mucosa_hz,        450.0,   950.0),
         (34, pharynx_area_scale, 0.55,    1.75),
         (35, oral_area_scale,    0.55,    1.75),
@@ -175,6 +193,27 @@ define_voice_profile! {
         (64, lip_baffle,         0.45,    2.20),
         (65, thermal_hz,      1100.0,  6500.0),
         (66, open_asp_low,       0.0,     2.50),
+        // ---- Chassis v6: F4-F6 cosine modes (9..16), oral mucosa B1/B2 damping & sibilant scales (slots 67..77) ----
+        (67, tract_cos9,        -0.35,    0.35),
+        (68, tract_cos10,       -0.35,    0.35),
+        (69, tract_cos11,       -0.35,    0.35),
+        (70, tract_cos12,       -0.35,    0.35),
+        (71, tract_cos13,       -0.35,    0.35),
+        (72, tract_cos14,       -0.35,    0.35),
+        (73, tract_cos15,       -0.35,    0.35),
+        (74, tract_cos16,       -0.35,    0.35),
+        (75, oral_mucosa,        0.0,     1.00),
+        (76, teeth_noise_scale,  0.35,    2.00),
+        (77, constriction_noise_scale, 0.35, 2.00),
+        // ---- Chassis v7: asymmetric double piriform fossa, subglottal trachea area, open skew,
+        //      voicing pole, phrase creak, articulator damping & sibilant band (slots 78..84) ----
+        (78, fossa_asym,         0.72,    1.38),
+        (79, trachea_area_scale, 0.55,    1.75),
+        (80, open_skew,          0.55,    1.65),
+        (81, voice_pole_hz,     18.0,    95.0),
+        (82, phrase_rough,       0.0,     0.45),
+        (83, artic_zeta,         0.75,    1.65),
+        (84, sibilant_band_scale,0.72,    1.35),
     ],
     planner: [
         (f0_hz,            60.0,  340.0),
@@ -195,6 +234,9 @@ define_voice_profile! {
         (vowel_dur_scale,   0.75,   1.35),
         (end_breath,        0.62,   1.05),
         (f0_gain,           0.60,   1.75),
+        (artic_speed,       0.72,   1.42),
+        (overlap,           0.75,   1.30),
+        (velum_coart,       0.00,   2.20),
     ]
 }
 

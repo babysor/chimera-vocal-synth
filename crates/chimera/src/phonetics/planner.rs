@@ -341,6 +341,46 @@ pub fn init() {
     super::inventory::init();
 }
 
+/// Apply a speaker's 2×2 articulatory vowel-space affine warp to a single vowel patch `v`
+/// centred on `schwa`. Shared by [`plan_speech`] and `chimera calibrate speaker`.
+pub fn apply_vowel_affine(v: &mut ArticPatch, schwa: &ArticPatch, ipa: &str, af: &VowelAffine) {
+    if let (Some(x), Some(y), Some(cx), Some(cy)) = (
+        v.get(ArticKey::TbX),
+        v.get(ArticKey::TbY),
+        schwa.get(ArticKey::TbX),
+        schwa.get(ArticKey::TbY),
+    ) {
+        let dx = x - cx;
+        let dy = y - cy;
+        v.set(ArticKey::TbX, clamp(cx + af.tb_xx * dx + af.tb_xy * dy + af.tb_x_shift, 1.2, 5.4));
+        v.set(ArticKey::TbY, clamp(cy + af.tb_yx * dx + af.tb_yy * dy + af.tb_y_shift, 4.6, 8.7));
+    }
+    if let (Some(j), Some(cj)) = (v.get(ArticKey::Jaw), schwa.get(ArticKey::Jaw)) {
+        v.set(ArticKey::Jaw, clamp(cj + af.jaw_scale * (j - cj) + af.jaw_shift, -0.1, 2.6));
+    }
+    if af.lip_round != 1.0 {
+        if let Some(lp) = v.get(ArticKey::LipProt) {
+            v.set(ArticKey::LipProt, clamp(lp * af.lip_round, -0.1, 1.5));
+        }
+        if let Some(lw) = v.get(ArticKey::LipWidth) {
+            v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * af.lip_round, 0.04, 1.0));
+        }
+    }
+    if af.root_shift != 0.0
+        && let Some(rt) = v.get(ArticKey::Root)
+    {
+        v.set(ArticKey::Root, clamp(rt + af.root_shift, -1.35, 1.35));
+    }
+    if af.rhotic_curl != 1.0 && matches!(base_of(ipa), "ɝ" | "ɚ") {
+        if let Some(tc) = v.get(ArticKey::TtCurl) {
+            v.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
+        }
+        if let Some(rt) = v.get(ArticKey::Root) {
+            v.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
+        }
+    }
+}
+
 /// Speaker-specific 2×2 articulatory vowel-space affine warp + rhotic/rounding scaling.
 /// Applied to ALL spoken vowels (including close `/i, u, ɝ/`) before consonant gestures.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -483,6 +523,9 @@ pub struct PlanOptions {
     /// Speaker vowel-to-consonant duration multiplier (`1.0` = default, bit-identical).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vowel_dur_scale: Option<f64>,
+    /// Speaker velar nasal coarticulation multiplier on vowels next to /m n ŋ/ (`1.0` = default, bit-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velum_coart: Option<f64>,
     /// The previous phrase was a continuation: lift the first vowel slightly (phrase-start reset).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub onset_reset: bool,
@@ -967,15 +1010,6 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     }
                 }
             }
-            if let Some(shift) = o.phone_shift.as_ref().filter(|_| spoken).and_then(|m| m.get(s.ipa)) {
-                for (k, dx) in shift {
-                    if let Some(k) = ArticKey::from_name(k) {
-                        if let Some(x) = v.get(k) {
-                            v.set(k, x + dx);
-                        }
-                    }
-                }
-            }
             if let Some(ds) = v_dur_scale {
                 s.dur *= ds;
             }
@@ -1045,40 +1079,34 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         if let (Some(af), Some(n)) = (affine.as_ref(), schwa.as_ref()) {
             for s in &mut segs {
                 let Some(v) = s.vowel.as_mut() else { continue };
-                if let (Some(x), Some(y), Some(cx), Some(cy)) = (
-                    v.get(ArticKey::TbX),
-                    v.get(ArticKey::TbY),
-                    n.get(ArticKey::TbX),
-                    n.get(ArticKey::TbY),
-                ) {
-                    let dx = x - cx;
-                    let dy = y - cy;
-                    v.set(ArticKey::TbX, clamp(cx + af.tb_xx * dx + af.tb_xy * dy + af.tb_x_shift, 1.2, 5.4));
-                    v.set(ArticKey::TbY, clamp(cy + af.tb_yx * dx + af.tb_yy * dy + af.tb_y_shift, 4.6, 8.7));
-                }
-                if let (Some(j), Some(cj)) = (v.get(ArticKey::Jaw), n.get(ArticKey::Jaw)) {
-                    v.set(ArticKey::Jaw, clamp(cj + af.jaw_scale * (j - cj) + af.jaw_shift, -0.1, 2.6));
-                }
-                if af.lip_round != 1.0 {
-                    if let Some(lp) = v.get(ArticKey::LipProt) {
-                        v.set(ArticKey::LipProt, clamp(lp * af.lip_round, -0.1, 1.5));
-                    }
-                    if let Some(lw) = v.get(ArticKey::LipWidth) {
-                        v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * af.lip_round, 0.04, 1.0));
-                    }
-                }
-                if af.root_shift != 0.0
-                    && let Some(rt) = v.get(ArticKey::Root)
-                {
-                    v.set(ArticKey::Root, clamp(rt + af.root_shift, -1.35, 1.35));
-                }
-                if af.rhotic_curl != 1.0 && matches!(base_of(s.ipa), "ɝ" | "ɚ") {
-                    if let Some(tc) = v.get(ArticKey::TtCurl) {
-                        v.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
-                    }
-                    if let Some(rt) = v.get(ArticKey::Root) {
-                        v.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
-                    }
+                apply_vowel_affine(v, n, s.ipa, af);
+            }
+        }
+        // Apply per-phoneme articulatory shifts (`phone_shift`: exact IPA or base symbol) after
+        // /ɔɪ/ & /eɪɫ/ rewrites and VowelAffine so speaker-calibrated vowel targets hit exact formants.
+        if let Some(pmap) = o.phone_shift.as_ref().filter(|_| spoken) {
+            for s in &mut segs {
+                let Some(v) = s.vowel.as_mut() else { continue };
+                let Some(shift) = pmap.get(s.ipa).or_else(|| pmap.get(base_of(s.ipa))) else { continue };
+                for (name, dx) in shift {
+                    let Some(k) = ArticKey::from_name(name) else { continue };
+                    let Some(x) = v.get(k) else { continue };
+                    let (lo, hi) = match k {
+                        ArticKey::TbX => (1.2, 5.4),
+                        ArticKey::TbY => (4.6, 8.7),
+                        ArticKey::Jaw => (0.0, 2.5),
+                        ArticKey::LipAp => (0.08, 2.2),
+                        ArticKey::LipProt => (-0.1, 1.5),
+                        ArticKey::LipWidth => (0.04, 1.0),
+                        ArticKey::Root => (-1.35, 1.35),
+                        ArticKey::Larynx => (-1.4, 1.4),
+                        ArticKey::TtX => (3.5, 6.8),
+                        ArticKey::TtY => (6.0, 9.75),
+                        ArticKey::TtCurl => (0.0, 1.25),
+                        ArticKey::Epilarynx => (0.0, 1.0),
+                        _ => (-10.0, 10.0),
+                    };
+                    v.set(k, clamp(x + dx, lo, hi));
                 }
             }
         }
@@ -1343,6 +1371,34 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 }
             }
         }
+        // Apply per-speaker articulatory posture shifts (`phone_shift`) to voiced sonorants
+        // (/ɫ l ɹ w j m n ŋ/) on non-closure posture keys only (never touching tip/lip seals).
+        if let Some(pmap) = o.phone_shift.as_ref() {
+            for s in &mut segs {
+                if s.vowel.is_some() {
+                    continue;
+                }
+                let Some(d) = s.def.as_mut() else { continue };
+                if d.voicing != Voicing::Voiced || !matches!(d.manner, Manner::Approximant | Manner::Lateral | Manner::Nasal) {
+                    continue;
+                }
+                let Some(shift) = pmap.get(s.ipa).or_else(|| pmap.get(base_of(s.ipa))) else { continue };
+                for (name, dx) in shift {
+                    let Some(k) = ArticKey::from_name(name) else { continue };
+                    let (lo, hi) = match k {
+                        ArticKey::TbX => (1.2, 5.2),
+                        ArticKey::TbY => (4.8, 8.2),
+                        ArticKey::Jaw => (0.05, 2.2),
+                        ArticKey::LipProt => (-0.1, 1.5),
+                        ArticKey::Root => (-1.35, 1.35),
+                        ArticKey::Larynx => (-1.4, 1.4),
+                        _ => continue,
+                    };
+                    let base = d.targets.get(k).unwrap_or_else(|| crate::anatomy::human::NEUTRAL.get(k));
+                    d.targets.set(k, clamp(base + dx, lo, hi));
+                }
+            }
+        }
     }
     // Breath onset lead. A flat cut with no pause of its own uses 40 ms, under
     // the 50 ms pause counter, and that phrase does not exhale. A real break
@@ -1528,15 +1584,20 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             let dur_v = js_max(0.02, t1_v - t0_v);
             let next_nasal = i + 1 < segs.len() && matches!(base_of(segs[i + 1].ipa), "m" | "n" | "ŋ");
             let prev_nasal = i > 0 && matches!(base_of(segs[i - 1].ipa), "m" | "n" | "ŋ");
-            if next_nasal {
-                let a0 = t0_v + 0.45 * dur_v;
-                let a1 = js_max(a0, t1_v - 0.012);
-                gestures.push(Gesture::new(a0, a1, 0.45 * dur_v, 0.010, 1.6, one(ArticKey::Velum, 0.12)).label("velum-ant"));
-            }
-            if prev_nasal {
-                let c0 = t0_v + 0.012;
-                let c1 = js_max(c0, t0_v + 0.45 * dur_v);
-                gestures.push(Gesture::new(c0, c1, 0.010, 0.45 * dur_v, 1.6, one(ArticKey::Velum, 0.09)).label("velum-car"));
+            let vc = o.velum_coart.filter(|_| spoken).unwrap_or(1.0);
+            if vc > 0.0 {
+                if next_nasal {
+                    let a0 = t0_v + 0.45 * dur_v;
+                    let a1 = js_max(a0, t1_v - 0.012);
+                    let amp = if vc == 1.0 { 0.12 } else { clamp(0.12 * vc, 0.0, 0.32) };
+                    gestures.push(Gesture::new(a0, a1, 0.45 * dur_v, 0.010, 1.6, one(ArticKey::Velum, amp)).label("velum-ant"));
+                }
+                if prev_nasal {
+                    let c0 = t0_v + 0.012;
+                    let c1 = js_max(c0, t0_v + 0.45 * dur_v);
+                    let amp = if vc == 1.0 { 0.09 } else { clamp(0.09 * vc, 0.0, 0.28) };
+                    gestures.push(Gesture::new(c0, c1, 0.010, 0.45 * dur_v, 1.6, one(ArticKey::Velum, amp)).label("velum-car"));
+                }
             }
         }
         // after /w/: short lip rounding into the nucleus (experiment 211; softened from

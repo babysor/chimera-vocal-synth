@@ -229,6 +229,25 @@ export interface VoiceProfile {
   lipBaffle?: number;
   thermalHz?: number;
   openAspLow?: number;
+  tractCos9?: number;
+  tractCos10?: number;
+  tractCos11?: number;
+  tractCos12?: number;
+  tractCos13?: number;
+  tractCos14?: number;
+  tractCos15?: number;
+  tractCos16?: number;
+  oralMucosa?: number;
+  teethNoiseScale?: number;
+  constrictionNoiseScale?: number;
+  fossaAsym?: number;
+  tracheaAreaScale?: number;
+  openSkew?: number;
+  voicePoleHz?: number;
+  phraseRough?: number;
+  articZeta?: number;
+  sibilantBandScale?: number;
+  phoneShift?: Record<string, Record<string, number>>;
   vowelTbXx?: number;
   vowelTbYy?: number;
   vowelTbXy?: number;
@@ -248,6 +267,9 @@ export interface VoiceProfile {
   vowelDurScale?: number;
   endBreath?: number;
   f0Gain?: number;
+  articSpeed?: number;
+  overlap?: number;
+  velumCoart?: number;
 }
 
 /** Speaker-specific 2×2 articulatory vowel-space affine warp (`crates/chimera/src/phonetics/planner.rs`). */
@@ -279,6 +301,9 @@ export const VOICE_PROFILE_KEYS: readonly string[] = [
   "openAspiration", "sheenBandScale", "f0TiltCouple", "returnJitter",
   "tractCos1", "tractCos2", "tractCos3", "tractCos4", "tractCos5", "tractCos6", "tractCos7", "tractCos8",
   "lipBaffle", "thermalHz", "openAspLow",
+  "tractCos9", "tractCos10", "tractCos11", "tractCos12", "tractCos13", "tractCos14", "tractCos15", "tractCos16",
+  "oralMucosa", "teethNoiseScale", "constrictionNoiseScale",
+  "fossaAsym", "tracheaAreaScale", "openSkew", "voicePoleHz", "phraseRough", "articZeta", "sibilantBandScale",
 ];
 
 export interface VoiceTelemetry {

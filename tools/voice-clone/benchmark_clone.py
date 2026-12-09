@@ -34,7 +34,7 @@ import numpy as np
 
 from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon, clone_speaker, render_batch
 from param_space import blend_profile
-from predict_profile import predict_profile_from_targets
+from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
 from tts_losses import PHYS_BANDS, ModernTTSLossEngine, PersistentUTMOS, TargetCache, _effective_cpus, active_rms_normalize, load_mono, resample_audio
 
 DEFAULT_SPEAKERS: list[tuple[str, str, str]] = [
@@ -157,11 +157,12 @@ def build_listen_html(
         "human": "Target Real Human",
         "default": "Default CHIMERA (Rule)",
         "default_chcf": "Default + CHCF0002",
-        "encoder": "Instant Encoder (<0.3s)",
-        "cloned_bal": "v5 Balanced (Crisp / Low-WER)",
-        "cloned_max": "v5 Max-SV (Free Text)",
+        "encoder": "Encoder v7 (<0.15s Zero-Shot)",
+        "surrogate": "Surrogate v7 (<0.5s GPU Grad)",
+        "cloned_bal": "v7 Balanced (Crisp / Low-WER)",
+        "cloned_max": "v7 Max-SV (Free Text)",
         "cloned": "Precision Cloned (Free Text)",
-        "cloned_cs": "v5 Cloned + Copy-Synth (F0+Dur)",
+        "cloned_cs": "v7 Cloned + Copy-Synth (F0+Dur)",
     }
 
     rows_html = []
@@ -267,7 +268,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone")
     ap.add_argument("--chimera-bin", type=Path, default=repo_root / "target/release/chimera")
-    ap.add_argument("--encoder", type=Path, default=repo_root / "out/hill/voice-clone/encoder.pt")
+    ap.add_argument("--encoder", type=Path, default=None, help="Optional PhysicalVoiceEncoder v7 .pt checkpoint")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v7 .pt checkpoint")
     ap.add_argument("--tsp-root", type=Path, default=Path.home() / "datasets/tsp/48k")
     ap.add_argument("--align-gz", type=Path, default=repo_root / "tools/phone-compare/alignment.tsv.gz")
     ap.add_argument("--iters", type=int, default=16)
@@ -279,6 +281,10 @@ def main() -> None:
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
     ap.add_argument("--no-conformer", action="store_true")
     ap.add_argument("--speakers", nargs="*", default=None, help="Optional subset of speaker IDs (e.g. FA ML)")
+    ap.add_argument("--fit-utts", type=int, default=16, help="Total disjoint enrollment clips for analytical vowel cal & centroids (default 16)")
+    ap.add_argument("--cma-utts", type=int, default=4, help="Core enrollment clips rendered per CMA-ES candidate (default 4)")
+    ap.add_argument("--no-vowel-cal", action="store_true", help="Disable Stage 2.5 analytical per-vowel calibration")
+    ap.add_argument("--skip-cma", action="store_true", help="Only evaluate zero-shot encoder & surrogate (skip CMA-ES)")
     ap.add_argument("--jobs", type=int, default=_effective_cpus())
     ap.add_argument("--eval-only", action="store_true", help="Reuse existing profiles/wavs in --out-dir and only run scoring + listen.html")
     args = ap.parse_args()
@@ -288,15 +294,28 @@ def main() -> None:
     audio_dir = out_dir / "audio"
     prof_dir.mkdir(parents=True, exist_ok=True)
     conf_p = None if args.no_conformer else (args.conformer if args.conformer.exists() else None)
-    speakers = (
-        [s for s in DEFAULT_SPEAKERS if s[0] in set(args.speakers)]
-        if args.speakers
-        else list(DEFAULT_SPEAKERS)
-    )
+    known_map = {s[0]: s for s in DEFAULT_SPEAKERS}
+    if args.speakers:
+        speakers = []
+        for sid in args.speakers:
+            if sid in known_map:
+                speakers.append(known_map[sid])
+            else:
+                sex_g = "female" if sid.upper().startswith("F") else "male"
+                speakers.append((sid, sex_g, f"Unseen TSP {sex_g.title()} ({sid})"))
+    else:
+        speakers = list(DEFAULT_SPEAKERS)
+    use_enc = args.encoder is not None and args.encoder.exists()
+    use_surr = args.surrogate is not None and args.surrogate.exists()
     modes = ["default"]
     if conf_p is not None:
         modes.append("default_chcf")
-    modes.extend(["cloned_bal", "cloned_max", "cloned_cs"])
+    if use_enc:
+        modes.append("encoder")
+    if use_surr:
+        modes.append("surrogate")
+    if not args.skip_cma:
+        modes.extend(["cloned_bal", "cloned_max", "cloned_cs"])
     for sub in ["human"] + modes:
         (audio_dir / sub).mkdir(parents=True, exist_ok=True)
 
@@ -306,17 +325,20 @@ def main() -> None:
 
     fit_by_spk: dict[str, list[TargetCache]] = {}
     held_by_spk: dict[str, list[TargetCache]] = {}
+    encoder_profiles: dict[str, dict[str, Any]] = {}
+    surrogate_profiles: dict[str, dict[str, Any]] = {}
     cloned_max_profiles: dict[str, dict[str, Any]] = {}
     cloned_bal_profiles: dict[str, dict[str, Any]] = {}
     spk_gallery_cm: dict[str, np.ndarray] = {}
     spk_gallery_ec2: dict[str, np.ndarray] = {}
     clone_times_s: dict[str, float] = {}
 
-    utmos_daemon = None if args.eval_only else PersistentUTMOS()
-    render_daemon = None if args.eval_only else PersistentRenderDaemon(
+    need_cma = (not args.eval_only) and (not args.skip_cma)
+    utmos_daemon = None if not need_cma else PersistentUTMOS()
+    render_daemon = None if not need_cma else PersistentRenderDaemon(
         args.chimera_bin, num_jobs=args.jobs, fs=args.daemon_fs, conformer_path=conf_p
     )
-    polish_daemon = None if (args.eval_only or args.polish_iters <= 0 or args.daemon_fs == 48000) else PersistentRenderDaemon(
+    polish_daemon = None if (not need_cma or args.polish_iters <= 0 or args.daemon_fs == 48000) else PersistentRenderDaemon(
         args.chimera_bin, num_jobs=args.jobs, fs=48000, conformer_path=conf_p
     )
     t_clone_all = time.time()
@@ -327,13 +349,15 @@ def main() -> None:
             wavs = sorted(spk_dir.glob("*.wav"))
             aligned = [w for w in wavs if w.stem in transcripts]
             assert len(aligned) >= 10, f"speaker {spk} has only {len(aligned)} aligned wavs"
-            fit_wavs = aligned[:4]
             held_wavs = aligned[4:10]
+            extra_fit = max(0, args.fit_utts - 4)
+            fit_wavs = aligned[:4] + aligned[10 : 10 + extra_fit]
+            cma_n = max(1, min(args.cma_utts, len(fit_wavs)))
 
-            print(f"\n=== Speaker {spk} ({sex}, {desc}): preparing 4 fit + 6 unseen held-out ===", flush=True)
+            print(f"\n=== Speaker {spk} ({sex}, {desc}): preparing {len(fit_wavs)} fit ({cma_n} CMA) + 6 unseen held-out ===", flush=True)
             fit_tgts = [engine.prepare_target(w.stem, w, transcripts[w.stem], sex_hint=sex, with_wavlm_layers=False) for w in fit_wavs]
             held_tgts = [engine.prepare_target(w.stem, w, transcripts[w.stem], sex_hint=sex, with_wavlm_layers=True) for w in held_wavs]
-            fit_by_spk[spk] = fit_tgts
+            fit_by_spk[spk] = fit_tgts[:cma_n]
             held_by_spk[spk] = held_tgts
 
             g_emb = np.mean([t.sv_emb_cm for t in held_tgts], axis=0)
@@ -349,44 +373,82 @@ def main() -> None:
                 norm = active_rms_normalize(raw, sr)
                 sf.write(str(audio_dir / "human" / f"{t.utt_id}.wav"), norm.astype(np.float32), sr)
 
-            cln_path = prof_dir / f"{spk}.voice.json"
-            bal_path = prof_dir / f"{spk}_balanced.voice.json"
-            if args.eval_only and cln_path.exists():
-                best_max = json.loads(cln_path.read_text())
-                best_bal = json.loads(bal_path.read_text()) if bal_path.exists() else blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.65, keep_rate=True)
-                clone_times_s[spk] = 0.0
-            else:
-                t_c0 = time.time()
-                best_max, hist = clone_speaker(
-                    fit_tgts,
-                    args.chimera_bin,
-                    engine,
-                    sex=sex,
-                    name=f"{spk}_{desc}",
-                    iters=args.iters,
-                    stage1_iters=args.stage1_iters,
-                    polish_iters=args.polish_iters,
-                    popsize=args.pop,
-                    copy_synth_fit=False,
-                    source_strength=1.0,
-                    fit_rate=args.fit_rate,
-                    daemon_fs=args.daemon_fs,
-                    conformer_path=conf_p,
-                    render_daemon=render_daemon,
-                    polish_daemon=polish_daemon,
-                    utmos_scorer=utmos_daemon,
-                    num_jobs=args.jobs,
-                    seed=42,
-                    verbose=True,
-                )
-                clone_times_s[spk] = round(time.time() - t_c0, 2)
-                best_bal = blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=args.fit_rate)
-                cln_path.write_text(json.dumps(best_max, indent=2) + "\n")
-                bal_path.write_text(json.dumps(best_bal, indent=2) + "\n")
-                (prof_dir / f"{spk}.history.json").write_text(json.dumps(hist, indent=2) + "\n")
-                print(f"  -> {spk} cloned in {clone_times_s[spk]:.1f}s", flush=True)
-            cloned_max_profiles[spk] = best_max
-            cloned_bal_profiles[spk] = best_bal
+            enc_prof = None
+            surr_prof = None
+            if use_enc:
+                enc_path = prof_dir / f"{spk}_encoder.voice.json"
+                if args.eval_only and enc_path.exists():
+                    enc_prof = json.loads(enc_path.read_text())
+                else:
+                    t_e0 = time.time()
+                    enc_prof = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v7")
+                    enc_path.write_text(json.dumps(enc_prof, indent=2) + "\n")
+                    print(f"  [Encoder v7] {spk} predicted in {(time.time() - t_e0)*1000:.0f} ms", flush=True)
+                encoder_profiles[spk] = enc_prof
+
+            if use_surr:
+                surr_path = prof_dir / f"{spk}_surrogate.voice.json"
+                if args.eval_only and surr_path.exists():
+                    surr_prof = json.loads(surr_path.read_text())
+                else:
+                    t_s0 = time.time()
+                    surr_prof, sdiag = surrogate_optimize_profile(
+                        args.surrogate,
+                        fit_tgts,
+                        enc_ckpt_path=args.encoder if use_enc else None,
+                        init_profile=enc_prof,
+                        sex_override=sex,
+                        name=f"{spk}_surr_v7",
+                    )
+                    surr_path.write_text(json.dumps(surr_prof, indent=2) + "\n")
+                    print(f"  [Surrogate v7] {spk} optimized in {time.time() - t_s0:.2f}s ({sdiag})", flush=True)
+                surrogate_profiles[spk] = surr_prof
+
+            if not args.skip_cma:
+                cln_path = prof_dir / f"{spk}.voice.json"
+                bal_path = prof_dir / f"{spk}_balanced.voice.json"
+                if args.eval_only and cln_path.exists():
+                    best_max = json.loads(cln_path.read_text())
+                    best_bal = json.loads(bal_path.read_text()) if bal_path.exists() else blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=True)
+                    clone_times_s[spk] = 0.0
+                else:
+                    t_c0 = time.time()
+                    warm_init = surr_prof or enc_prof
+                    extra_inits = [enc_prof] if (surr_prof is not None and enc_prof is not None) else None
+                    best_max, hist = clone_speaker(
+                        fit_tgts[:cma_n],
+                        args.chimera_bin,
+                        engine,
+                        cal_targets=fit_tgts,
+                        sex=sex,
+                        name=f"{spk}_{desc}",
+                        init_profile=warm_init,
+                        extra_init_profiles=extra_inits,
+                        iters=args.iters,
+                        stage1_iters=args.stage1_iters,
+                        polish_iters=args.polish_iters,
+                        popsize=args.pop,
+                        copy_synth_fit=False,
+                        source_strength=1.0,
+                        fit_rate=args.fit_rate,
+                        use_vowel_cal=not args.no_vowel_cal,
+                        daemon_fs=args.daemon_fs,
+                        conformer_path=conf_p,
+                        render_daemon=render_daemon,
+                        polish_daemon=polish_daemon,
+                        utmos_scorer=utmos_daemon,
+                        num_jobs=args.jobs,
+                        seed=42,
+                        verbose=True,
+                    )
+                    clone_times_s[spk] = round(time.time() - t_c0, 2)
+                    best_bal = blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=args.fit_rate)
+                    cln_path.write_text(json.dumps(best_max, indent=2) + "\n")
+                    bal_path.write_text(json.dumps(best_bal, indent=2) + "\n")
+                    (prof_dir / f"{spk}.history.json").write_text(json.dumps(hist, indent=2) + "\n")
+                    print(f"  -> {spk} cloned in {clone_times_s[spk]:.1f}s", flush=True)
+                cloned_max_profiles[spk] = best_max
+                cloned_bal_profiles[spk] = best_bal
     finally:
         if render_daemon is not None:
             render_daemon.close()
@@ -408,37 +470,54 @@ def main() -> None:
         if "default_chcf" in modes:
             render_batch(args.chimera_bin, def_jobs, audio_dir / "default_chcf", num_jobs=args.jobs, conformer_path=conf_p)
 
-        bal_jobs = []
-        max_jobs = []
-        for spk, sex, _ in speakers:
-            for t in held_by_spk[spk]:
-                bal_jobs.append({"stem": t.utt_id, "text": t.text, "body": sex, "profile": cloned_bal_profiles[spk]})
-                max_jobs.append({"stem": t.utt_id, "text": t.text, "body": sex, "profile": cloned_max_profiles[spk]})
-        render_batch(args.chimera_bin, bal_jobs, audio_dir / "cloned_bal", num_jobs=args.jobs, conformer_path=conf_p)
-        render_batch(args.chimera_bin, max_jobs, audio_dir / "cloned_max", num_jobs=args.jobs, conformer_path=conf_p)
+        if "encoder" in modes:
+            enc_jobs = [
+                {"stem": t.utt_id, "text": t.text, "body": sex, "profile": encoder_profiles[spk]}
+                for spk, sex, _ in speakers
+                for t in held_by_spk[spk]
+            ]
+            render_batch(args.chimera_bin, enc_jobs, audio_dir / "encoder", num_jobs=args.jobs, conformer_path=conf_p)
 
-        # Cloned + Copy-Synthesis (target F0 contour + duration rate) on unseen held-out sentences
-        from tts_losses import extract_praat_profile
+        if "surrogate" in modes:
+            surr_jobs = [
+                {"stem": t.utt_id, "text": t.text, "body": sex, "profile": surrogate_profiles[spk]}
+                for spk, sex, _ in speakers
+                for t in held_by_spk[spk]
+            ]
+            render_batch(args.chimera_bin, surr_jobs, audio_dir / "surrogate", num_jobs=args.jobs, conformer_path=conf_p)
 
-        cs_jobs = []
-        for spk, sex, _ in speakers:
-            for t in held_by_spk[spk]:
-                y_d, sr_d = load_mono(audio_dir / ("default_chcf" if "default_chcf" in modes else "default") / f"{t.utt_id}.wav")
-                sp_d = extract_praat_profile(y_d, sr_d, sex_hint=sex)
-                rate_u = float(np.clip(0.86 * (sp_d["speech_dur"] / max(t.praat["speech_dur"], 0.15)), 0.62, 1.35))
-                job: dict[str, Any] = {
-                    "stem": t.utt_id,
-                    "text": t.text,
-                    "body": sex,
-                    "profile": cloned_max_profiles[spk],
-                    "t0": round(float(t.praat["speech_t0"]), 4),
-                    "rate": round(rate_u, 4),
-                    "tail": 0.18,
-                }
-                if t.praat["f0_track"]:
-                    job["f0_track"] = t.praat["f0_track"]
-                cs_jobs.append(job)
-        render_batch(args.chimera_bin, cs_jobs, audio_dir / "cloned_cs", num_jobs=args.jobs, conformer_path=conf_p)
+        if not args.skip_cma:
+            bal_jobs = []
+            max_jobs = []
+            for spk, sex, _ in speakers:
+                for t in held_by_spk[spk]:
+                    bal_jobs.append({"stem": t.utt_id, "text": t.text, "body": sex, "profile": cloned_bal_profiles[spk]})
+                    max_jobs.append({"stem": t.utt_id, "text": t.text, "body": sex, "profile": cloned_max_profiles[spk]})
+            render_batch(args.chimera_bin, bal_jobs, audio_dir / "cloned_bal", num_jobs=args.jobs, conformer_path=conf_p)
+            render_batch(args.chimera_bin, max_jobs, audio_dir / "cloned_max", num_jobs=args.jobs, conformer_path=conf_p)
+
+            # Cloned + Copy-Synthesis (target F0 contour + duration rate) on unseen held-out sentences
+            from tts_losses import extract_praat_profile
+
+            cs_jobs = []
+            for spk, sex, _ in speakers:
+                for t in held_by_spk[spk]:
+                    y_d, sr_d = load_mono(audio_dir / ("default_chcf" if "default_chcf" in modes else "default") / f"{t.utt_id}.wav")
+                    sp_d = extract_praat_profile(y_d, sr_d, sex_hint=sex)
+                    rate_u = float(np.clip(0.86 * (sp_d["speech_dur"] / max(t.praat["speech_dur"], 0.15)), 0.62, 1.35))
+                    job: dict[str, Any] = {
+                        "stem": t.utt_id,
+                        "text": t.text,
+                        "body": sex,
+                        "profile": cloned_max_profiles[spk],
+                        "t0": round(float(t.praat["speech_t0"]), 4),
+                        "rate": round(rate_u, 4),
+                        "tail": 0.18,
+                    }
+                    if t.praat["f0_track"]:
+                        job["f0_track"] = t.praat["f0_track"]
+                    cs_jobs.append(job)
+            render_batch(args.chimera_bin, cs_jobs, audio_dir / "cloned_cs", num_jobs=args.jobs, conformer_path=conf_p)
 
     # 3. Evaluate all Modern TTS metrics, 6-speaker ID accuracy, UTMOS, and Whisper WER on unseen held-out set
     print("\n=== Scoring unseen held-out set (WavLM-SV, MR-STFT, Log-Mel, WavLM L1-3/5-7, UTMOS, Whisper) ===", flush=True)
@@ -593,6 +672,8 @@ def main() -> None:
         "human_utmos": human_utmos,
         "summary": summary,
         "per_speaker": per_spk_summary,
+        "encoder_profiles": encoder_profiles,
+        "surrogate_profiles": surrogate_profiles,
         "cloned_max_profiles": cloned_max_profiles,
         "cloned_bal_profiles": cloned_bal_profiles,
     }
@@ -610,8 +691,12 @@ def main() -> None:
             f"HNRb1={s['hnr_b1_synth']:+.1f}(H:{s['hnr_b1_target']:+.1f}) | "
             f"UTMOS={s.get('utmos', 0.0):.3f} | WER={s['wer_pct']:.2f}% ({s['wer_detail']})"
         )
-    print("\n6-Band Irreducible Signed Residual (synth - human, dB) on cloned_cs:")
-    print(json.dumps(summary["cloned_cs"]["band_signed_db"], indent=2))
+    if "cloned_cs" in summary:
+        print("\n6-Band Irreducible Signed Residual (synth - human, dB) on cloned_cs:")
+        print(json.dumps(summary["cloned_cs"]["band_signed_db"], indent=2))
+    elif "surrogate" in summary:
+        print("\n6-Band Irreducible Signed Residual (synth - human, dB) on surrogate:")
+        print(json.dumps(summary["surrogate"]["band_signed_db"], indent=2))
     print(f"\nReport -> {out_dir / 'benchmark_report.json'}")
     print(f"Listen -> {out_dir / 'listen.html'}")
 

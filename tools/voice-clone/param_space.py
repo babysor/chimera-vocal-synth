@@ -71,7 +71,7 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     # ---- Wall, viscothermal & radiation acoustics (6) ----
     ParamSpec("pharynxWallR", 0.55, 2.15, 1.00, 1.00, log_scale=True),
     ParamSpec("oralWallR", 0.65, 2.20, 1.00, 1.00, log_scale=True),
-    ParamSpec("wallMassScale", 0.64, 1.45, 1.00, 1.00, log_scale=True),
+    ParamSpec("wallMassScale", 0.44, 1.45, 1.00, 1.00, log_scale=True),
     ParamSpec("thermalLossScale", 0.55, 2.20, 1.00, 1.00),
     ParamSpec("lipRadiation", 0.85, 2.05, 1.50, 1.50),
     ParamSpec("tracheaRad", 0.04, 0.38, 0.18, 0.18),
@@ -87,13 +87,13 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("roughness", 0.00, 0.03, 0.00, 0.00),
     ParamSpec("oqDelta", -0.07, 0.11, 0.00, 0.00),
     ParamSpec("chinkScale", 0.00, 1.15, 0.00, 0.00),
-    ParamSpec("zipperWedgeMs", 0.10, 0.42, 0.24, 0.24, log_scale=True),
-    ParamSpec("returnFilletMs", 0.038, 0.18, 0.095, 0.095, log_scale=True),
+    ParamSpec("zipperWedgeMs", 0.10, 0.95, 0.24, 0.24, log_scale=True),
+    ParamSpec("returnFilletMs", 0.038, 0.68, 0.095, 0.095, log_scale=True),
     ParamSpec("skew2", 0.48, 0.84, 0.649, 0.660),
     ParamSpec("sheenScale", 0.15, 2.75, 0.78, 0.78),
     ParamSpec("tailCreak", 0.00, 0.55, 0.28, 0.28),
     # ---- Pharyngeal mucosa damping & orthogonal area morphology (5) ----
-    ParamSpec("mucosaR", 0.45, 2.00, 1.00, 1.00, log_scale=True),
+    ParamSpec("mucosaR", 0.20, 1.25, 1.00, 1.00, log_scale=True),
     ParamSpec("mucosaHz", 480.0, 900.0, 650.0, 650.0, log_scale=True),
     ParamSpec("pharynxAreaScale", 0.78, 1.38, 1.00, 1.00, log_scale=True),
     ParamSpec("oralAreaScale", 0.88, 1.20, 1.00, 1.00, log_scale=True),
@@ -113,8 +113,8 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("tbYOffset", -0.18, 0.18, 0.00, 0.00),
     ParamSpec("fossaScale", 0.65, 1.55, 1.00, 1.00, log_scale=True),
     ParamSpec("fossaAreaScale", 0.45, 1.90, 1.00, 1.00, log_scale=True),
-    ParamSpec("jitterFloor", 0.000, 0.010, 0.000, 0.000),
-    ParamSpec("shimmerFloor", 0.000, 0.070, 0.000, 0.000),
+    ParamSpec("jitterFloor", 0.000, 0.0075, 0.000, 0.000),
+    ParamSpec("shimmerFloor", 0.000, 0.048, 0.000, 0.000),
     ParamSpec("glottalNoiseScale", 0.35, 2.30, 1.00, 1.00, log_scale=True),
     ParamSpec("posteriorGap", 0.000, 0.085, 0.000, 0.000),
     ParamSpec("sourceDrift", 0.000, 0.110, 0.000, 0.000),
@@ -138,21 +138,45 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("thermalHz", 1200.0, 5200.0, 2800.0, 2800.0, log_scale=True),
     ParamSpec("openAspLow", 0.00, 2.20, 0.00, 0.00),
     # ---- Chassis v5.2 Planner: 2×2 articulatory vowel-space affine + rhotic/rounding + speaker prosody (15) ----
-    ParamSpec("vowelTbXx", 0.72, 1.32, 1.00, 1.00),
-    ParamSpec("vowelTbYy", 0.72, 1.32, 1.00, 1.00),
-    ParamSpec("vowelTbXy", -0.32, 0.32, 0.00, 0.00),
-    ParamSpec("vowelTbYx", -0.32, 0.32, 0.00, 0.00),
-    ParamSpec("vowelTbXShift", -0.38, 0.38, 0.00, 0.00),
-    ParamSpec("vowelTbYShift", -0.34, 0.34, 0.00, 0.00),
-    ParamSpec("vowelJawScale", 0.72, 1.32, 1.00, 1.00),
-    ParamSpec("vowelJawShift", -0.20, 0.20, 0.00, 0.00),
-    ParamSpec("vowelLipRound", 0.62, 1.40, 1.00, 1.00),
-    ParamSpec("vowelRootShift", -0.34, 0.34, 0.00, 0.00),
+    ParamSpec("vowelTbXx", 0.80, 1.24, 1.00, 1.00),
+    ParamSpec("vowelTbYy", 0.80, 1.24, 1.00, 1.00),
+    ParamSpec("vowelTbXy", -0.22, 0.22, 0.00, 0.00),
+    ParamSpec("vowelTbYx", -0.22, 0.22, 0.00, 0.00),
+    ParamSpec("vowelTbXShift", -0.20, 0.20, 0.00, 0.00),
+    ParamSpec("vowelTbYShift", -0.18, 0.18, 0.00, 0.00),
+    ParamSpec("vowelJawScale", 0.80, 1.22, 1.00, 1.00),
+    ParamSpec("vowelJawShift", -0.14, 0.14, 0.00, 0.00),
+    ParamSpec("vowelLipRound", 0.72, 1.30, 1.00, 1.00),
+    ParamSpec("vowelRootShift", -0.24, 0.24, 0.00, 0.00),
     ParamSpec("rhoticCurl", 0.65, 1.35, 1.00, 1.00),
     ParamSpec("f0Decl", 0.06, 0.34, 0.195, 0.195),
     ParamSpec("vowelDurScale", 0.80, 1.25, 1.00, 1.00),
     ParamSpec("endBreath", 0.62, 1.04, 0.84, 0.84),
     ParamSpec("f0Gain", 0.65, 1.65, 1.00, 1.00),
+    # ---- Chassis v6: F4-F6 cosine modes (9..16), oral mucosa damping (female B1/B2), consonant turbulence scales (11) ----
+    ParamSpec("tractCos9", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos10", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos11", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos12", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos13", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos14", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos15", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos16", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("oralMucosa", 0.00, 1.00, 0.00, 0.00),
+    ParamSpec("teethNoiseScale", 0.45, 1.85, 1.00, 1.00, log_scale=True),
+    ParamSpec("constrictionNoiseScale", 0.45, 1.85, 1.00, 1.00, log_scale=True),
+    # ---- Chassis v7: asymmetric double fossa, subglottal trachea area, open skew, voicing pole,
+    #      phrase creak, articulator kinematics, sibilant frequency & velar nasal coarticulation (10) ----
+    ParamSpec("fossaAsym", 0.76, 1.32, 1.00, 1.00, log_scale=True),
+    ParamSpec("tracheaAreaScale", 0.65, 1.55, 1.00, 1.00, log_scale=True),
+    ParamSpec("openSkew", 0.62, 1.55, 1.00, 1.00, log_scale=True),
+    ParamSpec("voicePoleHz", 20.0, 80.0, 35.0, 35.0, log_scale=True),
+    ParamSpec("phraseRough", 0.00, 0.38, 0.15, 0.15),
+    ParamSpec("articZeta", 0.82, 1.52, 1.15, 1.15),
+    ParamSpec("sibilantBandScale", 0.78, 1.28, 1.00, 1.00, log_scale=True),
+    ParamSpec("articSpeed", 0.80, 1.28, 1.00, 1.00, log_scale=True),
+    ParamSpec("overlap", 0.82, 1.22, 1.00, 1.00),
+    ParamSpec("velumCoart", 0.20, 1.90, 1.00, 1.00),
 )
 
 # Register dimension (log-scaled F0 ratio around sex center when optimizing F0 jointly)
@@ -281,6 +305,7 @@ TRACT_KEYS: frozenset[str] = frozenset(
         "nasalCoupling",
         "mucosaR",
         "mucosaHz",
+        "oralMucosa",
         "pharynxAreaScale",
         "oralAreaScale",
         "oralAreaTaper",
@@ -291,6 +316,9 @@ TRACT_KEYS: frozenset[str] = frozenset(
         "tbYOffset",
         "fossaScale",
         "fossaAreaScale",
+        "fossaAsym",
+        "tracheaAreaScale",
+        "velumCoart",
         "tractCos1",
         "tractCos2",
         "tractCos3",
@@ -299,6 +327,14 @@ TRACT_KEYS: frozenset[str] = frozenset(
         "tractCos6",
         "tractCos7",
         "tractCos8",
+        "tractCos9",
+        "tractCos10",
+        "tractCos11",
+        "tractCos12",
+        "tractCos13",
+        "tractCos14",
+        "tractCos15",
+        "tractCos16",
         "lipBaffle",
         "thermalHz",
         "vowelTbXx",
@@ -315,7 +351,7 @@ TRACT_KEYS: frozenset[str] = frozenset(
     }
 )
 
-V5_COSINE_KEYS: frozenset[str] = frozenset(f"tractCos{k}" for k in range(1, 9))
+V5_COSINE_KEYS: frozenset[str] = frozenset(f"tractCos{k}" for k in range(1, 17))
 V5_AFFINE_KEYS: frozenset[str] = frozenset(
     {
         "vowelTbXx",
@@ -331,7 +367,9 @@ V5_AFFINE_KEYS: frozenset[str] = frozenset(
         "rhoticCurl",
     }
 )
-PROSODY_KEYS: frozenset[str] = frozenset({"f0Decl", "vowelDurScale", "endBreath", "f0Gain"})
+PROSODY_KEYS: frozenset[str] = frozenset(
+    {"f0Decl", "vowelDurScale", "endBreath", "f0Gain", "articZeta", "articSpeed", "overlap"}
+)
 
 # Full clean physical Chassis v5.2 basis (8-mode cosine + full 2x2 vowel affine +
 # walls/bandwidth damping + side-cavity zeros + impedance area scales + female-capable glottal dynamics + F0 IQR gain).
@@ -358,8 +396,12 @@ LASER_STAGE1_KEYS: frozenset[str] = frozenset(
         "sphenoidScale",
         "mucosaR",
         "mucosaHz",
+        "oralMucosa",
         "fossaScale",
         "fossaAreaScale",
+        "fossaAsym",
+        "tracheaAreaScale",
+        "velumCoart",
         "larynxOffset",
         "epilarynx",
         "rootOffset",
@@ -371,6 +413,14 @@ LASER_STAGE1_KEYS: frozenset[str] = frozenset(
         "tractCos6",
         "tractCos7",
         "tractCos8",
+        "tractCos9",
+        "tractCos10",
+        "tractCos11",
+        "tractCos12",
+        "tractCos13",
+        "tractCos14",
+        "tractCos15",
+        "tractCos16",
         "vowelTbXx",
         "vowelTbYy",
         "vowelTbXy",
@@ -399,6 +449,11 @@ LASER_ALL_KEYS: frozenset[str] = LASER_STAGE1_KEYS | frozenset(
         "openAspLow",
         "openAspiration",
         "glottalNoiseScale",
+        "jitterFloor",
+        "shimmerFloor",
+        "openSkew",
+        "voicePoleHz",
+        "phraseRough",
         "posteriorGap",
         "sourceDrift",
         "dpCouple",
@@ -413,6 +468,12 @@ LASER_ALL_KEYS: frozenset[str] = LASER_STAGE1_KEYS | frozenset(
         "vowelDurScale",
         "endBreath",
         "f0Gain",
+        "articZeta",
+        "articSpeed",
+        "overlap",
+        "teethNoiseScale",
+        "constrictionNoiseScale",
+        "sibilantBandScale",
     }
 )
 
@@ -433,7 +494,7 @@ MUFFLE_RISK_KEYS: frozenset[str] = frozenset(
 )
 
 WALL_DAMP_KEYS: frozenset[str] = frozenset(
-    {"pharynxWallR", "oralWallR", "wallMassScale", "thermalLossScale", "thermalHz", "mucosaR", "mucosaHz"}
+    {"pharynxWallR", "oralWallR", "wallMassScale", "thermalLossScale", "thermalHz", "mucosaR", "mucosaHz", "oralMucosa"}
 )
 
 CLEAN_GLOTTAL_KEYS: frozenset[str] = frozenset(
@@ -446,8 +507,263 @@ CLEAN_GLOTTAL_KEYS: frozenset[str] = frozenset(
         "posteriorGap",
         "f0TiltCouple",
         "returnJitter",
+        "returnFilletMs",
+        "zipperWedgeMs",
+        "openSkew",
+        "voicePoleHz",
+        "phraseRough",
+        "jitterFloor",
+        "shimmerFloor",
+        "teethNoiseScale",
+        "constrictionNoiseScale",
+        "sibilantBandScale",
     }
 )
+
+# Decomposed 3-Block Subspaces (28-34D each -> ~2.7x denser CMA-ES coverage than flat 81D!):
+# Block 1: Global vocal-tract geometry, walls/oralMucosa, side cavities, F1-F3 cosines (1..8) & vowel affine (32D)
+BLOCK1_TRACT_KEYS: frozenset[str] = frozenset(
+    {
+        "pharynxScale",
+        "oralScale",
+        "tracheaScale",
+        "nasalScale",
+        "nasalCoupling",
+        "pharynxAreaScale",
+        "oralAreaScale",
+        "oralAreaTaper",
+        "lipAreaScale",
+        "pharynxWallR",
+        "oralWallR",
+        "wallMassScale",
+        "mucosaR",
+        "mucosaHz",
+        "oralMucosa",
+        "valleculaScale",
+        "fossaScale",
+        "fossaAreaScale",
+        "fossaAsym",
+        "tracheaAreaScale",
+        "velumCoart",
+        "larynxOffset",
+        "epilarynx",
+        "rootOffset",
+        "tractCos1",
+        "tractCos2",
+        "tractCos3",
+        "tractCos4",
+        "tractCos5",
+        "tractCos6",
+        "tractCos7",
+        "tractCos8",
+        "vowelTbXx",
+        "vowelTbYy",
+        "vowelTbXy",
+        "vowelTbYx",
+        "vowelTbXShift",
+        "vowelTbYShift",
+        "vowelJawScale",
+        "vowelLipRound",
+        "rhoticCurl",
+    }
+)
+
+# Block 2: Glottal voice source, soft female closure/breathiness, F4-F6 cosines (9..16), lip/thermal radiation & prosody (36D)
+BLOCK2_SOURCE_HI_KEYS: frozenset[str] = frozenset(
+    {
+        "tension",
+        "brightness",
+        "breathiness",
+        "oqDelta",
+        "chinkScale",
+        "posteriorGap",
+        "zipperWedgeMs",
+        "returnFilletMs",
+        "skew2",
+        "mucosalLag",
+        "sheenScale",
+        "sheenBandScale",
+        "openAspiration",
+        "openAspLow",
+        "glottalNoiseScale",
+        "jitterFloor",
+        "shimmerFloor",
+        "openSkew",
+        "voicePoleHz",
+        "phraseRough",
+        "sourceDrift",
+        "dpCouple",
+        "onsetCouple",
+        "effortSharp",
+        "effortOq",
+        "f0PerCm",
+        "f0TiltCouple",
+        "tailCreak",
+        "returnJitter",
+        "lipRadiation",
+        "lipBaffle",
+        "thermalLossScale",
+        "thermalHz",
+        "tracheaRad",
+        "tractCos9",
+        "tractCos10",
+        "tractCos11",
+        "tractCos12",
+        "tractCos13",
+        "tractCos14",
+        "tractCos15",
+        "tractCos16",
+        "teethNoiseScale",
+        "constrictionNoiseScale",
+        "sibilantBandScale",
+        "f0Decl",
+        "vowelDurScale",
+        "endBreath",
+        "f0Gain",
+        "articZeta",
+        "articSpeed",
+        "overlap",
+    }
+)
+
+# Block 3 (96 kHz FDTD joint polish): highest-leverage tract + F3-F6 + glottal + prosody jointly (34D)
+BLOCK3_POLISH_KEYS: frozenset[str] = frozenset(
+    {
+        "pharynxScale",
+        "oralScale",
+        "mucosaR",
+        "oralMucosa",
+        "wallMassScale",
+        "pharynxWallR",
+        "oralWallR",
+        "fossaScale",
+        "fossaAreaScale",
+        "fossaAsym",
+        "tracheaAreaScale",
+        "velumCoart",
+        "valleculaScale",
+        "epilarynx",
+        "larynxOffset",
+        "lipRadiation",
+        "lipBaffle",
+        "thermalHz",
+        "tractCos1",
+        "tractCos2",
+        "tractCos3",
+        "tractCos4",
+        "tractCos5",
+        "tractCos6",
+        "tractCos7",
+        "tractCos8",
+        "tractCos9",
+        "tractCos10",
+        "tractCos11",
+        "tractCos12",
+        "tension",
+        "brightness",
+        "oqDelta",
+        "chinkScale",
+        "posteriorGap",
+        "returnFilletMs",
+        "zipperWedgeMs",
+        "skew2",
+        "openSkew",
+        "voicePoleHz",
+        "jitterFloor",
+        "shimmerFloor",
+        "openAspiration",
+        "openAspLow",
+        "sheenScale",
+        "sheenBandScale",
+        "f0TiltCouple",
+        "teethNoiseScale",
+        "constrictionNoiseScale",
+        "sibilantBandScale",
+        "f0Gain",
+    }
+)
+
+
+def sample_realistic_v7_u(
+    rng: np.random.Generator,
+    n: int,
+    sex: str,
+    *,
+    include_f0: bool = True,
+) -> np.ndarray:
+    """Sample diverse, high-naturalness Chassis v7 physical voices for Encoder & Forward Surrogate training.
+
+    Samples only the active clean physical dimensions (`LASER_ALL_KEYS` + `f0Hz`), keeping
+    muffle-risk traps at stock defaults, enforcing realistic pharynx/oral length correlation,
+    and mixing 3 tiers (tight natural, broad expressive, and targeted subspace perturbations)
+    so the Differentiable Forward Surrogate learns crisp partial derivatives along every axis.
+    """
+    specs = all_specs(sex, include_f0=include_f0)
+    d = len(specs)
+    u_def = default_u(sex, include_f0=include_f0)
+    z_def = u_to_z(u_def)
+
+    active = np.array([s.key in LASER_ALL_KEYS for s in specs], dtype=bool)
+    if include_f0:
+        active[0] = True
+    # Scale per-dimension exploration inversely with muffle risk
+    dim_scale = np.zeros(d, dtype=np.float64)
+    key_to_idx = {s.key: i for i, s in enumerate(specs)}
+    for i, s in enumerate(specs):
+        if not active[i]:
+            continue
+        if s.key in MUFFLE_RISK_KEYS or (s.key == "tension" and sex == "female"):
+            dim_scale[i] = 0.55
+        elif s.key in CLEAN_GLOTTAL_KEYS or s.key in WALL_DAMP_KEYS:
+            dim_scale[i] = 1.25
+        elif s.key in V5_COSINE_KEYS:
+            dim_scale[i] = 1.05
+        elif s.key in V5_AFFINE_KEYS or s.key in PROSODY_KEYS:
+            dim_scale[i] = 0.90
+        else:
+            dim_scale[i] = 1.00
+
+    n1 = int(round(n * 0.30))  # tight natural neighborhood
+    n2 = int(round(n * 0.45))  # broad expressive speaker diversity
+    n3 = n - n1 - n2           # targeted subspace & frontier perturbations
+
+    z_all = np.repeat(z_def[None, :], n, axis=0)
+    # Tier 1: tight natural neighborhood
+    z_all[:n1] += rng.normal(0.0, 0.55, size=(n1, d)) * dim_scale[None, :]
+    # Tier 2: broad expressive diversity
+    z_all[n1 : n1 + n2] += rng.normal(0.0, 1.05, size=(n2, d)) * dim_scale[None, :]
+    # Tier 3: sparse/subspace strong perturbations (teaches sharp Jacobian gradients!)
+    block_masks = [
+        np.array([s.key in BLOCK1_TRACT_KEYS for s in specs], dtype=bool),
+        np.array([s.key in BLOCK2_SOURCE_HI_KEYS for s in specs], dtype=bool),
+        np.array([s.key in CLEAN_GLOTTAL_KEYS or s.key in WALL_DAMP_KEYS for s in specs], dtype=bool),
+        np.array([s.key in V5_COSINE_KEYS for s in specs], dtype=bool),
+        np.array([s.key in V5_AFFINE_KEYS for s in specs], dtype=bool),
+    ]
+    for r in range(n3):
+        bm = block_masks[r % len(block_masks)]
+        # Small global background + strong subspace move
+        dz = rng.normal(0.0, 0.32, size=d) * dim_scale
+        dz[bm] = rng.normal(0.0, 1.45, size=int(bm.sum())) * dim_scale[bm]
+        z_all[n1 + n2 + r] += dz
+
+    # Enforce anatomical pharynxScale/oralScale correlation so tract proportions stay human
+    if "pharynxScale" in key_to_idx and "oralScale" in key_to_idx:
+        ip, io = key_to_idx["pharynxScale"], key_to_idx["oralScale"]
+        common = rng.normal(0.0, 0.85, size=n)
+        diff = rng.normal(0.0, 0.45, size=n)
+        z_all[:, ip] = z_def[ip] + common + 0.5 * diff
+        z_all[:, io] = z_def[io] + common - 0.5 * diff
+
+    # Lock inactive keys strictly to stock default
+    z_all[:, ~active] = z_def[~active]
+    u_all = np.clip(z_to_u(z_all), 0.01, 0.99)
+    u_all[:, ~active] = u_def[~active]
+
+    if include_f0:
+        # Broad realistic F0 coverage across the full sex register
+        u_all[:, 0] = rng.uniform(0.06, 0.94, size=n)
+    return u_all
 
 
 def blend_profile(
@@ -482,4 +798,14 @@ def blend_profile(
         u_def = spec.encode(spec.default_for(sex))
         u_src = spec.encode(float(prof[spec.key]))
         out[spec.key] = round(spec.decode(u_def + a * (u_src - u_def)), 5)
+    if "phoneShift" in prof and isinstance(prof["phoneShift"], dict) and prof["phoneShift"]:
+        ps_out: dict[str, dict[str, float]] = {}
+        for ipa, shifts in prof["phoneShift"].items():
+            if not isinstance(shifts, dict):
+                continue
+            sc = {k: round(float(v) * tract_strength, 4) for k, v in shifts.items() if abs(float(v) * tract_strength) >= 0.003}
+            if sc:
+                ps_out[ipa] = sc
+        if ps_out:
+            out["phoneShift"] = ps_out
     return out

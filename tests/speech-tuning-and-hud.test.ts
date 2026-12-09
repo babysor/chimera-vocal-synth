@@ -136,12 +136,12 @@ describe("engine_set_speech_tuning (WASM)", () => {
     expect(maxDiff).toBeGreaterThan(1e-3);
   });
 
-  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (67 slots + Chassis v5 planner) and render finite non-silent audio", async () => {
+  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (85 slots + Chassis v7 planner) and render finite non-silent audio", async () => {
     await initChimera(bytes);
     const { CLONED_VOICE_PRESETS, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
     const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
     const { planPhrases, tokenizeIpa } = await import("../src/wasm/engine.ts");
-    expect(VOICE_PROFILE_KEYS.length).toBe(67);
+    expect(VOICE_PROFILE_KEYS.length).toBe(85);
     expect(CLONED_VOICE_PRESETS.length).toBe(6);
     const mod = new WebAssembly.Module(bytes);
     const phrase = [{ segments: tokenizeIpa("ðə ˈbɝtʃ kəˈnu"), intonation: "statement" as const, pause: 0.2 }];

@@ -6,14 +6,17 @@ use crate::js::{Json, fixed, pad_end, pad_start};
 use crate::repo_path;
 use chimera::airway::frequency::{find_peaks, transfer_function};
 use chimera::anatomy::human::{
-    ArticKey, BODY_CHILD, BODY_FEMALE, BODY_MALE, HumanArtic, HumanBody, NEUTRAL, rest_tip,
+    ArticKey, BODY_CHILD, BODY_FEMALE, BODY_MALE, BodyMix, HumanArtic, HumanBody, NEUTRAL, rest_tip,
 };
-use chimera::math::{js_max, js_min, js_round, ln, pow};
+use chimera::math::{clamp, js_max, js_min, js_round, ln, pow};
 use chimera::phonetics::inventory::consonants as inventory;
-use chimera::phonetics::planner::VowelTable;
+use chimera::phonetics::planner::{VowelTable, apply_vowel_affine, vowel_artic};
 use chimera::phonetics::vowel_data::VOWELS;
 use chimera::util::optimize::{NelderMeadOpts, nelder_mead};
 use chimera::voice::human_airway::HumanAirway;
+use chimera::voice::human_voice::HumanVoice;
+use chimera::voice::profile::VoiceProfile;
+use std::collections::BTreeMap;
 
 const VOWEL_TABLE: &str = "crates/chimera/src/phonetics/vowelTargets.generated.json";
 const CONSONANT_TABLE: &str = "crates/chimera/src/phonetics/consonantTargets.generated.json";
@@ -461,5 +464,353 @@ pub fn consonants(a: &[String]) -> Result<(), String> {
         result.push((name.to_string(), Json::Obj(table)));
     }
     std::fs::write(&out, Json::Obj(result).stringify(1)).map_err(|e| format!("{out}: {e}"))?;
+    Ok(())
+}
+
+/// Speaker-specific per-vowel articulatory calibration on a voice profile's actual sculpted
+/// vocal tract using CHIMERA's frequency-domain transfer-function solver (< 1 s for all vowels).
+///
+/// Usage: `chimera calibrate speaker <profile.json> <targets.json> [--body male|female|child] [--reg 0.004] [--out file]`
+///
+/// `<targets.json>` maps IPA vowel keys (e.g. `"i"`, `"æ"`, `"ɑ̘"`, `"u̟"`, `"ɝ"`) to either
+/// `[f1, f2, f3]` / `[f1, f2, f3, f4]` (Hz, `<= 0` omits a formant) or `{"f": [...], "w": 1.0}`.
+/// Emits a `phoneShift` JSON map (`ipa -> {articKey: delta}`) relative to stock + `vowelAffine`.
+pub fn speaker(a: &[String]) -> Result<(), String> {
+    let mut pos: Vec<String> = Vec::new();
+    let mut out_path: Option<String> = None;
+    let mut body_override: Option<String> = None;
+    let mut reg_weight: f64 = 0.004;
+    let mut relative = false;
+    let mut it = a.iter();
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--out" => out_path = Some(it.next().ok_or("--out needs a file")?.clone()),
+            "--body" => body_override = Some(it.next().ok_or("--body needs male|female|child")?.clone()),
+            "--reg" => {
+                let s = it.next().ok_or("--reg needs a number")?;
+                reg_weight = s.parse::<f64>().map_err(|e| format!("--reg {s:?}: {e}"))?;
+            }
+            "--relative" => relative = true,
+            _ => pos.push(x.clone()),
+        }
+    }
+    if pos.len() < 2 {
+        return Err("usage: chimera calibrate speaker <profile.json> <targets.json> [--body male|female|child] [--reg 0.004] [--out file]".into());
+    }
+    let prof_text = std::fs::read_to_string(&pos[0]).map_err(|e| format!("{}: {e}", pos[0]))?;
+    let mut profile: VoiceProfile = serde_json::from_str(&prof_text).map_err(|e| format!("{}: {e}", pos[0]))?;
+    profile.phone_shift = None; // solve fresh deltas relative to stock + vowelAffine
+    let clamped = profile.clamped();
+    let mix: BodyMix = match body_override.as_deref() {
+        Some(b) => crate::body_mix(b)?,
+        None => clamped.base.unwrap_or_else(|| BodyMix::new(0.0, 0.0)),
+    };
+    let tgt_text = std::fs::read_to_string(&pos[1]).map_err(|e| format!("{}: {e}", pos[1]))?;
+    let tgt_val: serde_json::Value = serde_json::from_str(&tgt_text).map_err(|e| format!("{}: {e}", pos[1]))?;
+    let tgt_obj = tgt_val.as_object().ok_or("targets.json must be a JSON object")?;
+
+    let mut items: Vec<(String, Vec<f64>, f64)> = Vec::new();
+    for (ipa, v) in tgt_obj {
+        let (fs, w) = if let Some(arr) = v.as_array() {
+            (arr.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect::<Vec<_>>(), 1.0)
+        } else if let Some(obj) = v.as_object() {
+            let fs = obj
+                .get("f")
+                .and_then(|x| x.as_array())
+                .map(|arr| arr.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let w = obj.get("w").and_then(|x| x.as_f64()).unwrap_or(1.0);
+            (fs, clamp(w, 0.1, 3.0))
+        } else {
+            continue;
+        };
+        if fs.len() >= 2 {
+            items.push((ipa.clone(), fs, w));
+        }
+    }
+
+    let n_freq = 400;
+    let freqs: Vec<f64> = (0..n_freq)
+        .map(|i| 120.0 * pow(5400.0 / 120.0, i as f64 / (n_freq - 1) as f64))
+        .collect();
+    let schwa = vowel_artic("ə", mix);
+    let affine = clamped.vowel_affine();
+    let epilarynx = clamped.epilarynx.unwrap_or(NEUTRAL.epilarynx);
+
+    const KEYS: [&str; 9] = ["tbX", "tbY", "jaw", "lipAp", "lipProt", "lipWidth", "root", "larynx", "ttCurl"];
+    const ARTIC_KEYS: [ArticKey; 9] = [
+        ArticKey::TbX,
+        ArticKey::TbY,
+        ArticKey::Jaw,
+        ArticKey::LipAp,
+        ArticKey::LipProt,
+        ArticKey::LipWidth,
+        ArticKey::Root,
+        ArticKey::Larynx,
+        ArticKey::TtCurl,
+    ];
+    const MAX_D: [f64; 9] = [0.85, 0.80, 0.65, 0.55, 0.55, 0.40, 0.55, 0.55, 0.45];
+    const REG_SC: [f64; 9] = [0.60, 0.60, 0.50, 0.45, 0.45, 0.35, 0.50, 0.50, 0.35];
+    const SPK_LO: [f64; 9] = [1.2, 4.6, 0.05, 0.12, -0.05, 0.04, -1.30, -1.35, 0.0];
+    const SPK_HI: [f64; 9] = [5.3, 8.7, 2.4, 2.1, 1.45, 1.0, 1.30, 1.35, 1.2];
+
+    let solved: Vec<(String, BTreeMap<String, f64>, String)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(items.len());
+        for (ipa, tgt, conf) in &items {
+            let freqs = &freqs;
+            let clamped = &clamped;
+            let schwa = &schwa;
+            let affine = &affine;
+            handles.push(s.spawn(move || {
+                let mut voice = HumanVoice::new(crate::FS, mix.body(), 2);
+                voice.set_spoken_english(true);
+                voice.apply_voice_profile(clamped);
+                voice.airway.set_glottal_drive(1.0, 0.0);
+                let k = voice.airway.body.scale;
+
+                if let Some(mut base_patch) = vowel_artic(ipa, mix) {
+                    if let (Some(af), Some(sch)) = (affine.as_ref(), schwa.as_ref()) {
+                        apply_vowel_affine(&mut base_patch, sch, ipa, af);
+                    }
+                    let rhotic = ipa.starts_with('ɝ') || ipa.starts_with('ɚ');
+                    let has_explicit_tip = base_patch.get(ArticKey::TtX).is_some() && base_patch.get(ArticKey::TtY).is_some();
+
+                    let dim = if rhotic { 9 } else { 8 };
+                    let x0_full: [f64; 9] = std::array::from_fn(|idx| {
+                        base_patch.get(ARTIC_KEYS[idx]).unwrap_or(NEUTRAL.get(ARTIC_KEYS[idx])).clamp(SPK_LO[idx], SPK_HI[idx])
+                    });
+                    let x0: Vec<f64> = x0_full[..dim].to_vec();
+                    let lo: Vec<f64> = (0..dim).map(|i| js_max(SPK_LO[i], x0_full[i] - MAX_D[i])).collect();
+                    let hi: Vec<f64> = (0..dim).map(|i| js_min(SPK_HI[i], x0_full[i] + MAX_D[i])).collect();
+
+                    let to_full = |p: &[f64]| -> [f64; 9] {
+                        let mut full = x0_full;
+                        full[..dim].copy_from_slice(&p[..dim]);
+                        full
+                    };
+                    let eval_artic = |p: &[f64], v: &HumanVoice| -> HumanArtic {
+                        let full = to_full(p);
+                        let mut a = to_artic(&full, None);
+                        a.epilarynx = epilarynx;
+                        v.apply_setting_bias(a, 1.0)
+                    };
+
+                    let a0 = eval_artic(&x0, &voice);
+                    let (f_before, _) = formants(&mut voice.airway, freqs, &a0);
+                    let tgt_hz: Vec<f64> = if relative {
+                        (0..tgt.len().min(f_before.len()))
+                            .map(|i| if tgt[i] > 0.4 && tgt[i] < 2.2 { f_before[i] * tgt[i] } else { 0.0 })
+                            .collect()
+                    } else {
+                        tgt.clone()
+                    };
+
+                    let fw = [1.0, 1.35, if rhotic { 1.35 } else { 0.85 }, 0.25];
+                    let min_ok = 0.22 * k * k;
+                    let mut cost = |p: &[f64]| -> f64 {
+                        let a = eval_artic(p, &voice);
+                        let (f, min_area) = formants(&mut voice.airway, freqs, &a);
+                        if f.len() < 3 {
+                            return 50.0;
+                        }
+                        let mut c = 0.0;
+                        for i in 0..tgt_hz.len().min(4).min(f.len()) {
+                            if tgt_hz[i] > 50.0 && f[i] > 50.0 {
+                                c += conf * fw[i] * pow(ln(f[i] / tgt_hz[i]), 2.0);
+                            }
+                        }
+                        if min_area < min_ok {
+                            c += 0.6 * pow((min_ok - min_area) / min_ok, 2.0);
+                        }
+                        let mut reg = 0.0;
+                        for i in 0..dim {
+                            let d = (p[i] - x0[i]) / REG_SC[i];
+                            reg += d * d;
+                        }
+                        c + reg_weight * reg
+                    };
+
+                    let base_steps = [0.28, 0.28, 0.22, 0.18, 0.22, 0.16, 0.22, 0.22, 0.15];
+                    let mk_opts = |scale: f64, max_iter: usize| NelderMeadOpts {
+                        lo: Some(lo.clone()),
+                        hi: Some(hi.clone()),
+                        step: Some(base_steps[..dim].iter().map(|s| s * scale).collect()),
+                        max_iter: Some(max_iter),
+                        tol: None,
+                    };
+                    let mut best = nelder_mead(&mut cost, &x0, mk_opts(1.0, 650));
+                    let nb = nelder_mead(&mut cost, &best.x, mk_opts(0.45, 350));
+                    if nb.fx < best.fx {
+                        best = nb;
+                    }
+
+                    let a1 = eval_artic(&best.x, &voice);
+                    let (f_after, _) = formants(&mut voice.airway, freqs, &a1);
+
+                    let mut deltas: BTreeMap<String, f64> = BTreeMap::new();
+                    for i in 0..dim {
+                        let d = best.x[i] - x0[i];
+                        if d.abs() >= 0.005 {
+                            deltas.insert(KEYS[i].to_string(), js_round(d * 10000.0) / 10000.0);
+                        }
+                    }
+                    if has_explicit_tip {
+                        let full1 = to_full(&best.x);
+                        let raw1 = to_artic(&full1, None);
+                        if let Some(bx) = base_patch.get(ArticKey::TtX) {
+                            let d = raw1.tt_x - bx;
+                            if d.abs() >= 0.005 {
+                                deltas.insert("ttX".to_string(), js_round(d * 10000.0) / 10000.0);
+                            }
+                        }
+                        if let Some(by) = base_patch.get(ArticKey::TtY) {
+                            let d = raw1.tt_y - by;
+                            if d.abs() >= 0.005 {
+                                deltas.insert("ttY".to_string(), js_round(d * 10000.0) / 10000.0);
+                            }
+                        }
+                    }
+                    let fmt3 = |v: &[f64]| -> String {
+                        format!(
+                            "{:4.0}/{:4.0}/{:4.0}",
+                            v.first().copied().unwrap_or(0.0),
+                            v.get(1).copied().unwrap_or(0.0),
+                            v.get(2).copied().unwrap_or(0.0)
+                        )
+                    };
+                    let line = format!(
+                        "  {:4} (w={:.2}): {} -> {}  [tgt {}]",
+                        ipa,
+                        conf,
+                        fmt3(&f_before),
+                        fmt3(&f_after),
+                        fmt3(&tgt_hz),
+                    );
+                    return Some((ipa.clone(), deltas, line));
+                }
+
+                // Voiced sonorant calibration (/ɫ l ɹ w j/): optimize non-closure posture keys only
+                // (tbX, tbY, jaw, lipProt, root, larynx), leaving consonant tip/lateral/lipAp locked!
+                let mut son = chimera::phonetics::inventory::phoneme(ipa, mix)?;
+                if son.voicing != chimera::phonetics::inventory::Voicing::Voiced
+                    || !matches!(
+                        son.manner,
+                        chimera::phonetics::inventory::Manner::Approximant | chimera::phonetics::inventory::Manner::Lateral
+                    )
+                {
+                    return None;
+                }
+                if ipa == "ɹ" {
+                    son.targets.set(ArticKey::Larynx, -0.8);
+                    son.targets.set(ArticKey::Root, -0.9);
+                }
+                let base_a = son.targets.apply_to(&NEUTRAL);
+                const SON_KEYS: [&str; 6] = ["tbX", "tbY", "jaw", "lipProt", "root", "larynx"];
+                const SON_AK: [ArticKey; 6] = [
+                    ArticKey::TbX,
+                    ArticKey::TbY,
+                    ArticKey::Jaw,
+                    ArticKey::LipProt,
+                    ArticKey::Root,
+                    ArticKey::Larynx,
+                ];
+                const SON_LO: [f64; 6] = [1.2, 4.8, 0.05, -0.05, -1.30, -1.35];
+                const SON_HI: [f64; 6] = [5.1, 8.1, 2.2, 1.45, 1.30, 1.35];
+                const SON_MAX_D: [f64; 6] = [0.60, 0.55, 0.45, 0.45, 0.50, 0.50];
+                let x0: Vec<f64> = SON_AK.iter().enumerate().map(|(i, &ak)| base_a.get(ak).clamp(SON_LO[i], SON_HI[i])).collect();
+                let lo: Vec<f64> = (0..6).map(|i| js_max(SON_LO[i], x0[i] - SON_MAX_D[i])).collect();
+                let hi: Vec<f64> = (0..6).map(|i| js_min(SON_HI[i], x0[i] + SON_MAX_D[i])).collect();
+
+                let eval_son = |p: &[f64], v: &HumanVoice| -> HumanArtic {
+                    let mut a = base_a;
+                    for i in 0..6 {
+                        a.set(SON_AK[i], p[i]);
+                    }
+                    a.epilarynx = epilarynx;
+                    v.apply_setting_bias(a, 1.0)
+                };
+                let a0 = eval_son(&x0, &voice);
+                let (f_before, _) = formants(&mut voice.airway, freqs, &a0);
+                let tgt_hz: Vec<f64> = if relative {
+                    (0..tgt.len().min(f_before.len()))
+                        .map(|i| if tgt[i] > 0.4 && tgt[i] < 2.2 { f_before[i] * tgt[i] } else { 0.0 })
+                        .collect()
+                } else {
+                    tgt.clone()
+                };
+                let fw = [0.8, 1.4, 1.1, 0.2];
+                let mut cost = |p: &[f64]| -> f64 {
+                    let a = eval_son(p, &voice);
+                    let (f, _) = formants(&mut voice.airway, freqs, &a);
+                    if f.len() < 3 {
+                        return 50.0;
+                    }
+                    let mut c = 0.0;
+                    for i in 0..tgt_hz.len().min(4).min(f.len()) {
+                        if tgt_hz[i] > 50.0 && f[i] > 50.0 {
+                            c += conf * fw[i] * pow(ln(f[i] / tgt_hz[i]), 2.0);
+                        }
+                    }
+                    let mut reg = 0.0;
+                    for i in 0..6 {
+                        let d = (p[i] - x0[i]) / 0.45;
+                        reg += d * d;
+                    }
+                    c + (reg_weight * 1.5) * reg
+                };
+                let best = nelder_mead(
+                    &mut cost,
+                    &x0,
+                    NelderMeadOpts {
+                        lo: Some(lo),
+                        hi: Some(hi),
+                        step: Some(vec![0.22; 6]),
+                        max_iter: Some(500),
+                        tol: None,
+                    },
+                );
+                let a1 = eval_son(&best.x, &voice);
+                let (f_after, _) = formants(&mut voice.airway, freqs, &a1);
+                let mut deltas: BTreeMap<String, f64> = BTreeMap::new();
+                for i in 0..6 {
+                    let d = best.x[i] - x0[i];
+                    if d.abs() >= 0.005 {
+                        deltas.insert(SON_KEYS[i].to_string(), js_round(d * 10000.0) / 10000.0);
+                    }
+                }
+                let fmt3 = |v: &[f64]| -> String {
+                    format!(
+                        "{:4.0}/{:4.0}/{:4.0}",
+                        v.first().copied().unwrap_or(0.0),
+                        v.get(1).copied().unwrap_or(0.0),
+                        v.get(2).copied().unwrap_or(0.0)
+                    )
+                };
+                let line = format!(
+                    "  {:4} (son w={:.2}): {} -> {}  [tgt {}]",
+                    ipa,
+                    conf,
+                    fmt3(&f_before),
+                    fmt3(&f_after),
+                    fmt3(&tgt_hz),
+                );
+                Some((ipa.clone(), deltas, line))
+            }));
+        }
+        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+
+    let mut shift_map: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+    for (ipa, deltas, line) in solved {
+        eprintln!("{line}");
+        if !deltas.is_empty() {
+            shift_map.insert(ipa, deltas);
+        }
+    }
+    let json_out = serde_json::to_string_pretty(&shift_map).map_err(|e| e.to_string())?;
+    match out_path {
+        Some(path) => std::fs::write(&path, format!("{json_out}\n")).map_err(|e| format!("{path}: {e}"))?,
+        None => println!("{json_out}"),
+    }
     Ok(())
 }

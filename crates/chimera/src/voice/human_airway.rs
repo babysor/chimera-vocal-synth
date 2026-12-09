@@ -194,6 +194,8 @@ pub struct HumanAirway {
     pub oral: Tube,
     pub nasal: Tube,
     pub fossa: Tube,
+    pub fossa2: Tube,
+    pub fossa2_port: usize,
     pub vallecula_cav: usize,
     pub vallecula_port: usize,
     pub sphenoid: usize,
@@ -248,10 +250,14 @@ pub struct HumanAirway {
     profile_lip_area_scale: f64,
     profile_mucosa_r: f64,
     profile_mucosa_hz: f64,
+    profile_oral_mucosa: f64,
     profile_fossa_scale: f64,
     profile_fossa_area_scale: f64,
-    /// Schroeder-Fant 8-mode cosine vocal-tract log-area perturbation (0 = off, bit-identical).
-    profile_tract_cos: [f64; 8],
+    profile_fossa_asym: f64,
+    profile_trachea_area_scale: f64,
+    profile_sibilant_band_scale: f64,
+    /// Schroeder-Fant 16-mode cosine vocal-tract log-area perturbation (0 = off, bit-identical).
+    profile_tract_cos: [f64; 16],
     profile_tract_cos_on: bool,
     /// Precomputed per-section log-area weights (pharynx pre-weighted by `w_epi`; zero alloc in `commit`).
     profile_tract_cos_ph: Vec<f64>,
@@ -263,6 +269,7 @@ pub struct HumanAirway {
     profile_lip_baffle: f64,
     nasal_coupling: f64,
     tr_len_base: f64,
+    tr_area_base: f64,
     na_len_base: f64,
     fossa_len_base: f64,
     fossa_area_base: f64,
@@ -368,6 +375,9 @@ impl HumanAirway {
         let sph_vol = 7.0 * k * k * k;
         let sph_len = js_max(cbrt(sph_vol), dx_min * 1.1);
         let sphenoid = net.add_tube(TubeSpec::new("sphenoid", 1, sph_len, Area::Uniform(sph_vol / sph_len)).wall(Some(WALL_NASAL)).perimeter(1.4)).first_node();
+        // Second piriform fossa branch for speaker-specific L/R asymmetric double antiresonance
+        // (Dang & Honda 1997; Takemoto et al. 2006). Dormant until `fossa_asym != 1.0`.
+        let fossa2 = net.add_tube(TubeSpec::new("piriform2", n_fo, 2.0 * k, Area::Uniform(0.45 * k * k)).wall(Some(WALL_CHEEK)).perimeter(1.3));
 
         let lungs = net.add_pressure_node("lungs");
         // half the trachea's characteristic impedance terminates its sound. That's a value for waves,
@@ -382,6 +392,7 @@ impl HumanAirway {
         // piriform fossae branch off ≈2.6 cm above the glottis
         let fossa_node = pharynx.node(((n_ph - 1) as f64).min(js_round((2.6 / 8.8) * n_ph as f64)) as usize);
         net.connect(fossa_node, fossa.first_node());
+        let fossa2_port = net.add_port(fossa_node, fossa2.first_node(), PortSpec::new(0.45 * k * k, 0.35 * k).kinetic(0.0, 0.0).no_half_sections());
         // vallecula pocket ≈4.2 cm above glottis (between tongue root and epiglottis)
         let val_node = pharynx.node(((n_ph - 1) as f64).min(js_round((4.2 / 8.8) * n_ph as f64)) as usize);
         let vallecula_port = net.add_port(val_node, vallecula_cav, PortSpec::new(0.0, 0.45 * k).kinetic(0.0, 0.0).no_half_sections());
@@ -393,9 +404,10 @@ impl HumanAirway {
         let rad_lips = net.add_radiation(oral.last_node());
         let rad_nose = net.add_radiation(nasal.last_node());
         net.finalize();
-        // Keep spoken-only side cavities dormant until set_spoken_biomimetic(true)
+        // Keep spoken-only side cavities dormant until activated
         net.set_branch_active(vallecula_port, false);
         net.set_branch_active(sphenoid_port, false);
+        net.set_branch_active(fossa2_port, false);
         // Pharynx then oral are contiguous and ordered glottis → lips, so a backward scan is the
         // downstream minimum. Thresholds are body-scaled cm². Mode 0 would leave the source whole.
         if VOL_GATE_MODE != 0 {
@@ -414,6 +426,8 @@ impl HumanAirway {
             oral,
             nasal,
             fossa,
+            fossa2,
+            fossa2_port,
             vallecula_cav,
             vallecula_port,
             sphenoid,
@@ -455,9 +469,13 @@ impl HumanAirway {
             profile_lip_area_scale: 1.0,
             profile_mucosa_r: 1.0,
             profile_mucosa_hz: SPOKEN_MUCOSA_HZ,
+            profile_oral_mucosa: 0.0,
             profile_fossa_scale: 1.0,
             profile_fossa_area_scale: 1.0,
-            profile_tract_cos: [0.0; 8],
+            profile_fossa_asym: 1.0,
+            profile_trachea_area_scale: 1.0,
+            profile_sibilant_band_scale: 1.0,
+            profile_tract_cos: [0.0; 16],
             profile_tract_cos_on: false,
             profile_tract_cos_ph: vec![0.0; n_ph],
             profile_tract_cos_or: vec![0.0; n_or],
@@ -467,6 +485,7 @@ impl HumanAirway {
             profile_lip_baffle: 1.0,
             nasal_coupling: 1.0,
             tr_len_base: tr_len,
+            tr_area_base: tr_a,
             na_len_base: na_len,
             fossa_len_base: 2.0 * k,
             fossa_area_base: 0.9 * k * k,
@@ -686,9 +705,9 @@ impl HumanAirway {
         }
     }
 
-    /// Zero-allocation Schroeder-Fant 8-mode cosine vocal-tract log-area basis coefficients.
+    /// Zero-allocation Schroeder-Fant 16-mode cosine vocal-tract log-area basis coefficients.
     /// Precomputes per-section log-area tables in place so `commit()` runs zero trig per control step.
-    pub fn set_profile_tract_cos(&mut self, coeffs: [Option<f64>; 8]) {
+    pub fn set_profile_tract_cos(&mut self, coeffs: [Option<f64>; 16]) {
         let mut touched = false;
         for (i, c) in coeffs.iter().enumerate() {
             if let Some(v) = c {
@@ -711,7 +730,7 @@ impl HumanAirway {
                 let mut t_cur = c1;
                 let mut sum = c[0] * t_cur;
                 let mut m = 1usize;
-                while m < 8 {
+                while m < 16 {
                     let t_next = 2.0 * c1 * t_cur - t_prev;
                     sum += c[m] * t_next;
                     t_prev = t_cur;
@@ -724,7 +743,9 @@ impl HumanAirway {
             let d_ph = (self.n_ph.saturating_sub(1).max(1)) as f64;
             for i in 0..self.n_ph {
                 let u = (i as f64 + 0.5) / n_tot;
-                let w_epi = smooth(0.18, 0.36, i as f64 / d_ph);
+                // Keep glottis junction node 0 safe while letting cosines sculpt the epilarynx/hypopharynx
+                // (first 2.5 cm above glottis — primary generator of F4/F5 speaker individuality).
+                let w_epi = smooth(0.02, 0.14, i as f64 / d_ph);
                 self.profile_tract_cos_ph[i] = eval_cos(u) * w_epi;
             }
             for i in 0..self.n_or {
@@ -734,25 +755,32 @@ impl HumanAirway {
         }
     }
 
-    /// Zero-allocation speaker-profile overrides for the pharyngeal mucosal damping resonator.
+    /// Zero-allocation speaker-profile overrides for the pharyngeal (+ optional oral) mucosal resonator.
     /// Only updates an already-active mucosal resonator so non-spoken voices stay untouched.
-    pub fn set_profile_mucosa(&mut self, r_scale: Option<f64>, hz: Option<f64>) {
-        if r_scale.is_none() && hz.is_none() {
+    pub fn set_profile_mucosa(&mut self, r_scale: Option<f64>, hz: Option<f64>, oral_mucosa: Option<f64>) {
+        if r_scale.is_none() && hz.is_none() && oral_mucosa.is_none() {
             return;
         }
         self.profile_active = true;
         if let Some(rs) = r_scale {
-            self.profile_mucosa_r = rs.clamp(0.35, 2.40);
+            self.profile_mucosa_r = rs.clamp(0.14, 2.40);
         }
         if let Some(f) = hz {
             self.profile_mucosa_hz = f.clamp(450.0, 950.0);
+        }
+        if let Some(om) = oral_mucosa {
+            self.profile_oral_mucosa = om.clamp(0.0, 1.0);
         }
         if self.net.mucosa_active() {
             let r = SPOKEN_MUCOSA_R * self.profile_mucosa_r;
             let w = 2.0 * PI * self.profile_mucosa_hz;
             let m = SPOKEN_MUCOSA_Q * r / w;
             let k = m * w * w;
-            self.net.set_mucosa(&[self.pharynx], m, r, k);
+            if self.profile_oral_mucosa > 0.0 {
+                self.net.set_mucosa_weighted(&[(self.pharynx, 1.0), (self.oral, self.profile_oral_mucosa)], m, r, k);
+            } else {
+                self.net.set_mucosa(&[self.pharynx], m, r, k);
+            }
         }
     }
 
@@ -776,9 +804,9 @@ impl HumanAirway {
         }
     }
 
-    /// Zero-allocation speaker-profile piriform fossa length and cross-sectional area overrides.
-    pub fn set_profile_fossa(&mut self, len_scale: Option<f64>, area_scale: Option<f64>) {
-        if len_scale.is_none() && area_scale.is_none() {
+    /// Zero-allocation speaker-profile piriform fossa length, area, and L/R asymmetry overrides.
+    pub fn set_profile_fossa(&mut self, len_scale: Option<f64>, area_scale: Option<f64>, asym: Option<f64>) {
+        if len_scale.is_none() && area_scale.is_none() && asym.is_none() {
             return;
         }
         self.profile_active = true;
@@ -788,11 +816,48 @@ impl HumanAirway {
         if let Some(ar) = area_scale {
             self.profile_fossa_area_scale = ar.clamp(0.40, 2.00);
         }
-        let len = js_max(self.fossa_len_base * self.profile_fossa_scale, self.fossa.n as f64 * self.dx_stable);
-        let area = self.fossa_area_base * self.profile_fossa_area_scale;
-        let a = [area; 8];
+        if let Some(ay) = asym {
+            self.profile_fossa_asym = ay.clamp(0.72, 1.38);
+        }
+        let min_len = self.fossa.n as f64 * self.dx_stable;
+        let base_len = self.fossa_len_base * self.profile_fossa_scale;
+        let total_area = self.fossa_area_base * self.profile_fossa_area_scale;
         let n = self.fossa.n.min(8);
-        self.net.set_tube_targets(self.fossa, &a[..n], Some(len), None);
+        if (self.profile_fossa_asym - 1.0).abs() > 1e-4 {
+            let l1 = js_max(base_len * self.profile_fossa_asym, min_len);
+            let l2 = js_max(base_len / self.profile_fossa_asym, min_len);
+            let half_a = 0.5 * total_area;
+            let a = [half_a; 8];
+            self.net.set_tube_targets(self.fossa, &a[..n], Some(l1), None);
+            self.net.set_tube_targets(self.fossa2, &a[..n], Some(l2), None);
+            self.net.set_port_target(self.fossa2_port, half_a);
+            self.net.set_branch_active(self.fossa2_port, true);
+        } else {
+            let len = js_max(base_len, min_len);
+            let a = [total_area; 8];
+            self.net.set_tube_targets(self.fossa, &a[..n], Some(len), None);
+            self.net.set_branch_active(self.fossa2_port, false);
+        }
+    }
+
+    /// Zero-allocation speaker-profile subglottal trachea cross-sectional area multiplier (`Sg1/Sg2` coupling).
+    pub fn set_profile_trachea_area(&mut self, area_scale: Option<f64>) {
+        if let Some(s) = area_scale {
+            self.profile_active = true;
+            self.profile_trachea_area_scale = s.clamp(0.55, 1.75);
+            let tr_a = self.tr_area_base * self.profile_trachea_area_scale;
+            let buf = [tr_a; 64];
+            let n = self.trachea.n.min(64);
+            self.net.set_tube_targets(self.trachea, &buf[..n], None, None);
+        }
+    }
+
+    /// Zero-allocation speaker-profile sibilant / teeth turbulence band multiplier.
+    pub fn set_profile_sibilant_band(&mut self, scale: Option<f64>) {
+        if let Some(s) = scale {
+            self.profile_active = true;
+            self.profile_sibilant_band_scale = s.clamp(0.72, 1.35);
+        }
     }
 
     /// Reset all speaker-profile airway multipliers to exact identity (1.0).
@@ -810,9 +875,13 @@ impl HumanAirway {
         self.profile_lip_area_scale = 1.0;
         self.profile_mucosa_r = 1.0;
         self.profile_mucosa_hz = SPOKEN_MUCOSA_HZ;
+        self.profile_oral_mucosa = 0.0;
         self.profile_fossa_scale = 1.0;
         self.profile_fossa_area_scale = 1.0;
-        self.profile_tract_cos = [0.0; 8];
+        self.profile_fossa_asym = 1.0;
+        self.profile_trachea_area_scale = 1.0;
+        self.profile_sibilant_band_scale = 1.0;
+        self.profile_tract_cos = [0.0; 16];
         self.profile_tract_cos_on = false;
         self.profile_tract_cos_ph.fill(0.0);
         self.profile_tract_cos_or.fill(0.0);
@@ -824,11 +893,14 @@ impl HumanAirway {
         let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
         let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
         let fo_len = js_max(self.fossa_len_base, self.fossa.n as f64 * self.dx_stable);
+        let tr_a = [self.tr_area_base; 64];
+        let n_tr = self.trachea.n.min(64);
         let fo_a = [self.fossa_area_base; 8];
         let n_fo = self.fossa.n.min(8);
-        self.net.set_tube_length(self.trachea, tr_len);
+        self.net.set_tube_targets(self.trachea, &tr_a[..n_tr], Some(tr_len), None);
         self.net.set_tube_length(self.nasal, na_len);
         self.net.set_tube_targets(self.fossa, &fo_a[..n_fo], Some(fo_len), None);
+        self.net.set_branch_active(self.fossa2_port, false);
         true
     }
 
@@ -1237,7 +1309,12 @@ impl HumanAirway {
                         if noise_vs != 1.0 {
                             tgain *= noise_vs;
                         }
-                        list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, tgain).band(top, TEETH_HIGHPASS_HZ));
+                        let (top_s, hp_s) = if self.profile_sibilant_band_scale == 1.0 {
+                            (top, TEETH_HIGHPASS_HZ)
+                        } else {
+                            (top * self.profile_sibilant_band_scale, TEETH_HIGHPASS_HZ * self.profile_sibilant_band_scale)
+                        };
+                        list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, tgain).band(top_s, hp_s));
                     }
                 }
             }

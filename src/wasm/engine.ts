@@ -317,6 +317,8 @@ export interface PlanOptions {
   ipaInput?: boolean;
   /** Speaker-specific 2×2 articulatory vowel-space affine warp (spoken only). */
   vowelAffine?: VowelAffine;
+  /** Speaker-specific per-phoneme articulatory offsets (spoken only). */
+  phoneShift?: Record<string, Record<string, number>>;
   /** Override declarative phrase F0 declination slope (0.04..0.36; default 0.195). */
   f0Decl?: number;
   /** Speaker vowel-to-consonant duration multiplier (0.75..1.35; default 1.0). */
@@ -325,6 +327,10 @@ export interface PlanOptions {
   endBreath?: number;
   /** Speaker local F0 excursion gain around phrase declination (0.60..1.75; default 1.0, neural prosody). */
   f0Gain?: number;
+  /** Speaker articulator speed multiplier (0.72..1.42; default 1.0). */
+  articSpeed?: number;
+  /** Speaker velar nasal coarticulation scale (0.0..2.2; default 1.0). */
+  velumCoart?: number;
 }
 
 export function planUtterance(segments: Segment[], options: PlanOptions): Plan {

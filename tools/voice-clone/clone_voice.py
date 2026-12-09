@@ -27,6 +27,9 @@ import numpy as np
 
 from cmaes import CMAES
 from param_space import (
+    BLOCK1_TRACT_KEYS,
+    BLOCK2_SOURCE_HI_KEYS,
+    BLOCK3_POLISH_KEYS,
     CLEAN_GLOTTAL_KEYS,
     LASER_ALL_KEYS,
     LASER_STAGE1_KEYS,
@@ -195,6 +198,171 @@ class PersistentRenderDaemon:
             self.proc = None
 
 
+def _canon_vowel_key(ipa: str) -> str:
+    """Canonical CHIMERA vowel table key preserving English ɑ̘/u̟ while collapsing diphthongs & ɚ->ɝ."""
+    if ipa in ("ɑ\u0318", "u\u031f"):
+        return ipa
+    b = _base_ipa(ipa)
+    return "ɝ" if b == "ɚ" else b
+
+
+def calibrate_speaker_vowels(
+    prof: dict[str, Any],
+    cal_targets: list[TargetCache],
+    chimera_bin: Path,
+    loss_engine: ModernTTSLossEngine,
+    sex: str,
+    tmp_dir: Path,
+    *,
+    num_jobs: int = 16,
+    conformer_path: Path | None = None,
+    reg_weight: float = 0.0035,
+    verbose: bool = True,
+) -> dict[str, dict[str, float]]:
+    """Extract DTW-paired per-vowel formant ratios (real / synth) on `cal_targets` and solve
+    exact articulatory `phoneShift` deltas in <1s via `chimera calibrate speaker --relative`."""
+    import parselmouth
+    from tts_losses import SR_SPEC, extract_praat_profile, load_mono, trim_active
+
+    cal_dir = tmp_dir / "_vowel_cal"
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    prof_clean = {k: v for k, v in prof.items() if k != "phoneShift"}
+    jobs = [{"stem": f"vc_{i:02d}", "text": t.text, "body": sex, "profile": prof_clean} for i, t in enumerate(cal_targets)]
+    render_batch(
+        chimera_bin,
+        jobs,
+        cal_dir,
+        num_jobs=min(num_jobs, len(jobs)),
+        phones=True,
+        conformer_path=conformer_path,
+    )
+
+    v_tab = json.loads(VOWEL_TARGETS_PATH.read_text())[sex]
+    fmax = 5500.0 if sex == "female" else 5000.0
+    hop_s = 256.0 / float(SR_SPEC)
+    wavs = [cal_dir / f"vc_{i:02d}.wav" for i in range(len(cal_targets))]
+    trimmed_s, _, _, _, _ = loss_engine._prep_batch_gpu(wavs)
+    spec_s = loss_engine.spectral_features_24k_batch(trimmed_s, n_scales=2)
+
+    ratios_by_v: dict[str, list[tuple[float, float, float]]] = {}
+    for i, t in enumerate(cal_targets):
+        ph_path = cal_dir / f"vc_{i:02d}.json"
+        if not ph_path.exists():
+            continue
+        segs = json.loads(ph_path.read_text())
+        ms = spec_s[i][1]
+        mt = t.mel_db
+        if len(ms) < 5 or len(mt) < 5:
+            continue
+        with torch.inference_mode():
+            mt_t, _, _ = loss_engine._get_target_gpu(t)
+            mc = (torch.cdist(spec_s[i][0], mt_t, p=1.0) / 80.0).cpu().numpy()
+        ii, jj = _dtw_align_indices(mc, band_ratio=0.32)
+        if len(ii) < 5:
+            continue
+
+        y_s, sr_s = load_mono(wavs[i])
+        sp = extract_praat_profile(y_s, sr_s, sex_hint=sex)
+        s_t0_trim = max(0.0, float(sp["speech_t0"]) - 0.03)
+        snd_s = parselmouth.Sound(str(wavs[i]))
+        y_t_trim = trim_active(t.wav_norm_24k, SR_SPEC, pad_s=0.03)
+        snd_t = parselmouth.Sound(y_t_trim.astype(np.float64), sampling_frequency=float(SR_SPEC))
+        fmt_s = snd_s.to_formant_burg(time_step=0.01, max_number_of_formants=5, maximum_formant=fmax)
+        fmt_t = snd_t.to_formant_burg(time_step=0.01, max_number_of_formants=5, maximum_formant=fmax)
+
+        _SONORANT_CAL = {"ɫ", "l", "ɹ", "w"}
+        for ipa, _stress, t0, t1 in segs:
+            if float(t1) - float(t0) < 0.042:
+                continue
+            vkey = _canon_vowel_key(ipa)
+            is_son = ipa in _SONORANT_CAL
+            if not is_son and vkey not in v_tab and _base_ipa(vkey) not in v_tab:
+                continue
+            key_use = ipa if is_son else vkey
+            tm_s = 0.5 * (float(t0) + float(t1))
+            fr_s = int(round((tm_s - s_t0_trim) / hop_s))
+            if fr_s < 0 or fr_s >= len(ms):
+                continue
+            matches = jj[ii == fr_s]
+            if len(matches) == 0:
+                continue
+            tm_t = float(np.median(matches)) * hop_s
+            if tm_t <= 0.01 or tm_t >= snd_t.duration - 0.01:
+                continue
+            sf1, sf2, sf3 = (
+                fmt_s.get_value_at_time(1, tm_s),
+                fmt_s.get_value_at_time(2, tm_s),
+                fmt_s.get_value_at_time(3, tm_s),
+            )
+            tf1, tf2, tf3 = (
+                fmt_t.get_value_at_time(1, tm_t),
+                fmt_t.get_value_at_time(2, tm_t),
+                fmt_t.get_value_at_time(3, tm_t),
+            )
+            if not all(np.isfinite(x) for x in (sf1, sf2, sf3, tf1, tf2, tf3)):
+                continue
+            if not (200 < sf1 < 1150 and 200 < tf1 < 1150 and 600 < sf2 < 3250 and 600 < tf2 < 3250):
+                continue
+            if not (1350 < sf3 < 4300 and 1350 < tf3 < 4300):
+                continue
+            r1, r2, r3 = tf1 / sf1, tf2 / sf2, tf3 / sf3
+            if not (0.62 < r1 < 1.60 and 0.65 < r2 < 1.55 and 0.68 < r3 < 1.48):
+                continue
+            ratios_by_v.setdefault(key_use, []).append((r1, r2, r3))
+
+    rel_targets: dict[str, dict[str, Any]] = {}
+    for vkey, rows in sorted(ratios_by_v.items()):
+        n_v = len(rows)
+        if n_v < 2:
+            continue
+        arr = np.asarray(rows, dtype=np.float64)
+        med = np.median(arr, axis=0)
+        is_son = vkey in {"ɫ", "l", "ɹ", "w"}
+        shrink = n_v / (n_v + (4.0 if is_son else 2.5))
+        r_damped = [round(float(np.clip(1.0 + shrink * (m - 1.0), 0.76, 1.32)), 4) for m in med]
+        w_conf = round(float(min(1.8, (0.30 if is_son else 0.35) + 0.14 * n_v)), 3)
+        rel_targets[vkey] = {"f": r_damped, "w": w_conf}
+
+    if not rel_targets:
+        shutil.rmtree(cal_dir, ignore_errors=True)
+        return {}
+
+    prof_path = cal_dir / "_prof.json"
+    tgt_path = cal_dir / "_ratios.json"
+    shift_path = cal_dir / "_shift.json"
+    prof_path.write_text(json.dumps(prof_clean))
+    tgt_path.write_text(json.dumps(rel_targets))
+    cmd = [
+        str(chimera_bin),
+        "calibrate",
+        "speaker",
+        str(prof_path),
+        str(tgt_path),
+        "--body",
+        sex,
+        "--relative",
+        "--reg",
+        f"{reg_weight:.5f}",
+        "--out",
+        str(shift_path),
+    ]
+    t0 = time.time()
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not shift_path.exists():
+        if verbose:
+            print(f"  [Stage 2.5 Vowel Cal] warning: {proc.stderr[:300]}", flush=True)
+        shutil.rmtree(cal_dir, ignore_errors=True)
+        return {}
+    shifts = json.loads(shift_path.read_text())
+    if verbose:
+        print(
+            f"  [Stage 2.5 Vowel Cal] solved {len(shifts)}/{len(rel_targets)} vowels from {len(cal_targets)} fit clips in {time.time()-t0:.2f}s",
+            flush=True,
+        )
+    shutil.rmtree(cal_dir, ignore_errors=True)
+    return shifts
+
+
 def analytical_warm_start(
     targets: list[TargetCache],
     chimera_bin: Path,
@@ -287,7 +455,7 @@ def analytical_warm_start(
         if len(ms) < 5 or len(mt) < 5:
             continue
         with torch.inference_mode():
-            mt_t, _ = loss_engine._get_target_gpu(t)
+            mt_t, _, _ = loss_engine._get_target_gpu(t)
             mc = (torch.cdist(spec_s[i][0], mt_t, p=1.0) / 80.0).cpu().numpy()
         ii, jj = _dtw_align_indices(mc, band_ratio=0.32)
         if len(ii) < 5:
@@ -399,11 +567,14 @@ def analytical_warm_start(
             r3_rh = float(np.median(arr[rh, 5]))
             init_patch["rhoticCurl"] = float(np.clip(1.0 - 0.9 * r3_rh, 0.82, 1.24))
 
-    # Analytical glottal full + 1.5-4 kHz sub-band HNR & H1-H2 warm-start
+    # Analytical glottal full + sub-band HNR, B1 oral mucosa damping & H1-A3 female soft closure warm-start
     stock_hnr = float(np.median(s_hnrs)) if s_hnrs else 13.5
     hnr_excess = stock_hnr - target_hnr
     if hnr_excess > 0.8:
         init_patch["openAspLow"] = float(np.clip(0.14 * (hnr_excess - 0.5), 0.08, 0.70))
+    if hnr_excess > 1.4:
+        init_patch["jitterFloor"] = float(np.clip(0.0007 * (hnr_excess - 1.0), 0.0005, 0.0038))
+        init_patch["shimmerFloor"] = float(np.clip(0.0045 * (hnr_excess - 1.0), 0.003, 0.022))
     t_b1 = [t.gpu_src_stats["hnr_b1"] for t in targets if t.gpu_src_stats is not None]
     s_b1 = [s["hnr_b1"] for s in src_s_list]
     if t_b1 and s_b1:
@@ -413,6 +584,23 @@ def analytical_warm_start(
     stock_h12s = float(np.median(s_h12s)) if s_h12s else 3.2
     if target_h1h2_std > stock_h12s + 0.5:
         init_patch["f0TiltCouple"] = float(np.clip(0.20 * (target_h1h2_std - stock_h12s), 0.12, 0.55))
+
+    # Gentle B1 bandwidth damping warm-start (avoids overshooting B1 > 160 Hz while softening hollow tube ringing)
+    target_b1_bw = float(np.median([t.praat.get("b1_med", 100.0) for t in targets]))
+    if target_b1_bw > 95.0:
+        excess_bw = target_b1_bw - 85.0
+        init_patch["oralMucosa"] = float(np.clip(0.20 + 0.006 * excess_bw, 0.20, 0.52))
+        init_patch["mucosaR"] = float(np.clip(0.85 - 0.005 * excess_bw, 0.52, 0.85))
+        init_patch["wallMassScale"] = float(np.clip(0.95 - 0.002 * excess_bw, 0.80, 0.95))
+
+    # Hanson (1997) H1-A3 spectral tilt warm-start: softer LF return phase (returnFilletMs) for softer/warmer voices
+    t_h1a3 = [t.gpu_src_stats["h1a3"] for t in targets if t.gpu_src_stats is not None and "h1a3" in t.gpu_src_stats]
+    s_h1a3 = [s["h1a3"] for s in src_s_list if "h1a3" in s]
+    if t_h1a3 and s_h1a3:
+        tilt_diff = float(np.median(t_h1a3) - np.median(s_h1a3))  # positive => real voice is softer/warmer than stock
+        if tilt_diff > 1.5:
+            init_patch["returnFilletMs"] = float(np.clip(0.095 * math.exp(0.11 * min(tilt_diff, 12.0)), 0.11, 0.38))
+            init_patch["zipperWedgeMs"] = float(np.clip(0.24 * math.exp(0.07 * min(tilt_diff, 12.0)), 0.26, 0.56))
 
     return f0_hz_init, accent_est, rate_est, per_utt_rate, init_patch
 
@@ -483,9 +671,11 @@ def clone_speaker(
     chimera_bin: Path,
     loss_engine: ModernTTSLossEngine,
     *,
+    cal_targets: list[TargetCache] | None = None,
     sex: str | None = None,
     name: str | None = None,
     init_profile: dict[str, Any] | None = None,
+    extra_init_profiles: list[dict[str, Any]] | None = None,
     iters: int = 16,
     stage1_iters: int = 10,
     polish_iters: int = 4,
@@ -499,6 +689,7 @@ def clone_speaker(
     fit_rate: bool = False,
     copy_synth_fit: bool = False,
     use_rich_loss: bool = True,
+    use_vowel_cal: bool = True,
     utmos_floor: float = 3.85,
     daemon_fs: int = 32000,
     conformer_path: Path | None = DEFAULT_CONFORMER,
@@ -509,27 +700,29 @@ def clone_speaker(
     seed: int = 42,
     verbose: bool = True,
 ) -> tuple[dict[str, Any], list[dict[str, float]]]:
-    """Run v5 analytical + 2-stage (Copy-Synth Tract -> Exact Free-Text Joint) surrogate CMA-ES cloning."""
+    """Run v6 analytical + 2-stage + per-vowel calibration + 96 kHz FDTD polish cloning."""
     if num_jobs is None:
         num_jobs = min(64, _effective_cpus())
+    all_fit = cal_targets if (cal_targets is not None and len(cal_targets) >= len(targets)) else targets
     if sex is None:
-        sex_votes = [t.praat["sex"] for t in targets]
+        sex_votes = [t.praat["sex"] for t in all_fit]
         sex = "female" if sex_votes.count("female") > len(sex_votes) / 2 else "male"
     conf_p = conformer_path if (conformer_path is not None and conformer_path.exists()) else None
 
-    if use_rich_loss and any(t.wavlm_l13 is None for t in targets):
-        l13_l, _ = loss_engine.wavlm_layer_features([t.wav_16k_cm for t in targets], batch_size=len(targets))
-        for t, feat in zip(targets, l13_l):
-            t.wavlm_l13 = feat
+    if use_rich_loss and any(t.wavlm_l13 is None or t.wavlm_l57 is None for t in targets):
+        l13_l, l57_l = loss_engine.wavlm_layer_features([t.wav_16k_cm for t in targets], batch_size=len(targets))
+        for t, f13, f57 in zip(targets, l13_l, l57_l):
+            t.wavlm_l13 = f13
+            t.wavlm_l57 = f57
 
-    # Target speaker L2-normalized centroids across all fit clips (WavLM-SV + ECAPA2)
-    tgt_cen_cm = np.mean([t.sv_emb_cm for t in targets], axis=0)
+    # Target speaker L2-normalized centroids across ALL enrollment clips (eliminates 4-utt skew!)
+    tgt_cen_cm = np.mean([t.sv_emb_cm for t in all_fit], axis=0)
     tgt_cen_cm = tgt_cen_cm / (np.linalg.norm(tgt_cen_cm) + 1e-12)
-    tgt_cen_raw = np.mean([t.sv_emb_raw for t in targets], axis=0)
+    tgt_cen_raw = np.mean([t.sv_emb_raw for t in all_fit], axis=0)
     tgt_cen_raw = tgt_cen_raw / (np.linalg.norm(tgt_cen_raw) + 1e-12)
     tgt_ec2_cen: np.ndarray | None = None
-    if all(t.ecapa2_emb_cm is not None for t in targets):
-        e_cen = np.mean([t.ecapa2_emb_cm for t in targets], axis=0)
+    if all(t.ecapa2_emb_cm is not None for t in all_fit):
+        e_cen = np.mean([t.ecapa2_emb_cm for t in all_fit], axis=0)
         tgt_ec2_cen = e_cen / (np.linalg.norm(e_cen) + 1e-12)
 
     own_utmos = use_rich_loss and utmos_scorer is None
@@ -538,10 +731,10 @@ def clone_speaker(
     own_daemon = False
     tmp_root = "/dev/shm" if Path("/dev/shm").is_dir() else None
     try:
-        with tempfile.TemporaryDirectory(prefix="chimera_clone_v5_", dir=tmp_root) as td:
+        with tempfile.TemporaryDirectory(prefix="chimera_clone_v6_", dir=tmp_root) as td:
             tmp_dir = Path(td)
             f0_hz_init, accent_est, rate_est, per_utt_rate, warm_patch = analytical_warm_start(
-                targets,
+                all_fit,
                 chimera_bin,
                 loss_engine,
                 sex,
@@ -551,10 +744,10 @@ def clone_speaker(
             )
             if verbose:
                 print(
-                    f"  [Stage 0 Analytical] f0={f0_hz_init:.1f}Hz acc={accent_est:.3f} f0G={warm_patch.get('f0Gain',1):.2f} "
+                    f"  [Stage 0 Analytical ({len(all_fit)} clips)] f0={f0_hz_init:.1f}Hz acc={accent_est:.3f} f0G={warm_patch.get('f0Gain',1):.2f} "
                     f"ph={warm_patch.get('pharynxScale',1):.3f} or={warm_patch.get('oralScale',1):.3f} "
-                    f"tbXx/Yy=({warm_patch.get('vowelTbXx',1):.2f},{warm_patch.get('vowelTbYy',1):.2f}) "
-                    f"asp={warm_patch.get('openAspiration',0):.2f} aspLo={warm_patch.get('openAspLow',0):.2f}",
+                    f"mucR={warm_patch.get('mucosaR',1):.2f} om={warm_patch.get('oralMucosa',0):.2f} "
+                    f"fil={warm_patch.get('returnFilletMs',0.095):.3f} asp={warm_patch.get('openAspiration',0):.2f}",
                     flush=True,
                 )
 
@@ -566,10 +759,12 @@ def clone_speaker(
             def _prior_w(key: str) -> float:
                 if key in MUFFLE_RISK_KEYS:
                     return 2.6
+                if key == "tension" and sex == "female":
+                    return 2.4
                 if key in CLEAN_GLOTTAL_KEYS:
-                    return 0.32
+                    return 0.28
                 if key in WALL_DAMP_KEYS:
-                    return 0.50
+                    return 0.35
                 if key in V5_COSINE_KEYS:
                     return 0.55
                 if key in V5_AFFINE_KEYS:
@@ -581,7 +776,9 @@ def clone_speaker(
                 return source_prior_mult
 
             dim_prior_w = np.array([_prior_w(s.key) for s in specs], dtype=np.float64)
-            active_s1_idx = np.array([i for i, s in enumerate(specs) if s.key in LASER_STAGE1_KEYS], dtype=np.int64)
+            active_b1_idx = np.array([i for i, s in enumerate(specs) if s.key in BLOCK1_TRACT_KEYS], dtype=np.int64)
+            active_b2_idx = np.array([i for i, s in enumerate(specs) if s.key in BLOCK2_SOURCE_HI_KEYS], dtype=np.int64)
+            active_b3_idx = np.array([i for i, s in enumerate(specs) if s.key in BLOCK3_POLISH_KEYS], dtype=np.int64)
             active_s2_idx = np.array([i for i, s in enumerate(specs) if s.key in LASER_ALL_KEYS], dtype=np.int64)
 
             own_polish_daemon = False
@@ -639,23 +836,32 @@ def clone_speaker(
                     utmos_scorer=utmos_scorer,
                     utmos_floor=utmos_floor,
                 )
-                # Anchor floor tightly to each speaker's own clean baseline (-0.04 preserves crisp naturalness!)
-                min_fl = 3.15 if aligned else 3.54
-                u_fl = [min(utmos_floor, max(min_fl, float(s["utmos"]) - 0.04)) for s in base_scores]
-                m_cl = [float(s["dtw_mel_l1_db"]) + 0.22 for s in base_scores]
+                # Healthy UTMOS guardrail: protect naturalness without sacrificing -0.07 ECAPA2 for 3.78 vs 3.64
+                min_fl = 3.15 if aligned else 3.46
+                cap_fl = min(3.60, utmos_floor)
+                u_fl = [min(cap_fl, max(min_fl, float(s["utmos"]) - 0.10)) for s in base_scores]
+                m_cl = [float(s["dtw_mel_l1_db"]) + 0.30 for s in base_scores]
                 shutil.rmtree(base_chk_dir, ignore_errors=True)
                 return u_fl, m_cl
 
+            vtln_prof: dict[str, Any] = {"base": sex, **warm_patch}
+            u_anal = profile_to_u(vtln_prof, sex, include_f0=include_f0)
+            z_anal = u_to_z(u_anal)
+            seed_zs: list[np.ndarray] = [z_def]
             if init_profile is not None:
                 merged_init = {**warm_patch, **init_profile, "base": sex}
                 u_init = profile_to_u(merged_init, sex, include_f0=include_f0)
                 z0 = u_to_z(u_init)
-                sigma_start = min(sigma0, 0.44)
+                sigma_start = min(sigma0, 0.42)
+                seed_zs.append(z_anal)
             else:
-                vtln_prof: dict[str, Any] = {"base": sex, **warm_patch}
-                u_init = profile_to_u(vtln_prof, sex, include_f0=include_f0)
-                z0 = u_to_z(u_init)
+                z0 = z_anal.copy()
                 sigma_start = sigma0
+            if extra_init_profiles:
+                for ep in extra_init_profiles:
+                    if ep:
+                        u_e = profile_to_u({**warm_patch, **ep, "base": sex}, sex, include_f0=include_f0)
+                        seed_zs.append(u_to_z(u_e))
 
             rate_for_profile = rate_est if fit_rate else None
             history: list[dict[str, float]] = []
@@ -673,11 +879,15 @@ def clone_speaker(
             t_start = time.time()
             all_target_idx = list(range(len(targets)))
 
+            active_phone_shift: dict[str, dict[str, float]] | None = None
+
             def eval_candidates(
                 gen_tag: str,
                 zs: np.ndarray,
                 u_floors: list[float] | None,
                 m_ceilings: list[float] | None,
+                *,
+                profile_overrides: list[dict[str, Any]] | None = None,
             ) -> tuple[np.ndarray, list[dict[str, float]], list[dict[str, Any]], float, float]:
                 assert render_daemon is not None
                 gen_dir = tmp_dir / gen_tag
@@ -688,15 +898,20 @@ def clone_speaker(
                 cand_profiles: list[dict[str, Any]] = []
 
                 for ci, z in enumerate(zs):
-                    prof = z_to_profile(
-                        z,
-                        sex,
-                        include_f0=include_f0,
-                        fixed_f0_hz=f0_hz_init,
-                        accent=accent_est,
-                        rate=rate_for_profile,
-                        name=name,
-                    )
+                    if profile_overrides is not None:
+                        prof = dict(profile_overrides[ci])
+                    else:
+                        prof = z_to_profile(
+                            z,
+                            sex,
+                            include_f0=include_f0,
+                            fixed_f0_hz=f0_hz_init,
+                            accent=accent_est,
+                            rate=rate_for_profile,
+                            name=name,
+                        )
+                        if active_phone_shift:
+                            prof["phoneShift"] = active_phone_shift
                     cand_profiles.append(prof)
                     for ui, tgt in zip(all_target_idx, targets):
                         stem = f"c{ci:02d}_u{ui:02d}"
@@ -743,13 +958,13 @@ def clone_speaker(
                         c_ec2 = np.mean([s["ecapa2_emb_cm"] for s in chunk], axis=0)
                         c_ec2 = c_ec2 / (np.linalg.norm(c_ec2) + 1e-12)
                         ec2_cen_cm = float(np.dot(c_ec2, tgt_ec2_cen))
-                        cen_loss = 2.80 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw)) + 2.60 * (1.0 - ec2_cen_cm)
+                        cen_loss = 2.40 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw)) + 3.60 * (1.0 - ec2_cen_cm)
                     else:
                         cen_loss = 3.60 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw))
                     # Physical anatomical pharynx/oral length ratio guard: keeps vocal tract proportions realistic
                     ph_v = float(cand_profiles[ci].get("pharynxScale", 1.0))
                     or_v = float(cand_profiles[ci].get("oralScale", 1.0))
-                    ratio_pen = 4.2 * (math.log(max(ph_v, 0.5) / max(or_v, 0.5)) ** 2)
+                    ratio_pen = 9.0 * (math.log(max(ph_v, 0.5) / max(or_v, 0.5)) ** 2)
                     prior = prior_weight * float(np.mean(dim_prior_w * ((zs[ci] - z_def) ** 2))) + ratio_pen
                     fitness[ci] = raw_loss + cen_loss + 0.34 * sys_band + prior
                     cand_metrics.append(
@@ -815,14 +1030,16 @@ def clone_speaker(
                         sub_zs = es.ask(popsize)
                         zs = np.repeat(z_anchor[None, :], len(sub_zs), axis=0)
                         zs[:, active_idx] = sub_zs
-                    # Always guarantee both the clean stock anchor (z_def) and current anchor (z_anchor)
-                    # are evaluated in gen 0 so cloning can NEVER regress below default_chcf + f0Hz!
+                    # Always guarantee anchor, clean stock (z_def), and extra warm-starts (analytical/encoder)
+                    # are evaluated in gen 0 so cloning can NEVER regress below stock or surrogate!
                     if gen == 0:
                         zs[0] = z_anchor.copy()
                         sub_zs[0] = z_anchor[active_idx].copy()
-                        if len(zs) >= 2:
-                            zs[1] = z_def.copy()
-                            sub_zs[1] = z_def[active_idx].copy()
+                        anchors_g0 = seed_zs if stage_name == "s1_tract" else [z_def]
+                        for ai, z_s in enumerate(anchors_g0, start=1):
+                            if ai < len(zs):
+                                zs[ai] = z_s.copy()
+                                sub_zs[ai] = z_s[active_idx].copy()
 
                     fitness, cand_metrics, cand_profiles, t_ren, t_sco = eval_candidates(
                         f"{stage_name}_g{gen:02d}",
@@ -858,15 +1075,64 @@ def clone_speaker(
                         )
                 return local_best_z, local_best_prof
 
-            # Multi-fidelity 3-stage exact free-text CHCF0002 optimization:
-            # S1 (32k fast): tract/walls/side-cavities/cosine/vowel-affine
-            # S2 (32k fast): full 60 clean physical dims (28 total gens = deep CMA-ES covariance adaptation)
-            # S3 (48k exact 96 kHz FDTD): exact-parity polish eliminating any 64k->96k shift!
+            # Decomposed 3-Block + Analytical Vowel/Sonorant Calibration Pipeline:
+            # S1 (32k, 38D): global tract, walls/oralMucosa, side cavities, F1-F3 cosines (1..8) & vowel affine
+            # S1.5 (<1s):    analytical per-vowel & per-sonorant (/ɫ l ɹ w/) calibration on sculpted tract
+            # S2 (32k, 43D): glottal voice source, female soft return/breathiness, F4-F6 cosines (9..16) & prosody
+            # S3 (48k, 43D): exact 96 kHz FDTD joint polish over top tract + F3-F6 + glottal dims
             u_fl, m_cl = _load_plans(aligned=copy_synth_fit, daemon_override=render_daemon)
             if two_stage and stage1_iters > 0:
-                best_z, best_prof = run_stage("s1_tract", best_z, active_s1_idx, stage1_iters, sigma_start, seed, u_fl, m_cl)
+                best_z, best_prof = run_stage("s1_tract", best_z, active_b1_idx, stage1_iters, sigma_start, seed, u_fl, m_cl)
                 if copy_synth_fit:
                     u_fl, m_cl = _load_plans(aligned=False, daemon_override=render_daemon)
+                if use_vowel_cal:
+                    solved_shifts = calibrate_speaker_vowels(
+                        best_prof,
+                        all_fit,
+                        chimera_bin,
+                        loss_engine,
+                        sex,
+                        tmp_dir,
+                        num_jobs=num_jobs,
+                        conformer_path=conf_p,
+                        verbose=verbose,
+                    )
+                    if solved_shifts:
+                        alphas = [0.0, 0.50, 0.80, 1.0]
+                        cand_profs_v: list[dict[str, Any]] = []
+                        for al in alphas:
+                            p_try = {k: v for k, v in best_prof.items() if k != "phoneShift"}
+                            if al > 0.0:
+                                scaled = {
+                                    ipa: {ak: round(float(dv) * al, 4) for ak, dv in dmap.items() if abs(float(dv) * al) >= 0.004}
+                                    for ipa, dmap in solved_shifts.items()
+                                }
+                                scaled = {ipa: dm for ipa, dm in scaled.items() if dm}
+                                if scaled:
+                                    p_try["phoneShift"] = scaled
+                            cand_profs_v.append(p_try)
+                        zs_v = np.repeat(best_z[None, :], len(alphas), axis=0)
+                        v_fit, v_met, _, _, _ = eval_candidates(
+                            "s15_vcal",
+                            zs_v,
+                            u_fl,
+                            m_cl,
+                            profile_overrides=cand_profs_v,
+                        )
+                        pick = int(np.argmin(v_fit))
+                        if pick > 0 and v_met[pick]["ecapa2_cos_cm"] < v_met[0]["ecapa2_cos_cm"] - 0.005:
+                            pick = 0
+                        if verbose:
+                            print(
+                                f"  [Stage 1.5 Pick] alpha={alphas[pick]:.2f} tot={v_fit[0]:.2f}->{v_fit[pick]:.2f} "
+                                f"ec2={v_met[0]['ecapa2_cos_cm']:.4f}->{v_met[pick]['ecapa2_cos_cm']:.4f} "
+                                f"fmt={v_met[0]['fmt_cent_err']:.3f}->{v_met[pick]['fmt_cent_err']:.3f} "
+                                f"utm={v_met[0]['utmos']:.3f}->{v_met[pick]['utmos']:.3f}",
+                                flush=True,
+                            )
+                        if pick > 0 and "phoneShift" in cand_profs_v[pick]:
+                            active_phone_shift = cand_profs_v[pick]["phoneShift"]
+                            best_prof = cand_profs_v[pick]
                 s2_sigma = 0.38 if init_profile is not None else 0.44
                 best_z, best_prof = run_stage("s2_joint", best_z, active_s2_idx, iters, s2_sigma, seed + 1, u_fl, m_cl)
             else:
@@ -879,7 +1145,9 @@ def clone_speaker(
                     )
                     own_polish_daemon = True
                 u_fl_p, m_cl_p = _load_plans(aligned=False, daemon_override=polish_daemon)
-                best_z, best_prof = run_stage("s3_96k", best_z, active_s2_idx, polish_iters, 0.24, seed + 2, u_fl_p, m_cl_p)
+                best_z, best_prof = run_stage("s3_96k", best_z, active_b3_idx, polish_iters, 0.24, seed + 2, u_fl_p, m_cl_p)
+                if active_phone_shift:
+                    best_prof["phoneShift"] = active_phone_shift
 
             if own_polish_daemon and polish_daemon is not None:
                 polish_daemon.close()
@@ -893,10 +1161,10 @@ def clone_speaker(
                     keep_rate=fit_rate,
                 )
 
-            # Final exact free-text F0 & rate calibration pass (48 kHz + Conformer matching eval 1:1)
+            # Final exact free-text F0 calibration pass across ALL enrollment clips (48 kHz + Conformer, matching eval 1:1)
             fin_dir = tmp_dir / "_f0_cal"
             fin_dir.mkdir(parents=True, exist_ok=True)
-            cal_jobs = [{"stem": f"f_{i}", "text": t.text, "body": sex, "profile": best_prof} for i, t in enumerate(targets)]
+            cal_jobs = [{"stem": f"f_{i}", "text": t.text, "body": sex, "profile": best_prof} for i, t in enumerate(all_fit)]
             render_batch(
                 chimera_bin,
                 cal_jobs,
@@ -906,17 +1174,15 @@ def clone_speaker(
             )
             from tts_losses import extract_praat_profile, load_mono
 
-            syn_f0s = []
-            target_f0_med = float(np.median([t.praat["f0_median"] for t in targets]))
-            for i, t in enumerate(targets):
+            f0_ratios = []
+            for i, t in enumerate(all_fit):
                 y, sr = load_mono(fin_dir / f"f_{i}.wav")
                 sp = extract_praat_profile(y, sr, sex_hint=sex)
-                syn_f0s.append(sp["f0_median"])
-            if syn_f0s:
-                syn_med = float(np.median(syn_f0s))
-                if syn_med > 40.0:
-                    corr = target_f0_med / syn_med
-                    best_prof["f0Hz"] = round(float(np.clip(best_prof["f0Hz"] * corr, 62.0, 320.0)), 2)
+                if sp["f0_median"] > 40.0 and t.praat["f0_median"] > 40.0:
+                    f0_ratios.append(float(t.praat["f0_median"]) / float(sp["f0_median"]))
+            if f0_ratios:
+                corr = float(np.median(f0_ratios))
+                best_prof["f0Hz"] = round(float(np.clip(best_prof["f0Hz"] * corr, 62.0, 320.0)), 2)
 
             return best_prof, history
     finally:
@@ -934,7 +1200,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True, help="Output VoiceProfile JSON path")
     ap.add_argument("--name", type=str, default=None, help="Display name saved in VoiceProfile")
     ap.add_argument("--sex", choices=["male", "female"], default=None, help="Anchor anatomy (auto-detected if omitted)")
-    ap.add_argument("--encoder", type=Path, default=None, help="Optional trained PhysicalVoiceEncoder checkpoint for warm-start")
+    ap.add_argument("--encoder", type=Path, default=None, help="Optional trained PhysicalVoiceEncoder v7 checkpoint for warm-start")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional trained DifferentiableForwardSurrogate v7 checkpoint for <0.5s GPU grad-opt warm-start")
     ap.add_argument("--chimera-bin", type=Path, default=REPO_ROOT / "target/release/chimera")
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
     ap.add_argument("--iters", type=int, default=12)
@@ -965,7 +1232,17 @@ def main() -> None:
     targets = [engine.prepare_target(uid, wp, txt, sex_hint=args.sex) for uid, wp, txt in items]
 
     init_prof = None
-    if args.encoder and args.encoder.exists():
+    extra_profs: list[dict[str, Any]] = []
+    if args.surrogate and args.surrogate.exists():
+        from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
+
+        init_prof, sdiag = surrogate_optimize_profile(
+            args.surrogate, targets, enc_ckpt_path=args.encoder, sex_override=args.sex
+        )
+        print(f"Warm-started from DifferentiableForwardSurrogate v7 ({args.surrogate.name}: {sdiag})", flush=True)
+        if args.encoder and args.encoder.exists():
+            extra_profs.append(predict_profile_from_targets(args.encoder, targets, sex_override=args.sex))
+    elif args.encoder and args.encoder.exists():
         from predict_profile import predict_profile_from_targets
 
         init_prof = predict_profile_from_targets(args.encoder, targets, sex_override=args.sex)
@@ -978,6 +1255,7 @@ def main() -> None:
         sex=args.sex,
         name=args.name or args.out.stem,
         init_profile=init_prof,
+        extra_init_profiles=extra_profs or None,
         iters=args.iters,
         stage1_iters=args.stage1_iters,
         popsize=args.pop,

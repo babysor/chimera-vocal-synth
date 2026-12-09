@@ -421,7 +421,7 @@ pub struct AirwayNetwork {
     muc_m: f64,
     muc_r: f64,
     muc_k: f64,
-    muc_node: Vec<bool>,
+    muc_weight: Vec<f64>,
     muc_y: Vec<f64>,
     muc_v: Vec<f64>,
     /// last output sample (radiated pressure derivative)
@@ -560,7 +560,7 @@ impl AirwayNetwork {
             muc_m: 0.0,
             muc_r: 0.0,
             muc_k: 0.0,
-            muc_node: Vec::new(),
+            muc_weight: Vec::new(),
             muc_y: Vec::new(),
             muc_v: Vec::new(),
             out: 0.0,
@@ -767,7 +767,7 @@ impl AirwayNetwork {
         self.branch_active = vec![true; b];
         self.th_node = vec![false; n];
         self.th_p = zf(n);
-        self.muc_node = vec![false; n];
+        self.muc_weight = zf(n);
         self.muc_y = zf(n);
         self.muc_v = zf(n);
         let mut degree = vec![0usize; n];
@@ -972,15 +972,46 @@ impl AirwayNetwork {
     /// Non-positive parameters disable it and clear state. No allocation after `finalize`.
     pub fn set_mucosa(&mut self, tubes: &[Tube], m: f64, r: f64, k: f64) {
         assert!(self.finalized, "network not finalized");
-        self.muc_node.fill(false);
+        self.muc_weight.fill(0.0);
         self.muc_y.fill(0.0);
         self.muc_v.fill(0.0);
         if m > 0.0 && r > 0.0 && k > 0.0 {
             for t in tubes {
                 for i in 0..t.n {
                     let node = t.node(i);
-                    if node < self.muc_node.len() {
-                        self.muc_node[node] = true;
+                    if node < self.muc_weight.len() {
+                        self.muc_weight[node] = 1.0;
+                    }
+                }
+            }
+            self.muc_m = m;
+            self.muc_r = r;
+            self.muc_k = k;
+            self.muc_on = true;
+        } else {
+            self.muc_on = false;
+            self.muc_m = 0.0;
+            self.muc_r = 0.0;
+            self.muc_k = 0.0;
+        }
+    }
+
+    /// Weighted variant of [`Self::set_mucosa`] allowing smooth `0..=1` oral mucosa admittance.
+    pub fn set_mucosa_weighted(&mut self, tubes: &[(Tube, f64)], m: f64, r: f64, k: f64) {
+        assert!(self.finalized, "network not finalized");
+        self.muc_weight.fill(0.0);
+        self.muc_y.fill(0.0);
+        self.muc_v.fill(0.0);
+        if m > 0.0 && r > 0.0 && k > 0.0 {
+            for &(t, w) in tubes {
+                let w = w.clamp(0.0, 1.0);
+                if w <= 0.0 {
+                    continue;
+                }
+                for i in 0..t.n {
+                    let node = t.node(i);
+                    if node < self.muc_weight.len() {
+                        self.muc_weight[node] = w;
                     }
                 }
             }
@@ -1629,14 +1660,15 @@ impl AirwayNetwork {
             let den = m * inv_t + 0.5 * r;
             let num_v = m * inv_t - 0.5 * r;
             for k in 0..n {
-                if !self.muc_node[k] {
+                let w = self.muc_weight[k];
+                if w <= 0.0 {
                     continue;
                 }
                 let v = (num_v * self.muc_v[k] + self.p[k] - kk * self.muc_y[k]) / den;
                 self.muc_v[k] = v;
                 self.muc_y[k] += t * v;
                 let sa = if self.area[k] > min_a { self.sqrt_a[k] } else { sqrt(min_a) };
-                let uw = self.wall_perim[k] * sa * self.dx[k] * v;
+                let uw = self.wall_perim[k] * sa * self.dx[k] * v * w;
                 self.flow_sum[k] -= uw;
             }
         }
@@ -1783,7 +1815,8 @@ impl AirwayNetwork {
             self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
             if self.sheen_open_gain > 0.0 {
                 let open = smoothstep(0.008, 0.055, area);
-                let amp = self.sheen_gain * gate + self.sheen_open_gain * open;
+                let flow_w = smoothstep(15.0, 140.0, self.u[self.sheen_glottis as usize].abs());
+                let amp = self.sheen_gain * gate + self.sheen_open_gain * open * flow_w;
                 self.psrc[self.sheen_fwd as usize] += amp * scale * self.sheen_lp2;
             } else {
                 self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
@@ -1792,7 +1825,7 @@ impl AirwayNetwork {
         if self.asp_low_gain > 0.0 {
             let open = smoothstep(0.008, 0.055, area);
             let u_abs = self.u[self.sheen_glottis as usize].abs();
-            let flow_w = smoothstep(25.0, 260.0, u_abs);
+            let flow_w = smoothstep(15.0, 140.0, u_abs);
             let w = self.asp_rng.bipolar() * 1.732;
             self.asp_hp += (1.0 - self.asp_hp_coef) * (w - self.asp_hp);
             let hp_out = w - self.asp_hp;

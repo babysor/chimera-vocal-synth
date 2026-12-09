@@ -139,6 +139,7 @@ pub struct ZipperConfig {
     pub tail_creak: f64,
     pub f0_tilt_couple: f64,
     pub return_jitter: f64,
+    pub open_skew: f64,
 }
 
 impl ZipperConfig {
@@ -158,6 +159,7 @@ impl ZipperConfig {
             tail_creak: 0.28,
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
+            open_skew: 1.0,
         }
     }
 
@@ -177,6 +179,7 @@ impl ZipperConfig {
             tail_creak: 0.0,
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
+            open_skew: 1.0,
         }
     }
 
@@ -196,6 +199,7 @@ impl ZipperConfig {
             tail_creak: 0.0,
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
+            open_skew: 1.0,
         }
     }
 }
@@ -718,6 +722,7 @@ impl HumanVoice {
         gp.onset_couple = cfg.onset_couple;
         gp.f0_tilt_couple = cfg.f0_tilt_couple;
         gp.return_jitter = cfg.return_jitter;
+        gp.open_skew = cfg.open_skew;
     }
 
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
@@ -911,7 +916,7 @@ impl HumanVoice {
         self.airway.set_profile_biomimetic_overrides(p.vallecula_scale, p.sphenoid_scale, p.thermal_loss_scale, p.trachea_rad);
         self.airway.set_profile_thermal_hz(p.thermal_hz);
         self.airway.set_profile_lip_baffle(p.lip_baffle);
-        self.airway.set_profile_mucosa(p.mucosa_r, p.mucosa_hz);
+        self.airway.set_profile_mucosa(p.mucosa_r, p.mucosa_hz, p.oral_mucosa);
         self.airway.set_profile_area_scales(p.pharynx_area_scale, p.oral_area_scale, p.oral_area_taper, p.lip_area_scale);
         self.airway.set_profile_tract_cos([
             p.tract_cos1,
@@ -922,8 +927,30 @@ impl HumanVoice {
             p.tract_cos6,
             p.tract_cos7,
             p.tract_cos8,
+            p.tract_cos9,
+            p.tract_cos10,
+            p.tract_cos11,
+            p.tract_cos12,
+            p.tract_cos13,
+            p.tract_cos14,
+            p.tract_cos15,
+            p.tract_cos16,
         ]);
-        self.airway.set_profile_fossa(p.fossa_scale, p.fossa_area_scale);
+        self.airway.set_profile_fossa(p.fossa_scale, p.fossa_area_scale, p.fossa_asym);
+        self.airway.set_profile_trachea_area(p.trachea_area_scale);
+        self.airway.set_profile_sibilant_band(p.sibilant_band_scale);
+        if let Some(vp) = p.voice_pole_hz {
+            self.glottis.set_voice_pole_hz(vp);
+        }
+        if let Some(pr) = p.phrase_rough {
+            self.phrase_rough = pr;
+        }
+        if let Some(az) = p.artic_zeta {
+            self.artic.set_zeta_all(az);
+            if self.spoken {
+                self.artic.set_zeta(ArticKey::Labiodental, 1.0);
+            }
+        }
         if p.pharynx_wall_r.is_some() || p.oral_wall_r.is_some() || p.wall_mass_scale.is_some() {
             let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
             let mut or = if self.spoken { SPOKEN_ORAL_WALL } else { WALL_CHEEK };
@@ -1026,6 +1053,14 @@ impl HumanVoice {
             let base_g = constructor_noise_gain(self.airway.body.scale).glottis;
             self.airway.noise_gain.glottis = base_g * (if self.spoken { 1.40 } else { 1.0 }) * gn;
         }
+        if let Some(tn) = p.teeth_noise_scale {
+            let base_t = constructor_noise_gain(self.airway.body.scale).teeth;
+            self.airway.noise_gain.teeth = base_t * (if self.spoken { 1.55 } else { 1.0 }) * tn;
+        }
+        if let Some(cn) = p.constriction_noise_scale {
+            let base_c = constructor_noise_gain(self.airway.body.scale).constriction;
+            self.airway.noise_gain.constriction = base_c * (if self.spoken { 2.10 } else { 1.0 }) * cn;
+        }
         if p.effort_sharp.is_some() || p.effort_oq.is_some() {
             let (cur_s, cur_o) = self.speech_effort.unwrap_or(SPOKEN_EFFORT_SHAPE);
             self.speech_effort = Some((p.effort_sharp.unwrap_or(cur_s), p.effort_oq.unwrap_or(cur_o)));
@@ -1041,6 +1076,7 @@ impl HumanVoice {
             || p.source_drift.is_some()
             || p.f0_tilt_couple.is_some()
             || p.return_jitter.is_some()
+            || p.open_skew.is_some()
         {
             let mut z = self.zipper;
             if let Some(v) = p.zipper_wedge_ms {
@@ -1076,6 +1112,9 @@ impl HumanVoice {
             if let Some(v) = p.return_jitter {
                 z.return_jitter = v;
             }
+            if let Some(v) = p.open_skew {
+                z.open_skew = v;
+            }
             self.set_zipper_config(z);
         }
         self.apply_source();
@@ -1095,11 +1134,10 @@ impl HumanVoice {
         self.set_spoken_english(spoken);
     }
 
-    /// Current articulation with any speaker-profile habitual setting bias applied.
-    /// Returns `self.artic.x` untouched (bit-identical) when no setting bias is active.
+    /// Apply speaker-profile habitual setting bias to articulation `x` at the given `voicing` (0..1).
+    /// Returns `x` untouched (bit-identical) when no setting bias is active.
     #[inline]
-    fn effective_artic(&self) -> HumanArtic {
-        let mut x = self.artic.x;
+    pub fn apply_setting_bias(&self, mut x: HumanArtic, voicing: f64) -> HumanArtic {
         if !self.setting_bias.is_zero() {
             if self.setting_bias.larynx != 0.0 {
                 x.larynx = clamp(x.larynx + self.setting_bias.larynx, -1.6, 1.8);
@@ -1109,7 +1147,7 @@ impl HumanVoice {
             }
             if self.setting_bias.velum > 0.0 {
                 // Voicing-gated subtle nasalization so voiceless oral stop seals stay airtight.
-                let v = smoothstep(0.25, 0.70, self.glottis.voicing);
+                let v = smoothstep(0.25, 0.70, voicing);
                 x.velum = clamp(x.velum + self.setting_bias.velum * v, 0.0, 1.2);
             }
             if self.setting_bias.jaw != 0.0
@@ -1119,7 +1157,7 @@ impl HumanVoice {
             {
                 // Apply jaw, lip-protrusion, and tongue-body posture biases only on voiced open vowels
                 // so sibilants (/s z ʃ/), labiodentals (/f v/), stops (/p t k/), and liquids keep exact targets.
-                let v = smoothstep(0.25, 0.70, self.glottis.voicing);
+                let v = smoothstep(0.25, 0.70, voicing);
                 let open_lip = smoothstep(0.24, 0.48, x.lip_ap)
                     * (1.0 - smoothstep(0.15, 0.55, x.labiodental));
                 let open_tt = (1.0 - smoothstep(7.85, 8.35, x.tt_y))
@@ -1143,6 +1181,13 @@ impl HumanVoice {
             }
         }
         x
+    }
+
+    /// Current articulation with any speaker-profile habitual setting bias applied.
+    /// Returns `self.artic.x` untouched (bit-identical) when no setting bias is active.
+    #[inline]
+    fn effective_artic(&self) -> HumanArtic {
+        self.apply_setting_bias(self.artic.x, self.glottis.voicing)
     }
 
     /// Add gestures (times on the voice clock).

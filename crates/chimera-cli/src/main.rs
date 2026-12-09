@@ -38,6 +38,7 @@ usage: chimera <command> [args] [--float]
   calibrate vowels     [male|female|child|all] [--missing] [--out file]
                        (--missing: fit only vowels the table lacks; existing entries stay untouched)
   calibrate consonants [--out file]
+  calibrate speaker    <profile.json> <targets.json> [--body male|female|child] [--reg 0.004] [--out file]
 
 Output names are stems (<out>.wav). --float writes 32-bit float WAVs instead of 16-bit PCM.
 Calibration writes the tables the engine embeds, in crates/chimera/src/phonetics/.";
@@ -133,6 +134,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
         ["calibrate", "vowels", ..] => calibrate::vowels(&args[2..]),
         ["calibrate", "consonants", ..] => calibrate::consonants(&args[2..]),
+        ["calibrate", "speaker", ..] => calibrate::speaker(&args[2..]),
         ["help" | "--help" | "-h", ..] => {
             println!("{USAGE}");
             Ok(())

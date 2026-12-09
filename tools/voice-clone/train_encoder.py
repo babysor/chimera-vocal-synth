@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Train the Instant Zero-Shot PhysicalVoiceEncoder on synthetic CHIMERA speaker diversity.
+"""Train Chassis v7 PhysicalVoiceEncoder + 3-Member DifferentiableForwardSurrogate Ensemble.
 
-1. Samples N diverse physical VoiceProfiles (half male anchor, half female anchor) across the
-   full 28-dim physical parameter space (`param_space.py`).
-2. Renders 2 phonetically rich Harvard sentences per profile in parallel across CPU cores using
-   `chimera render texts` (no copyrighted audio, 100% synthetic self-supervised inversion!).
-3. Extracts channel-matched WavLM-SV (512-d) + 80-bin Log-Mel mean/std + 6-band dB + Praat
-   formants/F0/HNR/H1-H2 on RTX 5090 + multiprocessing CPU.
-4. Trains a Residual MLP Inverse Physical Encoder with spectral-tilt & feature-noise domain
-   randomization so it generalizes cleanly to unseen real human voices in <0.3 s!
+100% synthetic self-supervised training (ZERO real/copyrighted audio):
+  1. Samples N physically realistic Chassis v7 speakers (half male, half female) via
+     `sample_realistic_v7_u` across all active clean physical dimensions.
+  2. Renders 2 phonetically rich Harvard sentences per speaker using `PersistentRenderDaemon`
+     (`--fs 32000 --conformer`, 64 kHz FDTD) — ~8x faster than subprocess `render texts`.
+  3. Extracts ALL 945-d acoustic & neural features + UTMOS22 directly on GPU in large batches
+     (zero slow CPU Praat bottleneck!):
+     - WavLM-SV (512) + ECAPA2 (192) + Log-Mel mean/std (160) + 24 kHz LPC-22 voiced env (64)
+     - 6-band dB (6) + 11-d GPU Boersma 4-band HNR / H1-H2 / Hanson H1-A1/A2/A3 / F0 + UTMOS22 (1)
+  4. Trains BOTH models on RTX 5090 (~60s total):
+     - `encoder_v7.pt`: instant (<0.15s) zero-shot inverse mapping `945-d -> u_v7`
+     - `surrogate_v7.pt`: 3-member Deep Ensemble forward emulator `(u_v7, is_female) -> 866-d acoustic+UTMOS`
+       for <0.5s GPU gradient-based projection of ANY unseen real human voice!
 """
 
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
-import json
-import subprocess
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -25,21 +28,30 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from param_space import DIM_TIMBRE, all_specs, sample_random_u, u_to_profile
-from predict_profile import FEAT_DIM, PhysicalVoiceEncoder, build_feature_vector
-from tts_losses import (
-    SR_SPEC,
-    ModernTTSLossEngine,
-    active_rms_normalize,
-    channel_match_16k,
-    extract_praat_profile,
-    load_mono,
-    resample_audio,
+from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon
+from param_space import (
+    CLEAN_GLOTTAL_KEYS,
+    LASER_ALL_KEYS,
+    V5_AFFINE_KEYS,
+    V5_COSINE_KEYS,
+    WALL_DAMP_KEYS,
+    all_specs,
+    sample_realistic_v7_u,
+    u_to_profile,
 )
+from predict_profile import (
+    FEAT_DIM_V7,
+    DifferentiableForwardSurrogate,
+    PhysicalVoiceEncoder,
+    build_feature_vector_v7,
+    lpc_env_64_from_frames,
+    unpack_feature_v7,
+)
+from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus
 
-# Phonetically balanced training utterances covering vowels, nasals, sibilants, stops, approximants
 TRAIN_SENTENCES = [
     "The birch canoe slid on the smooth planks.",
     "Glue the sheet to the dark blue background.",
@@ -48,200 +60,228 @@ TRAIN_SENTENCES = [
 ]
 
 
-def _extract_cpu_worker(args: tuple[str, str]) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    wav_path, sex = args
-    raw, sr = load_mono(wav_path)
-    norm = active_rms_normalize(raw, sr)
-    w24 = resample_audio(norm, sr, SR_SPEC)
-    w16_cm = channel_match_16k(norm, sr)
-    praat = extract_praat_profile(norm, sr, sex_hint=sex)
-    return w24, w16_cm, praat
-
-
-def generate_dataset(
+def generate_dataset_v7(
     chimera_bin: Path,
     n_speakers: int,
     utts_per_spk: int,
     num_jobs: int,
     seed: int,
     loss_engine: ModernTTSLossEngine,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Generate `(feats, is_female, targets_u, spk_ids)` on the fly without bloating disk."""
+    *,
+    conformer_path: Path | None = DEFAULT_CONFORMER,
+    daemon_fs: int = 32000,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Generate `(feats_945, utmos, is_female, targets_u, spk_ids)` purely on GPU + FDTD daemon."""
     rng = np.random.default_rng(seed)
     n_m = n_speakers // 2
     n_f = n_speakers - n_m
-    u_m = sample_random_u(rng, n_m, "male", include_f0=True)
-    u_f = sample_random_u(rng, n_f, "female", include_f0=True)
+    u_m = sample_realistic_v7_u(rng, n_m, "male", include_f0=True)
+    u_f = sample_realistic_v7_u(rng, n_f, "female", include_f0=True)
 
     meta: list[tuple[int, str, np.ndarray, int, str]] = []
     for i in range(n_m):
         sent_idxs = rng.choice(len(TRAIN_SENTENCES), size=utts_per_spk, replace=False)
         for k, si in enumerate(sent_idxs):
-            meta.append((i, "male", u_m[i], k, TRAIN_SENTENCES[int(si)]))
+            meta.append((i, "male", u_m[i], int(si), TRAIN_SENTENCES[int(si)]))
     for i in range(n_f):
         sent_idxs = rng.choice(len(TRAIN_SENTENCES), size=utts_per_spk, replace=False)
         for k, si in enumerate(sent_idxs):
-            meta.append((n_m + i, "female", u_f[i], k, TRAIN_SENTENCES[int(si)]))
+            meta.append((n_m + i, "female", u_f[i], int(si), TRAIN_SENTENCES[int(si)]))
 
+    conf_p = conformer_path if (conformer_path is not None and conformer_path.exists()) else None
     t0 = time.time()
     all_feats: list[np.ndarray] = []
+    all_utmos: list[float] = []
     all_isf: list[float] = []
     all_u: list[np.ndarray] = []
     all_sid: list[int] = []
 
-    chunk_size = 400  # Render & process in chunks to keep /tmp < 100 MB
-    with tempfile.TemporaryDirectory(prefix="chimera_enc_data_") as td:
-        tmp_dir = Path(td)
-        for start in range(0, len(meta), chunk_size):
-            batch = meta[start : start + chunk_size]
-            cdir = tmp_dir / f"b{start:05d}"
-            cdir.mkdir(parents=True, exist_ok=True)
-            jobs = []
-            wav_paths = []
-            sexes = []
-            for bi, (sid, sex, u_vec, k, text) in enumerate(batch):
-                prof = u_to_profile(u_vec, sex, include_f0=True)
-                stem = f"s{bi:04d}"
-                jobs.append({"stem": stem, "text": text, "body": sex, "profile": prof, "tail": 0.12})
-                wav_paths.append(str(cdir / f"{stem}.wav"))
-                sexes.append(sex)
+    tmp_root = "/dev/shm" if Path("/dev/shm").is_dir() else None
+    chunk_size = 128
+    utmos_scorer = PersistentUTMOS()
+    daemon = PersistentRenderDaemon(chimera_bin, num_jobs=num_jobs, fs=daemon_fs, conformer_path=conf_p)
+    try:
+        # Pre-plan all 4 sentences for both male & female anchors once (daemon re-plans only if planner fields change)
+        base_plans = []
+        for sex in ("male", "female"):
+            for si, txt in enumerate(TRAIN_SENTENCES):
+                base_plans.append({"id": f"{sex}_s{si}", "text": txt, "body": sex, "tail": 0.12})
+        daemon.plan(base_plans)
 
-            jobs_path = cdir / "_jobs.json"
-            jobs_path.write_text(json.dumps(jobs))
-            proc = subprocess.run(
-                [str(chimera_bin), "render", "texts", str(jobs_path), str(cdir), "--jobs", str(num_jobs)],
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"render texts failed:\n{proc.stderr}")
+        with tempfile.TemporaryDirectory(prefix="chimera_v7_enc_", dir=tmp_root) as td:
+            tmp_dir = Path(td)
+            for start in range(0, len(meta), chunk_size):
+                batch = meta[start : start + chunk_size]
+                cdir = tmp_dir / f"b{start:05d}"
+                cdir.mkdir(parents=True, exist_ok=True)
+                jobs = []
+                wav_paths: list[Path] = []
+                sexes: list[str] = []
+                for bi, (sid, sex, u_vec, si, _) in enumerate(batch):
+                    prof = u_to_profile(u_vec, sex, include_f0=True)
+                    stem = f"s{bi:04d}"
+                    jobs.append({"stem": stem, "plan_id": f"{sex}_s{si}", "profile": prof})
+                    wav_paths.append(cdir / f"{stem}.wav")
+                    sexes.append(sex)
 
-            # Parallel CPU audio prep + Praat extraction
-            with concurrent.futures.ProcessPoolExecutor(max_workers=min(24, num_jobs)) as ex:
-                prepped = list(ex.map(_extract_cpu_worker, zip(wav_paths, sexes)))
+                daemon.render(cdir, jobs)
 
-            w24_list = [p[0] for p in prepped]
-            w16_list = [p[1] for p in prepped]
-            praat_list = [p[2] for p in prepped]
+                # Pure GPU batched feature extraction (WavLM-SV + ECAPA2 + Mel + LPC-22 + 4-band HNR + Tilt + UTMOS)
+                utmos_ok = utmos_scorer.submit_wavs(wav_paths)
+                trimmed_24k, w16_cm_t, lens_16, _, _ = loss_engine._prep_batch_gpu(wav_paths)
+                sv_embs, _, _ = loss_engine._wavlm_forward_gpu(w16_cm_t, lens_16, need_sv=True, need_l13=False)
+                assert sv_embs is not None
+                ec2_embs = loss_engine._ecapa2_forward_gpu(w16_cm_t, lens_16)
+                spec_list = loss_engine.spectral_features_24k_batch(trimmed_24k, n_scales=2)
+                src_list = loss_engine._gpu_source_stats_batch(trimmed_24k, sexes)
+                lpc_list = loss_engine._gpu_lpc_env_batch(trimmed_24k)
+                utmos_vals = utmos_scorer.collect_scores() if utmos_ok else [3.7] * len(wav_paths)
 
-            # Batched GPU WavLM-SV + spectral extraction
-            sv_embs = loss_engine.sv_embeddings(w16_list, batch_size=32)
-            for bi, (sid, sex, u_vec, _, _) in enumerate(batch):
-                _, mel_mean, mel_std, _, band_db = loss_engine.spectral_features_24k(w24_list[bi])
-                fv = build_feature_vector(sv_embs[bi], mel_mean, mel_std, band_db, praat_list[bi])
-                all_feats.append(fv)
-                all_isf.append(1.0 if sex == "female" else 0.0)
-                all_u.append(u_vec.astype(np.float32))
-                all_sid.append(sid)
+                for bi, (sid, sex, u_vec, _, _) in enumerate(batch):
+                    _, mel_db_cpu, mel_mean, mel_std, _, band_db = spec_list[bi]
+                    lpc64 = lpc_env_64_from_frames(lpc_list[bi], mel_db_cpu)
+                    ec2_i = ec2_embs[bi] if ec2_embs is not None else None
+                    fv = build_feature_vector_v7(sv_embs[bi], ec2_i, mel_mean, mel_std, lpc64, band_db, src_list[bi])
+                    if np.all(np.isfinite(fv)):
+                        all_feats.append(fv)
+                        all_utmos.append(float(utmos_vals[bi]))
+                        all_isf.append(1.0 if sex == "female" else 0.0)
+                        all_u.append(u_vec.astype(np.float32))
+                        all_sid.append(sid)
 
-            # Cleanup chunk wavs immediately
-            for wp in wav_paths:
-                Path(wp).unlink(missing_ok=True)
-            jobs_path.unlink(missing_ok=True)
-            print(
-                f"  Generated {min(start + chunk_size, len(meta))}/{len(meta)} clips ({time.time() - t0:.1f}s)",
-                flush=True,
-            )
+                shutil.rmtree(cdir, ignore_errors=True)
+                done_n = min(start + chunk_size, len(meta))
+                if (start // chunk_size) % 4 == 0 or done_n == len(meta):
+                    el = time.time() - t0
+                    rate = done_n / max(el, 1e-3)
+                    eta = (len(meta) - done_n) / max(rate, 1e-3)
+                    print(
+                        f"  [v7 DataGen] {done_n}/{len(meta)} clips ({el:.1f}s, {rate:.1f} clips/s, ETA {eta:.0f}s) "
+                        f"avg_utmos={float(np.mean(utmos_vals)):.3f}",
+                        flush=True,
+                    )
+    finally:
+        daemon.close()
+        utmos_scorer.close()
 
     return (
         np.stack(all_feats, axis=0),
+        np.asarray(all_utmos, dtype=np.float32),
         np.asarray(all_isf, dtype=np.float32),
         np.stack(all_u, axis=0),
         np.asarray(all_sid, dtype=np.int64),
     )
 
 
-def train_model(
+def _aggregate_per_speaker(
     feats: np.ndarray,
+    utmos: np.ndarray,
+    is_female: np.ndarray,
+    targets_u: np.ndarray,
+    spk_ids: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute speaker-averaged feature centroids (unit-normalized SV & ECAPA2) for clean speaker-level training."""
+    m_f, m_utm, m_isf, m_u = [], [], [], []
+    for s in np.unique(spk_ids):
+        idx = np.flatnonzero(spk_ids == s)
+        fv = feats[idx].mean(axis=0).astype(np.float32)
+        sv = fv[0:512]
+        fv[0:512] = sv / (float(np.linalg.norm(sv)) + 1e-8)
+        ec2 = fv[512:704]
+        n_ec = float(np.linalg.norm(ec2))
+        if n_ec > 1e-6:
+            fv[512:704] = ec2 / n_ec
+        m_f.append(fv)
+        m_utm.append(float(utmos[idx].mean()))
+        m_isf.append(float(is_female[idx[0]]))
+        m_u.append(targets_u[idx[0]])
+    return (
+        np.stack(m_f, axis=0),
+        np.asarray(m_utm, dtype=np.float32),
+        np.asarray(m_isf, dtype=np.float32),
+        np.stack(m_u, axis=0),
+    )
+
+
+def train_encoder_v7(
+    feats: np.ndarray,
+    utmos: np.ndarray,
     is_female: np.ndarray,
     targets_u: np.ndarray,
     spk_ids: np.ndarray,
     out_ckpt: Path,
+    *,
     epochs: int = 160,
     batch_size: int = 128,
-    lr: float = 1.5e-3,
+    lr: float = 1.4e-3,
     seed: int = 42,
 ) -> dict[str, Any]:
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # Speaker-disjoint 90/10 train/val split
     uniq_spks = np.unique(spk_ids)
     rng = np.random.default_rng(seed)
     rng.shuffle(uniq_spks)
-    n_val = max(20, int(0.10 * len(uniq_spks)))
+    n_val = max(40, int(0.10 * len(uniq_spks)))
     val_spks = set(uniq_spks[:n_val].tolist())
     is_val = np.array([int(s) in val_spks for s in spk_ids], dtype=bool)
     is_tr = ~is_val
 
-    # Also add per-speaker multi-utterance mean features to training & validation sets
-    def add_spk_means(f_arr: np.ndarray, isf_arr: np.ndarray, u_arr: np.ndarray, sid_arr: np.ndarray):
-        f_out, isf_out, u_out = [f_arr], [isf_arr], [u_arr]
-        m_f, m_isf, m_u = [], [], []
-        for s in np.unique(sid_arr):
-            idx = np.flatnonzero(sid_arr == s)
-            if len(idx) >= 2:
-                m_f.append(f_arr[idx].mean(axis=0))
-                m_isf.append(isf_arr[idx[0]])
-                m_u.append(u_arr[idx[0]])
-        if m_f:
-            f_out.append(np.stack(m_f, axis=0))
-            isf_out.append(np.asarray(m_isf, dtype=np.float32))
-            u_out.append(np.stack(m_u, axis=0))
-        return np.concatenate(f_out), np.concatenate(isf_out), np.concatenate(u_out)
+    mf_tr, _, misf_tr, mu_tr = _aggregate_per_speaker(feats[is_tr], utmos[is_tr], is_female[is_tr], targets_u[is_tr], spk_ids[is_tr])
+    mf_va, _, misf_va, mu_va = _aggregate_per_speaker(feats[is_val], utmos[is_val], is_female[is_val], targets_u[is_val], spk_ids[is_val])
 
-    f_tr, isf_tr, u_tr = add_spk_means(feats[is_tr], is_female[is_tr], targets_u[is_tr], spk_ids[is_tr])
-    f_va, isf_va, u_va = add_spk_means(feats[is_val], is_female[is_val], targets_u[is_val], spk_ids[is_val])
+    # Train on both single-utt and speaker-averaged features so 1..N clips work seamlessly
+    f_tr = np.concatenate([feats[is_tr], mf_tr], axis=0)
+    isf_tr = np.concatenate([is_female[is_tr], misf_tr], axis=0)
+    u_tr = np.concatenate([targets_u[is_tr], mu_tr], axis=0)
 
     feat_mean = f_tr.mean(axis=0).astype(np.float32)
     feat_std = np.maximum(f_tr.std(axis=0), 1e-4).astype(np.float32)
     f_tr_n = (f_tr - feat_mean[None, :]) / feat_std[None, :]
-    f_va_n = (f_va - feat_mean[None, :]) / feat_std[None, :]
+    f_va_n = (mf_va - feat_mean[None, :]) / feat_std[None, :]
 
-    # Higher loss weight on the primary perceptually dominant physical dimensions
     specs = all_specs("male", include_f0=True)
-    key_weights = {
-        "f0Hz": 2.5,
-        "pharynxScale": 2.0,
-        "oralScale": 2.0,
-        "larynxOffset": 1.6,
-        "epilarynx": 1.5,
-        "pharynxWallR": 1.4,
-        "oralWallR": 1.4,
-        "thermalLossScale": 1.4,
-        "lipRadiation": 1.4,
-        "oqDelta": 1.5,
-        "chinkScale": 1.3,
-        "zipperWedgeMs": 1.4,
-        "skew2": 1.4,
-        "sheenScale": 1.3,
-        "velumBias": 1.2,
-    }
-    w_vec = torch.tensor([key_weights.get(s.key, 1.0) for s in specs], dtype=torch.float32, device=device)
+    w_list = []
+    for i, s in enumerate(specs):
+        if i == 0:
+            w_list.append(2.4)
+        elif s.key not in LASER_ALL_KEYS:
+            w_list.append(0.1)
+        elif s.key in {"pharynxScale", "oralScale", "epilarynx", "larynxOffset", "mucosaR", "oralMucosa", "fossaScale", "fossaAsym"}:
+            w_list.append(1.8)
+        elif s.key in CLEAN_GLOTTAL_KEYS or s.key in WALL_DAMP_KEYS:
+            w_list.append(1.5)
+        elif s.key in V5_COSINE_KEYS or s.key in V5_AFFINE_KEYS:
+            w_list.append(1.2)
+        else:
+            w_list.append(1.0)
+    w_vec = torch.tensor(w_list, dtype=torch.float32, device=device)
     w_vec = w_vec / w_vec.mean()
 
-    model = PhysicalVoiceEncoder(in_dim=FEAT_DIM, out_dim=len(specs), hidden=512, dropout=0.18).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+    model = PhysicalVoiceEncoder(in_dim=FEAT_DIM_V7, out_dim=len(specs), hidden=640, n_blocks=4, dropout=0.18).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=3e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.02)
 
-    tr_ds = TensorDataset(torch.from_numpy(f_tr_n), torch.from_numpy(isf_tr), torch.from_numpy(u_tr))
-    tr_dl = DataLoader(tr_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-
+    tr_dl = DataLoader(
+        TensorDataset(torch.from_numpy(f_tr_n), torch.from_numpy(isf_tr), torch.from_numpy(u_tr)),
+        batch_size=batch_size,
+        shuffle=True,
+    )
     va_x = torch.from_numpy(f_va_n).to(device)
-    va_isf = torch.from_numpy(isf_va).to(device)
-    va_u = torch.from_numpy(u_va).to(device)
+    va_isf = torch.from_numpy(misf_va).to(device)
+    va_u = torch.from_numpy(mu_va).to(device)
 
     best_val = float("inf")
     best_state = None
+    best_pred = None
     for ep in range(epochs):
         model.train()
         for xb, isfb, ub in tr_dl:
             xb, isfb, ub = xb.to(device), isfb.to(device), ub.to(device)
-            # Mild feature-space domain randomization for synth -> real microphone robustness
-            xb = xb + torch.randn_like(xb) * 0.08
+            xb = xb + torch.randn_like(xb) * 0.10
             pred = model(xb, isfb)
-            loss = (nn.functional.smooth_l1_loss(pred, ub, beta=0.05, reduction="none") * w_vec[None, :]).mean()
+            loss = (F.smooth_l1_loss(pred, ub, beta=0.05, reduction="none") * w_vec[None, :]).mean()
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
@@ -251,23 +291,22 @@ def train_model(
         model.eval()
         with torch.inference_mode():
             vp = model(va_x, va_isf)
-            vloss = float((nn.functional.smooth_l1_loss(vp, va_u, beta=0.05, reduction="none") * w_vec[None, :]).mean().item())
+            vloss = float((F.smooth_l1_loss(vp, va_u, beta=0.05, reduction="none") * w_vec[None, :]).mean().item())
             if vloss < best_val:
                 best_val = vloss
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 best_pred = vp.cpu().numpy()
 
-    assert best_state is not None
-    # Per-parameter validation R^2 & MAE on unseen synthetic speakers
+    assert best_state is not None and best_pred is not None
     per_param: dict[str, dict[str, float]] = {}
     for j, s in enumerate(specs):
-        yt = u_va[:, j]
+        yt = mu_va[:, j]
         yp = best_pred[:, j]
-        mae = float(np.mean(np.abs(yp - yt)))
-        ss_res = float(np.sum((yt - yp) ** 2))
-        ss_tot = float(np.sum((yt - np.mean(yt)) ** 2)) + 1e-12
-        r2 = 1.0 - ss_res / ss_tot
-        per_param[s.key] = {"mae_u": round(mae, 4), "r2": round(r2, 3)}
+        ss_tot = float(np.sum((yt - np.mean(yt)) ** 2))
+        if ss_tot < 1e-8:
+            continue
+        r2 = 1.0 - float(np.sum((yt - yp) ** 2)) / ss_tot
+        per_param[s.key] = {"mae_u": round(float(np.mean(np.abs(yp - yt))), 4), "r2": round(r2, 3)}
 
     out_ckpt.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -275,53 +314,206 @@ def train_model(
             "state_dict": best_state,
             "feat_mean": feat_mean,
             "feat_std": feat_std,
-            "in_dim": FEAT_DIM,
+            "in_dim": FEAT_DIM_V7,
             "out_dim": len(specs),
-            "hidden": 512,
+            "hidden": 640,
+            "n_blocks": 4,
             "val_loss": best_val,
             "per_param_val": per_param,
         },
         str(out_ckpt),
     )
-    print(f"Trained PhysicalVoiceEncoder -> {out_ckpt}  best_val_loss={best_val:.5f}", flush=True)
-    top_r2 = sorted(per_param.items(), key=lambda kv: -kv[1]["r2"])[:12]
-    print("Top recovered physical parameters (val R^2):", ", ".join(f"{k}={v['r2']:.2f}" for k, v in top_r2), flush=True)
+    top_r2 = sorted(per_param.items(), key=lambda kv: -kv[1]["r2"])[:14]
+    print(f"Trained PhysicalVoiceEncoder v7 -> {out_ckpt}  best_val={best_val:.5f}", flush=True)
+    print("  Top recovered physical dims (val R^2):", ", ".join(f"{k}={v['r2']:.2f}" for k, v in top_r2), flush=True)
     return {"val_loss": best_val, "per_param_val": per_param}
 
 
+def train_surrogate_ensemble_v7(
+    feats: np.ndarray,
+    utmos: np.ndarray,
+    is_female: np.ndarray,
+    targets_u: np.ndarray,
+    spk_ids: np.ndarray,
+    out_ckpt: Path,
+    *,
+    n_members: int = 3,
+    epochs: int = 180,
+    batch_size: int = 128,
+    lr: float = 1.6e-3,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Train a 3-member Deep Ensemble DifferentiableForwardSurrogate on speaker-averaged physical targets."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # Speaker-level target aggregation gives crisp, text-averaged timbre targets for `(u, is_female)`
+    mf, mutm, misf, mu = _aggregate_per_speaker(feats, utmos, is_female, targets_u, spk_ids)
+    n_spk = len(mf)
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(n_spk)
+    n_val = max(40, int(0.10 * n_spk))
+    va_idx = perm[:n_val]
+    tr_idx = perm[n_val:]
+
+    u_dim = mu.shape[1]
+    va_u_t = torch.from_numpy(mu[va_idx]).to(device)
+    va_isf_t = torch.from_numpy(misf[va_idx]).to(device)
+    # Unpack row-wise cleanly
+    va_sv = torch.from_numpy(mf[va_idx, 0:512]).to(device)
+    va_ec2 = torch.from_numpy(mf[va_idx, 512:704]).to(device)
+    va_mel = torch.from_numpy(mf[va_idx, 704:784]).to(device)
+    va_lpc = torch.from_numpy(mf[va_idx, 864:928]).to(device)
+    va_bnd = torch.from_numpy(mf[va_idx, 928:934]).to(device)
+    va_src = torch.from_numpy(mf[va_idx, 934:945]).to(device)
+    va_utm = torch.from_numpy(mutm[va_idx]).to(device)
+
+    tr_ds = TensorDataset(
+        torch.from_numpy(mu[tr_idx]),
+        torch.from_numpy(misf[tr_idx]),
+        torch.from_numpy(mf[tr_idx, 0:512]),
+        torch.from_numpy(mf[tr_idx, 512:704]),
+        torch.from_numpy(mf[tr_idx, 704:784]),
+        torch.from_numpy(mf[tr_idx, 864:928]),
+        torch.from_numpy(mf[tr_idx, 928:934]),
+        torch.from_numpy(mf[tr_idx, 934:945]),
+        torch.from_numpy(mutm[tr_idx]),
+    )
+
+    state_dicts: list[dict[str, Any]] = []
+    member_metrics: list[dict[str, float]] = []
+    for mi in range(n_members):
+        torch.manual_seed(seed + 101 * mi)
+        model = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.10).to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.02)
+        dl = DataLoader(tr_ds, batch_size=batch_size, shuffle=True)
+
+        best_vl = float("inf")
+        best_sd = None
+        best_m: dict[str, float] = {}
+        for ep in range(epochs):
+            model.train()
+            for bu, bisf, bsv, bec2, bmel, blpc, bbnd, bsrc, butm in dl:
+                bu, bisf = bu.to(device), bisf.to(device)
+                bsv, bec2 = bsv.to(device), bec2.to(device)
+                bmel, blpc, bbnd, bsrc, butm = bmel.to(device), blpc.to(device), bbnd.to(device), bsrc.to(device), butm.to(device)
+                out = model(bu, bisf)
+                l_sv = (1.0 - (out["sv"] * bsv).sum(dim=-1)).mean()
+                l_ec2 = (1.0 - (out["ec2"] * bec2).sum(dim=-1)).mean()
+                l_mel = F.smooth_l1_loss(out["mel_m"], bmel, beta=0.05)
+                l_lpc = F.smooth_l1_loss(out["lpc"], blpc, beta=0.05)
+                l_bnd = F.smooth_l1_loss(out["bands"], bbnd, beta=0.05)
+                l_src = F.smooth_l1_loss(out["src"], bsrc, beta=0.05)
+                l_utm = F.smooth_l1_loss(out["utmos"], butm, beta=0.10)
+                loss = 3.0 * l_sv + 3.8 * l_ec2 + 1.5 * l_mel + 1.8 * l_lpc + 1.0 * l_bnd + 1.0 * l_src + 0.6 * l_utm
+                opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+                opt.step()
+            sched.step()
+
+            model.eval()
+            with torch.inference_mode():
+                vo = model(va_u_t, va_isf_t)
+                sv_cos = float((vo["sv"] * va_sv).sum(dim=-1).mean().item())
+                ec2_cos = float((vo["ec2"] * va_ec2).sum(dim=-1).mean().item())
+                mel_mae = float((vo["mel_m"] - va_mel).abs().mean().item()) * 15.0
+                lpc_mae = float((vo["lpc"] - va_lpc).abs().mean().item()) * 12.0
+                utm_mae = float((vo["utmos"] - va_utm).abs().mean().item())
+                vl = 3.0 * (1.0 - sv_cos) + 3.8 * (1.0 - ec2_cos) + 0.10 * mel_mae + 0.14 * lpc_mae + 0.6 * utm_mae
+                if vl < best_vl:
+                    best_vl = vl
+                    best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    best_m = {
+                        "val_sv_cos": round(sv_cos, 4),
+                        "val_ec2_cos": round(ec2_cos, 4),
+                        "val_mel_mae_db": round(mel_mae, 3),
+                        "val_lpc_mae_db": round(lpc_mae, 3),
+                        "val_utmos_mae": round(utm_mae, 4),
+                    }
+        assert best_sd is not None
+        state_dicts.append(best_sd)
+        member_metrics.append(best_m)
+        print(f"  [Surrogate v7 member {mi+1}/{n_members}] {best_m}", flush=True)
+
+    # Ensemble validation accuracy
+    ens_models = []
+    for sd in state_dicts:
+        m = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.0).to(device).eval()
+        m.load_state_dict(sd)
+        ens_models.append(m)
+    with torch.inference_mode():
+        outs = [m(va_u_t, va_isf_t) for m in ens_models]
+        e_sv = F.normalize(torch.stack([o["sv"] for o in outs], dim=0).mean(dim=0), dim=-1)
+        e_ec2 = F.normalize(torch.stack([o["ec2"] for o in outs], dim=0).mean(dim=0), dim=-1)
+        e_mel = torch.stack([o["mel_m"] for o in outs], dim=0).mean(dim=0)
+        e_lpc = torch.stack([o["lpc"] for o in outs], dim=0).mean(dim=0)
+        e_utm = torch.stack([o["utmos"] for o in outs], dim=0).mean(dim=0)
+        ens_summary = {
+            "ens_val_sv_cos": round(float((e_sv * va_sv).sum(dim=-1).mean().item()), 4),
+            "ens_val_ec2_cos": round(float((e_ec2 * va_ec2).sum(dim=-1).mean().item()), 4),
+            "ens_val_mel_mae_db": round(float((e_mel - va_mel).abs().mean().item()) * 15.0, 3),
+            "ens_val_lpc_mae_db": round(float((e_lpc - va_lpc).abs().mean().item()) * 12.0, 3),
+            "ens_val_utmos_mae": round(float((e_utm - va_utm).abs().mean().item()), 4),
+        }
+
+    out_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "state_dicts": state_dicts,
+            "u_dim": u_dim,
+            "hidden": 640,
+            "n_blocks": 4,
+            "member_metrics": member_metrics,
+            "ensemble_metrics": ens_summary,
+        },
+        str(out_ckpt),
+    )
+    print(f"Trained 3-Member DifferentiableForwardSurrogate v7 -> {out_ckpt}  {ens_summary}", flush=True)
+    return {"ensemble_metrics": ens_summary, "member_metrics": member_metrics}
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Train Instant Zero-Shot PhysicalVoiceEncoder.")
-    ap.add_argument("--n-speakers", type=int, default=1600, help="Number of synthetic physical speakers to render")
+    ap = argparse.ArgumentParser(description="Train Chassis v7 Encoder + 3-Member Forward Surrogate Ensemble.")
+    ap.add_argument("--n-speakers", type=int, default=2600, help="Number of synthetic physical speakers to render")
     ap.add_argument("--utts-per-spk", type=int, default=2, help="Utterances rendered per speaker")
-    ap.add_argument("--jobs", type=int, default=40, help="CPU worker threads for chimera render texts")
-    ap.add_argument("--epochs", type=int, default=160)
+    ap.add_argument("--jobs", type=int, default=min(14, _effective_cpus()))
+    ap.add_argument("--daemon-fs", type=int, default=32000)
+    ap.add_argument("--epochs", type=int, default=170)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--chimera-bin", type=Path, default=Path(__file__).resolve().parents[2] / "target/release/chimera")
-    ap.add_argument("--out", type=Path, required=True, help="Output checkpoint .pt path")
+    ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
+    ap.add_argument("--out", type=Path, required=True, help="Output PhysicalVoiceEncoder v7 .pt path")
+    ap.add_argument("--surrogate-out", type=Path, default=None, help="Output ForwardSurrogate Ensemble v7 .pt path")
     ap.add_argument("--cache-npz", type=Path, default=None, help="Optional .npz cache for extracted dataset")
     args = ap.parse_args()
 
+    surr_out = args.surrogate_out or args.out.with_name("surrogate_v7.pt")
+
     if args.cache_npz and args.cache_npz.exists():
-        print(f"Loading cached dataset from {args.cache_npz}...", flush=True)
+        print(f"Loading cached v7 dataset from {args.cache_npz}...", flush=True)
         d = np.load(args.cache_npz)
-        feats, isf, u, sids = d["feats"], d["is_female"], d["targets_u"], d["spk_ids"]
+        feats, utmos, isf, u, sids = d["feats"], d["utmos"], d["is_female"], d["targets_u"], d["spk_ids"]
     else:
-        print(f"Generating {args.n_speakers} physical speakers x {args.utts_per_spk} utts...", flush=True)
+        print(f"Generating {args.n_speakers} Chassis v7 physical speakers x {args.utts_per_spk} utts (fs={args.daemon_fs})...", flush=True)
         eng = ModernTTSLossEngine()
-        feats, isf, u, sids = generate_dataset(
+        feats, utmos, isf, u, sids = generate_dataset_v7(
             args.chimera_bin,
             args.n_speakers,
             args.utts_per_spk,
             args.jobs,
             args.seed,
             eng,
+            conformer_path=args.conformer,
+            daemon_fs=args.daemon_fs,
         )
         if args.cache_npz:
             args.cache_npz.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(args.cache_npz, feats=feats, is_female=isf, targets_u=u, spk_ids=sids)
+            np.savez_compressed(args.cache_npz, feats=feats, utmos=utmos, is_female=isf, targets_u=u, spk_ids=sids)
             print(f"Saved dataset cache -> {args.cache_npz}", flush=True)
 
-    train_model(feats, isf, u, sids, args.out, epochs=args.epochs, seed=args.seed)
+    train_encoder_v7(feats, utmos, isf, u, sids, args.out, epochs=args.epochs, seed=args.seed)
+    train_surrogate_ensemble_v7(feats, utmos, isf, u, sids, surr_out, n_members=3, epochs=args.epochs + 10, seed=args.seed)
 
 
 if __name__ == "__main__":

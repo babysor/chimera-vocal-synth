@@ -84,6 +84,9 @@ pub struct GlottisParams {
     pub f0_anchor: f64,
     /// Cycle-to-cycle return-phase mucosal slope micro-jitter (`0.0..0.35`; 0 = bit-identical default).
     pub return_jitter: f64,
+    /// Opening-phase raised-cosine curvature exponent (`0.55..1.65`; 1.0 = bit-identical default).
+    /// Sculpting `<1.0` broadens opening (`+H1`), `>1.0` sharpens opening (`+H2/H3`) in `0–1.5 kHz`.
+    pub open_skew: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -118,6 +121,7 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     f0_tilt_couple: 0.0,
     f0_anchor: 110.0,
     return_jitter: 0.0,
+    open_skew: 1.0,
 };
 
 #[derive(Clone, Debug)]
@@ -166,6 +170,7 @@ pub struct ParametricGlottis {
     zip_sharp: f64,
     zip_slope_end: f64,
     zip_post: f64,
+    zip_open_skew: f64,
     dp_acc: f64,
     dp_cnt: u32,
     dp_cycle: f64,
@@ -214,6 +219,7 @@ impl ParametricGlottis {
             zip_sharp: 0.78,
             zip_slope_end: 0.5 * PI * 0.78,
             zip_post: 0.0,
+            zip_open_skew: 1.0,
             dp_acc: 0.0,
             dp_cnt: 0,
             dp_cycle: 6.4 * CM_H2O,
@@ -418,23 +424,24 @@ impl ParametricGlottis {
         // so the spectral rolloff knee f_c ≈ 0.44 / zip_ms stays invariant across Male 85–130 Hz & Female 165–220 Hz!
         let dyn_zip = 1.0 + p.dp_couple * (0.65 * dp_drop - 0.15 * dp_lift) + p.onset_couple * (0.55 * v_soft);
         let dyn_fil = 1.0 + p.dp_couple * (0.50 * dp_drop - 0.12 * dp_lift) + p.onset_couple * (0.45 * v_soft);
-        let mut zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd) * js_max(0.50, dyn_zip), 0.04, 0.75);
-        let mut fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta) * js_max(0.50, dyn_fil), 0.02, 0.35);
+        let mut zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd) * js_max(0.50, dyn_zip), 0.04, 1.30);
+        let mut fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta) * js_max(0.50, dyn_fil), 0.02, 0.85);
         if tc != 0.0 {
-            zip_ms = clamp(zip_ms * clamp(1.0 - 0.40 * tc, 0.50, 1.75), 0.04, 0.75);
-            fil_ms = clamp(fil_ms * clamp(1.0 - 0.50 * tc, 0.45, 1.85), 0.02, 0.35);
+            zip_ms = clamp(zip_ms * clamp(1.0 - 0.40 * tc, 0.50, 1.75), 0.04, 1.30);
+            fil_ms = clamp(fil_ms * clamp(1.0 - 0.50 * tc, 0.45, 1.85), 0.02, 0.85);
         }
         if p.return_jitter > 0.0 {
             let rj = clamp(self.ret_rng.gauss() * p.return_jitter, -0.45, 0.55);
-            zip_ms = clamp(zip_ms * (1.0 + 0.70 * rj), 0.04, 0.75);
-            fil_ms = clamp(fil_ms * (1.0 + 1.00 * rj), 0.02, 0.35);
+            zip_ms = clamp(zip_ms * (1.0 + 0.70 * rj), 0.04, 1.30);
+            fil_ms = clamp(fil_ms * (1.0 + 1.00 * rj), 0.02, 0.85);
         }
-        let zip_ph = clamp(f0_ref * zip_ms * 1e-3, 0.004, 0.12);
-        let eps_ph = clamp(f0_ref * fil_ms * 1e-3, 0.002, 0.06);
+        let zip_ph = clamp(f0_ref * zip_ms * 1e-3, 0.004, 0.28);
+        let eps_ph = clamp(f0_ref * fil_ms * 1e-3, 0.002, 0.24);
 
         self.zip_sharp = sharp;
         self.zip_slope_end = slope_end;
         self.zip_post = clamp(p.posterior_gap, 0.0, 0.12);
+        self.zip_open_skew = clamp(p.open_skew, 0.55, 1.65);
 
         for i in 0..4 {
             let oq_i = clamp(oq_mean + zip_ph * (GL_Y[i] - 0.5), 0.25, 0.95);
@@ -474,10 +481,12 @@ impl ParametricGlottis {
         let post = self.zip_post;
 
         let mut area = 0.0;
+        let open_skew = self.zip_open_skew;
         for i in 0..4 {
             let tp = self.zip_tp[i];
             let p_i = if ph < tp {
-                0.5 - 0.5 * cos(PI * ph * self.zip_inv_tp[i])
+                let b = 0.5 - 0.5 * cos(PI * ph * self.zip_inv_tp[i]);
+                if open_skew == 1.0 { b } else { pow(js_max(0.0, b), open_skew) }
             } else {
                 let u = (ph - tp) * self.zip_inv_tc[i];
                 let raw = if u <= 1.0 {

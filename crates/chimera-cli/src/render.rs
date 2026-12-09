@@ -529,8 +529,12 @@ fn say_phrases_with_profile_and_conformer(
             accent: accent_opt,
             english_speech,
             vowel_affine: clamped_prof.as_ref().and_then(|p| p.vowel_affine()),
+            phone_shift: clamped_prof.as_ref().and_then(|p| p.phone_shift.clone()),
             f0_decl: clamped_prof.as_ref().and_then(|p| p.f0_decl),
             vowel_dur_scale: clamped_prof.as_ref().and_then(|p| p.vowel_dur_scale),
+            artic_speed: clamped_prof.as_ref().and_then(|p| p.artic_speed),
+            overlap: clamped_prof.as_ref().and_then(|p| p.overlap),
+            velum_coart: clamped_prof.as_ref().and_then(|p| p.velum_coart),
             ..Default::default()
         })?,
     );
@@ -942,8 +946,12 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let needs_replan = mix != cached.mix
                                     || clamped.as_ref().is_some_and(|p| {
                                         p.vowel_affine().is_some()
+                                            || p.phone_shift.as_ref().is_some_and(|m| !m.is_empty())
                                             || p.f0_decl.is_some()
                                             || p.vowel_dur_scale.is_some()
+                                            || p.artic_speed.is_some()
+                                            || p.overlap.is_some()
+                                            || p.velum_coart.is_some()
                                             || p.end_breath.is_some()
                                             || p.f0_gain.is_some()
                                             || (cached.align.rate.is_none() && p.rate.is_some())
@@ -967,8 +975,12 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         accent: accent_eff,
                                         english_speech: true,
                                         vowel_affine: p.and_then(|x| x.vowel_affine()),
+                                        phone_shift: p.and_then(|x| x.phone_shift.clone()),
                                         f0_decl: p.and_then(|x| x.f0_decl),
                                         vowel_dur_scale: p.and_then(|x| x.vowel_dur_scale),
+                                        artic_speed: p.and_then(|x| x.artic_speed),
+                                        overlap: p.and_then(|x| x.overlap),
+                                        velum_coart: p.and_then(|x| x.velum_coart),
                                         ..Default::default()
                                     }) {
                                         Ok(o) => o,
