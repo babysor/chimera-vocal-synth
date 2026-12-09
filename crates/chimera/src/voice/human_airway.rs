@@ -170,6 +170,12 @@ const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.10;
 const SPOKEN_THERMAL_G: f64 = 3.6e-5;
 const SPOKEN_THERMAL_HZ: f64 = 2800.0;
 const SPOKEN_TRACHEA_RAD: f64 = 0.18;
+/// Non-radiated pharyngeal mucosal resonator (~650 Hz, Q = 0.9, R = 10000 dyn·s/cm³):
+/// bypasses the cheek wall's 1/(2ωm) inertance cap to damp the 500–1000 Hz F1 boom
+/// while keeping 2–4 kHz clarity and leaving singing/default voices bit-identical.
+const SPOKEN_MUCOSA_HZ: f64 = 650.0;
+const SPOKEN_MUCOSA_Q: f64 = 0.9;
+const SPOKEN_MUCOSA_R: f64 = 10000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseGains {
@@ -518,11 +524,16 @@ impl HumanAirway {
             self.net.set_port_target(self.sphenoid_port, SPOKEN_SPHENOID_PORT_AREA * k2);
             self.net.set_thermal_loss(SPOKEN_THERMAL_G, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
             self.net.set_tube_wall_radiation(self.trachea, SPOKEN_TRACHEA_RAD);
+            let w = 2.0 * PI * SPOKEN_MUCOSA_HZ;
+            let m = SPOKEN_MUCOSA_Q * SPOKEN_MUCOSA_R / w;
+            let k = m * w * w;
+            self.net.set_mucosa(&[self.pharynx], m, SPOKEN_MUCOSA_R, k);
         } else {
             self.net.set_branch_active(self.vallecula_port, false);
             self.net.set_branch_active(self.sphenoid_port, false);
             self.net.set_thermal_loss(0.0, 0.0, &[]);
             self.net.set_tube_wall_radiation(self.trachea, 0.0);
+            self.net.set_mucosa(&[], 0.0, 0.0, 0.0);
         }
     }
 

@@ -403,6 +403,15 @@ pub struct AirwayNetwork {
     sheen_lp_coef: f64,
     sheen_hp_coef: f64,
     sheen_rng: Rng,
+    /// Parallel non-radiated mucosal resonator on selected nodes (off = skipped in step).
+    /// Bypasses the cheek wall's 1/(2ωm) inertance cap to selectively damp 500–1000 Hz F1.
+    muc_on: bool,
+    muc_m: f64,
+    muc_r: f64,
+    muc_k: f64,
+    muc_node: Vec<bool>,
+    muc_y: Vec<f64>,
+    muc_v: Vec<f64>,
     /// last output sample (radiated pressure derivative)
     pub out: f64,
 }
@@ -526,6 +535,13 @@ impl AirwayNetwork {
             sheen_lp_coef: 0.0,
             sheen_hp_coef: 0.0,
             sheen_rng: Rng::new(0x5eed_2342),
+            muc_on: false,
+            muc_m: 0.0,
+            muc_r: 0.0,
+            muc_k: 0.0,
+            muc_node: Vec::new(),
+            muc_y: Vec::new(),
+            muc_v: Vec::new(),
             out: 0.0,
         }
     }
@@ -689,6 +705,9 @@ impl AirwayNetwork {
         self.branch_active = vec![true; b];
         self.th_node = vec![false; n];
         self.th_p = zf(n);
+        self.muc_node = vec![false; n];
+        self.muc_y = zf(n);
+        self.muc_v = zf(n);
         let mut degree = vec![0usize; n];
         for j in 0..b {
             degree[self.b_a[j]] += 1;
@@ -879,6 +898,40 @@ impl AirwayNetwork {
     /// Current passive thermal wall conductance per cm² (0 = disabled).
     pub fn thermal_loss(&self) -> f64 {
         self.th_g
+    }
+
+    /// Second yielding-wall mucosal resonator on `tubes` (mass, resistance, stiffness per unit
+    /// area). Not added to skin radiation; only draws acoustic volume velocity out of the tract.
+    /// Non-positive parameters disable it and clear state. No allocation after `finalize`.
+    pub fn set_mucosa(&mut self, tubes: &[Tube], m: f64, r: f64, k: f64) {
+        assert!(self.finalized, "network not finalized");
+        self.muc_node.fill(false);
+        self.muc_y.fill(0.0);
+        self.muc_v.fill(0.0);
+        if m > 0.0 && r > 0.0 && k > 0.0 {
+            for t in tubes {
+                for i in 0..t.n {
+                    let node = t.node(i);
+                    if node < self.muc_node.len() {
+                        self.muc_node[node] = true;
+                    }
+                }
+            }
+            self.muc_m = m;
+            self.muc_r = r;
+            self.muc_k = k;
+            self.muc_on = true;
+        } else {
+            self.muc_on = false;
+            self.muc_m = 0.0;
+            self.muc_r = 0.0;
+            self.muc_k = 0.0;
+        }
+    }
+
+    /// Whether the secondary mucosal wall resonator is active.
+    pub fn mucosa_active(&self) -> bool {
+        self.muc_on
     }
 
     /// Viscous-loss multiplier of one tube. Every section, or `None` if they differ.
@@ -1141,7 +1194,7 @@ impl AirwayNetwork {
 
     /// How many of the states `flush_tiny` looks after are denormal (for tests: none should be).
     pub fn denormal_states(&self) -> usize {
-        let per_node = [&self.p, &self.wall_v, &self.wall_y, &self.vol_src1, &self.vol_src2, &self.th_p];
+        let per_node = [&self.p, &self.wall_v, &self.wall_y, &self.vol_src1, &self.vol_src2, &self.th_p, &self.muc_y, &self.muc_v];
         let per_branch = [&self.u, &self.mom, &self.rad_ul, &self.rad_u];
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
@@ -1166,6 +1219,8 @@ impl AirwayNetwork {
             tiny(&mut self.vol_src1[k]);
             tiny(&mut self.vol_src2[k]);
             tiny(&mut self.th_p[k]);
+            tiny(&mut self.muc_y[k]);
+            tiny(&mut self.muc_v[k]);
         }
         for j in 0..self.n_branches {
             tiny(&mut self.u[j]);
@@ -1220,6 +1275,10 @@ impl AirwayNetwork {
             self.wall_v[k] = 0.0;
             if self.wall_y[k].abs() < 1e-12 {
                 self.wall_y[k] = 0.0;
+            }
+            self.muc_v[k] = 0.0;
+            if self.muc_y[k].abs() < 1e-12 {
+                self.muc_y[k] = 0.0;
             }
         }
         self.u.fill(0.0);
@@ -1495,6 +1554,26 @@ impl AirwayNetwork {
             wall_rad_sum += uw * self.wall_rad[k];
         }
 
+        // Non-radiated secondary pharyngeal mucosal resonator (damps 500–1000 Hz F1 boom).
+        if self.muc_on {
+            let m = self.muc_m;
+            let r = self.muc_r;
+            let kk = self.muc_k;
+            let den = m * inv_t + 0.5 * r;
+            let num_v = m * inv_t - 0.5 * r;
+            for k in 0..n {
+                if !self.muc_node[k] {
+                    continue;
+                }
+                let v = (num_v * self.muc_v[k] + self.p[k] - kk * self.muc_y[k]) / den;
+                self.muc_v[k] = v;
+                self.muc_y[k] += t * v;
+                let sa = if self.area[k] > min_a { self.sqrt_a[k] } else { sqrt(min_a) };
+                let uw = self.wall_perim[k] * sa * self.dx[k] * v;
+                self.flow_sum[k] -= uw;
+            }
+        }
+
         // 5) nodes (radiation loads handled semi-implicitly)
         let t2 = t * t;
         let mut rad_total = wall_rad_sum;
@@ -1761,5 +1840,7 @@ impl AirwayNetwork {
         self.rad_prev_total = 0.0;
         self.nose_lp = 0.0;
         self.th_p.fill(0.0);
+        self.muc_y.fill(0.0);
+        self.muc_v.fill(0.0);
     }
 }

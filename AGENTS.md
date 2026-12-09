@@ -108,7 +108,7 @@ and the CLI) under a React UI. See the README.
 - **Connected English reading applies anticipatory and carryover velar nasal coarticulation (`velum-ant` `0.12` / `velum-car` `0.09`, strength `1.6`) on non-rhotic vowels adjacent to `/m n ŋ/`**
   (leaving native nasal `0.45` aperture, `before_fricative` velum seals, rhotic `/ɝ ɚ/`, typed IPA, singing, live notes, citation `word()`, and explicitly nasalized vowels untouched). Check with
   `cargo test -p chimera --test english connected_english_reading_adds_velar_nasal_coarticulation`.
-- **Spoken English uses the voicing-gated pitch-synchronous Birkholz–Titze dynamic zipper glottis (ΔP + onset/offset + low-OQ tail creak), B1 soft-tissue walls, an open 3.8 kHz nasal cavity (no nasal pressure cut), epiglottic vallecula + sphenoid sinus side cavities, passive RC viscothermal wall loss (>2.8 kHz), trachea/chest wall radiation, +5.5% acoustic pharynx length, and voiceless stop release burst compensation**
+- **Spoken English uses the voicing-gated pitch-synchronous Birkholz–Titze dynamic zipper glottis (ΔP + onset/offset + low-OQ tail creak), B1 soft-tissue walls, a non-radiated 650 Hz pharyngeal mucosal resonator (`R = 10000`, `Q = 0.9`), an open 3.8 kHz nasal cavity (no nasal pressure cut), epiglottic vallecula + sphenoid sinus side cavities, passive RC viscothermal wall loss (>2.8 kHz), trachea/chest wall radiation, +5.5% acoustic pharynx length, and voiceless stop release burst compensation**
   (keeping `set_spoken_english(false)` — singing, beatbox, creatures, oral consonant geometry, and `1/k³` turbulence scaling — bit-identical to the constructor default). Check with
   `cargo test -p chimera --test voice_source` and `cargo test -p chimera --test fricative_spectra`.
 
