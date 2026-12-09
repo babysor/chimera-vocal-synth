@@ -6350,5 +6350,25 @@ Continuing directly on the `b6a911f` 650 Hz pharyngeal mucosal resonator physics
   - **`MultiScaleFiLMPLBertNet` 7-block Post-LN without warmup**: collapsed during pretraining (`dur r=0.17`); replaced by warmup-stabilized `G448_K11` (`d=448, b=5, k=11`, `tsp br r=0.7241`).
 - **Verification**: `cargo test -p chimera --test conformer --test engine` (`4 + 7 = 11` passed, 0 failed); `bun run wasm` (`1.98 MB`); `bun test tests --timeout 30000` (`138/138` pass across 22 files, `203,927` assertions, WASM `CHCF0002` `planPhrases` `95.5 ms`); `bun run typecheck && bun run build` (0 errors, built in 477 ms).
 
+## Spoken English — Track B Round 10 Zero-Mean Vowel Duration Time-Warp & Pure-Rust `CHCF0002` Clean/Noise WER Breakthrough (kept for Pure-Rust)
+
+Following Round 8's discovery that net utterance shortening (`~3–5%`) was the sole cause of UTMOS drops when applying neural duration predictions, Round 10 tested **duration-weighted zero-mean vowel duration contrast** (`a_dur_zm`, subtracting the utterance's vowel-duration-weighted mean log-scale so total utterance length stays `~1.000x` and all consonants stay exact `1.000x`), sex-specific macro-F0 quintile caps, and gentler spline/F0 gains on the `3.56 MB` pure-Rust `CHCF0002` student.
+
+- **Kept upgrade (`crates/chimera/src/phonetics/conformer.rs`, zero extra model bytes, single-pass `~95 ms` WASM)**:
+  - Implemented monotonic piecewise-linear `apply_plan_time_warp` directly inside `conformer.rs` (zero touches to `planner.rs` or `mod.rs`), leaving initial breath leads, pauses, consonant closures/releases/VOT, and trailing fades at exact `1.000x` slope while smoothly applying duration-weighted zero-mean vowel multipliers (`a_dur_zm = 0.35`, clamped `[0.78, 1.28]` with physical floors `95/75/45 ms` and `230 ms` cap) from `CHCF0002`'s existing `head_dur` before sampling baseline F0, F0 knots, 7-ch vowel splines, and the 25 ms statement-final carrier breath taper.
+  - Calibrated `ProsodyConfig::default()` for `CHCF0002` (`a_dur_zm = 0.35`, `a_f0 = 0.54`, `f0_gain = 1.12`, `post_ac_gain = 1.06`, `a_art = 0.22`, `g_ex = 0.14`, `dc_ex = 0.12`, `end_br = 0.84`).
+- **Stage 2 unseen confirmation on `b6a911f` (170 utterances: Subset-A 80 + D60 + Rep30)**:
+  - **Old Pure-Rust `CHCF0002` (`62bec5b`)**: Subset-A `3.8413` (`5.15%`), D60 `3.6859` (`7.19%` Cln / `20.72%` SSN+5 / `40.72%` Bab+5), Rep30 `3.7220` (`4.62%` Cln / `17.34%` SSN+5 / `33.82%` Bab+5 / HuBERT `-1.004 / -0.083 / -0.039`).
+  - **NEW Pure-Rust `CHCF0002 + Zero-Mean Vowel Timing` (`R10_C256_ZM35_CLN`, deployed)**:
+    - Subset-A `3.8394` (`Held 3.8064`, WER `5.15% → 4.98%`),
+    - **D60 `3.6982` (`+0.0123`)** @ **`5.04%` Cln (`-2.15 pp`, beats 0-weight trunk `5.32%`!)** / **`20.00%` SSN+5 (all-time record!)** / **`36.69%` Bab+5 (`-4.03 pp`, shatters all-time record!)**,
+    - **Rep30 `3.7162`** @ **`3.47%` Cln (`-1.15 pp`, all-time record!)** / `19.08%` SSN+5 / **`31.21%` Bab+5 (`-2.61 pp`)** / **HuBERT `-0.979 / +0.083 / +0.174` (beats real humans on both SSN+5 and Bab+5!)**,
+    - `EndVQ` improved `0.710 → 0.650`.
+- **Ruled out for Live GPU server in Round 10 (kept existing `G512_R6 + G384_R7` live champion unchanged)**:
+  - Zero-mean vowel duration on the sharper PL-BERT GPU ensembles (`R10_GPU_ZM35` hit new all-time Subset-A `3.8612 @ 3.65%` and Rep30 SSN+5 `14.45%`; `R10_GPU_ZM35_FC30` hit `3.49%` SA WER and `MacroF0 0.136`; `R10_GPU_ZM35_UB035` hit `D60 3.7033`), **but** all GPU zero-mean variants (`ZM22/ZM28/ZM35`, 2-way & 3-way) traded `+2.6..+11.3 pp` on Rep30 Bab+5 (`31.50% → 34.10–42.77%`), so the live GPU server stays on the proven `G512_R6 + G384_R7` (`end_br = 0.84`) champion while `apply_external_override` exposes `seg_dur_muls` cleanly for future Babble-safe rhythm models.
+  - Male concave mid-phrase F0 sag (`F0_MF_ARC` / `F0_MF_STR`): dropped Subset-A UTMOS `-0.024..-0.026` and hurt TSP `0.549 → 0.591–0.600`.
+- **Verification**: `cargo test -p chimera --test conformer --test engine` (`5 + 7 = 12` passed, 0 failed); `bun run wasm && bun test tests --timeout 30000` (`138/138` pass, WASM `planPhrases` `95.3 ms`); `bun run typecheck && bun run build` (0 errors).
+
+
 
 

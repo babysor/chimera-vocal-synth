@@ -847,7 +847,7 @@ impl ConformerModel {
         text_has_q: bool,
         cfg: &ProsodyConfig,
     ) -> bool {
-        let (cat, cont, flat) = encode_english_phrases(phrases, plan, is_female);
+        let (cat, cont, mut flat) = encode_english_phrases(phrases, plan, is_female);
         if flat.is_empty() {
             return false;
         }
@@ -861,6 +861,66 @@ impl ConformerModel {
             });
         if n_words <= 3 || (cfg.q_guard && has_q) {
             return false;
+        }
+
+        let (preds, extras) = self.predict_encoded_full(&cat, &cont);
+
+        // Optional duration-weighted zero-mean vowel timing contrast (preserves ~1.000x total
+        // utterance duration and exact 1.000x consonant durations; refreshes flat t0/t1 before F0/splines).
+        if cfg.a_dur_zm > 0.0 && !plan.segments.is_empty() {
+            let mut v_idx = Vec::new();
+            for (i, s) in flat.iter().enumerate() {
+                if s.is_vowel {
+                    v_idx.push(i);
+                }
+            }
+            if v_idx.len() >= 3 {
+                let mut w_sum = 0.0f64;
+                let mut wl_sum = 0.0f64;
+                for &i in &v_idx {
+                    let bd = (flat[i].t1 - flat[i].t0).max(0.02);
+                    let dl = cfg.a_dur_zm * (preds[i][3] as f64);
+                    w_sum += bd;
+                    wl_sum += bd * dl;
+                }
+                let mean_log = wl_sum / w_sum.max(1e-6);
+                let mut seg_muls = vec![1.0f64; plan.segments.len()];
+                let mut si = 0usize;
+                for (i, s) in flat.iter().enumerate() {
+                    let n_sub = if s.is_diph { 2 } else { 1 };
+                    if s.is_vowel {
+                        let bd = (s.t1 - s.t0).max(0.015);
+                        let dl = (cfg.a_dur_zm * (preds[i][3] as f64) - mean_log).clamp(-0.18, 0.22);
+                        let mut sc = crate::math::exp(dl);
+                        let fl = if s.is_diph {
+                            0.095
+                        } else if s.stress > 0 {
+                            0.075
+                        } else {
+                            0.045
+                        };
+                        sc = sc.clamp(fl / bd, 0.230 / bd).clamp(0.78, 1.28);
+                        for k in 0..n_sub {
+                            if si + k < seg_muls.len() {
+                                seg_muls[si + k] = sc;
+                            }
+                        }
+                    }
+                    si += n_sub;
+                }
+                apply_plan_time_warp(plan, &seg_muls);
+                // Refresh flat segment bounds from warped plan
+                let mut si = 0usize;
+                for s in flat.iter_mut() {
+                    let n_sub = if s.is_diph { 2 } else { 1 };
+                    if si < plan.segments.len() {
+                        s.t0 = plan.segments[si].t0;
+                        let end_i = (si + n_sub - 1).min(plan.segments.len() - 1);
+                        s.t1 = plan.segments[end_i].t1;
+                    }
+                    si += n_sub;
+                }
+            }
         }
 
         // Sample baseline F0 on the 10 ms grid (identical to dumped `f0Frames`)
@@ -889,8 +949,6 @@ impl ConformerModel {
         } else {
             base_f0
         };
-
-        let (preds, extras) = self.predict_encoded_full(&cat, &cont);
 
         // Linear slope-vs-accent detrend across voiced sonorants
         let mut son_ts = Vec::new();
@@ -1466,18 +1524,19 @@ pub struct ProsodyConfig {
     pub dc_keep: f64,
     pub g_ex: f64,
     pub dc_ex: f64,
+    pub a_dur_zm: f64,
 }
 
 impl Default for ProsodyConfig {
     fn default() -> Self {
         Self {
-            a_f0: 0.58,
+            a_f0: 0.54,
             a_f0_str: Some(0.34),
             a_macro: Some(0.78),
             macro_sigma_s: 0.26,
             slope_gain: 0.66,
-            f0_gain: 1.16,
-            post_ac_gain: 1.10,
+            f0_gain: 1.12,
+            post_ac_gain: 1.06,
             f0_strength: 4.0,
             f0_dt: 0.010,
             q_guard: true,
@@ -1486,11 +1545,12 @@ impl Default for ProsodyConfig {
             use_mul_3pt: false,
             a_br: 0.0,
             end_br: 0.84,
-            a_art: 0.25,
+            a_art: 0.22,
             art_no_lip: true,
             dc_keep: 0.15,
-            g_ex: 0.18,
-            dc_ex: 0.15,
+            g_ex: 0.14,
+            dc_ex: 0.12,
+            a_dur_zm: 0.35,
         }
     }
 }
@@ -1841,6 +1901,8 @@ pub struct ExternalSegSpline {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalProsodyOverride {
     #[serde(default)]
+    pub seg_dur_muls: Option<Vec<f64>>,
+    #[serde(default)]
     pub f0_knots: Option<Vec<[f64; 2]>>,
     #[serde(default)]
     pub f0_strength: Option<f64>,
@@ -1850,6 +1912,78 @@ pub struct ExternalProsodyOverride {
     pub end_br: Option<f64>,
     #[serde(default)]
     pub has_q: bool,
+}
+
+/// Monotonic continuous piecewise-linear time warp of a [`Plan`] from per-segment duration multipliers.
+/// Keeps slopes at `1.0` outside scaled segments (preserving exact initial breath lead, pauses,
+/// consonant closures/releases, and trailing fade) while smoothly scaling vowels and shifting
+/// downstream segments and gestures rigidly.
+pub fn apply_plan_time_warp(plan: &mut Plan, seg_muls: &[f64]) {
+    let n = plan.segments.len();
+    if n == 0 || seg_muls.is_empty() {
+        return;
+    }
+    if !seg_muls.iter().take(n).any(|&m| (m - 1.0).abs() > 1e-6) {
+        return;
+    }
+    // Build strictly monotonic piecewise-linear knot map (t_old -> t_new)
+    let mut old_t: Vec<f64> = Vec::with_capacity(2 * n + 2);
+    let mut new_t: Vec<f64> = Vec::with_capacity(2 * n + 2);
+    let mut cur_old = 0.0f64;
+    let mut cur_new = 0.0f64;
+    old_t.push(0.0);
+    new_t.push(0.0);
+    for (i, seg) in plan.segments.iter().enumerate() {
+        let m = seg_muls.get(i).copied().unwrap_or(1.0).clamp(0.5, 2.0);
+        let t0 = seg.t0.max(cur_old);
+        if t0 > cur_old + 1e-9 {
+            cur_new += t0 - cur_old;
+            cur_old = t0;
+            old_t.push(cur_old);
+            new_t.push(cur_new);
+        }
+        let t1 = seg.t1.max(t0);
+        if t1 > cur_old + 1e-9 {
+            cur_new += (t1 - cur_old) * m;
+            cur_old = t1;
+            old_t.push(cur_old);
+            new_t.push(cur_new);
+        }
+    }
+    let warp = |t: f64| -> f64 {
+        if t <= 0.0 {
+            return t;
+        }
+        let last_i = old_t.len() - 1;
+        if t >= old_t[last_i] {
+            return new_t[last_i] + (t - old_t[last_i]);
+        }
+        let idx = old_t.partition_point(|&x| x <= t);
+        let j = idx.saturating_sub(1);
+        let x0 = old_t[j];
+        let x1 = old_t[j + 1];
+        let span = (x1 - x0).max(1e-12);
+        let frac = ((t - x0) / span).clamp(0.0, 1.0);
+        new_t[j] + frac * (new_t[j + 1] - new_t[j])
+    };
+
+    for seg in plan.segments.iter_mut() {
+        seg.t0 = warp(seg.t0);
+        seg.t1 = warp(seg.t1).max(seg.t0);
+    }
+    for g in plan.gestures.iter_mut() {
+        let wt0 = warp(g.t0);
+        let wt1 = warp(g.t1).max(wt0);
+        if g.ramp_in > 0.0 {
+            g.ramp_in = (wt0 - warp((g.t0 - g.ramp_in).max(0.0))).max(1e-4);
+        }
+        if g.ramp_out > 0.0 {
+            g.ramp_out = (warp(g.t1 + g.ramp_out) - wt1).max(1e-4);
+        }
+        g.t0 = wt0;
+        g.t1 = wt1;
+    }
+    plan.end = warp(plan.end);
 }
 
 /// Sample a plan's baseline F0 curve on the 10 ms grid (`t = 0.00, 0.01, ...`).
@@ -1866,10 +2000,13 @@ pub fn sample_plan_f0_frames(plan: &Plan, base_f0: f64) -> Vec<f64> {
     out
 }
 
-/// Apply an external neural prosody override (F0 spline + physically-clamped 7-ch vowel splines +
-/// statement-final breath taper) directly onto a planned utterance.
+/// Apply an external neural prosody override (optional time warp + F0 spline + physically-clamped
+/// 7-ch vowel splines + statement-final breath taper) directly onto a planned utterance.
 pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
     use crate::anatomy::human::{ArticKey, NEUTRAL};
+    if let Some(ref muls) = ov.seg_dur_muls {
+        apply_plan_time_warp(plan, muls);
+    }
     if let Some(ref f0k) = ov.f0_knots {
         if f0k.len() >= 2 {
             plan.gestures.retain(|g| !g.targets.has(ControlKey::F0));

@@ -190,3 +190,62 @@ fn chcf0002_provides_7ch_vowel_coarticulation_and_zero_auto_cut_head_pause() {
         "expected CHCF0002 7-ch vowel splines to modulate Root/Epilarynx"
     );
 }
+
+#[test]
+fn chcf0002_zero_mean_vowel_duration_preserves_total_length_and_consonants() {
+    let (model, g2p) = load_model_and_g2p();
+    let phrases = g2p.to_phrases("The birch canoe slid on the smooth planks.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let opts = PlanOptions {
+        body: BodyMix::MALE,
+        t0: 0.05,
+        f0: Some(84.5),
+        rate: Some(1.18),
+        english_speech: true,
+        ..Default::default()
+    };
+    let base_plan = plan_phrases(&inputs, &opts);
+    let mut zm_plan = base_plan.clone();
+    let applied = model.apply_english_prosody(&phrases, &mut zm_plan, false, 84.5, false, &ProsodyConfig::default());
+    assert!(applied);
+    assert_eq!(base_plan.segments.len(), zm_plan.segments.len());
+
+    // Total utterance length stays nearly identical (~1.000x, within ±3%)
+    let ratio = zm_plan.end / base_plan.end;
+    assert!(
+        (0.97..=1.03).contains(&ratio),
+        "zero-mean vowel timing must preserve total length: base={} zm={} ratio={ratio:.4}",
+        base_plan.end,
+        zm_plan.end
+    );
+
+    // Consonants keep exact 1.000x duration; vowels vary smoothly inside [0.78, 1.28]
+    let mut n_changed_v = 0usize;
+    for (bs, zs) in base_plan.segments.iter().zip(zm_plan.segments.iter()) {
+        let bd = (bs.t1 - bs.t0).max(1e-6);
+        let zd = (zs.t1 - zs.t0).max(1e-6);
+        let sc = zd / bd;
+        let is_v = bs.ipa.chars().next().is_some_and(|c| {
+            matches!(c, 'i' | 'ɪ' | 'e' | 'ɛ' | 'æ' | 'a' | 'ɑ' | 'ɒ' | 'ɔ' | 'o' | 'ʊ' | 'u' | 'ʌ' | 'ə' | 'ɚ' | 'ɝ' | 'ɨ' | 'ɐ')
+        });
+        if is_v {
+            assert!((0.77..=1.29).contains(&sc), "vowel {} scale out of range: {sc:.4}", bs.ipa);
+            if (sc - 1.0).abs() > 0.015 {
+                n_changed_v += 1;
+            }
+        } else {
+            assert!(
+                (sc - 1.0).abs() < 1e-4,
+                "consonant {} duration must stay exact 1.0x: base={bd:.5} zm={zd:.5} sc={sc:.5}",
+                bs.ipa
+            );
+        }
+    }
+    assert!(n_changed_v >= 2, "expected zero-mean vowel timing to modulate vowels (changed={n_changed_v})");
+    for g in &zm_plan.gestures {
+        assert!(g.t1 >= g.t0 && g.t0.is_finite() && g.t1.is_finite(), "invalid warped gesture {:?}", g.label_str());
+    }
+}

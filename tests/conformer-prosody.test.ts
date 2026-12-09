@@ -35,7 +35,7 @@ describe("pure-Rust CHCF0002 C256 neural prosody & phrasing in WASM", () => {
 
     expect(neuralPlan.gestures.some((g) => g.label === "ctrl-f0")).toBe(true);
     expect(neuralPlan.gestures.some((g) => g.targets.epilarynx !== undefined || g.targets.root !== undefined)).toBe(true);
-    expect(neuralPlan.end).toBeCloseTo(rulePlan.end, 6);
+    expect(Math.abs(neuralPlan.end / rulePlan.end - 1)).toBeLessThan(0.04);
 
     // Zero-auto-cut neural phrasing via Pure-Rust CHCF0002 HeadPause
     const rawLong = g2p.toPhrasesRaw("Additional usage beyond limits consumes Other Models quota or on-demand spend.");
