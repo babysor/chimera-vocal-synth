@@ -42,8 +42,8 @@ fn main() {
     let mut table = String::from("pub static ASSETS: &[(&str, &str, &[u8])] = &[\n");
     for f in &files {
         let rel = f.strip_prefix(&dist).unwrap().to_string_lossy().replace('\\', "/");
-        // the plugin's Rust does the lyrics, so the page never fetches the dictionary
-        if rel.ends_with(".map") || rel.starts_with("shows/") || rel == "data/cmudict.txt.gz" {
+        // the plugin's Rust does the lyrics, so the page never fetches the dictionary or web prosody weights
+        if rel.ends_with(".map") || rel.starts_with("shows/") || rel == "data/cmudict.txt.gz" || rel == "data/prosody-en.chcf.gz" {
             continue;
         }
         let _ = writeln!(table, "    ({:?}, {:?}, include_bytes!({:?})),", format!("/{rel}"), mime(&rel), f.canonicalize().unwrap().display().to_string());

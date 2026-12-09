@@ -76,23 +76,57 @@ export function skippedIpa(text: string): SkippedIpa {
 export class EnglishG2P {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
+  private prosodyLoading: Promise<void> | null = null;
+  private isProsodyLoaded = false;
 
   get loaded(): boolean {
     return this.isLoaded;
   }
 
-  /** Load the gzipped dictionary ("word\tPHONES" lines). */
-  load(url = "/data/cmudict.txt.gz"): Promise<void> {
-    if (this.isLoaded) return Promise.resolve();
-    if (this.loading) return this.loading;
-    this.loading = fetchGzText(url).then(
-      (text) => this.setDictionaryText(text),
+  get prosodyLoaded(): boolean {
+    return this.isProsodyLoaded;
+  }
+
+  /** Load the gzipped dictionary ("word\tPHONES" lines) and, if hosted alongside it, the pure-Rust
+   *  English prosody controller (`prosody-en.chcf.gz`). Missing prosody weights fall back quietly
+   *  to rule-based planning. */
+  load(url = "/data/cmudict.txt.gz", prosodyUrl = "/data/prosody-en.chcf.gz"): Promise<void> {
+    const dictDone = this.isLoaded
+      ? Promise.resolve()
+      : (this.loading ??= fetchGzText(url).then(
+          (text) => this.setDictionaryText(text),
+          (e) => {
+            this.loading = null; // allow a retry
+            throw e;
+          },
+        ));
+    const prosodyDone = this.loadProsody(prosodyUrl).catch(() => {});
+    return Promise.all([dictDone, prosodyDone]).then(() => undefined);
+  }
+
+  /** Load the gzipped pure-Rust CHCF0001 English prosody & coarticulation weights into WASM. */
+  loadProsody(url = "/data/prosody-en.chcf.gz"): Promise<void> {
+    if (this.isProsodyLoaded) return Promise.resolve();
+    if (this.prosodyLoading) return this.prosodyLoading;
+    this.prosodyLoading = fetchGzBytes(url).then(
+      (bytes) => this.setProsodyBytes(bytes),
       (e) => {
-        this.loading = null; // allow a retry
+        this.prosodyLoading = null;
         throw e;
       },
     );
-    return this.loading;
+    return this.prosodyLoading;
+  }
+
+  setProsodyBytes(bytes: Uint8Array): void {
+    call("enProsodyLoad", { b64: bytesToB64(bytes) });
+    this.isProsodyLoaded = true;
+  }
+
+  clearProsody(): void {
+    call("enProsodyClear");
+    this.isProsodyLoaded = false;
+    this.prosodyLoading = null;
   }
 
   setDictionaryText(text: string): void {
@@ -287,8 +321,8 @@ export function plannedCounts(ipa: string[]): number[] {
   return call("plannedCounts", { ipa });
 }
 
-export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number }[], options: PlanOptions): Plan {
-  return call("planPhrases", { phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause })), options });
+export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {
+  return call("planPhrases", { phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })), options });
 }
 
 export function planSong(notes: SungNote[], options: { body: BodyMix; bpm: number; t0: number; vibrato: number }): Plan {

@@ -1,0 +1,110 @@
+use std::io::Read;
+use std::path::Path;
+
+use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, BodyMix};
+use chimera::control::score::ControlKey;
+use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
+use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+use chimera::voice::human_voice::HumanVoice;
+use flate2::read::GzDecoder;
+
+fn load_gzip(rel: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let mut dec = GzDecoder::new(&raw[..]);
+    let mut out = Vec::new();
+    dec.read_to_end(&mut out).expect("gunzip");
+    out
+}
+
+fn load_model_and_g2p() -> (ConformerModel, EnglishG2P) {
+    let chcf = load_gzip("public/data/prosody-en.chcf.gz");
+    let model = ConformerModel::from_bytes(&chcf).expect("parse CHCF0001");
+    let dict = String::from_utf8(load_gzip("public/data/cmudict.txt.gz")).expect("utf8 dict");
+    let mut g2p = EnglishG2P::new();
+    g2p.load_dict(&dict);
+    (model, g2p)
+}
+
+#[test]
+fn conformer_modulates_connected_english_and_respects_guards() {
+    let (model, g2p) = load_model_and_g2p();
+    let cfg = ProsodyConfig::default();
+
+    // Connected multi-word declarative English: model applies smooth F0 + vowel coarticulation
+    let text = "Still they betrayed no intention to depart.";
+    let phrases = g2p.to_phrases(text);
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let base_plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(84.5), rate: Some(1.18), english_speech: true, ..Default::default() },
+    );
+    let mut neural_plan = base_plan.clone();
+    let applied = model.apply_english_prosody(&phrases, &mut neural_plan, false, 84.5, false, &cfg);
+    assert!(applied, "expected conformer to apply on 7-word English statement");
+    assert!(
+        neural_plan.gestures.iter().any(|g| g.label_str() == "ctrl-f0"),
+        "expected ctrl-f0 knots"
+    );
+    for g in &neural_plan.gestures {
+        assert!(g.t0.is_finite() && g.t1.is_finite() && g.strength.is_finite());
+        if let Some(f0) = g.targets.get(ControlKey::F0) {
+            assert!(f0.is_finite() && (40.0..450.0).contains(&f0), "out-of-range F0 {f0}");
+        }
+    }
+
+    // Guards: short utterance (<= 3 words) and rising question must remain untouched
+    for guarded in ["Hello world.", "Did they go to the store today?"] {
+        let gp = g2p.to_phrases(guarded);
+        let gi: Vec<PhraseInput> = gp
+            .iter()
+            .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        let before = plan_phrases(
+            &gi,
+            &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(168.0), rate: Some(1.18), english_speech: true, ..Default::default() },
+        );
+        let mut after = before.clone();
+        let applied_g = model.apply_english_prosody(&gp, &mut after, true, 168.0, false, &cfg);
+        assert!(!applied_g, "guard must skip {guarded:?}");
+        assert_eq!(
+            serde_json::to_string(&after).unwrap(),
+            serde_json::to_string(&before).unwrap(),
+            "guarded utterance must stay bit-identical: {guarded:?}"
+        );
+    }
+}
+
+#[test]
+fn conformer_plan_renders_stably_at_16k_and_48k() {
+    let (model, g2p) = load_model_and_g2p();
+    let cfg = ProsodyConfig::default();
+    let phrases = g2p.to_phrases("If you come to me, I'll do as I see fit.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+
+    for &(fs, is_female) in &[(16_000.0, false), (48_000.0, true)] {
+        let mix = if is_female { BodyMix::FEMALE } else { BodyMix::MALE };
+        let f0 = if is_female { 168.0 } else { 84.5 };
+        let mut plan = plan_phrases(
+            &inputs,
+            &PlanOptions { body: mix, t0: 0.05, f0: Some(f0), rate: Some(1.18), english_speech: true, ..Default::default() },
+        );
+        assert!(model.apply_english_prosody(&phrases, &mut plan, is_female, f0, false, &cfg));
+        let mut voice = HumanVoice::new(fs, if is_female { BODY_FEMALE } else { BODY_MALE }, 2);
+        voice.set_spoken_english(true);
+        voice.schedule(&plan.gestures);
+        let n = (fs * (plan.end + 0.15)) as usize;
+        let mut out = vec![0.0f32; n];
+        voice.render(&mut out);
+        assert!(out.iter().all(|s| s.is_finite()), "NaN/Inf at fs={fs}");
+        let peak = out.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.01 && peak < 2.5, "unexpected peak {peak} at fs={fs}");
+    }
+}

@@ -9,9 +9,10 @@ use chimera::control::beat_player::BeatPlayer;
 use chimera::creatures::voice::CreatureVoice;
 use chimera::math;
 use chimera::phonetics::beatbox::{self, BeatStep};
+use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
 use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
-use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::linear_tagger::LinearModel;
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::syllables::{Lang, lyrics_in};
@@ -40,6 +41,9 @@ struct State {
     mandarin: MandarinLexicon,
     /// spoken-Japanese segmentation (`public/data/nlp-ja.bin.gz`), loaded with the lexicon's twin
     ja: Option<LinearModel>,
+    /// spoken-English neural prosody & coarticulation (`public/data/prosody-en.chcf.gz`), loaded
+    /// alongside CMUdict when the page prepares English reading
+    en_prosody: Option<ConformerModel>,
 }
 
 thread_local! {
@@ -165,6 +169,16 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.g2p.load_dict(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
+        // raw CHCF0001 bytes, base64, already decompressed by the page (prosody-en.chcf.gz)
+        "enProsodyLoad" => {
+            let raw = decode_b64(&arg::<String>(req, "b64")?)?;
+            st.en_prosody = Some(ConformerModel::from_bytes(&raw)?);
+            Ok(json!(true))
+        }
+        "enProsodyClear" => {
+            st.en_prosody = None;
+            Ok(json!(true))
+        }
         "g2pPhrases" => to_json(&st.g2p.to_phrases(&arg::<String>(req, "text")?)),
         "g2pWord" => to_json(&st.g2p.word(&arg::<String>(req, "word")?, arg::<Option<bool>>(req, "reduce")?.unwrap_or(true))),
         "zhLoad" => {
@@ -220,7 +234,52 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
         // how many planned segments each segment becomes (a diphthong plans as its two vowels),
         // so the UI can find a word's span in a plan's timeline
         "plannedCounts" => to_json(&arg::<Vec<String>>(req, "ipa")?.iter().map(|s| planner::expand(s).map_or(1, |p| p.len())).collect::<Vec<_>>()),
-        "planPhrases" => to_json(&planner::plan_phrases(&arg::<Vec<PhraseInput>>(req, "phrases")?, &arg::<PlanOptions>(req, "options")?)),
+        "planPhrases" => {
+            let phrases: Vec<PhraseInput> = arg(req, "phrases")?;
+            let options: PlanOptions = arg(req, "options")?;
+            let mut plan = planner::plan_phrases(&phrases, &options);
+            if let Some(model) = st.en_prosody.as_ref() {
+                if options.english_speech
+                    && !options.ipa_input
+                    && !options.sung.unwrap_or(false)
+                    && !options.open_end.unwrap_or(false)
+                {
+                    let words_per_phrase: Vec<Vec<String>> = req
+                        .get("phrases")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|item| {
+                                    item.get("words")
+                                        .and_then(Value::as_array)
+                                        .map(|ws| {
+                                            ws.iter()
+                                                .filter_map(|w| w.as_str().map(str::to_string))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let full_phrases: Vec<Phrase> = phrases
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| Phrase {
+                            segments: p.segments.clone(),
+                            intonation: p.intonation.unwrap_or(chimera::phonetics::Intonation::Statement),
+                            pause: p.pause.unwrap_or(0.3),
+                            words: words_per_phrase.get(i).cloned().unwrap_or_default(),
+                        })
+                        .collect();
+                    let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
+                    let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
+                    let cfg = ProsodyConfig::default();
+                    model.apply_english_prosody(&full_phrases, &mut plan, is_female, base_f0, false, &cfg);
+                }
+            }
+            to_json(&plan)
+        }
         "planSong" => to_json(&sing::plan_song(&arg::<Vec<SungNote>>(req, "notes")?, &arg::<SongOptions>(req, "options")?)),
         "planNoteOn" => to_json(&sing::plan_note_on(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, &arg::<NoteOnOptions>(req, "options")?)),
         "planNoteOff" => to_json(&sing::plan_note_off(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, arg::<BodyMix>(req, "body")?)),

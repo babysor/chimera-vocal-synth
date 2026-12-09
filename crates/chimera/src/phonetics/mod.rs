@@ -6,6 +6,7 @@ use crate::control::score::Gesture;
 use serde::{Deserialize, Serialize};
 
 pub mod beatbox;
+pub mod conformer;
 pub mod durations;
 pub mod english;
 pub mod finnish;
