@@ -14,7 +14,13 @@ Computes:
 
 from __future__ import annotations
 
+import atexit
+import json
 import math
+import multiprocessing
+import os
+import subprocess
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +33,13 @@ import soundfile as sf
 import torch
 import torch.nn.functional as F
 from transformers import AutoFeatureExtractor, AutoModel, AutoModelForAudioXVector
+
+try:
+    from numba import njit
+
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
 
 SR_WAVLM = 16000
 SR_SPEC = 24000
@@ -44,6 +57,28 @@ PHYS_BANDS: tuple[tuple[str, float, float], ...] = (
 )
 
 _NOISE_CACHE: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _effective_cpus() -> int:
+    """Return container cgroup CPU quota (v2 cpu.max or v1 cfs_quota) capped by os.cpu_count()."""
+    host_cpus = os.cpu_count() or 8
+    try:
+        p2 = Path("/sys/fs/cgroup/cpu.max")
+        if p2.exists():
+            parts = p2.read_text().strip().split()
+            if len(parts) == 2 and parts[0] != "max":
+                q, per = int(parts[0]), int(parts[1])
+                if q > 0 and per > 0:
+                    return max(1, min(host_cpus, math.ceil(q / per)))
+        q1 = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+        per1 = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+        if q1.exists() and per1.exists():
+            q, per = int(q1.read_text().strip()), int(per1.read_text().strip())
+            if q > 0 and per > 0:
+                return max(1, min(host_cpus, math.ceil(q / per)))
+    except Exception:
+        pass
+    return host_cpus
 
 
 def load_mono(path: str | Path) -> tuple[np.ndarray, int]:
@@ -91,12 +126,16 @@ def active_rms_normalize(x: np.ndarray, sr: int, target_dbfs: float = TARGET_DBF
     hop = max(1, int(round(sr * 0.01)))
     win = hop * 2
     if len(x) >= win and len(mask) > 0:
-        # Compute RMS strictly on active samples
-        sample_mask = np.zeros(len(x), dtype=bool)
-        for i in np.flatnonzero(mask):
-            s0 = i * hop
-            sample_mask[s0 : min(len(x), s0 + win)] = True
-        rms = float(np.sqrt(np.mean(x[sample_mask] ** 2) + 1e-12)) if np.any(sample_mask) else float(np.sqrt(np.mean(x**2) + 1e-12))
+        # Compute RMS strictly on active samples (vectorized difference array, zero Python loop)
+        act_idx = np.flatnonzero(mask)
+        if len(act_idx):
+            diff = np.zeros(len(x) + 1, dtype=np.int32)
+            np.add.at(diff, act_idx * hop, 1)
+            np.add.at(diff, np.minimum(len(x), act_idx * hop + win), -1)
+            sample_mask = np.cumsum(diff[:-1]) > 0
+            rms = float(np.sqrt(np.mean(x[sample_mask] ** 2) + 1e-12)) if np.any(sample_mask) else float(np.sqrt(np.mean(x**2) + 1e-12))
+        else:
+            rms = float(np.sqrt(np.mean(x**2) + 1e-12))
     else:
         rms = float(np.sqrt(np.mean(x**2) + 1e-12))
     if rms < 1e-7:
@@ -246,11 +285,75 @@ def extract_praat_profile(x: np.ndarray, sr: int, sex_hint: str | None = None) -
     }
 
 
+if _HAS_NUMBA:
+
+    @njit(cache=True)
+    def _dtw_align_numba(cost_mat: np.ndarray, band_ratio: float) -> tuple[np.ndarray, np.ndarray]:
+        n, m = cost_mat.shape
+        band = max(abs(n - m) + 4, int(round(max(n, m) * band_ratio)))
+        inf = 1e18
+        dp = np.full((n + 1, m + 1), inf, dtype=np.float64)
+        bt = np.zeros((n + 1, m + 1), dtype=np.int8)
+        dp[0, 0] = 0.0
+        slope = m / max(n, 1)
+        for i in range(1, n + 1):
+            center = int(round(i * slope))
+            j_lo = max(1, center - band)
+            j_hi = min(m, center + band)
+            for j in range(j_lo, j_hi + 1):
+                c_val = cost_mat[i - 1, j - 1]
+                a = dp[i - 1, j - 1]
+                b = dp[i - 1, j]
+                c = dp[i, j - 1]
+                if a <= b and a <= c:
+                    dp[i, j] = a + c_val
+                    bt[i, j] = 0
+                elif b <= c:
+                    dp[i, j] = b + c_val
+                    bt[i, j] = 1
+                else:
+                    dp[i, j] = c + c_val
+                    bt[i, j] = 2
+        max_len = n + m
+        rev_i = np.empty(max_len, dtype=np.int64)
+        rev_j = np.empty(max_len, dtype=np.int64)
+        k = 0
+        i, j = n, m
+        while i > 0 and j > 0:
+            rev_i[k] = i - 1
+            rev_j[k] = j - 1
+            k += 1
+            step = bt[i, j]
+            if step == 0:
+                i -= 1
+                j -= 1
+            elif step == 1:
+                i -= 1
+            else:
+                j -= 1
+        ii = np.empty(k, dtype=np.int64)
+        jj = np.empty(k, dtype=np.int64)
+        for p in range(k):
+            ii[p] = rev_i[k - 1 - p]
+            jj[p] = rev_j[k - 1 - p]
+        return ii, jj
+
+
+def _praat_from_wav_worker(args: tuple[str, str]) -> dict[str, Any]:
+    """Top-level picklable worker for GIL-free Praat extraction in a spawn ProcessPoolExecutor."""
+    wav_path, sex_hint = args
+    raw, sr = load_mono(wav_path)
+    norm = active_rms_normalize(raw, sr)
+    return extract_praat_profile(norm, sr, sex_hint=sex_hint)
+
+
 def _dtw_align_indices(cost_mat: np.ndarray, band_ratio: float = 0.28) -> tuple[np.ndarray, np.ndarray]:
-    """Fast Sakoe-Chiba constrained DTW returning aligned (i_idx, j_idx) pairs."""
+    """Fast Sakoe-Chiba constrained DTW returning aligned (i_idx, j_idx) pairs (Numba JIT when available)."""
     n, m = cost_mat.shape
     if n == 0 or m == 0:
         return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    if _HAS_NUMBA:
+        return _dtw_align_numba(np.ascontiguousarray(cost_mat, dtype=np.float64), float(band_ratio))
     band = max(abs(n - m) + 4, int(round(max(n, m) * band_ratio)))
     inf = 1e18
     dp = np.full((n + 1, m + 1), inf, dtype=np.float64)
@@ -315,6 +418,114 @@ class TargetCache:
     wavlm_l57: np.ndarray | None = None  # [T_w, 768] L2-normed
 
 
+class PersistentUTMOS:
+    """Long-lived GPU UTMOS22-strong daemon in ~/.cache/chimera-utmos/.venv (same-length batched + async)."""
+
+    def __init__(self) -> None:
+        self.py = Path.home() / ".cache/chimera-utmos/.venv/bin/python"
+        self.proc: subprocess.Popen[str] | None = None
+        if self.py.exists():
+            code = (
+                "import collections, json, sys, torch, torchaudio, soundfile as sf\n"
+                "from concurrent.futures import ThreadPoolExecutor\n"
+                "model = torch.hub.load('tarepan/SpeechMOS:v1.2.0', 'utmos22_strong', trust_repo=True).cuda().eval()\n"
+                "resamplers = {}\n"
+                "io_pool = ThreadPoolExecutor(max_workers=16)\n"
+                "print('UTMOS_READY', flush=True)\n"
+                "def load_one(p):\n"
+                "    a, sr = sf.read(p, dtype='float32', always_2d=True)\n"
+                "    return a.mean(axis=1), int(sr)\n"
+                "def prep_gpu(item):\n"
+                "    arr, sr = item\n"
+                "    x = torch.from_numpy(arr).unsqueeze(0).cuda(non_blocking=True)\n"
+                "    if sr != 16000:\n"
+                "        rs = resamplers.get(sr)\n"
+                "        if rs is None:\n"
+                "            rs = torchaudio.transforms.Resample(sr, 16000).cuda()\n"
+                "            resamplers[sr] = rs\n"
+                "        x = rs(x)\n"
+                "    rms = x.pow(2).mean().sqrt().clamp_min(1e-9)\n"
+                "    y = x * (10.0 ** (-23.0 / 20.0) / rms)\n"
+                "    pk = y.abs().max()\n"
+                "    if pk > 0.99: y = y * (0.99 / pk)\n"
+                "    return y.squeeze(0)\n"
+                "for ln in sys.stdin:\n"
+                "    ln = ln.strip()\n"
+                "    if not ln: continue\n"
+                "    paths = json.loads(ln)\n"
+                "    loaded = list(io_pool.map(load_one, paths))\n"
+                "    tensors = [prep_gpu(it) for it in loaded]\n"
+                "    buckets = collections.defaultdict(list)\n"
+                "    for idx, t in enumerate(tensors):\n"
+                "        buckets[int(t.numel())].append((idx, t))\n"
+                "    out = [0.0] * len(tensors)\n"
+                "    with torch.inference_mode():\n"
+                "        for items in buckets.values():\n"
+                "            for s0 in range(0, len(items), 32):\n"
+                "                chunk = items[s0:s0 + 32]\n"
+                "                bat = torch.stack([t for _, t in chunk], dim=0)\n"
+                "                scores = model(bat, 16000).reshape(-1).tolist()\n"
+                "                for (idx, _), sc in zip(chunk, scores):\n"
+                "                    out[idx] = float(sc)\n"
+                "    print(json.dumps(out), flush=True)\n"
+            )
+            self.proc = subprocess.Popen(
+                [str(self.py), "-u", "-c", code],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            assert self.proc.stdout is not None
+            while True:
+                line = self.proc.stdout.readline()
+                if not line:
+                    self.close()
+                    break
+                if line.strip() == "UTMOS_READY":
+                    break
+            atexit.register(self.close)
+
+    def available(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def submit_wavs(self, paths: list[str | Path]) -> bool:
+        if not self.available() or not paths:
+            return False
+        assert self.proc is not None and self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps([str(p) for p in paths]) + "\n")
+        self.proc.stdin.flush()
+        return True
+
+    def collect_scores(self) -> list[float]:
+        if not self.available():
+            return []
+        assert self.proc is not None and self.proc.stdout is not None
+        while True:
+            ln = self.proc.stdout.readline()
+            if not ln:
+                return []
+            s = ln.strip()
+            if s.startswith("["):
+                return [float(x) for x in json.loads(s)]
+
+    def score_wavs(self, paths: list[str | Path]) -> list[float]:
+        if not self.submit_wavs(paths):
+            return []
+        return self.collect_scores()
+
+    def close(self) -> None:
+        if self.proc is not None:
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+                self.proc.wait(timeout=3)
+            except Exception:
+                self.proc.kill()
+            self.proc = None
+
+
 class ModernTTSLossEngine:
     """Batched GPU Modern TTS Loss suite (`WavLM-SV`, `WavLM-Base-Plus`, `MR-STFT`, `Log-Mel`, `Bands`)."""
 
@@ -344,6 +555,29 @@ class ModernTTSLossEngine:
         ]
         self.band_all_mask = torch.from_numpy((freqs >= 80.0) & (freqs < 8000.0)).to(self.device)
 
+        n_workers = _effective_cpus()
+        self._io_pool = ThreadPoolExecutor(max_workers=min(16, n_workers))
+        self._praat_pool: ProcessPoolExecutor | None = None
+        self._praat_workers = min(12, max(2, n_workers - 4))
+        self._tgt_gpu_cache: dict[int, tuple[torch.Tensor, torch.Tensor | None]] = {}
+        atexit.register(self.close)
+        # Warm up Numba DTW JIT once
+        _dtw_align_indices(np.zeros((4, 4), dtype=np.float64), 0.30)
+
+    def _get_praat_pool(self) -> ProcessPoolExecutor:
+        if self._praat_pool is None:
+            self._praat_pool = ProcessPoolExecutor(
+                max_workers=self._praat_workers,
+                mp_context=multiprocessing.get_context("spawn"),
+            )
+        return self._praat_pool
+
+    def close(self) -> None:
+        self._io_pool.shutdown(wait=False)
+        if self._praat_pool is not None:
+            self._praat_pool.shutdown(wait=False)
+            self._praat_pool = None
+
     def enable_wavlm_layers(self) -> None:
         if self.wavlm_model is None:
             self.wavlm_fe = AutoFeatureExtractor.from_pretrained("microsoft/wavlm-base-plus", local_files_only=True)
@@ -353,29 +587,33 @@ class ModernTTSLossEngine:
 
     @torch.inference_mode()
     def sv_embeddings(self, wavs_16k: list[np.ndarray], batch_size: int = 32) -> np.ndarray:
-        """Compute L2-normalized [N, 512] WavLM-SV embeddings on GPU."""
+        """Compute L2-normalized [N, 512] WavLM-SV embeddings on GPU (bf16 autocast on CUDA)."""
         out = []
+        use_bf16 = self.device.type == "cuda"
         for i in range(0, len(wavs_16k), batch_size):
             chunk = [np.asarray(w, dtype=np.float32) for w in wavs_16k[i : i + batch_size]]
             inputs = self.sv_fe(chunk, sampling_rate=SR_WAVLM, return_tensors="pt", padding=True)
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            emb = self.sv_model(**inputs).embeddings
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                emb = self.sv_model(**inputs).embeddings
             emb = F.normalize(emb.float(), dim=-1)
             out.append(emb.cpu().numpy())
         return np.concatenate(out, axis=0)
 
     @torch.inference_mode()
     def wavlm_layer_features(self, wavs_16k: list[np.ndarray], batch_size: int = 16) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        """Extract per-utterance L2-normalized L1-3 and L5-7 mean hidden states."""
+        """Extract per-utterance L2-normalized L1-3 and L5-7 mean hidden states (bf16 autocast on CUDA)."""
         self.enable_wavlm_layers()
         assert self.wavlm_fe is not None and self.wavlm_model is not None
         l13_list, l57_list = [], []
+        use_bf16 = self.device.type == "cuda"
         for i in range(0, len(wavs_16k), batch_size):
             chunk = [np.asarray(w, dtype=np.float32) for w in wavs_16k[i : i + batch_size]]
             lengths = [len(w) for w in chunk]
             inputs = self.wavlm_fe(chunk, sampling_rate=SR_WAVLM, return_tensors="pt", padding=True)
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
-            hs = self.wavlm_model(**inputs, output_hidden_states=True).hidden_states
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                hs = self.wavlm_model(**inputs, output_hidden_states=True).hidden_states
             # hidden_states[1..3] = L1-3, hidden_states[5..7] = L5-7
             l13 = torch.stack([hs[1], hs[2], hs[3]], dim=0).mean(dim=0).float()
             l57 = torch.stack([hs[5], hs[6], hs[7]], dim=0).mean(dim=0).float()
@@ -388,6 +626,83 @@ class ModernTTSLossEngine:
                 l13_list.append(l13[b, :t_valid])
                 l57_list.append(l57[b, :t_valid])
         return l13_list, l57_list
+
+    @torch.inference_mode()
+    def spectral_features_24k_batch(
+        self,
+        trimmed_24k: list[np.ndarray],
+        *,
+        n_scales: int = 2,
+    ) -> list[tuple[torch.Tensor, np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray]]:
+        """Batched GPU STFT (first `n_scales`), 80-bin Log-Mel, LTAS, and 6-band features."""
+        n_b = len(trimmed_24k)
+        pad_tail = self.stft_cfgs[max(0, n_scales - 1)][0] // 2
+        lengths = [max(2048, len(y)) for y in trimmed_24k]
+        max_len = max(lengths)
+        batch_t = torch.zeros((n_b, max_len + pad_tail), device=self.device, dtype=torch.float32)
+        for i, y in enumerate(trimmed_24k):
+            arr = np.ascontiguousarray(y, dtype=np.float32)
+            L_i = max(2048, len(arr))
+            if len(arr) < L_i:
+                arr = np.pad(arr, (0, L_i - len(arr)))
+            batch_t[i, :L_i] = torch.from_numpy(arr)
+            if pad_tail > 0 and L_i >= 2:
+                n_ref = min(pad_tail, L_i - 1)
+                batch_t[i, L_i : L_i + n_ref] = torch.from_numpy(arr[-2 : -2 - n_ref : -1].copy())
+
+        stft_batches: list[torch.Tensor] = []
+        mag_1024_all: torch.Tensor | None = None
+        for n_fft, hop in self.stft_cfgs[:n_scales]:
+            S = torch.stft(
+                batch_t,
+                n_fft=n_fft,
+                hop_length=hop,
+                win_length=n_fft,
+                window=self.windows[n_fft],
+                center=True,
+                return_complex=True,
+            )
+            mag = torch.abs(S).clamp_min(1e-5)  # [B, F, T]
+            if n_fft == 1024:
+                mag_1024_all = mag
+            stft_batches.append(mag.transpose(1, 2))  # [B, T, F]
+
+        assert mag_1024_all is not None
+        pow_1024_all = mag_1024_all ** 2  # [B, F, T]
+        mel_all = torch.matmul(self.mel_fb_t, pow_1024_all).clamp_min(1e-10)
+        mel_db_all = 10.0 * torch.log10(mel_all).transpose(1, 2)  # [B, T, 80]
+
+        stft_cpu = [sb.cpu().numpy() for sb in stft_batches]
+        mel_db_cpu = mel_db_all.cpu().numpy()
+
+        out: list[tuple[torch.Tensor, np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray]] = []
+        for b, L_b in enumerate(lengths):
+            t_1024 = 1 + L_b // 256
+            mel_db_gpu = mel_db_all[b, :t_1024]  # keep GPU slice for torch.cdist
+            fr_energy = mel_db_gpu.mean(dim=1)
+            thr = torch.quantile(fr_energy, 0.90) - 22.0
+            act = fr_energy >= thr
+            if act.sum() < 4:
+                act = torch.ones_like(fr_energy, dtype=torch.bool)
+            mel_act = mel_db_gpu[act]
+            mel_mean_gpu = mel_act.mean(dim=0)
+            mel_std_gpu = mel_act.std(dim=0)
+            pow_act = pow_1024_all[b, :, :t_1024][:, act]
+            tot_pow = pow_act[self.band_all_mask].sum().clamp_min(1e-12)
+            band_gpu = torch.stack([10.0 * torch.log10(pow_act[m].sum().clamp_min(1e-12) / tot_pow) for m in self.band_masks])
+
+            stft_item = [stft_cpu[si][b, : (1 + L_b // self.stft_cfgs[si][1])] for si in range(n_scales)]
+            out.append(
+                (
+                    mel_db_gpu,
+                    mel_db_cpu[b, :t_1024],
+                    mel_mean_gpu.cpu().numpy(),
+                    mel_std_gpu.cpu().numpy(),
+                    stft_item,
+                    band_gpu.cpu().numpy().astype(np.float64),
+                )
+            )
+        return out
 
     @torch.inference_mode()
     def spectral_features_24k(self, wav_24k: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray]:
@@ -578,39 +893,100 @@ class ModernTTSLossEngine:
             }
         return res
 
+    def _prep_audio_worker(self, p: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        raw, sr = load_mono(p)
+        norm = active_rms_normalize(raw, sr)
+        w24 = resample_audio(norm, sr, SR_SPEC)
+        w24_trim = trim_active(w24, SR_SPEC, pad_s=0.03)
+        w16_raw = resample_audio(norm, sr, SR_WAVLM)
+        w16_cm = channel_match_16k(norm, sr)
+        return w24_trim, w16_raw, w16_cm
+
+    def _get_target_gpu(self, tgt: TargetCache) -> tuple[torch.Tensor, torch.Tensor | None]:
+        key = id(tgt)
+        cached = self._tgt_gpu_cache.get(key)
+        if cached is not None:
+            return cached
+        mel_t = torch.from_numpy(np.ascontiguousarray(tgt.mel_db, dtype=np.float32)).to(self.device)
+        l13_t = (
+            torch.from_numpy(np.ascontiguousarray(tgt.wavlm_l13, dtype=np.float32)).to(self.device)
+            if tgt.wavlm_l13 is not None
+            else None
+        )
+        self._tgt_gpu_cache[key] = (mel_t, l13_t)
+        return mel_t, l13_t
+
     def score_batch_fast(
         self,
         wav_paths: list[str | Path],
         targets: list[TargetCache],
         *,
         direct_aligned: bool = False,
-    ) -> list[dict[str, float]]:
-        """Fast batched evaluation for CMA-ES optimization (batched GPU WavLM-SV + spectral)."""
+        use_wavlm_l13: bool = False,
+        use_praat: bool = False,
+        utmos_scorer: PersistentUTMOS | None = None,
+        utmos_floor: float = 3.50,
+    ) -> list[dict[str, Any]]:
+        """Fast batched evaluation: async UTMOS + spawn-ProcessPool Praat + parallel I/O + CUDA bf16 WavLM & STFT + Numba DTW."""
         assert len(wav_paths) == len(targets)
-        norms_24k: list[np.ndarray] = []
-        wavs_16k_cm: list[np.ndarray] = []
-        wavs_16k_raw: list[np.ndarray] = []
-        for p in wav_paths:
-            raw, sr = load_mono(p)
-            norm = active_rms_normalize(raw, sr)
-            norms_24k.append(resample_audio(norm, sr, SR_SPEC))
-            wavs_16k_raw.append(resample_audio(norm, sr, SR_WAVLM))
-            wavs_16k_cm.append(channel_match_16k(norm, sr))
 
+        # 1. Start UTMOS daemon AND GIL-free spawn ProcessPool Praat asynchronously ASAP
+        utmos_submitted = bool(utmos_scorer is not None and utmos_scorer.submit_wavs(wav_paths))
+        praat_futures: list[Future[dict[str, Any]]] | None = None
+        if use_praat:
+            pool = self._get_praat_pool()
+            praat_futures = [
+                pool.submit(_praat_from_wav_worker, (str(p), str(tgt.praat["sex"])))
+                for p, tgt in zip(wav_paths, targets)
+            ]
+
+        # 2. Load, normalize, resample, channel-match & trim in parallel threads
+        prep_items = list(self._io_pool.map(self._prep_audio_worker, wav_paths))
+        trimmed_24k = [it[0] for it in prep_items]
+        wavs_16k_raw = [it[1] for it in prep_items]
+        wavs_16k_cm = [it[2] for it in prep_items]
+
+        # 3. Batched GPU forward passes (WavLM-SV + WavLM L1-3 + 24 kHz STFT/Mel/Bands)
         embs_cm = self.sv_embeddings(wavs_16k_cm, batch_size=32)
         embs_raw = self.sv_embeddings(wavs_16k_raw, batch_size=32)
 
-        results: list[dict[str, float]] = []
-        for idx, (w24, tgt) in enumerate(zip(norms_24k, targets)):
+        l13_feats: list[np.ndarray] | None = None
+        if use_wavlm_l13:
+            l13_feats, _ = self.wavlm_layer_features(wavs_16k_cm, batch_size=32)
+
+        spec_batch = self.spectral_features_24k_batch(trimmed_24k, n_scales=2)
+
+        # Compute Mel DTW cost matrices & WavLM L1-3 cosine cost matrices on GPU (zero 3D CPU broadcast)
+        with torch.inference_mode():
+            mel_costs: list[np.ndarray] = []
+            l13_costs: list[np.ndarray | None] = []
+            inv_80 = 1.0 / 80.0
+            for idx, tgt in enumerate(targets):
+                tgt_mel_t, tgt_l13_t = self._get_target_gpu(tgt)
+                mel_s_t = spec_batch[idx][0]
+                mc = (torch.cdist(mel_s_t, tgt_mel_t, p=1.0) * inv_80).cpu().numpy()
+                mel_costs.append(mc)
+                if l13_feats is not None and tgt_l13_t is not None:
+                    s_l13_t = torch.from_numpy(np.ascontiguousarray(l13_feats[idx], dtype=np.float32)).to(self.device)
+                    lc = (1.0 - torch.matmul(s_l13_t, tgt_l13_t.T)).cpu().numpy()
+                    l13_costs.append(lc)
+                else:
+                    l13_costs.append(None)
+
+        # 4. Collect overlapping ProcessPool Praat & GPU UTMOS results
+        praat_list: list[dict[str, Any]] | None = [f.result() for f in praat_futures] if praat_futures is not None else None
+        utmos_vals: list[float] = utmos_scorer.collect_scores() if (utmos_submitted and utmos_scorer is not None) else []
+
+        # 6. Numba DTW alignment + loss aggregation
+        results: list[dict[str, Any]] = []
+        for idx, tgt in enumerate(targets):
             sv_cos_cm = float(np.dot(embs_cm[idx], tgt.sv_emb_cm))
             sv_cos_raw = float(np.dot(embs_raw[idx], tgt.sv_emb_raw))
-            mel_db, mel_mean, mel_std, stft_mags, band_db = self.spectral_features_24k(w24)
-            ms, mt = mel_db, tgt.mel_db
-            cost = np.mean(np.abs(ms[:, None, :] - mt[None, :, :]), axis=2)
-            ii, jj = _dtw_align_indices(cost, band_ratio=0.30)
+            _, ms, mel_mean, mel_std, stft_mags, band_db = spec_batch[idx]
+            mt = tgt.mel_db
+            ii, jj = _dtw_align_indices(mel_costs[idx], band_ratio=0.30)
             dtw_mel = float(np.mean(np.abs(ms[ii] - mt[jj]))) if len(ii) else 20.0
 
-            # Multi-res STFT on aligned path (use 512 and 1024 for speed in inner loop)
             mr_loss = 0.0
             for s_mag, t_mag in zip(stft_mags[:2], tgt.stft_mags[:2]):
                 if direct_aligned:
@@ -626,19 +1002,43 @@ class ModernTTSLossEngine:
 
             ltas_mean = float(np.mean(np.abs(mel_mean - tgt.mel_mean)))
             ltas_std = float(np.mean(np.abs(mel_std - tgt.mel_std)))
-            band_l1 = float(np.mean(np.abs(band_db - tgt.band_db)))
+            band_signed = band_db - tgt.band_db
+            band_w = np.array([0.85, 1.10, 1.35, 1.00, 1.35, 1.45], dtype=np.float64)
+            band_l1 = float(np.mean(band_w * np.abs(band_signed)))
 
-            # Composite Modern TTS Cloning Loss (lower is better):
-            # Balances speaker identity (WavLM-SV), phoneme-aligned spectral fidelity (DTW-Mel + MR-STFT),
-            # and global spectral envelope (LTAS + 6-band physical balance).
-            sv_dist = 0.65 * (1.0 - sv_cos_cm) + 0.35 * (1.0 - sv_cos_raw)
+            l13_dist = 0.0
+            lc_mat = l13_costs[idx]
+            if lc_mat is not None:
+                wi, wj = _dtw_align_indices(lc_mat, band_ratio=0.30)
+                l13_dist = float(np.mean(lc_mat[wi, wj])) if len(wi) else 1.0
+
+            f1_err = f2_err = f3_err = f2_abs_hz = hnr_err = h1h2_err = 0.0
+            if praat_list is not None:
+                sp = praat_list[idx]
+                f1_err = abs(math.log(max(sp["f1_med"], 150.0) / max(tgt.praat["f1_med"], 150.0)))
+                f2_err = abs(math.log(max(sp["f2_med"], 400.0) / max(tgt.praat["f2_med"], 400.0)))
+                f3_err = abs(math.log(max(sp["f3_med"], 1000.0) / max(tgt.praat["f3_med"], 1000.0)))
+                f2_abs_hz = abs(sp["f2_med"] - tgt.praat["f2_med"])
+                hnr_err = abs(sp["hnr_mean"] - tgt.praat["hnr_mean"]) / 6.0
+                h1h2_err = (
+                    abs(sp["h1h2_mean"] - tgt.praat["h1h2_mean"]) / 6.0
+                    + 0.55 * abs(sp["h1h2_std"] - tgt.praat["h1h2_std"]) / 4.0
+                )
+
+            utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
+            utmos_pen = (1.8 * (max(0.0, utmos_floor - utmos_val) ** 1.5)) if utmos_vals else 0.0
+
+            sv_dist = 0.68 * (1.0 - sv_cos_cm) + 0.32 * (1.0 - sv_cos_raw)
             total = (
-                4.00 * sv_dist
+                6.80 * sv_dist
                 + 0.14 * dtw_mel
-                + 0.35 * mr_loss
+                + 0.32 * mr_loss
                 + 0.14 * ltas_mean
                 + 0.08 * ltas_std
-                + 0.08 * band_l1
+                + 0.24 * band_l1
+                + (1.65 * l13_dist if use_wavlm_l13 else 0.0)
+                + (1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err + 0.65 * hnr_err + 0.65 * h1h2_err if use_praat else 0.0)
+                + utmos_pen
             )
             results.append(
                 {
@@ -649,6 +1049,11 @@ class ModernTTSLossEngine:
                     "mr_stft_loss": mr_loss,
                     "ltas_mean_l1_db": ltas_mean,
                     "band_l1_db": band_l1,
+                    "band_signed": band_signed,
+                    "wavlm_l13_dtw": l13_dist,
+                    "f2_abs_err_hz": f2_abs_hz,
+                    "hnr_err_db": hnr_err * 6.0,
+                    "utmos": utmos_val,
                 }
             )
         return results

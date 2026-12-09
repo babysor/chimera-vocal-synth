@@ -24,12 +24,22 @@ pub struct ArticSettingBias {
     pub jaw: f64,
     /// Habitual lip protrusion offset (cm, template scale).
     pub lip_prot: f64,
+    /// Habitual tongue-body horizontal setting offset (cm, template scale; open vowels only).
+    pub tb_x: f64,
+    /// Habitual tongue-body vertical setting offset (cm, template scale; open vowels only).
+    pub tb_y: f64,
 }
 
 impl ArticSettingBias {
     #[inline]
     pub fn is_zero(&self) -> bool {
-        self.larynx == 0.0 && self.root == 0.0 && self.velum == 0.0 && self.jaw == 0.0 && self.lip_prot == 0.0
+        self.larynx == 0.0
+            && self.root == 0.0
+            && self.velum == 0.0
+            && self.jaw == 0.0
+            && self.lip_prot == 0.0
+            && self.tb_x == 0.0
+            && self.tb_y == 0.0
     }
 }
 
@@ -188,10 +198,48 @@ pub struct VoiceProfile {
     /// Passive subglottal-pressure → F0 coupling in semitones per cmH₂O (0.0..1.20; spoken default 0.45).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub f0_per_cm: Option<f64>,
+
+    // ---- Chassis v3: oral taper, tongue-body setting, piriform fossa, and source micro-dynamics (slots 40..51) ----
+    /// Front-to-back oral area taper (−0.45..+0.45; default 0.0, shifts F2/F3 balance).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oral_area_taper: Option<f64>,
+    /// Habitual tongue-body horizontal offset on open vowels (−0.45..+0.45 cm; − fronted, + backed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tb_x_offset: Option<f64>,
+    /// Habitual tongue-body vertical offset on open vowels (−0.35..+0.35 cm; − lowered, + raised).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tb_y_offset: Option<f64>,
+    /// Multiplicative piriform fossa length scale (0.60..1.60; controls 3.5–5.5 kHz F4/F5 notch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fossa_scale: Option<f64>,
+    /// Multiplicative piriform fossa cross-sectional area scale (0.40..2.00).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fossa_area_scale: Option<f64>,
+    /// Baseline cycle-to-cycle jitter floor (0.0..0.015; spoken default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jitter_floor: Option<f64>,
+    /// Baseline cycle-to-cycle shimmer floor (0.0..0.12; spoken default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shimmer_floor: Option<f64>,
+    /// Multiplier on glottal aspiration turbulence gain (0.20..3.00; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glottal_noise_scale: Option<f64>,
+    /// Posterior triangular cartilaginous glottal gap weight (0.0..0.10; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posterior_gap: Option<f64>,
+    /// Slow 0.5 Hz physiological drift depth on OQ and zipper spread (0.0..0.14; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_drift: Option<f64>,
+    /// Symmetric effort-to-closure-sharpness slope (0.0..1.00; spoken default 0.40).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_sharp: Option<f64>,
+    /// Symmetric effort-to-open-quotient slope (−0.70..0.0; spoken default −0.25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_oq: Option<f64>,
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 40;
+pub const VOICE_PROFILE_WASM_LEN: usize = 52;
 
 impl VoiceProfile {
     /// Whether no engine or planner override is set.
@@ -240,6 +288,18 @@ impl VoiceProfile {
             && self.dp_couple.is_none()
             && self.onset_couple.is_none()
             && self.f0_per_cm.is_none()
+            && self.oral_area_taper.is_none()
+            && self.tb_x_offset.is_none()
+            && self.tb_y_offset.is_none()
+            && self.fossa_scale.is_none()
+            && self.fossa_area_scale.is_none()
+            && self.jitter_floor.is_none()
+            && self.shimmer_floor.is_none()
+            && self.glottal_noise_scale.is_none()
+            && self.posterior_gap.is_none()
+            && self.source_drift.is_none()
+            && self.effort_sharp.is_none()
+            && self.effort_oq.is_none()
     }
 
     /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
@@ -291,10 +351,22 @@ impl VoiceProfile {
             dp_couple: c(self.dp_couple, 0.0, 1.50),
             onset_couple: c(self.onset_couple, 0.0, 1.50),
             f0_per_cm: c(self.f0_per_cm, 0.0, 1.20),
+            oral_area_taper: c(self.oral_area_taper, -0.45, 0.45),
+            tb_x_offset: c(self.tb_x_offset, -0.45, 0.45),
+            tb_y_offset: c(self.tb_y_offset, -0.35, 0.35),
+            fossa_scale: c(self.fossa_scale, 0.60, 1.60),
+            fossa_area_scale: c(self.fossa_area_scale, 0.40, 2.00),
+            jitter_floor: c(self.jitter_floor, 0.0, 0.015),
+            shimmer_floor: c(self.shimmer_floor, 0.0, 0.12),
+            glottal_noise_scale: c(self.glottal_noise_scale, 0.20, 3.00),
+            posterior_gap: c(self.posterior_gap, 0.0, 0.10),
+            source_drift: c(self.source_drift, 0.0, 0.14),
+            effort_sharp: c(self.effort_sharp, 0.0, 1.00),
+            effort_oq: c(self.effort_oq, -0.70, 0.0),
         }
     }
 
-    /// Decode the 40 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
+    /// Decode the 52 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
     pub fn from_wasm_slice(v: &[f64]) -> Self {
         let opt = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
         Self {
@@ -338,6 +410,18 @@ impl VoiceProfile {
             dp_couple: opt(37),
             onset_couple: opt(38),
             f0_per_cm: opt(39),
+            oral_area_taper: opt(40),
+            tb_x_offset: opt(41),
+            tb_y_offset: opt(42),
+            fossa_scale: opt(43),
+            fossa_area_scale: opt(44),
+            jitter_floor: opt(45),
+            shimmer_floor: opt(46),
+            glottal_noise_scale: opt(47),
+            posterior_gap: opt(48),
+            source_drift: opt(49),
+            effort_sharp: opt(50),
+            effort_oq: opt(51),
             ..Default::default()
         }
     }

@@ -614,6 +614,274 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+struct CachedPlan {
+    mix: BodyMix,
+    f0: f64,
+    tail: f64,
+    plan: Plan,
+}
+
+fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
+    let f0_track = job.get("f0_track").and_then(|v| v.as_array()).map(|arr| {
+        arr.iter()
+            .filter_map(|pt| {
+                let a = pt.as_array()?;
+                Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
+            })
+            .collect::<Vec<_>>()
+    });
+    let seg_durs = job.get("seg_durs").and_then(|v| v.as_array()).map(|arr| {
+        arr.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()
+    });
+    AlignOverride {
+        t0: job.get("t0").and_then(|v| v.as_f64()),
+        tail: job.get("tail").and_then(|v| v.as_f64()),
+        f0_hz: job.get("f0_hz").and_then(|v| v.as_f64()),
+        rate: job.get("rate").and_then(|v| v.as_f64()),
+        accent: job.get("accent").and_then(|v| v.as_f64()),
+        f0_track,
+        seg_durs,
+    }
+}
+
+fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String, CachedPlan), String> {
+    let id = item
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "plan item missing string 'id'".to_string())?
+        .to_string();
+    let text = item
+        .get("text")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("plan {id}: missing string 'text'"))?;
+    let mix = match item.get("body") {
+        Some(v) => serde_json::from_value::<BodyMix>(v.clone()).map_err(|e| format!("plan {id}: body: {e}"))?,
+        None => BodyMix::MALE,
+    };
+    let align = parse_align_from_job(item);
+    let base_f0 = align.f0_hz.unwrap_or_else(|| text_f0_mix(mix));
+    let over = style_env()?;
+    let f0 = base_f0 * over.get("f0Scale").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let phrases = g.to_phrases(text);
+    let mut inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput {
+            segments: p.segments.clone(),
+            intonation: Some(p.intonation),
+            pause: Some(p.pause),
+        })
+        .collect();
+    if let Some(durs) = align.seg_durs.as_ref() {
+        let total_segs: usize = inputs.iter().map(|p| p.segments.len()).sum();
+        if durs.len() == total_segs {
+            let mut k = 0usize;
+            for ph in &mut inputs {
+                for seg in &mut ph.segments {
+                    let d = durs[k];
+                    if d.is_finite() && d > 0.005 {
+                        seg.dur = Some(d);
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    let rate_opt = align.rate.or(Some(READING_RATE));
+    let t0 = align.t0.unwrap_or(0.05);
+    let mut plan = plan_phrases(
+        &inputs,
+        &speech_style(PlanOptions {
+            body: mix,
+            t0,
+            f0: Some(f0),
+            rate: rate_opt,
+            accent: align.accent,
+            english_speech: true,
+            ..Default::default()
+        })?,
+    );
+    if let Some(track) = align.f0_track.as_ref() {
+        apply_f0_track(&mut plan.gestures, track);
+    }
+    let tail = align.tail.unwrap_or(0.3);
+    Ok((
+        id,
+        CachedPlan {
+            mix,
+            f0: base_f0,
+            tail,
+            plan,
+        },
+    ))
+}
+
+/// Persistent render worker: loads G2P once, caches speech `Plan`s across generations, and
+/// renders parallel batches of `VoiceProfile` candidates over a line-delimited JSON stdin/stdout
+/// protocol.
+/// `render daemon [--jobs n]`
+pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::io::{BufRead, Write};
+
+    let jobs_n = a.windows(2).find(|w| w[0] == "--jobs").and_then(|w| w[1].parse::<usize>().ok());
+    let g = g2p()?;
+    let mut plans: HashMap<String, CachedPlan> = HashMap::new();
+    let stdout = std::io::stdout();
+    let mut out_lock = stdout.lock();
+    writeln!(out_lock, "{{\"ready\":true}}").map_err(|e| e.to_string())?;
+    out_lock.flush().map_err(|e| e.to_string())?;
+
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_msg = serde_json::json!({"ok": false, "error": format!("bad json: {e}")});
+                writeln!(out_lock, "{err_msg}").map_err(|e| e.to_string())?;
+                out_lock.flush().map_err(|e| e.to_string())?;
+                continue;
+            }
+        };
+        let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        match cmd {
+            "quit" => {
+                writeln!(out_lock, "{{\"ok\":true}}").map_err(|e| e.to_string())?;
+                out_lock.flush().map_err(|e| e.to_string())?;
+                break;
+            }
+            "clear" => {
+                plans.clear();
+                writeln!(out_lock, "{{\"ok\":true}}").map_err(|e| e.to_string())?;
+                out_lock.flush().map_err(|e| e.to_string())?;
+            }
+            "plan" => {
+                let Some(items) = req.get("plans").and_then(|v| v.as_array()) else {
+                    writeln!(out_lock, "{{\"ok\":false,\"error\":\"missing plans array\"}}").map_err(|e| e.to_string())?;
+                    out_lock.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
+                let mut err: Option<String> = None;
+                for item in items {
+                    match build_cached_plan(&g, item) {
+                        Ok((id, cached)) => {
+                            plans.insert(id, cached);
+                        }
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = err {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": false, "error": e})).map_err(|e| e.to_string())?;
+                } else {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": true, "n": items.len()})).map_err(|e| e.to_string())?;
+                }
+                out_lock.flush().map_err(|e| e.to_string())?;
+            }
+            "render" => {
+                let Some(out_dir) = req.get("out_dir").and_then(|v| v.as_str()) else {
+                    writeln!(out_lock, "{{\"ok\":false,\"error\":\"missing out_dir\"}}").map_err(|e| e.to_string())?;
+                    out_lock.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
+                let Some(jobs) = req.get("jobs").and_then(|v| v.as_array()) else {
+                    writeln!(out_lock, "{{\"ok\":false,\"error\":\"missing jobs array\"}}").map_err(|e| e.to_string())?;
+                    out_lock.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
+                if let Err(e) = std::fs::create_dir_all(out_dir) {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": false, "error": format!("{out_dir}: {e}")})).map_err(|e| e.to_string())?;
+                    out_lock.flush().map_err(|e| e.to_string())?;
+                    continue;
+                }
+                let n = jobs.len();
+                let threads = jobs_n
+                    .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |p| p.get()))
+                    .clamp(1, n.max(1));
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let errors = std::sync::Mutex::new(Vec::new());
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        scope.spawn(|| {
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if i >= n {
+                                    return;
+                                }
+                                let job = &jobs[i];
+                                let stem = job.get("stem").and_then(|v| v.as_str()).unwrap_or("out");
+                                let Some(plan_id) = job.get("plan_id").and_then(|v| v.as_str()) else {
+                                    errors.lock().unwrap().push(format!("{stem}: missing plan_id"));
+                                    continue;
+                                };
+                                let Some(cached) = plans.get(plan_id) else {
+                                    errors.lock().unwrap().push(format!("{stem}: unknown plan_id {plan_id:?}"));
+                                    continue;
+                                };
+                                let job_profile: Option<VoiceProfile> = match job.get("profile") {
+                                    Some(serde_json::Value::String(spec)) => match load_profile(spec) {
+                                        Ok(p) => Some(p),
+                                        Err(e) => {
+                                            errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                            continue;
+                                        }
+                                    },
+                                    Some(v @ serde_json::Value::Object(_)) => match serde_json::from_value::<VoiceProfile>(v.clone()) {
+                                        Ok(p) => Some(p),
+                                        Err(e) => {
+                                            errors.lock().unwrap().push(format!("{stem}: profile: {e}"));
+                                            continue;
+                                        }
+                                    },
+                                    _ => None,
+                                };
+                                let mix = job_profile.as_ref().and_then(|p| p.base).unwrap_or(cached.mix);
+                                let b = mix.body();
+                                let base_f0 = job_profile.as_ref().and_then(|p| p.f0_hz).unwrap_or(cached.f0);
+                                let mut voice = HumanVoice::new(FS, b, 2);
+                                voice.set_spoken_english(true);
+                                if let Err(e) = voice_style(&mut voice, base_f0, true) {
+                                    errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                    continue;
+                                }
+                                if let Some(prof) = job_profile.as_ref() {
+                                    voice.apply_voice_profile(prof);
+                                }
+                                voice.schedule(&cached.plan.gestures);
+                                let total = js_round(FS * (cached.plan.end + cached.tail)) as usize;
+                                let mut buf = vec![0f32; total];
+                                render_blocks(&mut voice, &mut buf);
+                                let file = format!("{out_dir}/{stem}.wav");
+                                if let Err(e) = ctx.write_wav(&file, &buf) {
+                                    errors.lock().unwrap().push(e);
+                                }
+                            }
+                        });
+                    }
+                });
+                let errs = errors.into_inner().unwrap();
+                if let Some(first) = errs.first() {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": false, "error": format!("{first} ({} failed)", errs.len())})).map_err(|e| e.to_string())?;
+                } else {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": true, "n": n})).map_err(|e| e.to_string())?;
+                }
+                out_lock.flush().map_err(|e| e.to_string())?;
+            }
+            other => {
+                writeln!(out_lock, "{}", serde_json::json!({"ok": false, "error": format!("unknown cmd {other:?}")})).map_err(|e| e.to_string())?;
+                out_lock.flush().map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// English text through G2P and the phrase planner.
 /// `render text <out> ["Text."] [body] [--phones] [--profile file.json|preset:name]`
 pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {

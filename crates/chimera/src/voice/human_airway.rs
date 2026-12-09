@@ -6,7 +6,7 @@
 
 use crate::airway::network::{AirwayNetwork, Area, NoiseSpec, PortSpec, Tube, TubeSpec};
 use crate::anatomy::human::{HumanArtic, HumanBody, HumanFrame, HumanVocalTract};
-use crate::math::{PI, cbrt, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
+use crate::math::{PI, cbrt, clamp, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
 use crate::physics::{C_SOUND, CM_H2O, RHO, WALL_CHEEK, WALL_NASAL, WALL_TRACHEA, WallParams};
 
 /// The teeth source's band tops out at f = St·u/δ, the jet's speed and eddy size where it meets the
@@ -244,12 +244,17 @@ pub struct HumanAirway {
     profile_oral_scale: f64,
     profile_pharynx_area_scale: f64,
     profile_oral_area_scale: f64,
+    profile_oral_area_taper: f64,
     profile_lip_area_scale: f64,
     profile_mucosa_r: f64,
     profile_mucosa_hz: f64,
+    profile_fossa_scale: f64,
+    profile_fossa_area_scale: f64,
     nasal_coupling: f64,
     tr_len_base: f64,
     na_len_base: f64,
+    fossa_len_base: f64,
+    fossa_area_base: f64,
     /// Armed state for sealed voiceless oral stop closure and 18 ms release burst envelope.
     /// Zero while `spoken_noise` is false (singing, beatbox, creatures stay bit-identical).
     stop_armed: f64,
@@ -435,12 +440,17 @@ impl HumanAirway {
             profile_oral_scale: 1.0,
             profile_pharynx_area_scale: 1.0,
             profile_oral_area_scale: 1.0,
+            profile_oral_area_taper: 0.0,
             profile_lip_area_scale: 1.0,
             profile_mucosa_r: 1.0,
             profile_mucosa_hz: SPOKEN_MUCOSA_HZ,
+            profile_fossa_scale: 1.0,
+            profile_fossa_area_scale: 1.0,
             nasal_coupling: 1.0,
             tr_len_base: tr_len,
             na_len_base: na_len,
+            fossa_len_base: 2.0 * k,
+            fossa_area_base: 0.9 * k * k,
             stop_armed: 0.0,
             burst_env: 0.0,
             nasal_enabled: true,
@@ -638,16 +648,37 @@ impl HumanAirway {
     }
 
     /// Zero-allocation speaker-profile cross-sectional area morphology multipliers.
-    pub fn set_profile_area_scales(&mut self, pharynx_area: Option<f64>, oral_area: Option<f64>, lip_area: Option<f64>) {
+    pub fn set_profile_area_scales(&mut self, pharynx_area: Option<f64>, oral_area: Option<f64>, oral_taper: Option<f64>, lip_area: Option<f64>) {
         if let Some(p) = pharynx_area {
             self.profile_pharynx_area_scale = p.clamp(0.55, 1.75);
         }
         if let Some(o) = oral_area {
             self.profile_oral_area_scale = o.clamp(0.55, 1.75);
         }
+        if let Some(ot) = oral_taper {
+            self.profile_oral_area_taper = ot.clamp(-0.45, 0.45);
+        }
         if let Some(l) = lip_area {
             self.profile_lip_area_scale = l.clamp(0.50, 1.85);
         }
+    }
+
+    /// Zero-allocation speaker-profile piriform fossa length and cross-sectional area overrides.
+    pub fn set_profile_fossa(&mut self, len_scale: Option<f64>, area_scale: Option<f64>) {
+        if len_scale.is_none() && area_scale.is_none() {
+            return;
+        }
+        if let Some(ls) = len_scale {
+            self.profile_fossa_scale = ls.clamp(0.60, 1.60);
+        }
+        if let Some(ar) = area_scale {
+            self.profile_fossa_area_scale = ar.clamp(0.40, 2.00);
+        }
+        let len = js_max(self.fossa_len_base * self.profile_fossa_scale, self.fossa.n as f64 * self.dx_stable);
+        let area = self.fossa_area_base * self.profile_fossa_area_scale;
+        let a = [area; 8];
+        let n = self.fossa.n.min(8);
+        self.net.set_tube_targets(self.fossa, &a[..n], Some(len), None);
     }
 
     /// Reset all speaker-profile airway multipliers to exact identity (1.0).
@@ -656,14 +687,21 @@ impl HumanAirway {
         self.profile_oral_scale = 1.0;
         self.profile_pharynx_area_scale = 1.0;
         self.profile_oral_area_scale = 1.0;
+        self.profile_oral_area_taper = 0.0;
         self.profile_lip_area_scale = 1.0;
         self.profile_mucosa_r = 1.0;
         self.profile_mucosa_hz = SPOKEN_MUCOSA_HZ;
+        self.profile_fossa_scale = 1.0;
+        self.profile_fossa_area_scale = 1.0;
         self.nasal_coupling = 1.0;
         let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
         let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
+        let fo_len = js_max(self.fossa_len_base, self.fossa.n as f64 * self.dx_stable);
+        let fo_a = [self.fossa_area_base; 8];
+        let n_fo = self.fossa.n.min(8);
         self.net.set_tube_length(self.trachea, tr_len);
         self.net.set_tube_length(self.nasal, na_len);
+        self.net.set_tube_targets(self.fossa, &fo_a[..n_fo], Some(fo_len), None);
     }
 
     /// Internal branch index helpers
@@ -697,7 +735,11 @@ impl HumanAirway {
         let mut f = self.frame.take().unwrap_or_else(|| core::mem::take(&mut self.scratch_frame));
         self.tract.compute(a, &mut f);
         let (ph_len, or_len) = self.tract.resample(a, &f, &mut self.ph_areas, &mut self.or_areas, Some(&mut self.ph_min), Some(&mut self.or_min));
-        if self.profile_pharynx_area_scale != 1.0 || self.profile_oral_area_scale != 1.0 || self.profile_lip_area_scale != 1.0 {
+        if self.profile_pharynx_area_scale != 1.0
+            || self.profile_oral_area_scale != 1.0
+            || self.profile_oral_area_taper != 0.0
+            || self.profile_lip_area_scale != 1.0
+        {
             let k2 = self.body.scale * self.body.scale;
             let lo = 0.25 * k2;
             let hi = 0.85 * k2;
@@ -712,13 +754,15 @@ impl HumanAirway {
                     self.ph_min[i] = js_min(self.ph_areas[i], self.ph_min[i] * (1.0 + dp * w_epi * w_m));
                 }
             }
-            if self.profile_oral_area_scale != 1.0 || self.profile_lip_area_scale != 1.0 {
+            if self.profile_oral_area_scale != 1.0 || self.profile_oral_area_taper != 0.0 || self.profile_lip_area_scale != 1.0 {
                 let lips_from_f = self.or_areas.len() as f64 * (1.0 - (f.lip_s - f.teeth_s) / js_max(or_len, 1e-9));
-                let do_or = self.profile_oral_area_scale - 1.0;
-                let do_lip = self.profile_lip_area_scale - 1.0;
+                let or_denom = js_max(1.0, lips_from_f - 1.0);
                 for i in 0..self.n_or {
                     let w_lip = smooth(lips_from_f - 1.5, lips_from_f + 0.5, i as f64);
-                    let d = do_or * (1.0 - w_lip) + do_lip * w_lip;
+                    let u_or = clamp(i as f64 / or_denom, 0.0, 1.0);
+                    let s_or = self.profile_oral_area_scale * (1.0 + self.profile_oral_area_taper * (2.0 * u_or - 1.0));
+                    let s = clamp(s_or * (1.0 - w_lip) + self.profile_lip_area_scale * w_lip, 0.50, 1.85);
+                    let d = s - 1.0;
                     let w_a = smooth(lo, hi, self.or_areas[i]);
                     let w_m = smooth(lo, hi, self.or_min[i]);
                     self.or_areas[i] *= 1.0 + d * w_a;

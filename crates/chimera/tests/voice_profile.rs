@@ -109,6 +109,18 @@ fn extreme_profiles_hold_at_all_device_sample_rates() {
             dp_couple: Some(1.50),
             onset_couple: Some(1.50),
             f0_per_cm: Some(1.20),
+            oral_area_taper: Some(0.45),
+            tb_x_offset: Some(0.45),
+            tb_y_offset: Some(0.35),
+            fossa_scale: Some(1.60),
+            fossa_area_scale: Some(2.00),
+            jitter_floor: Some(0.015),
+            shimmer_floor: Some(0.12),
+            glottal_noise_scale: Some(3.00),
+            posterior_gap: Some(0.10),
+            source_drift: Some(0.14),
+            effort_sharp: Some(1.00),
+            effort_oq: Some(-0.70),
             ..Default::default()
         },
         VoiceProfile {
@@ -153,6 +165,18 @@ fn extreme_profiles_hold_at_all_device_sample_rates() {
             dp_couple: Some(0.0),
             onset_couple: Some(0.0),
             f0_per_cm: Some(0.0),
+            oral_area_taper: Some(-0.45),
+            tb_x_offset: Some(-0.45),
+            tb_y_offset: Some(-0.35),
+            fossa_scale: Some(0.60),
+            fossa_area_scale: Some(0.40),
+            jitter_floor: Some(0.0),
+            shimmer_floor: Some(0.0),
+            glottal_noise_scale: Some(0.20),
+            posterior_gap: Some(0.0),
+            source_drift: Some(0.0),
+            effort_sharp: Some(0.0),
+            effort_oq: Some(0.0),
             ..Default::default()
         },
     ];
@@ -230,6 +254,18 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[37] = 0.82;
     buf[38] = 0.74;
     buf[39] = 0.52;
+    buf[40] = -0.25;
+    buf[41] = 0.22;
+    buf[42] = -0.18;
+    buf[43] = 1.25;
+    buf[44] = 0.75;
+    buf[45] = 0.006;
+    buf[46] = 0.03;
+    buf[47] = 1.40;
+    buf[48] = 0.04;
+    buf[49] = 0.06;
+    buf[50] = 0.55;
+    buf[51] = -0.35;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
@@ -244,6 +280,18 @@ fn presets_and_wasm_slice_roundtrip() {
     assert_eq!(p.dp_couple, Some(0.82));
     assert_eq!(p.onset_couple, Some(0.74));
     assert_eq!(p.f0_per_cm, Some(0.52));
+    assert_eq!(p.oral_area_taper, Some(-0.25));
+    assert_eq!(p.tb_x_offset, Some(0.22));
+    assert_eq!(p.tb_y_offset, Some(-0.18));
+    assert_eq!(p.fossa_scale, Some(1.25));
+    assert_eq!(p.fossa_area_scale, Some(0.75));
+    assert_eq!(p.jitter_floor, Some(0.006));
+    assert_eq!(p.shimmer_floor, Some(0.03));
+    assert_eq!(p.glottal_noise_scale, Some(1.40));
+    assert_eq!(p.posterior_gap, Some(0.04));
+    assert_eq!(p.source_drift, Some(0.06));
+    assert_eq!(p.effort_sharp, Some(0.55));
+    assert_eq!(p.effort_oq, Some(-0.35));
     assert_eq!(p.oral_wall_r, None);
 }
 
@@ -300,4 +348,130 @@ fn area_morphology_shifts_formants_while_preserving_consonant_seals() {
     let lip_area = *v.airway.or_areas.last().expect("oral sections present");
     assert_eq!(lip_min, 0.0, "bilabial stop minimum area must remain sealed at 0.0");
     assert_eq!(lip_area, 0.0, "bilabial stop section area must remain sealed at 0.0");
+
+    // Velar /k/ seal must remain sealed even with strong negative tb_y_offset.
+    let mut vk = HumanVoice::new(48000.0, BODY_MALE, 2);
+    vk.set_spoken_english(true);
+    vk.apply_voice_profile(&VoiceProfile {
+        tb_x_offset: Some(-0.35),
+        tb_y_offset: Some(-0.35),
+        oral_area_taper: Some(0.40),
+        ..Default::default()
+    });
+    let mut k_stop = ArticPatch::default();
+    k_stop.set(ArticKey::TbX, 2.8);
+    k_stop.set(ArticKey::TbY, 8.6);
+    vk.set_articulation(&k_stop, None);
+    vk.artic.snap(&k_stop);
+    let xk = vk.artic.x;
+    vk.airway.apply(&xk, 0.0);
+    let velar_min = vk.airway.or_min.iter().copied().fold(f64::INFINITY, f64::min);
+    assert_eq!(velar_min, 0.0, "velar stop closure must remain sealed at 0.0");
+
+    // Vowel formants respond cleanly to oral_area_taper + tb_x_offset + fossa_scale.
+    let mut v_front = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    v_front.set_spoken_english(true);
+    v_front.set_source(&SourcePatch::f0(190.0));
+    v_front.apply_voice_profile(&VoiceProfile {
+        oral_area_taper: Some(-0.35),
+        tb_x_offset: Some(-0.35),
+        fossa_scale: Some(0.70),
+        ..Default::default()
+    });
+    v_front.set_gate(1.0);
+    let mut out_f = vec![0.0f32; 24000];
+    for c in out_f.chunks_mut(128) {
+        v_front.render(c);
+    }
+    let slice_f: Vec<f64> = out_f[12000..16000].iter().map(|&x| x as f64).collect();
+    let est_f = estimate_formants(&slice_f, 48000.0, FormantOpts::default());
+    assert!(est_f.len() >= 2 && est_f[1].freq > 1100.0, "expected finite shifted formants, got {est_f:?}");
+}
+
+#[test]
+fn setting_biases_preserve_consonant_constrictions_while_shifting_vowels() {
+    let prof = VoiceProfile {
+        jaw_offset: Some(0.18),
+        lip_prot_offset: Some(0.25),
+        tb_x_offset: Some(-0.35),
+        tb_y_offset: Some(-0.30),
+        ..Default::default()
+    };
+
+    // Voiceless alveolar /s/ (tt_y = 9.15, jaw = 0.3, gate = 0.0) must keep baseline oral areas.
+    let mut base_s = HumanVoice::new(48000.0, BODY_MALE, 2);
+    let mut prof_s = HumanVoice::new(48000.0, BODY_MALE, 2);
+    base_s.set_spoken_english(true);
+    prof_s.set_spoken_english(true);
+    prof_s.apply_voice_profile(&prof);
+    let mut s_patch = ArticPatch::default();
+    s_patch.set(ArticKey::TtX, 6.4);
+    s_patch.set(ArticKey::TtY, 9.15);
+    s_patch.set(ArticKey::Jaw, 0.3);
+    for v in [&mut base_s, &mut prof_s] {
+        v.set_articulation(&s_patch, None);
+        v.artic.snap(&s_patch);
+        let mut blk = [0.0f32; 128];
+        v.render(&mut blk);
+    }
+    let s_diff = base_s
+        .airway
+        .or_areas
+        .iter()
+        .zip(prof_s.airway.or_areas.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f64, f64::max);
+    assert!(s_diff < 1e-6, "voiceless /s/ airway areas changed under vowel setting bias: max diff={s_diff}");
+
+    // Voiced labiodental /v/ (labiodental = 1.0, lip_ap = 0.06, gate = 1.0) must keep baseline oral areas.
+    let mut base_v = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut prof_v = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    base_v.set_spoken_english(true);
+    prof_v.set_spoken_english(true);
+    prof_v.apply_voice_profile(&prof);
+    let mut v_patch = ArticPatch::default();
+    v_patch.set(ArticKey::Labiodental, 1.0);
+    v_patch.set(ArticKey::LipAp, 0.06);
+    for v in [&mut base_v, &mut prof_v] {
+        v.set_articulation(&v_patch, None);
+        v.artic.snap(&v_patch);
+        v.set_gate(1.0);
+        let mut blk = [0.0f32; 128];
+        for _ in 0..8 {
+            v.render(&mut blk);
+        }
+    }
+    let v_diff = base_v
+        .airway
+        .or_areas
+        .iter()
+        .zip(prof_v.airway.or_areas.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f64, f64::max);
+    assert!(v_diff < 1e-6, "voiced /v/ airway areas changed under vowel setting bias: max diff={v_diff}");
+
+    // Voiced open vowel must still receive measurable formant shift.
+    let measure_vowel = |with_prof: bool| -> (f64, f64) {
+        let mut v = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(185.0));
+        if with_prof {
+            v.apply_voice_profile(&prof);
+        }
+        v.set_gate(1.0);
+        let mut out = vec![0.0f32; 24000];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        let slice: Vec<f64> = out[12000..16000].iter().map(|&x| x as f64).collect();
+        let est = estimate_formants(&slice, 48000.0, FormantOpts::default());
+        assert!(est.len() >= 2, "expected >=2 formants, got {est:?}");
+        (est[0].freq, est[1].freq)
+    };
+    let (f1_b, f2_b) = measure_vowel(false);
+    let (f1_p, f2_p) = measure_vowel(true);
+    assert!(
+        (f1_p - f1_b).abs() + (f2_p - f2_b).abs() > 25.0,
+        "voiced open vowel formants should shift under vowel setting bias: base=({f1_b:.1}, {f2_b:.1}), prof=({f1_p:.1}, {f2_p:.1})"
+    );
 }

@@ -879,7 +879,8 @@ impl HumanVoice {
         self.airway.set_profile_tract_scales(p.pharynx_scale, p.oral_scale, p.trachea_scale, p.nasal_scale, p.nasal_coupling);
         self.airway.set_profile_biomimetic_overrides(p.vallecula_scale, p.sphenoid_scale, p.thermal_loss_scale, p.trachea_rad);
         self.airway.set_profile_mucosa(p.mucosa_r, p.mucosa_hz);
-        self.airway.set_profile_area_scales(p.pharynx_area_scale, p.oral_area_scale, p.lip_area_scale);
+        self.airway.set_profile_area_scales(p.pharynx_area_scale, p.oral_area_scale, p.oral_area_taper, p.lip_area_scale);
+        self.airway.set_profile_fossa(p.fossa_scale, p.fossa_area_scale);
         if p.pharynx_wall_r.is_some() || p.oral_wall_r.is_some() || p.wall_mass_scale.is_some() {
             let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
             let mut or = if self.spoken { SPOKEN_ORAL_WALL } else { WALL_CHEEK };
@@ -913,6 +914,12 @@ impl HumanVoice {
         }
         if let Some(v) = p.lip_prot_offset {
             self.setting_bias.lip_prot = v;
+        }
+        if let Some(v) = p.tb_x_offset {
+            self.setting_bias.tb_x = v;
+        }
+        if let Some(v) = p.tb_y_offset {
+            self.setting_bias.tb_y = v;
         }
         if let Some(e) = p.epilarynx {
             let mut rest = ArticPatch::default();
@@ -956,6 +963,20 @@ impl HumanVoice {
         if let Some(f0c) = p.f0_per_cm {
             self.f0_per_cm = f0c;
         }
+        if let Some(jf) = p.jitter_floor {
+            self.jitter_floor = jf;
+        }
+        if let Some(sf) = p.shimmer_floor {
+            self.shimmer_floor = sf;
+        }
+        if let Some(gn) = p.glottal_noise_scale {
+            let base_g = constructor_noise_gain(self.airway.body.scale).glottis;
+            self.airway.noise_gain.glottis = base_g * (if self.spoken { 1.40 } else { 1.0 }) * gn;
+        }
+        if p.effort_sharp.is_some() || p.effort_oq.is_some() {
+            let (cur_s, cur_o) = self.speech_effort.unwrap_or(SPOKEN_EFFORT_SHAPE);
+            self.speech_effort = Some((p.effort_sharp.unwrap_or(cur_s), p.effort_oq.unwrap_or(cur_o)));
+        }
         if p.zipper_wedge_ms.is_some()
             || p.return_fillet_ms.is_some()
             || p.skew2.is_some()
@@ -963,6 +984,8 @@ impl HumanVoice {
             || p.tail_creak.is_some()
             || p.dp_couple.is_some()
             || p.onset_couple.is_some()
+            || p.posterior_gap.is_some()
+            || p.source_drift.is_some()
         {
             let mut z = self.zipper;
             if let Some(v) = p.zipper_wedge_ms {
@@ -985,6 +1008,12 @@ impl HumanVoice {
             }
             if let Some(v) = p.onset_couple {
                 z.onset_couple = v;
+            }
+            if let Some(v) = p.posterior_gap {
+                z.posterior_gap = v;
+            }
+            if let Some(v) = p.source_drift {
+                z.source_drift = v;
             }
             self.set_zipper_config(z);
         }
@@ -1021,11 +1050,33 @@ impl HumanVoice {
                 let v = smoothstep(0.25, 0.70, self.glottis.voicing);
                 x.velum = clamp(x.velum + self.setting_bias.velum * v, 0.0, 1.2);
             }
-            if self.setting_bias.jaw != 0.0 {
-                x.jaw = clamp(x.jaw + self.setting_bias.jaw, -0.2, 2.8);
-            }
-            if self.setting_bias.lip_prot != 0.0 {
-                x.lip_prot = clamp(x.lip_prot + self.setting_bias.lip_prot, -0.2, 1.6);
+            if self.setting_bias.jaw != 0.0
+                || self.setting_bias.lip_prot != 0.0
+                || self.setting_bias.tb_x != 0.0
+                || self.setting_bias.tb_y != 0.0
+            {
+                // Apply jaw, lip-protrusion, and tongue-body posture biases only on voiced open vowels
+                // so sibilants (/s z ʃ/), labiodentals (/f v/), stops (/p t k/), and liquids keep exact targets.
+                let v = smoothstep(0.25, 0.70, self.glottis.voicing);
+                let open_lip = smoothstep(0.24, 0.48, x.lip_ap)
+                    * (1.0 - smoothstep(0.15, 0.55, x.labiodental));
+                let open_tt = 1.0 - smoothstep(8.05, 8.75, x.tt_y);
+                let open_tb = 1.0 - smoothstep(7.90, 8.40, x.tb_y);
+                let vowel_gate = v * open_lip * open_tt * open_tb;
+                if vowel_gate > 0.0 {
+                    if self.setting_bias.jaw != 0.0 {
+                        x.jaw = clamp(x.jaw + self.setting_bias.jaw * vowel_gate, -0.2, 2.8);
+                    }
+                    if self.setting_bias.lip_prot != 0.0 {
+                        x.lip_prot = clamp(x.lip_prot + self.setting_bias.lip_prot * vowel_gate, -0.2, 1.6);
+                    }
+                    if self.setting_bias.tb_x != 0.0 {
+                        x.tb_x = clamp(x.tb_x + self.setting_bias.tb_x * vowel_gate, 1.2, 5.6);
+                    }
+                    if self.setting_bias.tb_y != 0.0 {
+                        x.tb_y = clamp(x.tb_y + self.setting_bias.tb_y * vowel_gate, 4.6, 8.8);
+                    }
+                }
             }
         }
         x

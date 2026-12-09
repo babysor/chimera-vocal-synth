@@ -142,7 +142,7 @@ pub extern "C" fn engine_new(sample_rate: f64) -> *mut Handle {
         out: vec![0.0; MAX_RENDER],
         records: vec![0u8; MAX_SCHEDULE * GESTURE_RECORD],
         gestures: Vec::with_capacity(MAX_SCHEDULE),
-        values: vec![f64::NAN; 48],
+        values: vec![f64::NAN; 64],
         tele: VoiceTelemetry::default(),
         tele_block: Vec::with_capacity(TELE_HEADER + 1024),
         tele_labels: vec![0u8; TELE_LABELS],
@@ -206,7 +206,7 @@ pub unsafe extern "C" fn engine_schedule(h: *mut Handle, count: usize, lead: f64
     h.engine.schedule(&h.gestures, lead, replace != 0)
 }
 
-/// A scratch array of 48 f64 for value-carrying calls (artic patches, source patches, voice profiles).
+/// A scratch array of 64 f64 for value-carrying calls (artic patches, source patches, voice profiles).
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -296,7 +296,7 @@ pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
     h.engine.set_speech_tuning(&p);
 }
 
-/// Physical speaker identity profile overrides in the value area (40 f64s, NaN: unchanged; see
+/// Physical speaker identity profile overrides in the value area (52 f64s, NaN: unchanged; see
 /// [`VoiceProfile::from_wasm_slice`]). Zero allocation; body switches still use `engine_set_body`.
 ///
 /// # Safety

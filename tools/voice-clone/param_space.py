@@ -28,21 +28,35 @@ class ParamSpec:
     def default_for(self, sex: str) -> float:
         return self.default_female if sex == "female" else self.default_male
 
+    def _soft_floor(self) -> float | None:
+        if (
+            not self.log_scale
+            and abs(self.lo) < 1e-12
+            and (abs(self.default_male - self.lo) < 1e-12 or abs(self.default_female - self.lo) < 1e-12)
+        ):
+            # Pad linear origin negatively so 0.0 sits around u=0.123 (z=-1.97) instead of logit plateau z=-9.2.
+            return -0.14 * (self.hi - self.lo)
+        return None
+
     def encode(self, val: float) -> float:
         """Map physical value in [lo, hi] -> normalized u in [0, 1]."""
         v = min(max(float(val), self.lo), self.hi)
         if self.log_scale:
             u = (math.log(v) - math.log(self.lo)) / (math.log(self.hi) - math.log(self.lo))
         else:
-            u = (v - self.lo) / (self.hi - self.lo)
-        return min(max(u, 1e-4), 1.0 - 1e-4)
+            lo_eff = self._soft_floor()
+            base = lo_eff if lo_eff is not None else self.lo
+            u = (v - base) / (self.hi - base)
+        return min(max(u, 1e-3), 1.0 - 1e-3)
 
     def decode(self, u: float) -> float:
         """Map normalized u in [0, 1] -> physical value in [lo, hi]."""
         u = min(max(float(u), 0.0), 1.0)
         if self.log_scale:
             return math.exp(math.log(self.lo) + u * (math.log(self.hi) - math.log(self.lo)))
-        return self.lo + u * (self.hi - self.lo)
+        lo_eff = self._soft_floor()
+        base = lo_eff if lo_eff is not None else self.lo
+        return min(max(base + u * (self.hi - base), self.lo), self.hi)
 
 
 # 27 continuous pure-physical timbre dimensions (+ f0Hz handled per-sex or anchored to measured F0)
@@ -56,9 +70,9 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("nasalCoupling", 0.55, 1.60, 1.00, 1.00),
     # ---- Wall, viscothermal & radiation acoustics (6) ----
     ParamSpec("pharynxWallR", 0.45, 2.10, 1.00, 1.00, log_scale=True),
-    ParamSpec("oralWallR", 0.45, 2.10, 1.00, 1.00, log_scale=True),
+    ParamSpec("oralWallR", 0.60, 2.00, 1.00, 1.00, log_scale=True),
     ParamSpec("wallMassScale", 0.68, 1.48, 1.00, 1.00, log_scale=True),
-    ParamSpec("thermalLossScale", 0.15, 2.25, 1.00, 1.00),
+    ParamSpec("thermalLossScale", 0.25, 1.75, 1.00, 1.00),
     ParamSpec("lipRadiation", 0.75, 2.15, 1.50, 1.50),
     ParamSpec("tracheaRad", 0.02, 0.42, 0.18, 0.18),
     # ---- Habitual articulatory setting (4) ----
@@ -68,7 +82,7 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("velumBias", 0.00, 0.16, 0.00, 0.00),
     # ---- Glottal voice source & dynamic zipper (11) ----
     ParamSpec("tension", 0.25, 0.78, 0.50, 0.50),
-    ParamSpec("brightness", 0.04, 0.62, 0.25, 0.25),
+    ParamSpec("brightness", 0.12, 0.62, 0.25, 0.25),
     ParamSpec("breathiness", 0.02, 0.22, 0.08, 0.08),
     ParamSpec("roughness", 0.00, 0.18, 0.00, 0.00),
     ParamSpec("oqDelta", -0.14, 0.14, 0.00, 0.00),
@@ -82,12 +96,30 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("mucosaR", 0.38, 2.25, 1.00, 1.00, log_scale=True),
     ParamSpec("mucosaHz", 460.0, 920.0, 650.0, 650.0, log_scale=True),
     ParamSpec("pharynxAreaScale", 0.58, 1.70, 1.00, 1.00, log_scale=True),
-    ParamSpec("oralAreaScale", 0.58, 1.70, 1.00, 1.00, log_scale=True),
+    ParamSpec("oralAreaScale", 0.65, 1.48, 1.00, 1.00, log_scale=True),
     ParamSpec("lipAreaScale", 0.55, 1.78, 1.00, 1.00, log_scale=True),
     # ---- Dynamic glottal coupling slopes (3) ----
     ParamSpec("dpCouple", 0.15, 1.35, 0.65, 0.65),
     ParamSpec("onsetCouple", 0.15, 1.35, 0.60, 0.60),
     ParamSpec("f0PerCm", 0.10, 1.05, 0.45, 0.45),
+    # ---- Additional existing posture/cavity/zipper dims (4) ----
+    ParamSpec("sphenoidScale", 0.05, 2.20, 1.00, 1.00),
+    ParamSpec("jawOffset", -0.14, 0.14, 0.00, 0.00),
+    ParamSpec("lipProtOffset", -0.16, 0.18, 0.00, 0.00),
+    ParamSpec("mucosalLag", -0.05, 0.07, 0.02, 0.01),
+    # ---- Chassis v3: oral taper, tongue-body setting, piriform fossa, and source micro-dynamics (12) ----
+    ParamSpec("oralAreaTaper", -0.42, 0.42, 0.00, 0.00),
+    ParamSpec("tbXOffset", -0.42, 0.42, 0.00, 0.00),
+    ParamSpec("tbYOffset", -0.32, 0.32, 0.00, 0.00),
+    ParamSpec("fossaScale", 0.65, 1.55, 1.00, 1.00, log_scale=True),
+    ParamSpec("fossaAreaScale", 0.45, 1.90, 1.00, 1.00, log_scale=True),
+    ParamSpec("jitterFloor", 0.000, 0.012, 0.000, 0.000),
+    ParamSpec("shimmerFloor", 0.000, 0.090, 0.000, 0.000),
+    ParamSpec("glottalNoiseScale", 0.25, 2.60, 1.00, 1.00, log_scale=True),
+    ParamSpec("posteriorGap", 0.000, 0.085, 0.000, 0.000),
+    ParamSpec("sourceDrift", 0.000, 0.120, 0.000, 0.000),
+    ParamSpec("effortSharp", 0.12, 0.88, 0.40, 0.40),
+    ParamSpec("effortOq", -0.65, -0.08, -0.25, -0.25),
 )
 
 # Register dimension (log-scaled F0 ratio around sex center when optimizing F0 jointly)
@@ -206,12 +238,36 @@ TRACT_KEYS: frozenset[str] = frozenset(
         "tracheaScale",
         "nasalScale",
         "valleculaScale",
+        "sphenoidScale",
         "nasalCoupling",
         "mucosaR",
         "mucosaHz",
         "pharynxAreaScale",
         "oralAreaScale",
+        "oralAreaTaper",
         "lipAreaScale",
+        "jawOffset",
+        "lipProtOffset",
+        "tbXOffset",
+        "tbYOffset",
+        "fossaScale",
+        "fossaAreaScale",
+    }
+)
+
+STAGE1_KEYS: frozenset[str] = TRACT_KEYS | frozenset(
+    {
+        "f0Hz",
+        "larynxOffset",
+        "epilarynx",
+        "rootOffset",
+        "velumBias",
+        "pharynxWallR",
+        "oralWallR",
+        "wallMassScale",
+        "thermalLossScale",
+        "lipRadiation",
+        "tracheaRad",
     }
 )
 

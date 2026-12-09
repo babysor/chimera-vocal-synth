@@ -202,6 +202,18 @@ export interface VoiceProfile {
   dpCouple?: number;
   onsetCouple?: number;
   f0PerCm?: number;
+  oralAreaTaper?: number;
+  tbXOffset?: number;
+  tbYOffset?: number;
+  fossaScale?: number;
+  fossaAreaScale?: number;
+  jitterFloor?: number;
+  shimmerFloor?: number;
+  glottalNoiseScale?: number;
+  posteriorGap?: number;
+  sourceDrift?: number;
+  effortSharp?: number;
+  effortOq?: number;
 }
 
 export interface VoiceTelemetry {
