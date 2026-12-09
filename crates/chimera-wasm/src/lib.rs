@@ -296,7 +296,7 @@ pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
     h.engine.set_speech_tuning(&p);
 }
 
-/// Physical speaker identity profile overrides in the value area (52 f64s, NaN: unchanged; see
+/// Physical speaker identity profile overrides in the value area (56 f64s, NaN: unchanged; see
 /// [`VoiceProfile::from_wasm_slice`]). Zero allocation; body switches still use `engine_set_body`.
 ///
 /// # Safety

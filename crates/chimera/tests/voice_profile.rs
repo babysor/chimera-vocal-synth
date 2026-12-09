@@ -266,6 +266,10 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[49] = 0.06;
     buf[50] = 0.55;
     buf[51] = -0.35;
+    buf[52] = 0.85;
+    buf[53] = 0.78;
+    buf[54] = 0.50;
+    buf[55] = 0.14;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
@@ -292,6 +296,10 @@ fn presets_and_wasm_slice_roundtrip() {
     assert_eq!(p.source_drift, Some(0.06));
     assert_eq!(p.effort_sharp, Some(0.55));
     assert_eq!(p.effort_oq, Some(-0.35));
+    assert_eq!(p.open_aspiration, Some(0.85));
+    assert_eq!(p.sheen_band_scale, Some(0.78));
+    assert_eq!(p.f0_tilt_couple, Some(0.50));
+    assert_eq!(p.return_jitter, Some(0.14));
     assert_eq!(p.oral_wall_r, None);
 }
 
@@ -558,4 +566,69 @@ fn oral_morphology_preserves_sibilant_and_liquid_front_cavities() {
         (f1_p - f1_b).abs() + (f2_p - f2_b).abs() > 35.0,
         "voiced open vowel formants should shift under oral morphology: base=({f1_b:.1}, {f2_b:.1}), prof=({f1_p:.1}, {f2_p:.1})"
     );
+}
+
+#[test]
+fn pitch_synchronous_glottal_excitation_and_f0_tilt() {
+    let render_phrase = |fs: f64, os: usize, prof: Option<&VoiceProfile>, clear_after: bool| -> Vec<f32> {
+        let mut v = HumanVoice::new(fs, BODY_MALE, os);
+        v.set_spoken_english(true);
+        if let Some(p) = prof {
+            v.apply_voice_profile(p);
+            if clear_after {
+                v.clear_voice_profile();
+            }
+        }
+        let segs = tokenize_ipa("sˈɑːsɑː");
+        let plan = plan_utterance(
+            &segs,
+            &PlanOptions {
+                body: BodyMix::MALE,
+                t0: 0.03,
+                f0: Some(110.0),
+                english_speech: true,
+                ipa_input: true,
+                ..Default::default()
+            },
+        );
+        v.schedule(&plan.gestures);
+        let mut out = vec![0.0f32; (fs * 0.75) as usize];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        assert!(out.iter().all(|s| s.is_finite()), "non-finite sample at {fs} Hz");
+        out
+    };
+
+    let base = render_phrase(48000.0, 2, None, false);
+    let def_prof = VoiceProfile::default();
+    let def_out = render_phrase(48000.0, 2, Some(&def_prof), false);
+    assert_eq!(base, def_out, "VoiceProfile::default() must stay bit-identical");
+
+    let active_prof = VoiceProfile {
+        open_aspiration: Some(0.95),
+        sheen_band_scale: Some(0.80),
+        f0_tilt_couple: Some(0.65),
+        return_jitter: Some(0.16),
+        ..Default::default()
+    };
+    let cleared_out = render_phrase(48000.0, 2, Some(&active_prof), true);
+    assert_eq!(base, cleared_out, "clear_voice_profile() must restore bit-identical baseline");
+
+    let mod_out = render_phrase(48000.0, 2, Some(&active_prof), false);
+    let diff = base.iter().zip(&mod_out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff > 1e-4, "glottal v4 excitation should audibly shape speech (max diff={diff})");
+
+    // Initial unvoiced /s/ (~30..80 ms at 48 kHz) remains untouched because sheen & return tilt are voicing-gated.
+    let sibilant_diff = base[1500..3600]
+        .iter()
+        .zip(&mod_out[1500..3600])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(sibilant_diff < 1e-5, "unvoiced onset sibilant should stay untouched (diff={sibilant_diff})");
+
+    // 16 kHz stability check (Bluetooth headset sample rate).
+    let low_sr = render_phrase(16000.0, 4, Some(&active_prof), false);
+    let peak_16k = low_sr.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(peak_16k > 1e-3 && peak_16k < 1.0, "16 kHz output out of bounds: {peak_16k}");
 }

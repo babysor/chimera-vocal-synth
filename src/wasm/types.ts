@@ -214,6 +214,10 @@ export interface VoiceProfile {
   sourceDrift?: number;
   effortSharp?: number;
   effortOq?: number;
+  openAspiration?: number;
+  sheenBandScale?: number;
+  f0TiltCouple?: number;
+  returnJitter?: number;
 }
 
 /** Ordered `engine_values` slot names matching `crates/chimera-wasm/src/lib.rs` `engine_set_voice_profile`. */
@@ -227,6 +231,7 @@ export const VOICE_PROFILE_KEYS: readonly string[] = [
   "dpCouple", "onsetCouple", "f0PerCm",
   "oralAreaTaper", "tbXOffset", "tbYOffset", "fossaScale", "fossaAreaScale",
   "jitterFloor", "shimmerFloor", "glottalNoiseScale", "posteriorGap", "sourceDrift", "effortSharp", "effortOq",
+  "openAspiration", "sheenBandScale", "f0TiltCouple", "returnJitter",
 ];
 
 export interface VoiceTelemetry {

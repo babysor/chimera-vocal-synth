@@ -236,10 +236,22 @@ pub struct VoiceProfile {
     /// Symmetric effort-to-open-quotient slope (−0.70..0.0; spoken default −0.25).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort_oq: Option<f64>,
+    /// Open-phase pitch-synchronous glottal jet aspiration scale (`0.0..2.0`; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_aspiration: Option<f64>,
+    /// Multiplier on the `1.5–4.5 kHz` glottal turbulence bandpass (`0.45..1.65`; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheen_band_scale: Option<f64>,
+    /// F0-driven dynamic spectral tilt & OQ coupling (`-0.60..1.20`; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f0_tilt_couple: Option<f64>,
+    /// Cycle-to-cycle return-phase mucosal slope micro-jitter (`0.0..0.35`; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_jitter: Option<f64>,
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 52;
+pub const VOICE_PROFILE_WASM_LEN: usize = 56;
 
 impl VoiceProfile {
     /// Whether no engine or planner override is set.
@@ -300,6 +312,10 @@ impl VoiceProfile {
             && self.source_drift.is_none()
             && self.effort_sharp.is_none()
             && self.effort_oq.is_none()
+            && self.open_aspiration.is_none()
+            && self.sheen_band_scale.is_none()
+            && self.f0_tilt_couple.is_none()
+            && self.return_jitter.is_none()
     }
 
     /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
@@ -363,10 +379,14 @@ impl VoiceProfile {
             source_drift: c(self.source_drift, 0.0, 0.14),
             effort_sharp: c(self.effort_sharp, 0.0, 1.00),
             effort_oq: c(self.effort_oq, -0.70, 0.0),
+            open_aspiration: c(self.open_aspiration, 0.0, 2.0),
+            sheen_band_scale: c(self.sheen_band_scale, 0.45, 1.65),
+            f0_tilt_couple: c(self.f0_tilt_couple, -0.60, 1.20),
+            return_jitter: c(self.return_jitter, 0.0, 0.35),
         }
     }
 
-    /// Decode the 52 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
+    /// Decode the 56 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
     pub fn from_wasm_slice(v: &[f64]) -> Self {
         let opt = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
         Self {
@@ -422,6 +442,10 @@ impl VoiceProfile {
             source_drift: opt(49),
             effort_sharp: opt(50),
             effort_oq: opt(51),
+            open_aspiration: opt(52),
+            sheen_band_scale: opt(53),
+            f0_tilt_couple: opt(54),
+            return_jitter: opt(55),
             ..Default::default()
         }
     }

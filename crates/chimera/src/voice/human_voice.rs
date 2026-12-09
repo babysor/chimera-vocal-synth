@@ -137,6 +137,8 @@ pub struct ZipperConfig {
     pub dp_couple: f64,
     pub onset_couple: f64,
     pub tail_creak: f64,
+    pub f0_tilt_couple: f64,
+    pub return_jitter: f64,
 }
 
 impl ZipperConfig {
@@ -154,6 +156,8 @@ impl ZipperConfig {
             dp_couple: 0.65,
             onset_couple: 0.60,
             tail_creak: 0.28,
+            f0_tilt_couple: 0.0,
+            return_jitter: 0.0,
         }
     }
 
@@ -171,6 +175,8 @@ impl ZipperConfig {
             dp_couple: 0.25,
             onset_couple: 0.30,
             tail_creak: 0.0,
+            f0_tilt_couple: 0.0,
+            return_jitter: 0.0,
         }
     }
 
@@ -188,6 +194,8 @@ impl ZipperConfig {
             dp_couple: 0.0,
             onset_couple: 0.0,
             tail_creak: 0.0,
+            f0_tilt_couple: 0.0,
+            return_jitter: 0.0,
         }
     }
 }
@@ -474,6 +482,10 @@ pub struct HumanVoice {
     male_presence: bool,
     /// Live multiplier on closed-phase sheen (1.0 = spoken-English baseline).
     sheen_scale: f64,
+    /// Open-phase pitch-synchronous glottal jet aspiration scale (0.0 = off, bit-identical).
+    open_aspiration: f64,
+    /// Glottal turbulence bandpass frequency scale (1.0 = 1.5–4.5 kHz baseline).
+    sheen_band_scale: f64,
     /// Live phrase-final roughness ramp over the last quarter of the phrase (`PHRASE_ROUGH` default).
     phrase_rough: f64,
     /// Breath-span of the scheduled spoken phrase (voice clock). Empty until a breath gesture arrives.
@@ -564,6 +576,8 @@ impl HumanVoice {
             spoken: false,
             male_presence,
             sheen_scale: 1.0,
+            open_aspiration: 0.0,
+            sheen_band_scale: 1.0,
             phrase_rough: PHRASE_ROUGH,
             phrase_t0: f64::MAX,
             phrase_t1: 0.0,
@@ -699,6 +713,8 @@ impl HumanVoice {
         gp.source_drift = cfg.source_drift;
         gp.dp_couple = cfg.dp_couple;
         gp.onset_couple = cfg.onset_couple;
+        gp.f0_tilt_couple = cfg.f0_tilt_couple;
+        gp.return_jitter = cfg.return_jitter;
     }
 
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
@@ -741,6 +757,10 @@ impl HumanVoice {
     pub fn set_spoken_english(&mut self, on: bool) {
         self.spoken = on;
         self.sheen_scale = if on { SPOKEN_SHEEN_SCALE } else { 1.0 };
+        self.open_aspiration = 0.0;
+        self.sheen_band_scale = 1.0;
+        self.airway.net.set_sheen_open_gain(0.0);
+        self.airway.net.set_sheen_band_scale(1.0);
         self.phrase_rough = PHRASE_ROUGH;
         self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
         if !on {
@@ -960,6 +980,13 @@ impl HumanVoice {
         if let Some(s) = p.sheen_scale {
             self.sheen_scale = s;
         }
+        if let Some(oa) = p.open_aspiration {
+            self.open_aspiration = oa;
+        }
+        if let Some(sb) = p.sheen_band_scale {
+            self.sheen_band_scale = sb;
+            self.airway.net.set_sheen_band_scale(sb);
+        }
         if let Some(f0c) = p.f0_per_cm {
             self.f0_per_cm = f0c;
         }
@@ -986,6 +1013,8 @@ impl HumanVoice {
             || p.onset_couple.is_some()
             || p.posterior_gap.is_some()
             || p.source_drift.is_some()
+            || p.f0_tilt_couple.is_some()
+            || p.return_jitter.is_some()
         {
             let mut z = self.zipper;
             if let Some(v) = p.zipper_wedge_ms {
@@ -1015,9 +1044,16 @@ impl HumanVoice {
             if let Some(v) = p.source_drift {
                 z.source_drift = v;
             }
+            if let Some(v) = p.f0_tilt_couple {
+                z.f0_tilt_couple = v;
+            }
+            if let Some(v) = p.return_jitter {
+                z.return_jitter = v;
+            }
             self.set_zipper_config(z);
         }
         self.apply_source();
+        self.glottis.params.f0_anchor = self.source.f0;
         if self.clock == 0.0 {
             let x = self.effective_artic();
             self.airway.apply(&x, 0.0);
@@ -1169,6 +1205,7 @@ impl HumanVoice {
         g.diplophonia = if s.roughness > 0.5 { (s.roughness - 0.5) * 1.4 } else { 0.0 };
         g.vibrato_rate = s.vibrato_rate;
         g.drift = s.drift;
+        g.f0_anchor = s.f0;
         // while a score runs, the control step sets these: the score's vibrato, and the effort from
         // the breath the gate lets through
         if self.score.size() == 0 {
@@ -1400,6 +1437,8 @@ impl HumanVoice {
                 gp.source_drift = self.zipper.source_drift;
                 gp.dp_couple = self.zipper.dp_couple;
                 gp.onset_couple = self.zipper.onset_couple;
+                gp.f0_tilt_couple = self.zipper.f0_tilt_couple;
+                gp.return_jitter = self.zipper.return_jitter;
                 if self.zipper.tail_creak > 0.0 {
                     let p_cm = self.source.pressure * self.gate;
                     let low_p = smoothstep(6.8, 4.4, p_cm);
@@ -1418,8 +1457,21 @@ impl HumanVoice {
             let onset = smoothstep(0.045, 0.090, age);
             let sheen = base * self.sheen_scale * (1.0 + boost * tail) * voice * onset;
             self.airway.net.set_sheen_gain(if son > 0.0 { sheen * (1.0 - SONORANT_SHEEN_CUT * son) } else { sheen });
-        } else if self.airway.net.sheen_gain() > 0.0 {
-            self.airway.net.set_sheen_gain(0.0);
+            if self.open_aspiration > 0.0 {
+                let open_asp = base * self.open_aspiration * (1.0 + boost * tail) * voice * onset;
+                self.airway.net.set_sheen_open_gain(if son > 0.0 {
+                    open_asp * (1.0 - SONORANT_SHEEN_CUT * son)
+                } else {
+                    open_asp
+                });
+            } else {
+                self.airway.net.set_sheen_open_gain(0.0);
+            }
+        } else {
+            if self.airway.net.sheen_gain() > 0.0 {
+                self.airway.net.set_sheen_gain(0.0);
+            }
+            self.airway.net.set_sheen_open_gain(0.0);
         }
         // pitch glide. A scored target uses `scored_f0_glide` (30 ms, or the spoken-English
         // shorter constant). With no score, the performer's glide stands.

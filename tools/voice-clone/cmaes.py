@@ -49,13 +49,14 @@ class CMAES:
         self.best_x = self.mean.copy()
         self.best_f = float("inf")
 
-    def ask(self) -> np.ndarray:
-        """Sample `popsize` candidate vectors of shape [lam, n]."""
-        z = self.rng.standard_normal((self.lam, self.n))
+    def ask(self, n: int | None = None) -> np.ndarray:
+        """Sample `n` (default `popsize`) candidate vectors of shape [n, dim]."""
+        cnt = int(n) if n is not None else self.lam
+        z = self.rng.standard_normal((cnt, self.n))
         y = (z * self.D[None, :]) @ self.B.T
         xs = self.mean[None, :] + self.sigma * y
         # Always include current mean as candidate 0 on generation 0 for clean baseline anchoring
-        if self.gen == 0:
+        if self.gen == 0 and cnt > 0:
             xs[0] = self.mean.copy()
         return xs
 

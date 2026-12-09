@@ -16,7 +16,7 @@
 //!
 //! Real time: `step()` and the control-rate setters allocate nothing.
 
-use crate::math::{PI, Rng, cbrt, exp, js_max, js_min, smoothstep, sqrt};
+use crate::math::{PI, Rng, cbrt, clamp, exp, js_max, js_min, smoothstep, sqrt};
 use crate::physics::{C_SOUND, MU, NU, RE_CRIT, RHO, RHO_C2, WallParams};
 
 /// Initial cross-sectional area(s) of a tube.
@@ -393,6 +393,8 @@ pub struct AirwayNetwork {
     pub noise_scale: f64,
     /// Spoken-English closed-phase sheen (0 = off, and the shared turbulence RNG is not touched).
     sheen_gain: f64,
+    /// Optional open-phase pitch-synchronous glottal jet aspiration (0 = off, bit-identical).
+    sheen_open_gain: f64,
     /// Pharynx branch that receives the sheen (−1 until configured).
     sheen_fwd: i32,
     /// Glottal port whose area gates the closed phase (−1 until configured).
@@ -527,6 +529,7 @@ impl AirwayNetwork {
             viscous_omega: 2.0 * PI * 700.0,
             noise_scale: 1.0,
             sheen_gain: 0.0,
+            sheen_open_gain: 0.0,
             sheen_fwd: -1,
             sheen_glottis: -1,
             sheen_hp: 0.0,
@@ -556,16 +559,38 @@ impl AirwayNetwork {
         self.sheen_hp_coef = exp((-2.0 * PI * 1500.0) / self.fs);
     }
 
-    /// Closed-phase sheen amplitude. 0 clears the filter and does not advance its generator.
+    /// Closed-phase sheen amplitude. 0 clears the filter when open-phase aspiration is also 0.
     pub fn set_sheen_gain(&mut self, gain: f64) {
         if gain > 0.0 {
             self.sheen_gain = gain;
         } else {
             self.sheen_gain = 0.0;
+            if !(self.sheen_open_gain > 0.0) {
+                self.sheen_hp = 0.0;
+                self.sheen_lp1 = 0.0;
+                self.sheen_lp2 = 0.0;
+            }
+        }
+    }
+
+    /// Open-phase pitch-synchronous glottal jet aspiration gain (0 = off, bit-identical).
+    pub fn set_sheen_open_gain(&mut self, gain: f64) {
+        let g = js_max(0.0, gain);
+        self.sheen_open_gain = g;
+        if !(self.sheen_gain > 0.0 || g > 0.0) {
             self.sheen_hp = 0.0;
             self.sheen_lp1 = 0.0;
             self.sheen_lp2 = 0.0;
         }
+    }
+
+    /// Scale the glottal turbulence bandpass center (`1.5–4.5 kHz * scale`); `1.0` matches `configure_sheen` bit-for-bit.
+    pub fn set_sheen_band_scale(&mut self, scale: f64) {
+        let s = clamp(scale, 0.40, 1.80);
+        let hp_hz = 1500.0 * s;
+        let lp_hz = clamp(4500.0 * s, hp_hz + 600.0, 0.42 * self.fs);
+        self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * lp_hz) / self.fs);
+        self.sheen_hp_coef = exp((-2.0 * PI * hp_hz) / self.fs);
     }
 
     pub fn sheen_gain(&self) -> f64 {
@@ -1697,7 +1722,7 @@ impl AirwayNetwork {
     /// it is open or abducted. Its own generator, so a gain of 0 leaves the turbulence sequence
     /// bit-identical. Not Reynolds-driven: a posterior chink raised Praat harmonicity instead.
     fn inject_sheen(&mut self) {
-        if !(self.sheen_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
+        if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
             return;
         }
         let area = self.port_area[self.sheen_glottis as usize];
@@ -1710,7 +1735,13 @@ impl AirwayNetwork {
         let hp_out = w - self.sheen_hp;
         self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
         self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
-        self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
+        if self.sheen_open_gain > 0.0 {
+            let open = smoothstep(0.008, 0.055, area);
+            let amp = self.sheen_gain * gate + self.sheen_open_gain * open;
+            self.psrc[self.sheen_fwd as usize] += amp * scale * self.sheen_lp2;
+        } else {
+            self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
+        }
     }
 
     fn compute_noise(&mut self) {

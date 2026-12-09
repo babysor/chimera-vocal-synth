@@ -718,12 +718,19 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String
 /// Persistent render worker: loads G2P once, caches speech `Plan`s across generations, and
 /// renders parallel batches of `VoiceProfile` candidates over a line-delimited JSON stdin/stdout
 /// protocol.
-/// `render daemon [--jobs n]`
+/// `render daemon [--jobs n] [--fs hz]`
 pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     use std::collections::HashMap;
     use std::io::{BufRead, Write};
 
     let jobs_n = a.windows(2).find(|w| w[0] == "--jobs").and_then(|w| w[1].parse::<usize>().ok());
+    let fs_out = a
+        .windows(2)
+        .find(|w| w[0] == "--fs")
+        .and_then(|w| w[1].parse::<f64>().ok())
+        .map(|f| f.clamp(16000.0, 96000.0))
+        .unwrap_or(FS);
+    let os = chimera::voice::human_voice::oversample_for(fs_out);
     let g = g2p()?;
     let mut plans: HashMap<String, CachedPlan> = HashMap::new();
     let stdout = std::io::stdout();
@@ -844,7 +851,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let mix = job_profile.as_ref().and_then(|p| p.base).unwrap_or(cached.mix);
                                 let b = mix.body();
                                 let base_f0 = job_profile.as_ref().and_then(|p| p.f0_hz).unwrap_or(cached.f0);
-                                let mut voice = HumanVoice::new(FS, b, 2);
+                                let mut voice = HumanVoice::new(fs_out, b, os);
                                 voice.set_spoken_english(true);
                                 if let Err(e) = voice_style(&mut voice, base_f0, true) {
                                     errors.lock().unwrap().push(format!("{stem}: {e}"));
@@ -854,11 +861,11 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     voice.apply_voice_profile(prof);
                                 }
                                 voice.schedule(&cached.plan.gestures);
-                                let total = js_round(FS * (cached.plan.end + cached.tail)) as usize;
+                                let total = js_round(fs_out * (cached.plan.end + cached.tail)) as usize;
                                 let mut buf = vec![0f32; total];
                                 render_blocks(&mut voice, &mut buf);
                                 let file = format!("{out_dir}/{stem}.wav");
-                                if let Err(e) = ctx.write_wav(&file, &buf) {
+                                if let Err(e) = crate::wav::write(&file, &buf, fs_out as u32, ctx.float).map_err(|e| format!("{file}: {e}")) {
                                     errors.lock().unwrap().push(e);
                                 }
                             }
