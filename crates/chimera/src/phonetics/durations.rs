@@ -633,9 +633,23 @@ pub(super) fn speech_durations(segs: &[Segment], info: impl Fn(&Segment) -> SegI
             if (b0, b1) == ("d", "t") && i > 0 && word[i - 1] == word[i] && inf[i - 1].manner == Some(Manner::Nasal) {
                 continue;
             }
-            let Some((f0, f1)) = cross_word_coalesce(inf[i].manner, inf[i + 1].manner, b0, b1) else {
+            // Post-consonantal word-final /s, z/ (plural/possessive coda clusters like
+            // "skunk's spray", "stamps since") already undergo cluster compression; skipping
+            // cross-word fricative coalescence preserves the plural/possessive sibilant.
+            if inf[i].manner == Some(Manner::Fricative)
+                && matches!(b0, "s" | "z")
+                && i > 0
+                && word[i - 1] == word[i]
+                && !inf[i - 1].vowel
+            {
+                continue;
+            }
+            let Some((mut f0, f1)) = cross_word_coalesce(inf[i].manner, inf[i + 1].manner, b0, b1) else {
                 continue;
             };
+            if inf[i].manner == Some(Manner::Fricative) && matches!(b0, "s" | "z") {
+                f0 = 0.64;
+            }
             durs[i] *= f0;
             durs[i + 1] *= f1;
         }

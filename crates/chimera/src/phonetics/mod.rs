@@ -16,6 +16,7 @@ pub mod japanese;
 pub mod korean;
 pub mod linear_tagger;
 pub mod mandarin;
+pub mod neural_g2p;
 pub mod planner;
 pub mod pos_tagger;
 pub mod russian;

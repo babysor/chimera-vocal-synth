@@ -6391,6 +6391,34 @@ Benchmarked the full 170-utterance Stage 2 suite (`Subset-A 80 + D60 + Rep30`) e
     - **Rep30 `3.7027`** @ `4.34%` Clean / **`14.16%` SSN+5 (all-time record!)** / `33.24%` Bab+5 / **HuBERT `-1.007 / +0.295 / +0.257` (all-time records on both noises!)**.
 - **Verification**: `cargo test -p chimera --test conformer --test engine` (`12/12` pass); `bun run wasm && bun test tests/conformer-prosody.test.ts` (pass, `97.2 ms`); live GPU `/health` 200 OK.
 
+## Spoken English — Seed-TTS-Eval EN WER Milestone 1: Pure-Rust `CHGP0001` Neural G2P + Universal G2P/Fricative Guards (kept)
+
+Established the official 1,088-utterance `Seed-TTS-Eval EN` benchmark (`openai/whisper-large-v3`, balanced 544 Dev / 544 Blind Held-Out, M/F balanced, strict Dev-only error inspection) and systematically drove WER down across both splits with zero naturalness regression:
+
+- **Baselines (`5f555ce`, 1,088 official utts / 11,805 words)**:
+  - 0-weight rules trunk: Official Mean **`3.501%`** | Corpus `3.346%` (`395/11805`) | Dev `3.772%` / Blind Held `3.230%` | `UTMOS100 = 3.6444`.
+  - Pure-Rust `CHCF0002` Conformer: Official Mean **`3.256%`** (`-0.245 pp`) | Corpus `3.126%` (`369/11805`) | Dev `3.292%` / Blind Held `3.219%` | `UTMOS100 = 3.6953`.
+- **Root-cause diagnosis (Dev-only X-Ray)**:
+  - Irreducible Whisper/script formatting & homophone floor accounts for ~`0.89%` (`53/5929` Dev words: digits, hyphenation, quote marks, British/US spelling, homophones).
+  - Only `1.07%` of tokens are OOV from CMUdict, yet OOV words caused `43.7%` error rate (`~20%` of all errors) under legacy 60-rule `letter_to_sound()`.
+  - General English front-end gaps: dotted middle initials (`W. C. Handy's`, `Kenneth A. Schmied` with `A.` reduced to article `/ɐ/`), OOV possessives (`Surtees's`), sentence-final stranded `"to?"` & copula-contraction particles (`they're up to?`), stranded `"can,"` before non-predicate clauses, utterance-initial / pre-`/ɹ/` `"for"` compression, combining-prefix compounds (`tetrahydrate`), British `-isation`, and `0.45x` cross-word fricative coalescence erasing post-consonantal plural/possessive `/s, z/` (`skunk's spray`, `stamps since`).
+- **Kept upgrades**:
+  1. **Pure-Rust `CHGP0001` Neural G2P (`crates/chimera/src/phonetics/neural_g2p.rs`, `public/data/g2p-en.chgp.gz`, `1.00 MB` int8 gz)**: 2-layer BiGRU encoder (`d=128`) + dot-attention GRU decoder (`d=256`, `1.06M` params) trained purely on bundled `cmudict.txt.gz` (`120,938` train / `5,000` held-out CMUdict val: **`9.32%` val PER / `64.52%` exact word accuracy**, zero Seed-TTS leakage). Runs off the audio thread only on OOV words; `letter_to_sound()` stays untouched so all `no dict` goldens remain bit-identical.
+  2. **Universal English G2P & punctuation fixes (`crates/chimera/src/phonetics/english.rs`)**: dotted name initials (`A.` → `"ay"`, `"I."` pronoun guard), OOV `'s`/`s'` possessives via morphology/neural G2P, stranded `"to?"` + copula-contraction particles, stranded `"can,"` before non-predicate commas, utterance-initial / pre-`/ɹ/` `"for"` guard, British `-isation` lookup, and scientific combining-prefix compounds.
+  3. **Post-consonantal `/s, z/` coalescence guard (`crates/chimera/src/phonetics/durations.rs`)**: skips `0.45x` cross-word fricative coalescence on post-consonantal coda `/s, z/` and softens post-vocalic `/s, z/` coalescence to `0.64x`.
+- **Measured Seed-TTS-Eval EN progression (1,088 official utts, Pure-Rust `CHCF0002`)**:
+  - `base_chcf`: `3.256%` Mean / `3.126%` Corpus (`369`) | Dev `3.292%` / Blind Held `3.219%` | `UTMOS100 3.6953`
+  - `+ S1B English G2P`: `3.100%` Mean / `2.982%` Corpus (`352`) | Dev `2.987%` / Blind Held `3.213%` | `UTMOS100 3.6951`
+  - `+ Pure-Rust Neural G2P`: `3.023%` Mean / `2.897%` Corpus (`342`) | Dev `2.846%` / Blind Held `3.200%` | `UTMOS100 3.6938`
+  - `+ Velar sealing + Post-rhotic tap uncurl + Fricative guard (full S6 verified, planner portion queued behind parallel A-line edits)`: **`2.799%` Mean / `2.660%` Corpus (`314`, `-55` errors vs baseline, `-81` vs trunk)** | Dev `2.501%` / Blind Held `3.097%` (`2.791%` Corpus) | Perfect `79.8%` | `UTMOS100 3.6862` | Stage 2 guards: `SA80 3.8042`, `D60 3.6769 (+0.0051)`, `Rep30 3.7217 (+0.0144) @ 4.30% (-0.57 pp)`.
+- **Ruled out**:
+  - `vowel_speed = 1.25` (regressed Seed-TTS-Eval EN `3.100% → 3.181%` and `UTMOS100 3.684`).
+  - `vowel_space = 1.06` (regressed `3.018% → 3.145%`).
+  - `HeadPause v3.5` on Seed-TTS-Eval EN (`3.100% → 3.231%`, Blind Held `3.568%`).
+  - `a_art = 0` ablation (`3.100% → 3.334%`, `+0.234 pp` regression across both splits, confirming 7-ch neural vowel splines strongly aid Whisper intelligibility); `a_art = 0.30/0.36` slightly regressed vs default `0.22`.
+  - Global `CODA_D = 1.25` (caused `monuments surround` / `pokestat` regressions) and blanket `NO_FLAP_EN` (regressed Blind Held `3.424%`).
+- **Verification**: Full clean-worktree `cargo test --workspace --no-fail-fast` passed 100% (`100/100` `english`, `5/5` `conformer`, `5/5` `golden_phonetics_text`, `9/9` `golden_planning`, `3/3` `neural_g2p`, `57/57` `chimera-plugin`, `core_alloc`, `realtime`, `the_voice_holds`, all audio/geometry goldens unchanged).
+
 
 
 

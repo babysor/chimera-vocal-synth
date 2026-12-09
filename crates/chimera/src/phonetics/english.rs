@@ -981,11 +981,13 @@ fn compound_blocked(w: &str) -> bool {
 /// "out" stays unstressed: promoting it in "watch out" hurts exclamation UTMOS.
 const PARTICLES: &str = "up off on in down away back over through";
 
-fn particle_licensed(tags: &[Pos], k: usize) -> bool {
+fn particle_licensed(said: &[String], tags: &[Pos], k: usize) -> bool {
     if k == 0 {
         return false;
     }
-    if pos_verb(tags[k - 1]) {
+    if pos_verb(tags[k - 1])
+        || listed("i'm you're he's she's it's we're they're that's there's here's what's who's", &said[k - 1])
+    {
         return true;
     }
     k >= 2 && tags[k - 1] == Pos::Pron && pos_verb(tags[k - 2])
@@ -1099,6 +1101,7 @@ pub struct Phrase {
 #[derive(Clone, Debug, Default)]
 pub struct EnglishG2P {
     dict: Option<HashMap<String, String>>,
+    neural_g2p: Option<std::sync::Arc<super::neural_g2p::NeuralG2P>>,
 }
 
 /// JS `\s` (and what `String.prototype.trim` removes).
@@ -1638,6 +1641,13 @@ impl EnglishG2P {
         self.dict = Some(m);
     }
 
+    /// Optional CMUdict-trained Pure-Rust Neural G2P (`CHGP0001` gunzipped) for OOV fallback.
+    pub fn load_neural_g2p(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let model = super::neural_g2p::NeuralG2P::from_bytes(bytes)?;
+        self.neural_g2p = Some(std::sync::Arc::new(model));
+        Ok(())
+    }
+
     /// Text → phrases of segments (with rule-based automatic phrase cuts for offline fallback).
     pub fn to_phrases(&self, text: &str) -> Vec<Phrase> {
         self.to_phrases_inner(text, true)
@@ -1679,15 +1689,17 @@ impl EnglishG2P {
                 let prev = if i > 0 { words[i - 1].0.as_str() } else { "" };
                 let next = words.get(i + 1).map(|(n, _)| n.as_str()).unwrap_or("");
                 // With its complement omitted, a sentence-final modal takes
-                // its full vowel: "We do what we can." A comma or an
-                // unfinished "We can..." still introduces more speech.
+                // its full vowel: "We do what we can." Before a comma with a
+                // non-predicate continuation ("what it can, the alchemist said")
+                // it is also stranded, while "If you can, bring..." and "We can..."
+                // still introduce their complement.
                 let final_can = w == "can"
                     && i + 1 == words.len()
                     && ((listed("i you he she we they it", prev)
                         && delim.is_empty()
                         && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…'))
-                        || delim == "."
-                        || (!delim.is_empty() && delim.chars().all(|c| matches!(c, '!' | '?'))))
+                        || (phrase_boundary_delim(delim)
+                            && !(clause_internal_delim(delim) && next_head.is_some_and(predicate_complement))))
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "K AE1 N");
                 // Phrase-final stranded auxiliary: the complement is omitted, so the
                 // dictionary vowel stays full and stressed. "to be sure" / "will go"
@@ -1696,12 +1708,20 @@ impl EnglishG2P {
                     && listed(STRANDED_AUX, w)
                     && phrase_boundary_delim(delim)
                     && !(clause_internal_delim(delim) && next_head.is_some_and(predicate_complement));
+                // Sentence-final stranded "to" ("what they're up to?", "who did you talk to?")
+                // takes its strong stressed /tu/ rather than reducing to schwa.
+                let stranded_prep = i + 1 == words.len()
+                    && w == "to"
+                    && (delim.contains('?') || listed(PARTICLES, prev))
+                    && (delim.chars().any(|c| matches!(c, '.' | '?' | '!'))
+                        || (delim.is_empty()
+                            && !normalized.trim_end().trim_end_matches(['"', '\'', '”']).ends_with('…')));
                 let emphasized = *focused && is_function_word(w);
                 let mut ws = if w == "used" && !focused && habitual_used(words, &tags_all, i)
                     && self.dict.as_ref().and_then(|dict| dict.get(w)).is_some_and(|entry| entry == "Y UW1 Z D")
                 {
                     arpabet_to_segments("Y UW1 S")
-                } else if emphasized || final_can || stranded_aux {
+                } else if emphasized || final_can || stranded_aux || stranded_prep {
                     self.focused_function_word(w, tags_all[i], prev, next)
                 } else {
                     self.word_pos(w, true, Some(tags_all[i]), prev, next)
@@ -1713,18 +1733,24 @@ impl EnglishG2P {
                 tags.push(tags_all[i]);
                 focus_said.push(*focused);
             }
-            // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel.
+            // Gimson's weak "to": /tə/ before a consonant or a pause, /tu/ before a vowel
+            // (a sentence-final stranded "to?" / "up to" is already promoted above with stress 1).
             // Existential "there" loses stress while keeping /ɛ/ (matching TSP EH1 + R and "their");
             // locative/adverbial and phrase-final "there" keeps primary stress like "here"/"where".
             for k in 0..spoken.len() {
-                if said[k] == "to" && !focus_said[k] && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa)) {
+                if said[k] == "to"
+                    && !focus_said[k]
+                    && spoken[k].iter().filter(|s| is_vowel(&s.ipa)).all(|s| s.stress == Some(0))
+                    && !spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| is_vowel(&f.ipa))
+                {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.ipa = variant_of("ə").to_string();
                     }
                 } else if said[k] == "for"
+                    && k > 0
                     && !focus_said[k]
                     && spoken[k].len() == 3
-                    && spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| !is_vowel(&f.ipa))
+                    && spoken.get(k + 1).and_then(|n| n.first()).is_some_and(|f| !is_vowel(&f.ipa) && f.ipa != "ɹ")
                 {
                     spoken[k].truncate(1);
                     spoken[k].push(Segment {
@@ -1738,7 +1764,12 @@ impl EnglishG2P {
                     for s in spoken[k].iter_mut().filter(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(0);
                     }
-                } else if tags[k] == Pos::Rp && listed(PARTICLES, &said[k]) && particle_licensed(&tags, k) {
+                } else if listed(PARTICLES, &said[k])
+                    && ((tags[k] == Pos::Rp && particle_licensed(&said, &tags, k))
+                        || (k > 0
+                            && listed("up off down away back", &said[k])
+                            && listed("i'm you're he's she's it's we're they're that's there's here's what's who's", &said[k - 1])))
+                {
                     let flat = spoken[k].iter().filter(|s| is_vowel(&s.ipa)).all(|s| s.stress == Some(0));
                     if flat && let Some(s) = spoken[k].iter_mut().find(|s| is_vowel(&s.ipa)) {
                         s.stress = Some(1);
@@ -2097,10 +2128,15 @@ impl EnglishG2P {
         if let Some(segs) = self.morphological(clean, 0) {
             return segs;
         }
+        if let Some(ng) = &self.neural_g2p
+            && let Some(arpa) = ng.predict_arpabet(clean)
+        {
+            return arpabet_to_segments(&arpa);
+        }
         letter_to_sound(clean)
     }
 
-    /// Possessive `'s` or plural possessive `s'` missing from CMUdict whose stem is in the dictionary.
+    /// Possessive `'s` or plural possessive `s'` missing from CMUdict (dictionary, morphological, or OOV stem).
     fn possessive(&self, lower: &str, clean: &str, pos: Option<Pos>) -> Option<Vec<Segment>> {
         let dict = self.dict.as_ref()?;
         let stem = clean.strip_suffix("'s").or_else(|| {
@@ -2108,14 +2144,23 @@ impl EnglishG2P {
                 .then(|| clean.strip_suffix('s'))
                 .flatten()
         })?;
-        if stem.len() < 2 {
+        if stem.len() < 2 || stem.contains('\'') {
             return None;
         }
-        let entry = homograph_phones(stem, pos, "", "").or_else(|| dict.get(stem).map(String::as_str))?;
-        if entry.is_empty() {
-            return None;
-        }
-        let mut segs = arpabet_to_segments(entry);
+        let mut segs = if let Some(entry) = homograph_phones(stem, pos, "", "")
+            .or_else(|| dict.get(stem).map(String::as_str))
+            .filter(|e| !e.is_empty())
+        {
+            arpabet_to_segments(entry)
+        } else if let Some(m) = self.morphological(stem, 0) {
+            m
+        } else if let Some(ng) = &self.neural_g2p
+            && let Some(arpa) = ng.predict_arpabet(stem)
+        {
+            arpabet_to_segments(&arpa)
+        } else {
+            letter_to_sound(stem)
+        };
         append_s(&mut segs);
         Some(segs)
     }
@@ -2363,6 +2408,37 @@ impl EnglishG2P {
                 return Some(segs);
             }
         }
+        // British -isation/-ise/-ised/-ising -> US -ization/-ize/-ized/-izing lookup or derivation
+        if depth == 0 {
+            for (uk, us) in [("isation", "ization"), ("isations", "izations"), ("ised", "ized"), ("ising", "izing"), ("ise", "ize")] {
+                if let Some(base) = clean.strip_suffix(uk)
+                    && base.len() >= 3
+                {
+                    let us_word = format!("{base}{us}");
+                    if let Some(segs) = self.lookup_stem(&us_word).or_else(|| self.morphological(&us_word, depth + 1)) {
+                        return Some(segs);
+                    }
+                }
+            }
+            if let Some(base) = clean.strip_suffix("ization").or_else(|| clean.strip_suffix("isation"))
+                && base.len() >= 3
+                && let Some(mut segs) = self.lookup_stem(base).or_else(|| self.lookup_stem(&format!("{base}e")))
+            {
+                for s in segs.iter_mut() {
+                    if is_vowel(&s.ipa) && s.stress == Some(1) {
+                        s.stress = Some(2);
+                    }
+                }
+                for ph in ["ə", "z"] {
+                    push_seg(&mut segs, variant_of(ph));
+                }
+                segs.push(Segment { ipa: variant_of("eɪ").to_string(), stress: Some(1), ..Default::default() });
+                for ph in ["ʃ", "ə", "n"] {
+                    push_seg(&mut segs, variant_of(ph));
+                }
+                return Some(segs);
+            }
+        }
         // common prefixes sub- / de- / un- / re- (one layer over stem or inflected stem)
         if depth == 0 {
             for (pref, phones) in [
@@ -2388,6 +2464,34 @@ impl EnglishG2P {
                     }
                     out.append(&mut tail);
                     return Some(out);
+                }
+            }
+            // Productive scientific / combining-prefix compounds whose halves are both in CMUdict
+            // (e.g. `tetrahydrate` = `tetra` + `hydrate`, `supercomputer`, `electrostatic`).
+            // Restricting the left stem to combining forms prevents mis-stressing ordinary proper
+            // names like `Covedale`.
+            const COMBINING_PREFIXES: &str = "tetra hydro micro macro electro photo neuro multi super ultra inter trans counter over under pseudo quasi hyper hypo cyber thermo chemo chrono spectro stereo cardio gastro hemo immuno magneto mono nano paleo para penta hexa hepta octa poly proto radio semi socio techno tele video audio";
+            if clean.len() >= 8 {
+                for split in 4..=(clean.len() - 4) {
+                    let (left, right) = clean.split_at(split);
+                    if !listed(COMBINING_PREFIXES, left) {
+                        continue;
+                    }
+                    if let (Some(mut l_segs), Some(mut r_segs)) = (self.lookup_stem(left), self.lookup_stem(right)) {
+                        let r_has_stress = r_segs.iter().any(|s| is_vowel(&s.ipa) && s.stress == Some(1));
+                        if r_has_stress {
+                            for s in l_segs.iter_mut() {
+                                if is_vowel(&s.ipa) && s.stress == Some(1) {
+                                    s.stress = Some(2);
+                                }
+                            }
+                        }
+                        if let Some(first) = r_segs.first_mut() {
+                            first.component_start = true;
+                        }
+                        l_segs.append(&mut r_segs);
+                        return Some(l_segs);
+                    }
                 }
             }
         }
@@ -2674,40 +2778,57 @@ fn js_integer_to_string(n: f64) -> String {
     }
     format!("{n:e}").replacen('e', "e+", 1)
 }
-// A dotted title and its name belong to one phrase. Keep the period in an
-// address such as "on Maple Dr. Turn right", where the dictionary reads drive.
+// A dotted title ("Mr. Smith") or dotted name initial ("W. C. Handy's", "Kenneth A. Schmied")
+// belongs to the same phrase as the following name. Keep the period in an address such as
+// "on Maple Dr. Turn right" and after sentence-final pronoun "I.".
 fn expand_personal_titles(text: &str) -> std::borrow::Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
     for (dot, _) in text.match_indices('.') {
         let before = &text[..dot];
         let title = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').next().unwrap_or("");
-        let spoken = match title {
-            "Mr" => "mister",
-            "Mrs" => "missus",
-            "Ms" => "Ms",
-            "Dr" => "doctor",
-            _ => continue,
-        };
         let after = &text[dot + 1..];
         let name = after.trim_start_matches([' ', '\t']);
         if after.len() == name.len() || !name.starts_with(char::is_uppercase) {
             continue;
         }
         let start = dot - title.len();
-        if title == "Dr" {
-            let mut preceding = text[..start].split_whitespace().rev();
-            let street_marker = |word: &str| {
-                word.ends_with(|c: char| c.is_ascii_digit())
-                    || ["on", "at", "along", "down", "into", "onto", "near", "off"].iter().any(|p| word.eq_ignore_ascii_case(p))
-            };
-            // "On North Maple Dr." has a capitalized address marker too.
-            if preceding.next().is_some_and(|word| word.starts_with(char::is_uppercase) && !street_marker(word))
-                && preceding.find(|word| !word.starts_with(char::is_uppercase) || street_marker(word)).is_some_and(street_marker)
-            {
-                continue;
+        let spoken: &str = match title {
+            "Mr" => "mister",
+            "Mrs" => "missus",
+            "Ms" => "Ms",
+            "Dr" => {
+                let mut preceding = text[..start].split_whitespace().rev();
+                let street_marker = |word: &str| {
+                    word.ends_with(|c: char| c.is_ascii_digit())
+                        || ["on", "at", "along", "down", "into", "onto", "near", "off"].iter().any(|p| word.eq_ignore_ascii_case(p))
+                };
+                // "On North Maple Dr." has a capitalized address marker too.
+                if preceding.next().is_some_and(|word| word.starts_with(char::is_uppercase) && !street_marker(word))
+                    && preceding.find(|word| !word.starts_with(char::is_uppercase) || street_marker(word)).is_some_and(street_marker)
+                {
+                    continue;
+                }
+                "doctor"
             }
-        }
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_uppercase() => {
+                let prev_word = text[..start].split_whitespace().next_back().unwrap_or("");
+                let prev_cap = prev_word.starts_with(char::is_uppercase)
+                    && !listed("vitamin grade type part section chapter appendix model class group series level phase stage plan option", &prev_word.to_lowercase());
+                let next_init = name.len() >= 2
+                    && name.as_bytes()[0].is_ascii_uppercase()
+                    && name.as_bytes()[1] == b'.';
+                // Guard against sentence-final "I." or "A." ("Neither did I. Next..."):
+                // only treat as a name initial when preceded by a capitalized name/initial or
+                // followed by another single-letter initial ("I. B. Singer", "Kenneth A. Schmied").
+                if matches!(s, "I" | "A") && !prev_cap && !next_init {
+                    continue;
+                }
+                // CMUdict reads bare "a" as weak indefinite article AH0; spell letter A as "ay" (EY1).
+                if s == "A" { "ay" } else { s }
+            }
+            _ => continue,
+        };
         out.push_str(&text[copied..start]);
         out.push_str(spoken);
         copied = dot + 1;
