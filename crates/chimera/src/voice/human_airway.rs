@@ -755,18 +755,35 @@ impl HumanAirway {
                 }
             }
             if self.profile_oral_area_scale != 1.0 || self.profile_oral_area_taper != 0.0 || self.profile_lip_area_scale != 1.0 {
-                let lips_from_f = self.or_areas.len() as f64 * (1.0 - (f.lip_s - f.teeth_s) / js_max(or_len, 1e-9));
-                let or_denom = js_max(1.0, lips_from_f - 1.0);
-                for i in 0..self.n_or {
-                    let w_lip = smooth(lips_from_f - 1.5, lips_from_f + 0.5, i as f64);
-                    let u_or = clamp(i as f64 / or_denom, 0.0, 1.0);
-                    let s_or = self.profile_oral_area_scale * (1.0 + self.profile_oral_area_taper * (2.0 * u_or - 1.0));
-                    let s = clamp(s_or * (1.0 - w_lip) + self.profile_lip_area_scale * w_lip, 0.50, 1.85);
-                    let d = s - 1.0;
-                    let w_a = smooth(lo, hi, self.or_areas[i]);
-                    let w_m = smooth(lo, hi, self.or_min[i]);
-                    self.or_areas[i] *= 1.0 + d * w_a;
-                    self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * (1.0 + d * w_m));
+                // Keep sibilant/labiodental/dental/liquid/stop front-cavity geometry exact; apply
+                // oral & lip cross-sectional morphology only on voiced open vowels.
+                let min_or = self.or_min.iter().copied().fold(f64::INFINITY, f64::min);
+                let open_cons = smooth(0.28 * k2, 0.55 * k2, min_or)
+                    * smooth(0.24, 0.48, a.lip_ap)
+                    * (1.0 - smooth(0.15, 0.55, a.labiodental))
+                    * (1.0 - smooth(0.20, 0.60, a.lateral))
+                    * (1.0 - smooth(7.85, 8.35, a.tt_y))
+                    * (1.0 - smooth(7.85, 8.35, a.tb_y));
+                let voice_w = if self.spoken_noise {
+                    smooth(0.20, 0.65, self.glottal_voicing)
+                } else {
+                    1.0
+                };
+                let or_gate = open_cons * voice_w;
+                if or_gate > 0.0 {
+                    let lips_from_f = self.or_areas.len() as f64 * (1.0 - (f.lip_s - f.teeth_s) / js_max(or_len, 1e-9));
+                    let or_denom = js_max(1.0, lips_from_f - 1.0);
+                    for i in 0..self.n_or {
+                        let w_lip = smooth(lips_from_f - 1.5, lips_from_f + 0.5, i as f64);
+                        let u_or = clamp(i as f64 / or_denom, 0.0, 1.0);
+                        let s_or = self.profile_oral_area_scale * (1.0 + self.profile_oral_area_taper * (2.0 * u_or - 1.0));
+                        let s = clamp(s_or * (1.0 - w_lip) + self.profile_lip_area_scale * w_lip, 0.50, 1.85);
+                        let d = (s - 1.0) * or_gate;
+                        let w_a = smooth(lo, hi, self.or_areas[i]);
+                        let w_m = smooth(lo, hi, self.or_min[i]);
+                        self.or_areas[i] *= 1.0 + d * w_a;
+                        self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * (1.0 + d * w_m));
+                    }
                 }
             }
         }

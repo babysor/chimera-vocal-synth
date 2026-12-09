@@ -1027,6 +1027,9 @@ class ModernTTSLossEngine:
 
             utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
             utmos_pen = (1.8 * (max(0.0, utmos_floor - utmos_val) ** 1.5)) if utmos_vals else 0.0
+            hf_drop_24 = max(0.0, -0.8 - float(band_signed[4]))
+            hf_drop_48 = max(0.0, -0.8 - float(band_signed[5]))
+            clarity_pen = 0.28 * (hf_drop_24 ** 1.5) + 0.34 * (hf_drop_48 ** 1.5)
 
             sv_dist = 0.68 * (1.0 - sv_cos_cm) + 0.32 * (1.0 - sv_cos_raw)
             total = (
@@ -1039,6 +1042,7 @@ class ModernTTSLossEngine:
                 + (1.65 * l13_dist if use_wavlm_l13 else 0.0)
                 + (1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err + 0.65 * hnr_err + 0.65 * h1h2_err if use_praat else 0.0)
                 + utmos_pen
+                + clarity_pen
             )
             results.append(
                 {

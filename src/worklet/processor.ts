@@ -9,7 +9,7 @@
 import { writeGestures, writeSteps, fromUtf8, utf8, CONTROL_KEYS } from "../wasm/wire.ts";
 import { TELE_HEADER, TELE_LABELS, decodeTelemetry, telemetryLength } from "./telemetry.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage } from "./protocol.ts";
-import type { BodyMix, CreatureTelemetry } from "../wasm/types.ts";
+import { VOICE_PROFILE_KEYS, type BodyMix, type CreatureTelemetry } from "../wasm/types.ts";
 
 // Minimal AudioWorkletGlobalScope typings
 declare const sampleRate: number;
@@ -25,17 +25,6 @@ type Exports = { memory: WebAssembly.Memory } & Record<string, Fn>;
 const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness"];
 const SPEECH_TUNING_KEYS = ["chinkScale", "oqOffset", "f0PerCm", "effortSharp", "sheenScale", "phraseRough", "articZeta", "lipRad", "wallDamping", "turbScale", "nasalOpen"];
-const VOICE_PROFILE_KEYS = [
-  "pharynxScale", "oralScale", "tracheaScale", "nasalScale", "valleculaScale", "sphenoidScale", "nasalCoupling",
-  "pharynxWallR", "oralWallR", "wallMassScale", "thermalLossScale", "lipRadiation", "tracheaRad",
-  "larynxOffset", "epilarynx", "rootOffset", "velumBias", "jawOffset", "lipProtOffset",
-  "pressure", "tension", "brightness", "breathiness", "roughness",
-  "oqDelta", "chinkScale", "zipperWedgeMs", "returnFilletMs", "skew2", "mucosalLag", "sheenScale", "tailCreak",
-  "mucosaR", "mucosaHz", "pharynxAreaScale", "oralAreaScale", "lipAreaScale",
-  "dpCouple", "onsetCouple", "f0PerCm",
-  "oralAreaTaper", "tbXOffset", "tbYOffset", "fossaScale", "fossaAreaScale",
-  "jitterFloor", "shimmerFloor", "glottalNoiseScale", "posteriorGap", "sourceDrift", "effortSharp", "effortOq",
-];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
 

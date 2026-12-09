@@ -8,6 +8,7 @@ import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
 import { stopSpeaking, useSpeech } from "./speech.ts";
+import { voicePresetById } from "./voicePresets.ts";
 import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";
 
 // Lazy-loaded Sing module so opening Speak never loads Sing's songs/syllable tables up front
@@ -140,6 +141,13 @@ function sendState(s: State) {
   if (!sameBody(s.body, PRESETS.male)) engine.setBody(s.body);
   engine.setSource(s.source);
   engine.setArtic(s.artic, s.tipFree);
+  if (s.mode === "speak") {
+    const pid = useSpeech.getState().voicePresetId;
+    if (pid !== "default") {
+      const pr = voicePresetById(pid);
+      if (pr) engine.setVoiceProfile?.(pr.profile);
+    }
+  }
   if (s.mode === "bestiary") engine.setCreature(s.creature, s.cparams[s.creature]);
   if (s.mode === "beatbox") {
     engine.setMic(s.mic);
@@ -351,7 +359,9 @@ export const useStore = create<State>((set, get) => ({
     // nor does speech carry over (and the new voice's clock starts again from zero)
     if (speak) {
       stopSpeaking();
-      useSpeech.getState().syncBodyOq(b);
+      const sp = useSpeech.getState();
+      if (sp.voicePresetId !== "default") sp.setVoicePreset("default");
+      sp.syncBodyOq(b);
     }
     set((s) => ({ body: b, source: { ...s.source, f0 } }));
     engine.setBody(b);

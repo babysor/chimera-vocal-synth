@@ -156,6 +156,8 @@ def build_listen_html(
         "human": "Target Real Human",
         "default": "Default CHIMERA",
         "encoder": "Instant Encoder (<0.3s)",
+        "cloned_bal": "Balanced (Crisp / Low-WER)",
+        "cloned_max": "Max-SV (Free Text)",
         "cloned": "Precision Cloned (Free Text)",
         "cloned_cs": "Cloned + Copy-Synth (F0+Dur)",
     }

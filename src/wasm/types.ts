@@ -216,6 +216,19 @@ export interface VoiceProfile {
   effortOq?: number;
 }
 
+/** Ordered `engine_values` slot names matching `crates/chimera-wasm/src/lib.rs` `engine_set_voice_profile`. */
+export const VOICE_PROFILE_KEYS: readonly string[] = [
+  "pharynxScale", "oralScale", "tracheaScale", "nasalScale", "valleculaScale", "sphenoidScale", "nasalCoupling",
+  "pharynxWallR", "oralWallR", "wallMassScale", "thermalLossScale", "lipRadiation", "tracheaRad",
+  "larynxOffset", "epilarynx", "rootOffset", "velumBias", "jawOffset", "lipProtOffset",
+  "pressure", "tension", "brightness", "breathiness", "roughness",
+  "oqDelta", "chinkScale", "zipperWedgeMs", "returnFilletMs", "skew2", "mucosalLag", "sheenScale", "tailCreak",
+  "mucosaR", "mucosaHz", "pharynxAreaScale", "oralAreaScale", "lipAreaScale",
+  "dpCouple", "onsetCouple", "f0PerCm",
+  "oralAreaTaper", "tbXOffset", "tbYOffset", "fossaScale", "fossaAreaScale",
+  "jitterFloor", "shimmerFloor", "glottalNoiseScale", "posteriorGap", "sourceDrift", "effortSharp", "effortOq",
+];
+
 export interface VoiceTelemetry {
   artic: Float32Array;
   phAreas: Float32Array;

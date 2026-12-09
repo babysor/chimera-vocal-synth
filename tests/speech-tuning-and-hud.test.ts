@@ -135,6 +135,38 @@ describe("engine_set_speech_tuning (WASM)", () => {
     }
     expect(maxDiff).toBeGreaterThan(1e-3);
   });
+
+  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM and render finite non-silent audio", async () => {
+    const { CLONED_VOICE_PRESETS } = await import("../src/ui/voicePresets.ts");
+    const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
+    expect(CLONED_VOICE_PRESETS.length).toBe(6);
+    const mod = new WebAssembly.Module(bytes);
+    for (const preset of CLONED_VOICE_PRESETS) {
+      const x = new WebAssembly.Instance(mod, {}).exports as { memory: WebAssembly.Memory } & Record<string, Fn>;
+      const h = x.engine_new(48000);
+      if (preset.body === "female") x.engine_set_body(h, 1, 0);
+      x.engine_set_spoken_english(h, 1);
+      const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 64).fill(NaN);
+      for (const [k, v] of Object.entries(preset.profile)) {
+        const idx = VOICE_PROFILE_KEYS.indexOf(k);
+        if (idx >= 0 && typeof v === "number") vals[idx] = v;
+      }
+      x.engine_set_voice_profile(h);
+      x.engine_set_gate(h, 1.0);
+      let energy = 0;
+      for (let i = 0; i < 2400; i += 128) {
+        const n = Math.min(128, 2400 - i);
+        const p = x.engine_render(h, n);
+        const blk = new Float32Array(x.memory.buffer, p, n);
+        for (let j = 0; j < n; j++) {
+          expect(Number.isFinite(blk[j])).toBe(true);
+          energy += blk[j] * blk[j];
+        }
+      }
+      expect(energy).toBeGreaterThan(1e-5);
+      x.engine_free(h);
+    }
+  });
 });
 
 describe("Spoken-English tuning presets & BiomechTracker", () => {

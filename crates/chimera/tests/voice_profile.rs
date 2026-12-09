@@ -475,3 +475,87 @@ fn setting_biases_preserve_consonant_constrictions_while_shifting_vowels() {
         "voiced open vowel formants should shift under vowel setting bias: base=({f1_b:.1}, {f2_b:.1}), prof=({f1_p:.1}, {f2_p:.1})"
     );
 }
+
+#[test]
+fn oral_morphology_preserves_sibilant_and_liquid_front_cavities() {
+    let prof = VoiceProfile {
+        oral_area_scale: Some(1.45),
+        oral_area_taper: Some(-0.30),
+        lip_area_scale: Some(0.65),
+        ..Default::default()
+    };
+
+    let check_patch = |label: &str, gate: f64, configure: &dyn Fn(&mut ArticPatch)| {
+        let mut base = HumanVoice::new(48000.0, BODY_MALE, 2);
+        let mut mod_v = HumanVoice::new(48000.0, BODY_MALE, 2);
+        base.set_spoken_english(true);
+        mod_v.set_spoken_english(true);
+        mod_v.apply_voice_profile(&prof);
+        let mut patch = ArticPatch::default();
+        configure(&mut patch);
+        for v in [&mut base, &mut mod_v] {
+            v.set_articulation(&patch, Some(false));
+            v.artic.snap(&patch);
+            v.set_gate(gate);
+            let mut blk = [0.0f32; 128];
+            for _ in 0..8 {
+                v.render(&mut blk);
+            }
+        }
+        let max_diff = base
+            .airway
+            .or_areas
+            .iter()
+            .zip(mod_v.airway.or_areas.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_diff < 1e-6,
+            "{label} oral front-cavity areas changed under oral morphology: max diff={max_diff} (tt_y={}, min_or={}, voicing={})",
+            mod_v.artic.x.tt_y,
+            mod_v.airway.or_min.iter().copied().fold(f64::INFINITY, f64::min),
+            mod_v.glottis.voicing,
+        );
+    };
+
+    check_patch("voiceless /s/", 0.0, &|p| {
+        p.set(ArticKey::TtX, 6.4);
+        p.set(ArticKey::TtY, 9.15);
+        p.set(ArticKey::Jaw, 0.3);
+    });
+    check_patch("voiced /z/", 1.0, &|p| {
+        p.set(ArticKey::TtX, 6.4);
+        p.set(ArticKey::TtY, 9.15);
+        p.set(ArticKey::Jaw, 0.3);
+    });
+    check_patch("voiced /l/", 1.0, &|p| {
+        p.set(ArticKey::TtX, 6.4);
+        p.set(ArticKey::TtY, 9.43);
+        p.set(ArticKey::Lateral, 1.0);
+    });
+
+    // Voiced open vowel must still shift formants noticeably under oral_area_scale / taper / lip_area_scale.
+    let measure_open_vowel = |with_prof: bool| -> (f64, f64) {
+        let mut v = HumanVoice::new(48000.0, BODY_MALE, 2);
+        v.set_spoken_english(true);
+        v.set_source(&SourcePatch::f0(110.0));
+        if with_prof {
+            v.apply_voice_profile(&prof);
+        }
+        v.set_gate(1.0);
+        let mut out = vec![0.0f32; 24000];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        let slice: Vec<f64> = out[12000..16000].iter().map(|&x| x as f64).collect();
+        let est = estimate_formants(&slice, 48000.0, FormantOpts::default());
+        assert!(est.len() >= 2, "expected >=2 formants, got {est:?}");
+        (est[0].freq, est[1].freq)
+    };
+    let (f1_b, f2_b) = measure_open_vowel(false);
+    let (f1_p, f2_p) = measure_open_vowel(true);
+    assert!(
+        (f1_p - f1_b).abs() + (f2_p - f2_b).abs() > 35.0,
+        "voiced open vowel formants should shift under oral morphology: base=({f1_b:.1}, {f2_b:.1}), prof=({f1_p:.1}, {f2_p:.1})"
+    );
+}

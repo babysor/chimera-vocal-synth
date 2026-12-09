@@ -8,8 +8,9 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import "./speakStudio.css";
 import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
-import { presetOf, PRESETS } from "./body.ts";
+import { presetOf, PRESETS, speakingF0 } from "./body.ts";
 import type { BodyName } from "../worklet/protocol.ts";
+import { CLONED_VOICE_PRESETS, voicePresetById } from "./voicePresets.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { AnatomyView } from "./components/AnatomyView.tsx";
 import { ScoreView } from "./components/ScoreView.tsx";
@@ -199,7 +200,7 @@ export function SpeakStudio() {
   const setView = useStore((s) => s.setView);
   const start = useStore((s) => s.start);
 
-  const { text, ipa, lang, rate, spokenProfile, tuning, accent, phraseTaper, edit, setSpokenProfile, setTuning, setPlanner, resetTuning } = useSpeech();
+  const { text, ipa, lang, rate, spokenProfile, voicePresetId, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setTuning, setPlanner, resetTuning } = useSpeech();
 
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0 });
@@ -254,17 +255,35 @@ export function SpeakStudio() {
   const baseAccent = spokenProfile ? DEFAULT_PLANNER_TUNING.accent : 0.14;
   const baseTaper = spokenProfile ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0;
 
+  const profileTag =
+    voicePresetId === "default" ? (spokenProfile ? "spoken_en" : "legacy") : `spoken_en:${voicePresetId}`;
+
   const plainCode = useMemo(() => {
-    const profile = spokenProfile ? "spoken_en" : "legacy";
     return [
       `// MYOCODE · Code Audio Model (声音即代码)`,
-      `const voice = airway({ body: "${bodyKey}", profile: "${profile}", f0: ${Math.round(f0)}, rate: ${rate.toFixed(2)} });`,
+      `const voice = airway({ body: "${bodyKey}", profile: "${profileTag}", f0: ${Math.round(f0)}, rate: ${rate.toFixed(2)} });`,
       `voice.glottis({ chink: ${tuning.chinkScale.toFixed(2)}, oqOffset: ${tuning.oqOffset >= 0 ? "+" : ""}${tuning.oqOffset.toFixed(2)}, pToF0: ${tuning.f0PerCm.toFixed(2)}, sheen: ${tuning.sheenScale.toFixed(2)} });`,
       `voice.tract({ zeta: ${tuning.articZeta.toFixed(2)}, lipRad: ${tuning.lipRad.toFixed(2)}, wallDamp: ${tuning.wallDamping.toFixed(2)}, turb: ${tuning.turbScale.toFixed(2)} });`,
       `voice.prosody({ accent: ${accent.toFixed(2)}, endTaper: ${phraseTaper.toFixed(3)}, endRough: ${tuning.phraseRough.toFixed(2)} });`,
       `voice.speak(${JSON.stringify(text)}, { lang: "${ipa ? "ipa" : lang}" });`,
     ].join("\n");
-  }, [bodyKey, spokenProfile, f0, rate, tuning, accent, phraseTaper, text, ipa, lang]);
+  }, [bodyKey, profileTag, f0, rate, tuning, accent, phraseTaper, text, ipa, lang]);
+
+  const pickVoicePreset = (id: string) => {
+    if (id === "default") {
+      setVoicePreset("default");
+      setSource({ f0: speakingF0(body) });
+      setPlanner({ accent: baseAccent });
+      return;
+    }
+    const preset = voicePresetById(id);
+    if (!preset) return;
+    setBody(PRESETS[preset.body]);
+    setVoicePreset(preset.id);
+    setSource({ f0: preset.f0Hz });
+    setPlanner({ accent: preset.accent });
+    if (started) engine.setVoiceProfile(preset.profile);
+  };
 
   const speak = async () => {
     setBusy(true);
@@ -452,6 +471,19 @@ export function SpeakStudio() {
                 <button className={`st-speak-btn${live.speaking ? " playing" : ""}`} onClick={toggleSpeak}>
                   {busy ? "Preparing…" : live.speaking ? "■ Stop" : "▶ Speak"}
                 </button>
+                <select
+                  className="st-select"
+                  aria-label="Voice preset"
+                  value={voicePresetId}
+                  onChange={(e) => pickVoicePreset(e.target.value)}
+                >
+                  <option value="default">Voice: Default</option>
+                  {CLONED_VOICE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
                 <select
                   className="st-select"
                   aria-label="Examples"
@@ -731,7 +763,7 @@ export function SpeakStudio() {
                       <span>
                         <span className="tok-kw">const</span> voice <span className="tok-punc">=</span> <span className="tok-fn">airway</span>
                         <span className="tok-punc">({"{"}</span> <span className="tok-key">body</span>: <span className="tok-str">"{bodyKey}"</span>,{" "}
-                        <span className="tok-key">profile</span>: <span className="tok-str">"{spokenProfile ? "spoken_en" : "legacy"}"</span>,{" "}
+                        <span className="tok-key">profile</span>: <span className="tok-str">"{profileTag}"</span>,{" "}
                         <span className="tok-key">f0</span>: <span className="tok-num">{Math.round(f0)}</span>, <span className="tok-key">rate</span>:{" "}
                         <span className="tok-num">{rate.toFixed(2)}</span> <span className="tok-punc">{"});"}</span>
                       </span>

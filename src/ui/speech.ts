@@ -10,6 +10,7 @@ import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
 import { wordSpans, type WordSpan } from "./words.ts";
+import { voicePresetById } from "./voicePresets.ts";
 
 /** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
 export const READING_RATE = 0.86;
@@ -69,6 +70,8 @@ interface SpeechState {
   rate: number;
   /** Spoken-English profile (Exps 200–239+); false compares against legacy constructor voice */
   spokenProfile: boolean;
+  /** Optional cloned physical speaker preset id ("default" = baseline stock voice) */
+  voicePresetId: string;
   /** live engine tuning variables */
   tuning: SpeechTuning;
   /** whether the user manually customized oqOffset (otherwise tracks Male 0.0 / Female +0.08) */
@@ -82,6 +85,7 @@ interface SpeechState {
   cursor: number;
   edit: (e: { text?: string; ipa?: boolean; lang?: SpeakLang; rate?: number }) => void;
   setSpokenProfile: (on: boolean, body?: BodyMix) => void;
+  setVoicePreset: (id: string) => void;
   setTuning: (v: Partial<SpeechTuning>) => void;
   setPlanner: (v: { accent?: number; overlap?: number; phraseTaper?: number }) => void;
   syncBodyOq: (body: BodyMix) => void;
@@ -95,6 +99,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   lang: "en",
   rate: READING_RATE,
   spokenProfile: true,
+  voicePresetId: "default",
   tuning: spokenDefaultsFor({ female: 0, child: 0 }),
   customOq: false,
   accent: DEFAULT_PLANNER_TUNING.accent,
@@ -110,14 +115,25 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
     set({
       spokenProfile: on,
+      voicePresetId: "default",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
       overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
       phraseTaper: on ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0,
     });
+    engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
     engine.setSpeechTuning?.(next);
+  },
+  setVoicePreset: (id) => {
+    set({ voicePresetId: id });
+    if (id === "default") {
+      engine.clearVoiceProfile?.();
+    } else {
+      const preset = voicePresetById(id);
+      if (preset) engine.setVoiceProfile?.(preset.profile);
+    }
   },
   setTuning: (v) => {
     const next = { ...get().tuning, ...v };
@@ -136,12 +152,14 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     const on = get().spokenProfile;
     const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
     set({
+      voicePresetId: "default",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
       overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
       phraseTaper: on ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0,
     });
+    engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
     engine.setSpeechTuning?.(next);
   },
@@ -212,6 +230,13 @@ export function speakPhrases(
   const applyWordTuning = useSpoken && !o.ipaInput;
   engine.setSpokenEnglish(useSpoken);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
+  if (applyWordTuning && st.voicePresetId !== "default") {
+    const preset = voicePresetById(st.voicePresetId);
+    if (preset) engine.setVoiceProfile?.(preset.profile);
+    else engine.clearVoiceProfile?.();
+  } else {
+    engine.clearVoiceProfile?.();
+  }
   const plan = o.preplanned ?? planPhrases(phrases, {
     ...o,
     englishSpeech: o.ipaInput ? o.englishSpeech : useSpoken,

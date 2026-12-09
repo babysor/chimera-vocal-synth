@@ -1060,8 +1060,9 @@ impl HumanVoice {
                 let v = smoothstep(0.25, 0.70, self.glottis.voicing);
                 let open_lip = smoothstep(0.24, 0.48, x.lip_ap)
                     * (1.0 - smoothstep(0.15, 0.55, x.labiodental));
-                let open_tt = 1.0 - smoothstep(8.05, 8.75, x.tt_y);
-                let open_tb = 1.0 - smoothstep(7.90, 8.40, x.tb_y);
+                let open_tt = (1.0 - smoothstep(7.85, 8.35, x.tt_y))
+                    * (1.0 - smoothstep(0.20, 0.60, x.lateral));
+                let open_tb = 1.0 - smoothstep(7.85, 8.35, x.tb_y);
                 let vowel_gate = v * open_lip * open_tt * open_tb;
                 if vowel_gate > 0.0 {
                     if self.setting_bias.jaw != 0.0 {
