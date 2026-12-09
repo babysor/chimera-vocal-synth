@@ -705,10 +705,13 @@ impl ConformerModel {
         Some(res)
     }
 
-    /// Zero-auto-cut neural phrasing in pure Rust (`CHCF0002` `HeadPause`):
-    /// Takes punctuation-only phrases (from `EnglishG2P::to_phrases_raw`), splits overly long
-    /// unpunctuated clauses (`>= 7` words) only at high-confidence neural prosodic boundaries
-    /// (keeping chunks `>= 3` words), and modulates explicit punctuation pauses contextually.
+    /// Zero-auto-cut neural phrasing in pure Rust (`CHCF0002` `HeadPause` v3.5):
+    /// Takes punctuation-only phrases (from `EnglishG2P::to_phrases_raw`), preserves explicit
+    /// punctuation pauses and guards questions/alternatives/exclamations, emits Tier-1 audible
+    /// `Continuation` pauses at high-confidence breaks (`p >= 0.58 && d >= 0.065`) and Tier-2
+    /// balanced neural `Flat` prosodic junctures (`0.04s` if `p >= 0.25` else `0.0s`) on clauses
+    /// `>= 7` words (recursively splitting `>= 10`-word unpunctuated chunks while never isolating
+    /// a 1-word tail).
     pub fn rephrase_english_raw(&self, phrases: &[Phrase], is_female: bool) -> Vec<Phrase> {
         if phrases.is_empty() || self.head_pause.is_none() {
             return phrases.to_vec();
@@ -722,15 +725,15 @@ impl ConformerModel {
             return phrases.to_vec();
         }
 
-        let min_w = 3usize;
         let p_thr = 0.58f32;
         let d_thr = 0.065f32;
+        let p_flat = 0.020f32;
+        let p_light = 0.25f32;
         let mut out: Vec<Phrase> = Vec::with_capacity(phrases.len() + 2);
         let mut offset = 0usize;
 
-        for (p_idx, ph) in phrases.iter().enumerate() {
+        for ph in phrases {
             let n_seg = ph.segments.len();
-            let is_last_phrase = p_idx + 1 == phrases.len();
             let mut word_spans: Vec<(usize, usize, usize)> = Vec::new();
             let mut ws = 0usize;
             for (i, s) in ph.segments.iter().enumerate() {
@@ -741,66 +744,107 @@ impl ConformerModel {
             }
             let n_w = word_spans.len();
 
-            // Modulate explicit punctuation pause at end of non-final phrases
-            let mut final_pause = ph.pause;
-            if !is_last_phrase && n_seg > 0 {
-                let end_si = offset + n_seg - 1;
-                if end_si < pauses.len() {
-                    let (pred_p, pred_d) = pauses[end_si];
-                    let pred_d = pred_d as f64;
-                    if ph.intonation == Intonation::Continuation {
-                        final_pause = if pred_p >= 0.30 {
-                            (0.65 * pred_d + 0.35 * ph.pause).clamp(0.04, 0.32)
-                        } else {
-                            0.04
-                        };
-                    } else if matches!(
-                        ph.intonation,
-                        Intonation::Statement | Intonation::Question | Intonation::Exclamation
-                    ) {
-                        final_pause = (0.50 * pred_d + 0.50 * ph.pause).clamp(0.16, 0.42);
+            if n_w < 7
+                || matches!(
+                    ph.intonation,
+                    Intonation::Question | Intonation::Alternative | Intonation::Exclamation
+                )
+            {
+                out.push(ph.clone());
+                offset += n_seg;
+                continue;
+            }
+
+            // Tier-1: high-confidence audible pauses (min 3 words on each side)
+            let mut cands_t1: Vec<(f32, usize, f64)> = Vec::new();
+            for wi in 2..(n_w - 3) {
+                let sfl_i = word_spans[wi].2;
+                if sfl_i < pauses.len() {
+                    let (pp, pd) = pauses[sfl_i];
+                    if pp >= p_thr && pd >= d_thr {
+                        cands_t1.push((pp * pd, wi + 1, (pd as f64).clamp(0.06, 0.24)));
                     }
                 }
             }
+            cands_t1.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut splits: Vec<(usize, Intonation, f64)> = Vec::new();
+            for &(_, w_cut, b_pause) in &cands_t1 {
+                if splits.iter().all(|&(cw, _, _)| cw.abs_diff(w_cut) >= 3) {
+                    splits.push((w_cut, Intonation::Continuation, b_pause));
+                }
+            }
 
-            // Split long unpunctuated declarative clauses (>= 7 words) at best neural prosodic break
-            let mut split_points: Vec<(usize, f64)> = Vec::new();
-            if n_w >= 7 && !matches!(ph.intonation, Intonation::Question | Intonation::Exclamation) {
-                let mut start_w = 0usize;
-                while n_w - start_w >= 7 {
-                    let lo_w = start_w + min_w;
-                    let hi_w = n_w - min_w;
-                    let mut best_wi: Option<usize> = None;
-                    let mut best_score = 0.0f32;
-                    let mut best_dur = 0.0f32;
-                    for wi in lo_w..=hi_w {
-                        let sfl_i = word_spans[wi - 1].2;
-                        if sfl_i >= pauses.len() {
-                            continue;
-                        }
-                        let (pr, du) = pauses[sfl_i];
-                        if pr >= p_thr && du >= d_thr {
-                            let sc = pr * (0.5 + du);
-                            if sc > best_score {
-                                best_score = sc;
-                                best_wi = Some(wi);
-                                best_dur = du;
+            // Tier-2: balance-weighted neural Flat prosodic junctures (recurse on >= 10-word chunks)
+            fn split_chunk(
+                w0: usize,
+                w1: usize,
+                depth: usize,
+                word_spans: &[(usize, usize, usize)],
+                pauses: &[(f32, f32)],
+                p_flat: f32,
+                p_light: f32,
+                splits: &mut Vec<(usize, Intonation, f64)>,
+            ) {
+                let cw = w1.saturating_sub(w0);
+                let min_chunk = if depth > 0 { 10 } else { 7 };
+                if cw < min_chunk {
+                    return;
+                }
+                let min_l = 3usize;
+                let min_r = if cw >= 10 { 3 } else { 2 };
+                if cw <= min_l + min_r - 1 {
+                    return;
+                }
+                let mut best: Option<(f32, usize, f32)> = None;
+                for wi in (w0 + min_l - 1)..(w1 - min_r) {
+                    let sfl_i = word_spans[wi].2;
+                    if sfl_i < pauses.len() {
+                        let pp = pauses[sfl_i].0;
+                        if pp >= p_flat {
+                            let frac = ((wi + 1) - w0) as f32 / cw as f32;
+                            let score = pp * (1.0 - 0.35 * (frac - 0.5).abs());
+                            if best.is_none_or(|b| score > b.0) {
+                                best = Some((score, wi + 1, pp));
                             }
                         }
                     }
-                    let Some(wi) = best_wi else { break };
-                    split_points.push((wi, (best_dur as f64).clamp(0.08, 0.22)));
-                    start_w = wi;
+                }
+                if best.is_none() && cw >= 10 {
+                    for wi in (w0 + min_l - 1)..(w1 - min_r) {
+                        let sfl_i = word_spans[wi].2;
+                        let pp = if sfl_i < pauses.len() { pauses[sfl_i].0 } else { 0.0 };
+                        let frac = ((wi + 1) - w0) as f32 / cw as f32;
+                        let score = (pp + 1e-4) * (1.0 - 0.50 * (frac - 0.5).abs());
+                        if best.is_none_or(|b| score > b.0) {
+                            best = Some((score, wi + 1, pp));
+                        }
+                    }
+                }
+                if let Some((_, cut, pp)) = best {
+                    let bp = if pp >= p_light { 0.04 } else { 0.0 };
+                    splits.push((cut, Intonation::Flat, bp));
+                    split_chunk(w0, cut, depth + 1, word_spans, pauses, p_flat, p_light, splits);
+                    split_chunk(cut, w1, depth + 1, word_spans, pauses, p_flat, p_light, splits);
                 }
             }
 
-            if split_points.is_empty() {
-                let mut cloned = ph.clone();
-                cloned.pause = final_pause;
-                out.push(cloned);
+            splits.sort_by_key(|x| x.0);
+            let mut bounds = Vec::with_capacity(splits.len() + 2);
+            bounds.push(0usize);
+            for &(cw, _, _) in &splits {
+                bounds.push(cw);
+            }
+            bounds.push(n_w);
+            for bi in 0..(bounds.len() - 1) {
+                split_chunk(bounds[bi], bounds[bi + 1], 0, &word_spans, &pauses, p_flat, p_light, &mut splits);
+            }
+            splits.sort_by_key(|x| x.0);
+
+            if splits.is_empty() {
+                out.push(ph.clone());
             } else {
                 let mut prev_w = 0usize;
-                for &(sp_w, sp_dur) in &split_points {
+                for &(sp_w, sp_tone, sp_dur) in &splits {
                     let s0 = word_spans[prev_w].0;
                     let s1 = word_spans[sp_w - 1].1;
                     let w_slice = if ph.words.len() == n_w {
@@ -810,7 +854,7 @@ impl ConformerModel {
                     };
                     out.push(Phrase {
                         segments: ph.segments[s0..s1].to_vec(),
-                        intonation: Intonation::Continuation,
+                        intonation: sp_tone,
                         pause: sp_dur,
                         words: w_slice,
                     });
@@ -826,7 +870,7 @@ impl ConformerModel {
                 out.push(Phrase {
                     segments: ph.segments[s0..s1].to_vec(),
                     intonation: ph.intonation,
-                    pause: final_pause,
+                    pause: ph.pause,
                     words: w_slice,
                 });
             }

@@ -222,22 +222,24 @@ class G384Engine:
         if p_prob is None or not sfl:
             return {"phrases": phrases_js, "ms": round((time.time() - t0) * 1000.0, 1), "usedPause": False}
 
-        # Map each phrase's segment indices in sfl
+        # Map each phrase's segment indices in sfl (Neural HeadPause v3.5:
+        # keep explicit punctuation pauses intact; guard questions/alternatives/exclamations;
+        # Tier-1 audible Continuation pauses + Tier-2 balanced Flat prosodic junctures with
+        # recursive splitting for >= 10-word unpunctuated chunks, never isolating a 1-word tail!)
         new_phrases = []
         offset = 0
-        min_w = self.cfg["min_chunk_words"]
         p_thr = self.cfg["unpunct_break_prob"]
         d_thr = self.cfg["unpunct_break_dur"]
+        p_flat = 0.020
+        p_light = 0.25
 
-        for p_idx, p_js in enumerate(phrases_js):
+        for p_js in phrases_js:
             segs_js = p_js.get("segments", [])
             words_js = p_js.get("words", [])
             n_seg = len(segs_js)
             tone = str(p_js.get("intonation", "statement")).lower()
             orig_pause = float(p_js.get("pause", 0.30))
-            is_last_phrase = (p_idx == len(phrases_js) - 1)
 
-            # Group segment indices by word inside this phrase
             word_spans = []  # (seg_start, seg_end_excl, sfl_word_end_idx)
             ws = 0
             for i, s in enumerate(segs_js):
@@ -246,43 +248,72 @@ class G384Engine:
                     ws = i + 1
             n_w = len(word_spans)
 
-            # Adjust explicit punctuation pause duration at end of non-final phrases using HeadPause
-            final_pause = orig_pause
-            if not is_last_phrase and n_seg > 0:
-                end_si = offset + n_seg - 1
-                if end_si < len(p_dur):
-                    pred_d = float(p_dur[end_si])
-                    pred_p = float(p_prob[end_si])
-                    if tone == "continuation":
-                        # Comma: blend contextual neural pause (0.04 .. 0.30s)
-                        final_pause = round(float(np.clip(0.65 * pred_d + 0.35 * orig_pause, 0.04, 0.32)), 3) if pred_p >= 0.30 else 0.04
-                    elif tone in ("statement", "question", "exclamation"):
-                        final_pause = round(float(np.clip(0.50 * pred_d + 0.50 * orig_pause, 0.16, 0.42)), 3)
+            if tone in ("question", "alternative", "exclamation") or n_w < 7:
+                new_phrases.append(dict(p_js))
+                offset += n_seg
+                continue
 
-            # Decide unpunctuated internal prosodic breaks ONLY for long clauses (>= 2*min_w words)
-            # and NEVER for questions/exclamations
-            split_words = []
-            if n_w >= 2 * min_w and tone in ("statement", "continuation"):
-                last_cut = 0
-                for wi in range(min_w - 1, n_w - min_w):
-                    if wi - last_cut + 1 < min_w:
-                        continue
+            # Tier-1: high-confidence audible pauses (p >= 0.58, d >= 0.065), min 3 words on each side
+            cands_t1 = []
+            for wi in range(2, n_w - 3):
+                si = word_spans[wi][2]
+                if si < len(p_prob):
+                    pp = float(p_prob[si])
+                    pd = float(p_dur[si])
+                    if pp >= p_thr and pd >= d_thr:
+                        cands_t1.append((pp * pd, wi + 1, "continuation", round(float(np.clip(pd, 0.06, 0.24)), 3)))
+            cands_t1.sort(key=lambda x: x[0], reverse=True)
+            splits = []
+            for _, w_cut, b_tone, b_pause in cands_t1:
+                if all(abs(w_cut - cw) >= 3 for cw, _, _ in splits):
+                    splits.append((w_cut, b_tone, b_pause))
+
+            # Tier-2: balance-weighted neural Flat prosodic junctures (0.04s if p >= 0.25 else 0.0s);
+            # recurse only on unpunctuated chunks >= 10 words
+            def _split_chunk(w0: int, w1: int, depth: int = 0):
+                cw = w1 - w0
+                if cw < (10 if depth > 0 else 7):
+                    return
+                min_l = 3
+                min_r = 3 if cw >= 10 else 2
+                best = None
+                for wi in range(w0 + min_l - 1, w1 - min_r):
                     si = word_spans[wi][2]
-                    if si < len(p_prob) and float(p_prob[si]) >= p_thr and float(p_dur[si]) >= d_thr:
-                        br_pause = round(float(np.clip(p_dur[si], 0.05, 0.18)), 3)
-                        split_words.append((wi + 1, br_pause))
-                        last_cut = wi + 1
+                    if si < len(p_prob):
+                        pp = float(p_prob[si])
+                        if pp >= p_flat:
+                            frac = ((wi + 1) - w0) / float(cw)
+                            score = pp * (1.0 - 0.35 * abs(frac - 0.5))
+                            if best is None or score > best[0]:
+                                best = (score, wi + 1, pp)
+                if best is None and cw >= 10:
+                    for wi in range(w0 + min_l - 1, w1 - min_r):
+                        si = word_spans[wi][2]
+                        pp = float(p_prob[si]) if si < len(p_prob) else 0.0
+                        frac = ((wi + 1) - w0) / float(cw)
+                        score = (pp + 1e-4) * (1.0 - 0.50 * abs(frac - 0.5))
+                        if best is None or score > best[0]:
+                            best = (score, wi + 1, pp)
+                if best is not None:
+                    _, cut, pp = best
+                    bp = 0.04 if pp >= p_light else 0.0
+                    splits.append((cut, "flat", bp))
+                    _split_chunk(w0, cut, depth + 1)
+                    _split_chunk(cut, w1, depth + 1)
 
-            if not split_words:
-                np_obj = dict(p_js)
-                np_obj["pause"] = final_pause
-                new_phrases.append(np_obj)
+            splits.sort(key=lambda x: x[0])
+            bounds = [0] + [c[0] for c in splits] + [n_w]
+            for bi in range(len(bounds) - 1):
+                _split_chunk(bounds[bi], bounds[bi + 1], 0)
+            splits.sort(key=lambda x: x[0])
+
+            if not splits:
+                new_phrases.append(dict(p_js))
             else:
                 prev_w = 0
-                for cut_w, br_pause in split_words:
+                for cut_w, chunk_tone, br_pause in splits:
                     s_start = word_spans[prev_w][0]
                     s_end = word_spans[cut_w - 1][1]
-                    chunk_tone = "flat" if br_pause < 0.09 else "continuation"
                     new_phrases.append({
                         "segments": segs_js[s_start:s_end],
                         "intonation": chunk_tone,
@@ -294,7 +325,7 @@ class G384Engine:
                 new_phrases.append({
                     "segments": segs_js[s_start:],
                     "intonation": tone,
-                    "pause": final_pause,
+                    "pause": orig_pause,
                     "words": words_js[prev_w:] if words_js else [],
                 })
             offset += n_seg

@@ -6369,6 +6369,29 @@ Following Round 8's discovery that net utterance shortening (`~3–5%`) was the 
   - Male concave mid-phrase F0 sag (`F0_MF_ARC` / `F0_MF_STR`): dropped Subset-A UTMOS `-0.024..-0.026` and hurt TSP `0.549 → 0.591–0.600`.
 - **Verification**: `cargo test -p chimera --test conformer --test engine` (`5 + 7 = 12` passed, 0 failed); `bun run wasm && bun test tests --timeout 30000` (`138/138` pass, WASM `planPhrases` `95.3 ms`); `bun run typecheck && bun run build` (0 errors).
 
+## Spoken English — Track B Round 11 End-to-End Zero-Auto-Cut Neural `HeadPause` v3.5 Benchmark & Deployment (kept)
+
+Benchmarked the full 170-utterance Stage 2 suite (`Subset-A 80 + D60 + Rep30`) end-to-end on `EnglishG2P::to_phrases_raw` (removing all 70 hardcoded mid-clause `Flat` auto-cuts across Stage 2) plus neural `HeadPause`.
+
+- **Diagnosis (Round 11A)**:
+  - Pure `to_phrases_raw` and `HeadPause` v1 (`p >= 0.58`, splitting only 2/170 utts) lifted human F0 correlation to all-time highs (`M 0.61 / F 0.69`, `C256 F 0.71`) and reduced F0 RMSE (`2.53/2.46 st`), **but** collapsing 7–12 word sentences into a single `Statement` phrase caused `planner.rs` to over-decline F0 (`-7.55 st`) and subglottal breath (`7.19 dB`), dropping `Subset-A` (`3.8514 → 3.8319`), `D60` (`3.6943 → 3.6780`), and `TSP` (`0.549 → 0.659`). Meanwhile, squashing explicit comma pauses down to `40 ms` degraded `Rep30 Bab+5` by `+4.34 pp` (`34.68% → 39.02%`).
+  - Inspecting `G384 HeadPause` probabilities across all 10 Harvard sentences revealed 10/10 linguistically exact syntactic/prosodic boundaries as clear 10x–400x local peaks (`p = 0.015..0.428` vs `0.000..0.003` on non-boundaries).
+- **Kept upgrade — Neural `HeadPause` v3.5 (`tools/prosody-server/server.py`, `crates/chimera/src/phonetics/conformer.rs`)**:
+  - Preserves explicit punctuation pauses intact and guards `Question` / `Alternative` / `Exclamation` clauses.
+  - Emits Tier-1 audible `Continuation` pauses (`0.06..0.24 s`) when `p >= 0.58 && d >= 0.065` (`>= 3` words each side), and Tier-2 balance-weighted neural `Flat` prosodic junctures (`0.04 s` if `p >= 0.25` else `0.0 s`) on unpunctuated clauses `>= 7` words (`min_left = 3`, `min_right = 2` or `3` for `>= 10` words, recursively splitting `>= 10`-word chunks — never isolating a trailing single word such as `"spend"`).
+- **Stage 2 unseen confirmation on `b6a911f` (170 utterances, zero hardcoded auto-cuts)**:
+  - **Old live GUI `HeadPause` v1 (`R11A`)**: TSP `0.659`, Subset-A `3.8319` (`6.31%`, Held `8.00%`), D60 `3.6780` (`5.76 / 22.45 / 40.29%`), Rep30 `3.7066` (`4.91 / 19.36 / 39.02%`, HuBERT `-0.998 / -0.244 / -0.014`).
+  - **NEW Live GPU `HeadPause` v3.5 (`R11D_HP35_GPU`, deployed)**:
+    - **TSP `0.607` (`-0.052`)**, Subset-A **`3.8461` (`+0.0142`, Held WER `4.67%`, `-3.33 pp`)**,
+    - **D60 `3.7004` (`+0.0224`, beats auto-cut champion `3.6943`!)** @ `6.33 / 22.01 / 37.99%` (`-2.30 pp` Bab+5),
+    - **Rep30 `3.6970`** @ `5.78 / 18.21 / 32.37%` (`-6.65 pp` Bab+5), **HuBERT `-0.962 / +0.150 / +0.166`**.
+  - **NEW Offline Pure-Rust `HeadPause` v3.5 + Zero-Mean (`R11D_HP35_C256_ZM35`, deployed)**:
+    - **TSP `0.607` (`-0.069` vs v1)**, Subset-A `3.8153` (`5.65%`),
+    - **D60 `3.6977`** @ **`4.60%` Clean (beats 0-weight trunk `5.32%`!) / `20.43%` SSN+5 / `34.10%` Bab+5 (all-time record, `-8.35 pp` vs trunk!)**,
+    - **Rep30 `3.7027`** @ `4.34%` Clean / **`14.16%` SSN+5 (all-time record!)** / `33.24%` Bab+5 / **HuBERT `-1.007 / +0.295 / +0.257` (all-time records on both noises!)**.
+- **Verification**: `cargo test -p chimera --test conformer --test engine` (`12/12` pass); `bun run wasm && bun test tests/conformer-prosody.test.ts` (pass, `97.2 ms`); live GPU `/health` 200 OK.
+
+
 
 
 
