@@ -29,6 +29,9 @@ DEFAULT_CKPTS = [
     "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_pause.pt",
     "/tmp/bline_eval/gplb384_r5_replay/gplb384_r5_replay_swa.pt",
 ]
+DEFAULT_CKPT2S = [
+    "/tmp/bline_eval/gplb512_r6_b6a/gplb512_r6_b6a_swa.pt",
+]
 
 
 def pick_checkpoint(explicit: str = "") -> str:
@@ -71,14 +74,17 @@ def camel_phrases_to_internal(phrases_js):
 
 
 class G384Engine:
-    def __init__(self, ckpt_path: str = "", device: str = "cuda"):
+    def __init__(self, ckpt_path: str = "", ckpt2_path: str = "", device: str = "cuda"):
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         self.lock = threading.Lock()
         self.plb = pe.PLBertExtractor(str(self.device))
         self.ckpt_path = ""
+        self.ckpt2_path = ""
         self.model = None
         self.head_ex = None
         self.head_pause = None
+        self.model2 = None
+        self.head_ex2 = None
         # b6a911f F01_expr1_eb80 calibrated defaults
         self.cfg = dict(
             a_macro=0.78, macro_sigma=0.26, a_f0=0.58, a_f0_str=0.34,
@@ -86,7 +92,7 @@ class G384Engine:
             a_art=0.25, dc_3=0.15, g_ex=0.18, dc_ex=0.15, end_br=0.80,
             unpunct_break_prob=0.58, unpunct_break_dur=0.065, min_chunk_words=3,
         )
-        self.load(ckpt_path)
+        self.load(ckpt_path, ckpt2_path)
         self._warmup()
 
     def _warmup(self):
@@ -100,12 +106,16 @@ class G384Engine:
                 _ = self.model.head_f0(h)
                 if self.head_ex is not None: _ = self.head_ex(h)
                 if self.head_pause is not None: _ = self.head_pause(h)
+                if self.model2 is not None:
+                    h2 = ts8.extract_frozen_h(self.model2, c_t, k_t, pl_t, ln, True)
+                    _ = self.model2.head_f0(h2)
+                    if self.head_ex2 is not None: _ = self.head_ex2(h2)
             if self.device.type == "cuda":
                 torch.cuda.synchronize()
         except Exception:
             pass
 
-    def load(self, explicit: str = ""):
+    def load(self, explicit: str = "", explicit2: str = ""):
         path = pick_checkpoint(explicit)
         ck = torch.load(path, map_location="cpu", weights_only=False)
         model = tcps.GatedPLBertConformerNet(
@@ -120,18 +130,42 @@ class G384Engine:
         if "head_pause" in ck:
             head_pause = tghp.HeadPause(ck["d_model"]).to(self.device).eval()
             head_pause.load_state_dict(ck["head_pause"])
+
+        path2, model2, head_ex2 = "", None, None
+        cand2 = explicit2 if (explicit2 and explicit2 != "none") else (
+            next((p for p in DEFAULT_CKPT2S if os.path.exists(p)), "") if explicit2 != "none" else ""
+        )
+        if cand2 and os.path.exists(cand2):
+            ck2 = torch.load(cand2, map_location="cpu", weights_only=False)
+            model2 = tcps.GatedPLBertConformerNet(
+                d_model=ck2["d_model"], n_blocks=ck2["blocks"], dropout=0.0
+            ).to(self.device).eval()
+            model2.load_state_dict(ck2["state_dict"])
+            if "head_art4_extra" in ck2:
+                head_ex2 = br4.HeadArt4Extra(ck2["d_model"]).to(self.device).eval()
+                head_ex2.load_state_dict(ck2["head_art4_extra"])
+            path2 = cand2
+
         with self.lock:
             self.ckpt_path = path
+            self.ckpt2_path = path2
             self.model = model
             self.head_ex = head_ex
             self.head_pause = head_pause
+            self.model2 = model2
+            self.head_ex2 = head_ex2
         print(
-            f"[G384 Server] Loaded {os.path.basename(path)} on {self.device} "
-            f"(d={ck['d_model']}, b={ck['blocks']}, 7ch={head_ex is not None}, pause={head_pause is not None})",
+            f"[G384 Server] Loaded {os.path.basename(path)}"
+            + (f" + {os.path.basename(path2)} (Dual-Scale Ensemble)" if path2 else "")
+            + f" on {self.device} (7ch={head_ex is not None}, pause={head_pause is not None})",
             flush=True,
         )
 
-    def _infer(self, pj, body_female: bool):
+    def model_label(self) -> str:
+        base = os.path.basename(self.ckpt_path)
+        return f"{base}+{os.path.basename(self.ckpt2_path)}" if self.ckpt2_path else base
+
+    def _infer(self, pj, body_female: bool, need_ensemble: bool = True):
         sfl = ecs.plan_to_segs_flat(pj)
         if not sfl:
             return sfl, None, None, None, None
@@ -155,6 +189,16 @@ class G384Engine:
                 p_dur = (torch.sigmoid(logit) * dur)[0].cpu().numpy()
             else:
                 p_prob, p_dur = None, None
+            if need_ensemble and self.model2 is not None:
+                h2 = ts8.extract_frozen_h(self.model2, c_t, k_t, pl_t, ln, True)
+                pr17_2 = torch.cat([
+                    self.model2.head_f0(h2), self.model2.head_dur(h2),
+                    0.20 * torch.tanh(self.model2.head_br(h2)),
+                    0.38 * torch.tanh(self.model2.head_art(h2)),
+                ], dim=-1)[0].cpu().numpy()
+                pr17 = 0.5 * pr17 + 0.5 * pr17_2
+                if ex12 is not None and self.head_ex2 is not None:
+                    ex12 = 0.5 * ex12 + 0.5 * self.head_ex2(h2)[0].cpu().numpy()
         return sfl, pr17, ex12, p_prob, p_dur
 
     def rephrase(self, req: dict) -> dict:
@@ -173,7 +217,7 @@ class G384Engine:
             "f0": float(req.get("f0", 84.5)),
         }
         is_fem = bool(req.get("female", False))
-        sfl, _, _, p_prob, p_dur = self._infer(pj, is_fem)
+        sfl, _, _, p_prob, p_dur = self._infer(pj, is_fem, need_ensemble=False)
         if p_prob is None or not sfl:
             return {"phrases": phrases_js, "ms": round((time.time() - t0) * 1000.0, 1), "usedPause": False}
 
@@ -333,7 +377,7 @@ class G384Engine:
 
         return {
             "applied": True,
-            "model": os.path.basename(self.ckpt_path),
+            "model": self.model_label(),
             "ms": round((time.time() - t0) * 1000.0, 1),
             "override": {
                 "f0Knots": ov.get("f0_knots"),
@@ -367,10 +411,11 @@ def make_handler(engine: G384Engine):
             if self.path.rstrip("/") in ("", "/health"):
                 self._send(200, {
                     "ok": True,
-                    "model": os.path.basename(engine.ckpt_path),
+                    "model": engine.model_label(),
                     "device": str(engine.device),
                     "has7ch": engine.head_ex is not None,
                     "hasPause": engine.head_pause is not None,
+                    "dualScale": engine.model2 is not None,
                 })
             else:
                 self._send(404, {"error": f"not found: {self.path}"})
@@ -386,8 +431,8 @@ def make_handler(engine: G384Engine):
                 elif p == "/prosody":
                     self._send(200, engine.prosody(req))
                 elif p == "/reload":
-                    engine.load(req.get("ckpt", ""))
-                    self._send(200, {"ok": True, "model": os.path.basename(engine.ckpt_path)})
+                    engine.load(req.get("ckpt", ""), req.get("ckpt2", ""))
+                    self._send(200, {"ok": True, "model": engine.model_label()})
                 else:
                     self._send(404, {"error": f"unknown endpoint: {p}"})
             except Exception as e:
@@ -404,8 +449,9 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--ckpt", default="")
+    ap.add_argument("--ckpt2", default="")
     args = ap.parse_args()
-    eng = G384Engine(args.ckpt)
+    eng = G384Engine(args.ckpt, args.ckpt2)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(eng))
     print(f"[G384 Server] Listening on http://{args.host}:{args.port}", flush=True)
     srv.serve_forever()
