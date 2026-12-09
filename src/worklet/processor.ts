@@ -99,7 +99,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
 
   /** The engine's value area, cleared to NaN ("unchanged"). */
   private values(): Float64Array {
-    return new Float64Array(this.mem, this.x.engine_values(this.h), 64).fill(NaN);
+    return new Float64Array(this.mem, this.x.engine_values(this.h), 128).fill(NaN);
   }
 
   private handle(m: ToWorklet): void {

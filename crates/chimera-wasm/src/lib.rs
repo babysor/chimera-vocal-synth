@@ -142,7 +142,7 @@ pub extern "C" fn engine_new(sample_rate: f64) -> *mut Handle {
         out: vec![0.0; MAX_RENDER],
         records: vec![0u8; MAX_SCHEDULE * GESTURE_RECORD],
         gestures: Vec::with_capacity(MAX_SCHEDULE),
-        values: vec![f64::NAN; 64],
+        values: vec![f64::NAN; 128],
         tele: VoiceTelemetry::default(),
         tele_block: Vec::with_capacity(TELE_HEADER + 1024),
         tele_labels: vec![0u8; TELE_LABELS],
@@ -296,7 +296,7 @@ pub unsafe extern "C" fn engine_set_speech_tuning(h: *mut Handle) {
     h.engine.set_speech_tuning(&p);
 }
 
-/// Physical speaker identity profile overrides in the value area (56 f64s, NaN: unchanged; see
+/// Physical speaker identity profile overrides in the value area (67 f64s, NaN: unchanged; see
 /// [`VoiceProfile::from_wasm_slice`]). Zero allocation; body switches still use `engine_set_body`.
 ///
 /// # Safety

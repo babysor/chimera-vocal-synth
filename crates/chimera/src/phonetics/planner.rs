@@ -13,7 +13,7 @@ use super::syllables::is_english_onset;
 use super::{Intonation, Plan, PlannedSegment, Segment};
 use crate::anatomy::human::{ArticKey, ArticPatch, BodyMix, BodyName};
 use crate::control::score::{ControlKey, Gesture, Targets};
-use crate::math::{js_max, js_min, js_round, pow};
+use crate::math::{clamp, js_max, js_min, js_round, pow};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -341,6 +341,62 @@ pub fn init() {
     super::inventory::init();
 }
 
+/// Speaker-specific 2×2 articulatory vowel-space affine warp + rhotic/rounding scaling.
+/// Applied to ALL spoken vowels (including close `/i, u, ɝ/`) before consonant gestures.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VowelAffine {
+    #[serde(alias = "tbXX")]
+    pub tb_xx: f64,
+    #[serde(alias = "tbYY")]
+    pub tb_yy: f64,
+    #[serde(alias = "tbXY")]
+    pub tb_xy: f64,
+    #[serde(alias = "tbYX")]
+    pub tb_yx: f64,
+    pub tb_x_shift: f64,
+    pub tb_y_shift: f64,
+    pub jaw_scale: f64,
+    pub jaw_shift: f64,
+    pub lip_round: f64,
+    pub root_shift: f64,
+    pub rhotic_curl: f64,
+}
+
+impl Default for VowelAffine {
+    fn default() -> Self {
+        Self {
+            tb_xx: 1.0,
+            tb_yy: 1.0,
+            tb_xy: 0.0,
+            tb_yx: 0.0,
+            tb_x_shift: 0.0,
+            tb_y_shift: 0.0,
+            jaw_scale: 1.0,
+            jaw_shift: 0.0,
+            lip_round: 1.0,
+            root_shift: 0.0,
+            rhotic_curl: 1.0,
+        }
+    }
+}
+
+impl VowelAffine {
+    pub fn is_identity(&self) -> bool {
+        self.tb_xx == 1.0
+            && self.tb_yy == 1.0
+            && self.tb_xy == 0.0
+            && self.tb_yx == 0.0
+            && self.tb_x_shift == 0.0
+            && self.tb_y_shift == 0.0
+            && self.jaw_scale == 1.0
+            && self.jaw_shift == 0.0
+            && self.lip_round == 1.0
+            && self.root_shift == 0.0
+            && self.rhotic_curl == 1.0
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanOptions {
@@ -418,6 +474,15 @@ pub struct PlanOptions {
     /// (`english_speech && !sung`), and the legacy pitch law on other languages and singing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contour: Option<SpokenContour>,
+    /// Speaker-specific 2×2 articulatory vowel-space affine warp (spoken only, None = bit-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vowel_affine: Option<VowelAffine>,
+    /// Override declarative phrase F0 declination slope (`STMT_DECL = 0.195` default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f0_decl: Option<f64>,
+    /// Speaker vowel-to-consonant duration multiplier (`1.0` = default, bit-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vowel_dur_scale: Option<f64>,
     /// The previous phrase was a continuation: lift the first vowel slightly (phrase-start reset).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub onset_reset: bool,
@@ -802,7 +867,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         }
     }
     let space = o.vowel_space.filter(|_| spoken).unwrap_or(1.0);
-    let schwa = if space != 1.0 { vowel_artic("ə", body) } else { None };
+    let affine = o.vowel_affine.filter(|a| spoken && !a.is_identity());
+    let v_dur_scale = o.vowel_dur_scale.filter(|&s| spoken && s != 1.0);
+    let schwa = if space != 1.0 || affine.is_some() { vowel_artic("ə", body) } else { None };
     // Multi-word spoken English. Isolated citation words have `word_end` only on the last segment.
     let connected_en = spoken && o.english_speech && segs.iter().enumerate().any(|(i, s)| s.word_end && i + 1 < segs.len());
     let lax_schwa = if connected_en { vowel_artic("ə", body) } else { None };
@@ -909,6 +976,48 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     }
                 }
             }
+            if let (Some(af), Some(n)) = (affine.as_ref(), schwa.as_ref()) {
+                if let (Some(x), Some(y), Some(cx), Some(cy)) = (
+                    v.get(ArticKey::TbX),
+                    v.get(ArticKey::TbY),
+                    n.get(ArticKey::TbX),
+                    n.get(ArticKey::TbY),
+                ) {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    let nx = cx + af.tb_xx * dx + af.tb_xy * dy + af.tb_x_shift;
+                    let ny = cy + af.tb_yx * dx + af.tb_yy * dy + af.tb_y_shift;
+                    v.set(ArticKey::TbX, clamp(nx, 1.2, 5.4));
+                    v.set(ArticKey::TbY, clamp(ny, 4.6, 8.7));
+                }
+                if let (Some(j), Some(cj)) = (v.get(ArticKey::Jaw), n.get(ArticKey::Jaw)) {
+                    v.set(ArticKey::Jaw, clamp(cj + af.jaw_scale * (j - cj) + af.jaw_shift, -0.1, 2.6));
+                }
+                if af.lip_round != 1.0 {
+                    if let Some(lp) = v.get(ArticKey::LipProt) {
+                        v.set(ArticKey::LipProt, clamp(lp * af.lip_round, -0.1, 1.5));
+                    }
+                    if let Some(lw) = v.get(ArticKey::LipWidth) {
+                        v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * af.lip_round, 0.04, 1.0));
+                    }
+                }
+                if af.root_shift != 0.0 {
+                    if let Some(rt) = v.get(ArticKey::Root) {
+                        v.set(ArticKey::Root, clamp(rt + af.root_shift, -1.35, 1.35));
+                    }
+                }
+                if af.rhotic_curl != 1.0 && matches!(base_of(s.ipa), "ɝ" | "ɚ") {
+                    if let Some(tc) = v.get(ArticKey::TtCurl) {
+                        v.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
+                    }
+                    if let Some(rt) = v.get(ArticKey::Root) {
+                        v.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
+                    }
+                }
+            }
+            if let Some(ds) = v_dur_scale {
+                s.dur *= ds;
+            }
             s.vowel = Some(v);
         } else {
             s.def = phoneme(s.ipa, body);
@@ -916,6 +1025,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 && let Some(d) = s.def.as_mut()
             {
                 d.targets.set(ArticKey::LipWidth, POSTALVEOLAR_FRICTION_WIDTH);
+            }
+            if let (Some(d), Some(af)) = (s.def.as_mut(), affine.as_ref()) {
+                if af.rhotic_curl != 1.0 && s.ipa == "ɹ" {
+                    if let Some(tc) = d.targets.get(ArticKey::TtCurl) {
+                        d.targets.set(ArticKey::TtCurl, clamp(tc * af.rhotic_curl, 0.0, 1.25));
+                    }
+                    if let Some(rt) = d.targets.get(ArticKey::Root) {
+                        d.targets.set(ArticKey::Root, clamp(rt - 0.35 * (af.rhotic_curl - 1.0), -1.35, 1.35));
+                    }
+                }
             }
             if let (Some(d), Some(shift)) = (s.def.as_mut(), o.phone_shift.as_ref().filter(|_| spoken).and_then(|m| m.get(s.ipa))) {
                 for (k, dx) in shift {
@@ -2777,7 +2896,7 @@ fn push_spoken_contour(
     let stmt = tone == Intonation::Statement || (tone == Intonation::Flat && o.medial_phrase);
     // A flat cut inside a yes/no question used to decline at STMT_DECL (0.195) and
     // the question piece at SPOKEN_DECL (0.11), so the shared clock jumped at the cut.
-    let decl_rate = if stmt && !o.question_chain { STMT_DECL } else { SPOKEN_DECL };
+    let decl_rate = if stmt && !o.question_chain { o.f0_decl.unwrap_or(STMT_DECL) } else { SPOKEN_DECL };
     // Accent 1 keeps the 18% step. From accent 2 the step is 34%, which is what
     // pulls Q3 down. "every" is protected by an earlier peak, not by a tier floor:
     // a floor lifted the whole third quintile.

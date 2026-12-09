@@ -1044,7 +1044,8 @@ class ModernTTSLossEngine:
                 s0, s1 = 0, l24_i
             trimmed_24k.append(y24_all[i, s0:s1])
 
-        return trimmed_24k, w16_cm_t, len_16, None, None
+        w16_raw_t = y16_raw_all[:, :max_16_valid] * m16
+        return trimmed_24k, w16_cm_t, len_16, w16_raw_t, len_16
 
     @torch.inference_mode()
     def _wavlm_forward_gpu(
@@ -1214,6 +1215,18 @@ class ModernTTSLossEngine:
         praat_list: list[dict[str, Any]] | None = [f.result() for f in praat_futures] if praat_futures is not None else None
         utmos_vals: list[float] = utmos_scorer.collect_scores() if (utmos_submitted and utmos_scorer is not None) else []
 
+        # Precompute Mel bin center frequencies (Hz) & 14-quefrency DCT basis for zero-overhead
+        # pitch-invariant voiced formant-envelope & F1/F2/F3 centroid supervision (<1 ms/batch).
+        mel_lo = 2595.0 * math.log10(1.0 + 40.0 / 700.0)
+        mel_hi = 2595.0 * math.log10(1.0 + 8000.0 / 700.0)
+        mel_hz = 700.0 * (10.0 ** (np.linspace(mel_lo, mel_hi, 82)[1:-1] / 2595.0) - 1.0)
+        b_f1 = (mel_hz >= 220.0) & (mel_hz <= 960.0)
+        b_f2 = (mel_hz >= 850.0) & (mel_hz <= 2550.0)
+        b_f3 = (mel_hz >= 2150.0) & (mel_hz <= 4300.0)
+        dct_k = np.arange(1, 15, dtype=np.float64)[:, None]
+        dct_n = (np.arange(80, dtype=np.float64)[None, :] + 0.5) * (math.pi / 80.0)
+        dct_mat = np.cos(dct_k * dct_n) * math.sqrt(2.0 / 80.0)  # [14, 80]
+
         # 6. Numba DTW alignment + loss aggregation
         results: list[dict[str, Any]] = []
         for idx, tgt in enumerate(targets):
@@ -1223,6 +1236,34 @@ class ModernTTSLossEngine:
             mt = tgt.mel_db
             ii, jj = _dtw_align_indices(mel_costs[idx], band_ratio=0.30)
             dtw_mel = float(np.mean(np.abs(ms[ii] - mt[jj]))) if len(ii) else 20.0
+
+            # Paired voiced vocal-tract formant envelope (pitch-invariant cepstral liftering) & F1/F2/F3 centroids
+            fmt_env_l1 = 0.0
+            fmt_cent_err = 0.0
+            if len(ii) >= 4:
+                ms_a = ms[ii]
+                mt_a = mt[jj]
+                # Voiced speech mask: high low-mid energy (200-2500 Hz) relative to peak
+                e_t = np.mean(mt_a[:, 4:44], axis=1)
+                e_s = np.mean(ms_a[:, 4:44], axis=1)
+                v_mask = (e_t >= np.percentile(e_t, 88) - 16.0) & (e_s >= np.percentile(e_s, 88) - 18.0)
+                if np.sum(v_mask) >= 4:
+                    vs = ms_a[v_mask]
+                    vt = mt_a[v_mask]
+                    # Cepstral liftered envelope (quefrencies 1..14 = pure F1..F5 transfer function)
+                    cs = vs @ dct_mat.T
+                    ct = vt @ dct_mat.T
+                    fmt_env_l1 = float(np.mean(np.abs(cs - ct)))
+                    # Soft spectral-peak log-frequency centroids in F1, F2, F3/F4 subbands
+                    c_errs = []
+                    for bm in (b_f1, b_f2, b_f3):
+                        hz_b = np.log(mel_hz[bm])[None, :]
+                        ws = np.exp(0.28 * (vs[:, bm] - np.max(vs[:, bm], axis=1, keepdims=True)))
+                        wt = np.exp(0.28 * (vt[:, bm] - np.max(vt[:, bm], axis=1, keepdims=True)))
+                        cs_hz = np.sum(ws * hz_b, axis=1) / (np.sum(ws, axis=1) + 1e-8)
+                        ct_hz = np.sum(wt * hz_b, axis=1) / (np.sum(wt, axis=1) + 1e-8)
+                        c_errs.append(float(np.mean(np.abs(cs_hz - ct_hz))))
+                    fmt_cent_err = 1.0 * c_errs[0] + 1.55 * c_errs[1] + 1.20 * c_errs[2]
 
             mr_loss = 0.0
             for s_mag, t_mag in zip(stft_mags[:2], tgt.stft_mags[:2]):
@@ -1272,26 +1313,28 @@ class ModernTTSLossEngine:
             utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
             eff_floor = utmos_floors[idx] if (utmos_floors is not None and idx < len(utmos_floors)) else utmos_floor
             u_drop = max(0.0, eff_floor - utmos_val)
-            utmos_pen = (5.5 * u_drop + 12.0 * (u_drop ** 2)) if utmos_vals else 0.0
+            utmos_pen = (5.0 * u_drop + 14.0 * (u_drop ** 2)) if utmos_vals else 0.0
             mel_over = max(0.0, dtw_mel - mel_ceilings[idx]) if (mel_ceilings is not None and idx < len(mel_ceilings)) else 0.0
             mel_guard_pen = 0.65 * mel_over + 0.80 * (mel_over ** 2)
             hf_drop_24 = max(0.0, -0.8 - float(band_signed[4]))
             hf_drop_48 = max(0.0, -0.8 - float(band_signed[5]))
             clarity_pen = 0.28 * (hf_drop_24 ** 1.5) + 0.34 * (hf_drop_48 ** 1.5)
 
-            sv_dist = (1.0 - sv_cos_cm) if fast_sv else (0.68 * (1.0 - sv_cos_cm) + 0.32 * (1.0 - sv_cos_raw))
+            sv_dist = (1.0 - sv_cos_cm) if fast_sv else (0.74 * (1.0 - sv_cos_cm) + 0.26 * (1.0 - sv_cos_raw))
             total = (
-                5.40 * sv_dist
-                + 0.22 * dtw_mel
-                + 0.32 * mr_loss
-                + 0.14 * ltas_mean
-                + 0.08 * ltas_std
-                + 0.24 * band_l1
+                9.20 * sv_dist
+                + 0.18 * dtw_mel
+                + 0.24 * mr_loss
+                + 0.12 * ltas_mean
+                + 0.06 * ltas_std
+                + 0.22 * band_l1
+                + 0.16 * fmt_env_l1
+                + 2.00 * fmt_cent_err
                 + (2.00 * l13_dist if use_wavlm_l13 else 0.0)
                 + (
                     (1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err) if use_praat else 0.0
                 )
-                + ((0.95 * hnr_err + 0.90 * h1h2_err) if (use_praat or gpu_src_stats is not None) else 0.0)
+                + ((0.90 * hnr_err + 0.95 * h1h2_err) if (use_praat or gpu_src_stats is not None) else 0.0)
                 + utmos_pen
                 + mel_guard_pen
                 + clarity_pen
@@ -1301,12 +1344,16 @@ class ModernTTSLossEngine:
                     "loss": total,
                     "sv_cos_cm": sv_cos_cm,
                     "sv_cos_raw": sv_cos_raw,
+                    "emb_cm": embs_cm[idx],
+                    "emb_raw": embs_raw[idx],
                     "dtw_mel_l1_db": dtw_mel,
                     "mr_stft_loss": mr_loss,
                     "ltas_mean_l1_db": ltas_mean,
                     "band_l1_db": band_l1,
                     "band_signed": band_signed,
                     "wavlm_l13_dtw": l13_dist,
+                    "fmt_env_l1": fmt_env_l1,
+                    "fmt_cent_err": fmt_cent_err,
                     "f2_abs_err_hz": f2_abs_hz,
                     "hnr_err_db": hnr_err * 6.0,
                     "utmos": utmos_val,

@@ -125,6 +125,33 @@ TIMBRE_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("sheenBandScale", 0.55, 1.55, 1.00, 1.00, log_scale=True),
     ParamSpec("f0TiltCouple", -0.50, 0.95, 0.00, 0.00),
     ParamSpec("returnJitter", 0.00, 0.28, 0.00, 0.00),
+    # ---- Chassis v5: Schroeder-Fant 8-mode cosine vocal tract, lip baffle, thermal corner, sub-2kHz open jet (11) ----
+    ParamSpec("tractCos1", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos2", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos3", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos4", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos5", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos6", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos7", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("tractCos8", -0.24, 0.24, 0.00, 0.00),
+    ParamSpec("lipBaffle", 0.58, 1.80, 1.00, 1.00, log_scale=True),
+    ParamSpec("thermalHz", 1400.0, 5200.0, 2800.0, 2800.0, log_scale=True),
+    ParamSpec("openAspLow", 0.00, 1.80, 0.00, 0.00),
+    # ---- Chassis v5 Planner: 2×2 articulatory vowel-space affine + rhotic/rounding + speaker prosody (14) ----
+    ParamSpec("vowelTbXX", 0.72, 1.30, 1.00, 1.00),
+    ParamSpec("vowelTbYY", 0.72, 1.30, 1.00, 1.00),
+    ParamSpec("vowelTbXY", -0.30, 0.30, 0.00, 0.00),
+    ParamSpec("vowelTbYX", -0.30, 0.30, 0.00, 0.00),
+    ParamSpec("vowelTbXShift", -0.36, 0.36, 0.00, 0.00),
+    ParamSpec("vowelTbYShift", -0.32, 0.32, 0.00, 0.00),
+    ParamSpec("vowelJawScale", 0.72, 1.32, 1.00, 1.00),
+    ParamSpec("vowelJawShift", -0.20, 0.20, 0.00, 0.00),
+    ParamSpec("vowelLipRound", 0.62, 1.40, 1.00, 1.00),
+    ParamSpec("vowelRootShift", -0.34, 0.34, 0.00, 0.00),
+    ParamSpec("rhoticCurl", 0.65, 1.35, 1.00, 1.00),
+    ParamSpec("f0Decl", 0.06, 0.34, 0.195, 0.195),
+    ParamSpec("vowelDurScale", 0.80, 1.25, 1.00, 1.00),
+    ParamSpec("endBreath", 0.66, 1.02, 0.84, 0.84),
 )
 
 # Register dimension (log-scaled F0 ratio around sex center when optimizing F0 jointly)
@@ -190,7 +217,7 @@ def u_to_profile(
     if accent is not None:
         prof["accent"] = round(float(np.clip(accent, 0.08, 0.45)), 4)
     if rate is not None:
-        prof["rate"] = round(float(np.clip(rate, 0.72, 1.30)), 4)
+        prof["rate"] = round(float(np.clip(rate, 0.68, 1.45)), 4)
     return prof
 
 
@@ -257,6 +284,125 @@ TRACT_KEYS: frozenset[str] = frozenset(
         "tbYOffset",
         "fossaScale",
         "fossaAreaScale",
+        "tractCos1",
+        "tractCos2",
+        "tractCos3",
+        "tractCos4",
+        "tractCos5",
+        "tractCos6",
+        "tractCos7",
+        "tractCos8",
+        "lipBaffle",
+        "thermalHz",
+        "vowelTbXX",
+        "vowelTbYY",
+        "vowelTbXY",
+        "vowelTbYX",
+        "vowelTbXShift",
+        "vowelTbYShift",
+        "vowelJawScale",
+        "vowelJawShift",
+        "vowelLipRound",
+        "vowelRootShift",
+        "rhoticCurl",
+    }
+)
+
+V5_COSINE_KEYS: frozenset[str] = frozenset(f"tractCos{k}" for k in range(1, 9))
+V5_AFFINE_KEYS: frozenset[str] = frozenset(
+    {
+        "vowelTbXX",
+        "vowelTbYY",
+        "vowelTbXY",
+        "vowelTbYX",
+        "vowelTbXShift",
+        "vowelTbYShift",
+        "vowelJawScale",
+        "vowelJawShift",
+        "vowelLipRound",
+        "vowelRootShift",
+        "rhoticCurl",
+    }
+)
+PROSODY_KEYS: frozenset[str] = frozenset({"f0Decl", "vowelDurScale", "endBreath"})
+
+# Full clean physical Chassis v5.1 basis (combines 8-mode cosine + 6 orthogonal vowel affine +
+# walls/bandwidths + side-cavity zeros + impedance area scales + glottal pulse/aspiration dynamics;
+# keeps only collinear duplicates & UTMOS-toxic roughness/jitter/velumBias frozen!).
+LASER_STAGE1_KEYS: frozenset[str] = frozenset(
+    {
+        "pharynxScale",
+        "oralScale",
+        "tracheaScale",
+        "nasalScale",
+        "nasalCoupling",
+        "pharynxAreaScale",
+        "oralAreaScale",
+        "oralAreaTaper",
+        "lipAreaScale",
+        "pharynxWallR",
+        "oralWallR",
+        "wallMassScale",
+        "thermalLossScale",
+        "thermalHz",
+        "lipRadiation",
+        "lipBaffle",
+        "tracheaRad",
+        "valleculaScale",
+        "sphenoidScale",
+        "mucosaR",
+        "mucosaHz",
+        "fossaScale",
+        "fossaAreaScale",
+        "larynxOffset",
+        "epilarynx",
+        "rootOffset",
+        "tractCos1",
+        "tractCos2",
+        "tractCos3",
+        "tractCos4",
+        "tractCos5",
+        "tractCos6",
+        "tractCos7",
+        "tractCos8",
+        "vowelTbXX",
+        "vowelTbYY",
+        "vowelTbXShift",
+        "vowelJawScale",
+        "vowelLipRound",
+        "rhoticCurl",
+    }
+)
+
+LASER_ALL_KEYS: frozenset[str] = LASER_STAGE1_KEYS | frozenset(
+    {
+        "tension",
+        "brightness",
+        "breathiness",
+        "oqDelta",
+        "chinkScale",
+        "zipperWedgeMs",
+        "returnFilletMs",
+        "skew2",
+        "mucosalLag",
+        "sheenScale",
+        "sheenBandScale",
+        "openAspLow",
+        "openAspiration",
+        "glottalNoiseScale",
+        "posteriorGap",
+        "sourceDrift",
+        "dpCouple",
+        "onsetCouple",
+        "effortSharp",
+        "effortOq",
+        "f0PerCm",
+        "f0TiltCouple",
+        "tailCreak",
+        "returnJitter",
+        "f0Decl",
+        "vowelDurScale",
+        "endBreath",
     }
 )
 
@@ -298,6 +444,7 @@ MUFFLE_RISK_KEYS: frozenset[str] = frozenset(
 CLEAN_GLOTTAL_KEYS: frozenset[str] = frozenset(
     {
         "openAspiration",
+        "openAspLow",
         "sheenBandScale",
         "f0TiltCouple",
         "returnJitter",
@@ -330,7 +477,10 @@ def blend_profile(
     for spec in TIMBRE_SPECS:
         if spec.key not in prof:
             continue
-        a = tract_strength if spec.key in TRACT_KEYS else source_strength
+        if spec.key in TRACT_KEYS or (keep_rate and spec.key in PROSODY_KEYS):
+            a = tract_strength
+        else:
+            a = source_strength
         u_def = spec.encode(spec.default_for(sex))
         u_src = spec.encode(float(prof[spec.key]))
         out[spec.key] = round(spec.decode(u_def + a * (u_src - u_def)), 5)

@@ -484,6 +484,8 @@ pub struct HumanVoice {
     sheen_scale: f64,
     /// Open-phase pitch-synchronous glottal jet aspiration scale (0.0 = off, bit-identical).
     open_aspiration: f64,
+    /// Sub-2 kHz flow-modulated open-phase glottal jet aspiration scale (0.0 = off, bit-identical).
+    open_asp_low: f64,
     /// Glottal turbulence bandpass frequency scale (1.0 = 1.5–4.5 kHz baseline).
     sheen_band_scale: f64,
     /// Live phrase-final roughness ramp over the last quarter of the phrase (`PHRASE_ROUGH` default).
@@ -577,6 +579,7 @@ impl HumanVoice {
             male_presence,
             sheen_scale: 1.0,
             open_aspiration: 0.0,
+            open_asp_low: 0.0,
             sheen_band_scale: 1.0,
             phrase_rough: PHRASE_ROUGH,
             phrase_t0: f64::MAX,
@@ -758,8 +761,10 @@ impl HumanVoice {
         self.spoken = on;
         self.sheen_scale = if on { SPOKEN_SHEEN_SCALE } else { 1.0 };
         self.open_aspiration = 0.0;
+        self.open_asp_low = 0.0;
         self.sheen_band_scale = 1.0;
         self.airway.net.set_sheen_open_gain(0.0);
+        self.airway.net.set_open_asp_low_gain(0.0);
         self.airway.net.set_sheen_band_scale(1.0);
         self.phrase_rough = PHRASE_ROUGH;
         self.output_gain = self.gain_base * if !on { 1.0 } else if self.male_presence { MALE_LEVEL } else { FEMALE_LEVEL };
@@ -898,8 +903,20 @@ impl HumanVoice {
         let p = profile.clamped();
         self.airway.set_profile_tract_scales(p.pharynx_scale, p.oral_scale, p.trachea_scale, p.nasal_scale, p.nasal_coupling);
         self.airway.set_profile_biomimetic_overrides(p.vallecula_scale, p.sphenoid_scale, p.thermal_loss_scale, p.trachea_rad);
+        self.airway.set_profile_thermal_hz(p.thermal_hz);
+        self.airway.set_profile_lip_baffle(p.lip_baffle);
         self.airway.set_profile_mucosa(p.mucosa_r, p.mucosa_hz);
         self.airway.set_profile_area_scales(p.pharynx_area_scale, p.oral_area_scale, p.oral_area_taper, p.lip_area_scale);
+        self.airway.set_profile_tract_cos([
+            p.tract_cos1,
+            p.tract_cos2,
+            p.tract_cos3,
+            p.tract_cos4,
+            p.tract_cos5,
+            p.tract_cos6,
+            p.tract_cos7,
+            p.tract_cos8,
+        ]);
         self.airway.set_profile_fossa(p.fossa_scale, p.fossa_area_scale);
         if p.pharynx_wall_r.is_some() || p.oral_wall_r.is_some() || p.wall_mass_scale.is_some() {
             let mut ph = if self.spoken { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK };
@@ -982,6 +999,9 @@ impl HumanVoice {
         }
         if let Some(oa) = p.open_aspiration {
             self.open_aspiration = oa;
+        }
+        if let Some(oal) = p.open_asp_low {
+            self.open_asp_low = oal;
         }
         if let Some(sb) = p.sheen_band_scale {
             self.sheen_band_scale = sb;
@@ -1467,11 +1487,26 @@ impl HumanVoice {
             } else {
                 self.airway.net.set_sheen_open_gain(0.0);
             }
+            if self.open_asp_low > 0.0 {
+                // Sub-2 kHz harmonics sit ~20-25 dB above 3 kHz sheen, so open-phase glottal jet
+                // aspiration uses a sex-independent physical pressure scale (~900 dyn/cm², ~13% of
+                // lung pressure, further gated by open * flow_w) to lower <1.6 kHz HNR smoothly.
+                const ASP_LOW_BASE: f64 = 900.0;
+                let asp_lo = ASP_LOW_BASE * self.open_asp_low * (1.0 + boost * tail) * voice * onset;
+                self.airway.net.set_open_asp_low_gain(if son > 0.0 {
+                    asp_lo * (1.0 - SONORANT_SHEEN_CUT * son)
+                } else {
+                    asp_lo
+                });
+            } else {
+                self.airway.net.set_open_asp_low_gain(0.0);
+            }
         } else {
             if self.airway.net.sheen_gain() > 0.0 {
                 self.airway.net.set_sheen_gain(0.0);
             }
             self.airway.net.set_sheen_open_gain(0.0);
+            self.airway.net.set_open_asp_low_gain(0.0);
         }
         // pitch glide. A scored target uses `scored_f0_glide` (30 ms, or the spoken-English
         // shorter constant). With no score, the performer's glide stands.

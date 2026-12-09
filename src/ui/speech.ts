@@ -10,7 +10,7 @@ import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
 import { wordSpans, type WordSpan } from "./words.ts";
-import { voicePresetById } from "./voicePresets.ts";
+import { profilePlanExtras, voicePresetById } from "./voicePresets.ts";
 
 /** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
 export const READING_RATE = 0.86;
@@ -230,10 +230,13 @@ export function speakPhrases(
   const applyWordTuning = useSpoken && !o.ipaInput;
   engine.setSpokenEnglish(useSpoken);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
+  let profileExtras = {};
   if (applyWordTuning && st.voicePresetId !== "default") {
     const preset = voicePresetById(st.voicePresetId);
-    if (preset) engine.setVoiceProfile?.(preset.profile);
-    else engine.clearVoiceProfile?.();
+    if (preset) {
+      engine.setVoiceProfile?.(preset.profile);
+      profileExtras = profilePlanExtras(preset.profile);
+    } else engine.clearVoiceProfile?.();
   } else {
     engine.clearVoiceProfile?.();
   }
@@ -243,6 +246,7 @@ export function speakPhrases(
     accent: o.accent ?? (applyWordTuning ? st.accent : undefined),
     overlap: o.overlap ?? (applyWordTuning ? st.overlap : undefined),
     phraseTaper: o.phraseTaper ?? (applyWordTuning ? st.phraseTaper : undefined),
+    ...profileExtras,
     t0: 0,
   });
   const id = engine.schedule({ gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })), segments: plan.segments, end: plan.end });
@@ -298,12 +302,15 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
     if (st.spokenProfile) {
       const rawPhrases = g2p.toPhrasesRaw(text);
       if (rawPhrases.length) {
+        const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
+        const profileExtras = preset ? profilePlanExtras(preset.profile) : {};
         const g384 = await planEnglishWithG384(text, rawPhrases, {
           ...o,
           englishSpeech: true,
           accent: st.accent,
           overlap: st.overlap,
           phraseTaper: st.phraseTaper,
+          ...profileExtras,
           t0: 0,
         });
         if (g384) {

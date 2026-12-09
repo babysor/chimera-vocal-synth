@@ -105,7 +105,7 @@ describe("engine_set_speech_tuning (WASM)", () => {
       const h = x.engine_new(48000);
       x.engine_set_spoken_english(h, 1);
       if (patch) {
-        const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 64);
+        const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 128);
         vals.fill(NaN);
         for (const [k, v] of Object.entries(patch)) vals[Number(k)] = v;
         x.engine_set_voice_profile(h);
@@ -136,17 +136,21 @@ describe("engine_set_speech_tuning (WASM)", () => {
     expect(maxDiff).toBeGreaterThan(1e-3);
   });
 
-  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM and render finite non-silent audio", async () => {
-    const { CLONED_VOICE_PRESETS } = await import("../src/ui/voicePresets.ts");
+  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (67 slots + Chassis v5 planner) and render finite non-silent audio", async () => {
+    await initChimera(bytes);
+    const { CLONED_VOICE_PRESETS, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
     const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
+    const { planPhrases, tokenizeIpa } = await import("../src/wasm/engine.ts");
+    expect(VOICE_PROFILE_KEYS.length).toBe(67);
     expect(CLONED_VOICE_PRESETS.length).toBe(6);
     const mod = new WebAssembly.Module(bytes);
+    const phrase = [{ segments: tokenizeIpa("ðə ˈbɝtʃ kəˈnu"), intonation: "statement" as const, pause: 0.2 }];
     for (const preset of CLONED_VOICE_PRESETS) {
       const x = new WebAssembly.Instance(mod, {}).exports as { memory: WebAssembly.Memory } & Record<string, Fn>;
       const h = x.engine_new(48000);
       if (preset.body === "female") x.engine_set_body(h, 1, 0);
       x.engine_set_spoken_english(h, 1);
-      const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 64).fill(NaN);
+      const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 128).fill(NaN);
       for (const [k, v] of Object.entries(preset.profile)) {
         const idx = VOICE_PROFILE_KEYS.indexOf(k);
         if (idx >= 0 && typeof v === "number") vals[idx] = v;
@@ -165,6 +169,18 @@ describe("engine_set_speech_tuning (WASM)", () => {
       }
       expect(energy).toBeGreaterThan(1e-5);
       x.engine_free(h);
+
+      // Verify Chassis v5 planner extras (vowelAffine / f0Decl / vowelDurScale / endBreath) plan cleanly via WASM
+      const body = preset.body === "female" ? { female: 1, child: 0 } : { female: 0, child: 0 };
+      const extras = profilePlanExtras(preset.profile);
+      expect(extras.vowelAffine).toBeDefined();
+      expect(extras.f0Decl).toBeDefined();
+      expect(extras.vowelDurScale).toBeDefined();
+      expect(extras.endBreath).toBeDefined();
+      const basePlan = planPhrases(phrase, { body, t0: 0, f0: preset.f0Hz, accent: preset.accent, englishSpeech: true });
+      const v5Plan = planPhrases(phrase, { body, t0: 0, f0: preset.f0Hz, accent: preset.accent, englishSpeech: true, ...extras });
+      expect(v5Plan.gestures.length).toBeGreaterThan(0);
+      expect(JSON.stringify(v5Plan.gestures)).not.toBe(JSON.stringify(basePlan.gestures));
     }
   });
 });

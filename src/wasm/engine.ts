@@ -8,7 +8,7 @@ import { call } from "./chimera.ts";
 import { CREATURE_VISUALS } from "../ui/creatureVisuals.ts";
 import type {
   ArticKey, ArticSpec, BeatPreset, BodyMix, BeatSound, BeatStep, CreatureDef, CreatureTelemetry, DemoSong, Gesture, HumanArtic, HumanBody,
-  HumanFrame, Intonation, Lang, Phrase, Plan, Segment, SkippedIpa, SungNote, Syllable, VoiceSource, VowelRef,
+  HumanFrame, Intonation, Lang, Phrase, Plan, Segment, SkippedIpa, SungNote, Syllable, VoiceSource, VowelAffine, VowelRef,
 } from "./types.ts";
 
 export type * from "./types.ts";
@@ -315,6 +315,14 @@ export interface PlanOptions {
   englishSpeech?: boolean;
   /** The performer supplied the phonemes directly in Speak. */
   ipaInput?: boolean;
+  /** Speaker-specific 2×2 articulatory vowel-space affine warp (spoken only). */
+  vowelAffine?: VowelAffine;
+  /** Override declarative phrase F0 declination slope (0.04..0.36; default 0.195). */
+  f0Decl?: number;
+  /** Speaker vowel-to-consonant duration multiplier (0.75..1.35; default 1.0). */
+  vowelDurScale?: number;
+  /** Speaker statement-final carrier breath taper (0.62..1.05; default 0.84, neural prosody). */
+  endBreath?: number;
 }
 
 export function planUtterance(segments: Segment[], options: PlanOptions): Plan {
@@ -427,14 +435,19 @@ export async function planEnglishWithG384(
     f0,
   });
   if (!pros) return null;
-  const plan = pros.applied && pros.override
-    ? planPhrasesWithOverride(phrases, options, pros.override)
-    : base1.plan;
+  const ov = pros.applied && pros.override
+    ? (options.endBreath !== undefined ? { ...pros.override, endBr: options.endBreath } : pros.override)
+    : null;
+  const plan = ov ? planPhrasesWithOverride(phrases, options, ov) : base1.plan;
   return { phrases, plan, model: pros.model ?? "g384" };
 }
 
 export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {
-  return call("planPhrases", { phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })), options });
+  return call("planPhrases", {
+    phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
+    options,
+    ...(options.endBreath !== undefined ? { endBreath: options.endBreath } : {}),
+  });
 }
 
 export function planSong(notes: SungNote[], options: { body: BodyMix; bpm: number; t0: number; vibrato: number }): Plan {

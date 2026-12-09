@@ -361,6 +361,8 @@ pub struct AirwayNetwork {
     lip_rad: i32,
     /// Area scale of that aperture inside L and R only (1 = section area).
     lip_rad_scale: f64,
+    /// Flanagan lip-baffle inertance multiplier (`1.0` = geometric default, bit-identical).
+    lip_rad_baffle: f64,
     /// Nostril radiator (-1 until spoken English names it). Scale 1 and a zero
     /// low-pass coefficient leave that radiator on the geometric, unfiltered path.
     nose_rad: i32,
@@ -405,6 +407,14 @@ pub struct AirwayNetwork {
     sheen_lp_coef: f64,
     sheen_hp_coef: f64,
     sheen_rng: Rng,
+    /// Optional sub-2 kHz flow-modulated open-phase glottal jet aspiration (0 = off, bit-identical).
+    asp_low_gain: f64,
+    asp_hp: f64,
+    asp_lp1: f64,
+    asp_lp2: f64,
+    asp_hp_coef: f64,
+    asp_lp_coef: f64,
+    asp_rng: Rng,
     /// Parallel non-radiated mucosal resonator on selected nodes (off = skipped in step).
     /// Bypasses the cheek wall's 1/(2ωm) inertance cap to selectively damp 500–1000 Hz F1.
     muc_on: bool,
@@ -511,6 +521,7 @@ impl AirwayNetwork {
             rad_prev_total: 0.0,
             lip_rad: -1,
             lip_rad_scale: 1.0,
+            lip_rad_baffle: 1.0,
             nose_rad: -1,
             nose_rad_scale: 1.0,
             nose_lp_coef: 0.0,
@@ -538,6 +549,13 @@ impl AirwayNetwork {
             sheen_lp_coef: 0.0,
             sheen_hp_coef: 0.0,
             sheen_rng: Rng::new(0x5eed_2342),
+            asp_low_gain: 0.0,
+            asp_hp: 0.0,
+            asp_lp1: 0.0,
+            asp_lp2: 0.0,
+            asp_hp_coef: 0.0,
+            asp_lp_coef: 0.0,
+            asp_rng: Rng::new(0x6b3d_1e29),
             muc_on: false,
             muc_m: 0.0,
             muc_r: 0.0,
@@ -557,6 +575,9 @@ impl AirwayNetwork {
         // Mid band 1.5–4.5 kHz: inter-harmonic air, not the broadband hiss of a wide jet.
         self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * 4500.0) / self.fs);
         self.sheen_hp_coef = exp((-2.0 * PI * 1500.0) / self.fs);
+        // Sub-2 kHz glottal jet aspiration (320–1650 Hz): modulates low-mid HNR naturally.
+        self.asp_hp_coef = exp((-2.0 * PI * 320.0) / self.fs);
+        self.asp_lp_coef = 1.0 - exp((-2.0 * PI * 1650.0) / self.fs);
     }
 
     /// Closed-phase sheen amplitude. 0 clears the filter when open-phase aspiration is also 0.
@@ -591,6 +612,22 @@ impl AirwayNetwork {
         let lp_hz = clamp(4500.0 * s, hp_hz + 600.0, 0.42 * self.fs);
         self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * lp_hz) / self.fs);
         self.sheen_hp_coef = exp((-2.0 * PI * hp_hz) / self.fs);
+        let s_lo = clamp(s, 0.70, 1.45);
+        let hp_lo = 320.0 * s_lo;
+        let lp_lo = clamp(1650.0 * s_lo, hp_lo + 400.0, 0.42 * self.fs);
+        self.asp_hp_coef = exp((-2.0 * PI * hp_lo) / self.fs);
+        self.asp_lp_coef = 1.0 - exp((-2.0 * PI * lp_lo) / self.fs);
+    }
+
+    /// Sub-2 kHz flow-modulated open-phase glottal jet aspiration gain (0 = off, bit-identical).
+    pub fn set_open_asp_low_gain(&mut self, gain: f64) {
+        let g = js_max(0.0, gain);
+        self.asp_low_gain = g;
+        if !(g > 0.0) {
+            self.asp_hp = 0.0;
+            self.asp_lp1 = 0.0;
+            self.asp_lp2 = 0.0;
+        }
     }
 
     pub fn sheen_gain(&self) -> f64 {
@@ -834,6 +871,11 @@ impl AirwayNetwork {
     pub fn set_lip_radiation(&mut self, rad: usize, scale: f64) {
         self.lip_rad = rad as i32;
         self.lip_rad_scale = scale;
+    }
+
+    /// Flanagan lip-baffle inertance multiplier (`1.0` = unmodified Flanagan radiation).
+    pub fn set_lip_radiation_baffle(&mut self, baffle: f64) {
+        self.lip_rad_baffle = clamp(baffle, 0.45, 2.20);
     }
 
     /// Nostril aperture and a one-pole on that radiator's flow.
@@ -1681,7 +1723,10 @@ impl AirwayNetwork {
                         a = 1e-4;
                     }
                 }
-                let lr = (8.0 * RHO) / (3.0 * PI * sqrt(PI * a));
+                let mut lr = (8.0 * RHO) / (3.0 * PI * sqrt(PI * a));
+                if rad_i == self.lip_rad && self.lip_rad_baffle != 1.0 {
+                    lr *= self.lip_rad_baffle;
+                }
                 let rr = (128.0 * RHO * C_SOUND) / (9.0 * PI * PI * a);
                 let p_old = self.p[k];
                 // energy-safe: when the radiation inertance grows (aperture closing) conserve momentum
@@ -1722,25 +1767,38 @@ impl AirwayNetwork {
     /// it is open or abducted. Its own generator, so a gain of 0 leaves the turbulence sequence
     /// bit-identical. Not Reynolds-driven: a posterior chink raised Praat harmonicity instead.
     fn inject_sheen(&mut self) {
-        if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
+        if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
             return;
         }
         let area = self.port_area[self.sheen_glottis as usize];
-        let closed = 1.0 - smoothstep(0.004, 0.030, area);
-        // A small open-phase floor fills the gaps between harmonics; the closed phase carries the rest.
-        let gate = 0.20 + 0.80 * closed;
         let scale = sqrt(self.fs / 96000.0);
-        let w = self.sheen_rng.bipolar() * 1.732;
-        self.sheen_hp += (1.0 - self.sheen_hp_coef) * (w - self.sheen_hp);
-        let hp_out = w - self.sheen_hp;
-        self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
-        self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
-        if self.sheen_open_gain > 0.0 {
+        if self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 {
+            let closed = 1.0 - smoothstep(0.004, 0.030, area);
+            // A small open-phase floor fills the gaps between harmonics; the closed phase carries the rest.
+            let gate = 0.20 + 0.80 * closed;
+            let w = self.sheen_rng.bipolar() * 1.732;
+            self.sheen_hp += (1.0 - self.sheen_hp_coef) * (w - self.sheen_hp);
+            let hp_out = w - self.sheen_hp;
+            self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
+            self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
+            if self.sheen_open_gain > 0.0 {
+                let open = smoothstep(0.008, 0.055, area);
+                let amp = self.sheen_gain * gate + self.sheen_open_gain * open;
+                self.psrc[self.sheen_fwd as usize] += amp * scale * self.sheen_lp2;
+            } else {
+                self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
+            }
+        }
+        if self.asp_low_gain > 0.0 {
             let open = smoothstep(0.008, 0.055, area);
-            let amp = self.sheen_gain * gate + self.sheen_open_gain * open;
-            self.psrc[self.sheen_fwd as usize] += amp * scale * self.sheen_lp2;
-        } else {
-            self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
+            let u_abs = self.u[self.sheen_glottis as usize].abs();
+            let flow_w = smoothstep(25.0, 260.0, u_abs);
+            let w = self.asp_rng.bipolar() * 1.732;
+            self.asp_hp += (1.0 - self.asp_hp_coef) * (w - self.asp_hp);
+            let hp_out = w - self.asp_hp;
+            self.asp_lp1 += self.asp_lp_coef * (hp_out - self.asp_lp1);
+            self.asp_lp2 += self.asp_lp_coef * (self.asp_lp1 - self.asp_lp2);
+            self.psrc[self.sheen_fwd as usize] += self.asp_low_gain * open * flow_w * scale * self.asp_lp2;
         }
     }
 

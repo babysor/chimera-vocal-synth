@@ -218,6 +218,50 @@ export interface VoiceProfile {
   sheenBandScale?: number;
   f0TiltCouple?: number;
   returnJitter?: number;
+  tractCos1?: number;
+  tractCos2?: number;
+  tractCos3?: number;
+  tractCos4?: number;
+  tractCos5?: number;
+  tractCos6?: number;
+  tractCos7?: number;
+  tractCos8?: number;
+  lipBaffle?: number;
+  thermalHz?: number;
+  openAspLow?: number;
+  vowelTbXx?: number;
+  vowelTbYy?: number;
+  vowelTbXy?: number;
+  vowelTbYx?: number;
+  vowelTbXX?: number;
+  vowelTbYY?: number;
+  vowelTbXY?: number;
+  vowelTbYX?: number;
+  vowelTbXShift?: number;
+  vowelTbYShift?: number;
+  vowelJawScale?: number;
+  vowelJawShift?: number;
+  vowelLipRound?: number;
+  vowelRootShift?: number;
+  rhoticCurl?: number;
+  f0Decl?: number;
+  vowelDurScale?: number;
+  endBreath?: number;
+}
+
+/** Speaker-specific 2×2 articulatory vowel-space affine warp (`crates/chimera/src/phonetics/planner.rs`). */
+export interface VowelAffine {
+  tbXx: number;
+  tbYy: number;
+  tbXy: number;
+  tbYx: number;
+  tbXShift: number;
+  tbYShift: number;
+  jawScale: number;
+  jawShift: number;
+  lipRound: number;
+  rootShift: number;
+  rhoticCurl: number;
 }
 
 /** Ordered `engine_values` slot names matching `crates/chimera-wasm/src/lib.rs` `engine_set_voice_profile`. */
@@ -232,6 +276,8 @@ export const VOICE_PROFILE_KEYS: readonly string[] = [
   "oralAreaTaper", "tbXOffset", "tbYOffset", "fossaScale", "fossaAreaScale",
   "jitterFloor", "shimmerFloor", "glottalNoiseScale", "posteriorGap", "sourceDrift", "effortSharp", "effortOq",
   "openAspiration", "sheenBandScale", "f0TiltCouple", "returnJitter",
+  "tractCos1", "tractCos2", "tractCos3", "tractCos4", "tractCos5", "tractCos6", "tractCos7", "tractCos8",
+  "lipBaffle", "thermalHz", "openAspLow",
 ];
 
 export interface VoiceTelemetry {

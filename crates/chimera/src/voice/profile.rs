@@ -8,6 +8,7 @@
 
 use crate::anatomy::human::BodyMix;
 use crate::math::clamp;
+use crate::phonetics::planner::VowelAffine;
 use serde::{Deserialize, Serialize};
 
 /// Habitual pharyngeal / velopharyngeal articulatory setting offsets applied on top of scored
@@ -248,10 +249,69 @@ pub struct VoiceProfile {
     /// Cycle-to-cycle return-phase mucosal slope micro-jitter (`0.0..0.35`; default 0.0).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_jitter: Option<f64>,
+    // ---- Chassis v5: Schroeder-Fant 8-mode cosine vocal-tract area basis, radiation/thermal, sub-2kHz aspiration ----
+    /// Schroeder-Fant cosine log-area mode 1–8 (`-0.35..+0.35`; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos1: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos2: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos3: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos4: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos5: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos6: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos7: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tract_cos8: Option<f64>,
+    /// Flanagan lip-baffle inertance multiplier (`0.45..2.20`; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lip_baffle: Option<f64>,
+    /// Passive RC viscothermal wall-loss corner frequency in Hz (`1100..6500`; default 2800).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_hz: Option<f64>,
+    /// Sub-2 kHz flow-modulated open-phase glottal jet aspiration (`0.0..2.50`; default 0.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_asp_low: Option<f64>,
+    // ---- Planner-level speaker vowel-space 2×2 affine warp & prosody (JSON / planner only) ----
+    #[serde(alias = "vowelTbXX", skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_xx: Option<f64>,
+    #[serde(alias = "vowelTbYY", skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_yy: Option<f64>,
+    #[serde(alias = "vowelTbXY", skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_xy: Option<f64>,
+    #[serde(alias = "vowelTbYX", skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_yx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_x_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_tb_y_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_jaw_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_jaw_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_lip_round: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_root_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rhotic_curl: Option<f64>,
+    /// Speaker statement F0 declination slope (`0.04..0.36`; default 0.195).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f0_decl: Option<f64>,
+    /// Speaker vowel-to-consonant duration multiplier (`0.75..1.35`; default 1.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vowel_dur_scale: Option<f64>,
+    /// Speaker statement-final carrier breath taper (`0.62..1.05`; default 0.84).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_breath: Option<f64>,
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 56;
+pub const VOICE_PROFILE_WASM_LEN: usize = 67;
 
 impl VoiceProfile {
     /// Whether no engine or planner override is set.
@@ -316,6 +376,64 @@ impl VoiceProfile {
             && self.sheen_band_scale.is_none()
             && self.f0_tilt_couple.is_none()
             && self.return_jitter.is_none()
+            && self.tract_cos1.is_none()
+            && self.tract_cos2.is_none()
+            && self.tract_cos3.is_none()
+            && self.tract_cos4.is_none()
+            && self.tract_cos5.is_none()
+            && self.tract_cos6.is_none()
+            && self.tract_cos7.is_none()
+            && self.tract_cos8.is_none()
+            && self.lip_baffle.is_none()
+            && self.thermal_hz.is_none()
+            && self.open_asp_low.is_none()
+            && self.vowel_tb_xx.is_none()
+            && self.vowel_tb_yy.is_none()
+            && self.vowel_tb_xy.is_none()
+            && self.vowel_tb_yx.is_none()
+            && self.vowel_tb_x_shift.is_none()
+            && self.vowel_tb_y_shift.is_none()
+            && self.vowel_jaw_scale.is_none()
+            && self.vowel_jaw_shift.is_none()
+            && self.vowel_lip_round.is_none()
+            && self.vowel_root_shift.is_none()
+            && self.rhotic_curl.is_none()
+            && self.f0_decl.is_none()
+            && self.vowel_dur_scale.is_none()
+            && self.end_breath.is_none()
+    }
+
+    /// Build a [`VowelAffine`] when any speaker vowel-space warp field is set.
+    pub fn vowel_affine(&self) -> Option<VowelAffine> {
+        if self.vowel_tb_xx.is_none()
+            && self.vowel_tb_yy.is_none()
+            && self.vowel_tb_xy.is_none()
+            && self.vowel_tb_yx.is_none()
+            && self.vowel_tb_x_shift.is_none()
+            && self.vowel_tb_y_shift.is_none()
+            && self.vowel_jaw_scale.is_none()
+            && self.vowel_jaw_shift.is_none()
+            && self.vowel_lip_round.is_none()
+            && self.vowel_root_shift.is_none()
+            && self.rhotic_curl.is_none()
+        {
+            return None;
+        }
+        let p = self.clamped();
+        let af = VowelAffine {
+            tb_xx: p.vowel_tb_xx.unwrap_or(1.0),
+            tb_yy: p.vowel_tb_yy.unwrap_or(1.0),
+            tb_xy: p.vowel_tb_xy.unwrap_or(0.0),
+            tb_yx: p.vowel_tb_yx.unwrap_or(0.0),
+            tb_x_shift: p.vowel_tb_x_shift.unwrap_or(0.0),
+            tb_y_shift: p.vowel_tb_y_shift.unwrap_or(0.0),
+            jaw_scale: p.vowel_jaw_scale.unwrap_or(1.0),
+            jaw_shift: p.vowel_jaw_shift.unwrap_or(0.0),
+            lip_round: p.vowel_lip_round.unwrap_or(1.0),
+            root_shift: p.vowel_root_shift.unwrap_or(0.0),
+            rhotic_curl: p.rhotic_curl.unwrap_or(1.0),
+        };
+        (!af.is_identity()).then_some(af)
     }
 
     /// Return a copy with every present scalar clamped into safe physical/CFL bounds.
@@ -326,7 +444,7 @@ impl VoiceProfile {
             base: self.base.map(|b| BodyMix::new(b.female, b.child)),
             f0_hz: c(self.f0_hz, 60.0, 340.0),
             accent: c(self.accent, 0.08, 0.45),
-            rate: c(self.rate, 0.72, 1.30),
+            rate: c(self.rate, 0.68, 1.45),
             pharynx_scale: c(self.pharynx_scale, 0.80, 1.25),
             oral_scale: c(self.oral_scale, 0.82, 1.22),
             trachea_scale: c(self.trachea_scale, 0.75, 1.35),
@@ -383,10 +501,35 @@ impl VoiceProfile {
             sheen_band_scale: c(self.sheen_band_scale, 0.45, 1.65),
             f0_tilt_couple: c(self.f0_tilt_couple, -0.60, 1.20),
             return_jitter: c(self.return_jitter, 0.0, 0.35),
+            tract_cos1: c(self.tract_cos1, -0.35, 0.35),
+            tract_cos2: c(self.tract_cos2, -0.35, 0.35),
+            tract_cos3: c(self.tract_cos3, -0.35, 0.35),
+            tract_cos4: c(self.tract_cos4, -0.35, 0.35),
+            tract_cos5: c(self.tract_cos5, -0.35, 0.35),
+            tract_cos6: c(self.tract_cos6, -0.35, 0.35),
+            tract_cos7: c(self.tract_cos7, -0.35, 0.35),
+            tract_cos8: c(self.tract_cos8, -0.35, 0.35),
+            lip_baffle: c(self.lip_baffle, 0.45, 2.20),
+            thermal_hz: c(self.thermal_hz, 1100.0, 6500.0),
+            open_asp_low: c(self.open_asp_low, 0.0, 2.50),
+            vowel_tb_xx: c(self.vowel_tb_xx, 0.60, 1.40),
+            vowel_tb_yy: c(self.vowel_tb_yy, 0.60, 1.40),
+            vowel_tb_xy: c(self.vowel_tb_xy, -0.45, 0.45),
+            vowel_tb_yx: c(self.vowel_tb_yx, -0.45, 0.45),
+            vowel_tb_x_shift: c(self.vowel_tb_x_shift, -0.50, 0.50),
+            vowel_tb_y_shift: c(self.vowel_tb_y_shift, -0.45, 0.45),
+            vowel_jaw_scale: c(self.vowel_jaw_scale, 0.60, 1.45),
+            vowel_jaw_shift: c(self.vowel_jaw_shift, -0.30, 0.30),
+            vowel_lip_round: c(self.vowel_lip_round, 0.50, 1.50),
+            vowel_root_shift: c(self.vowel_root_shift, -0.50, 0.50),
+            rhotic_curl: c(self.rhotic_curl, 0.55, 1.45),
+            f0_decl: c(self.f0_decl, 0.04, 0.36),
+            vowel_dur_scale: c(self.vowel_dur_scale, 0.75, 1.35),
+            end_breath: c(self.end_breath, 0.62, 1.05),
         }
     }
 
-    /// Decode the 56 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
+    /// Decode the 67 engine-side physical scalars from a flat NaN-patched slice (WASM C-ABI).
     pub fn from_wasm_slice(v: &[f64]) -> Self {
         let opt = |i: usize| v.get(i).copied().filter(|x| x.is_finite());
         Self {
@@ -446,6 +589,17 @@ impl VoiceProfile {
             sheen_band_scale: opt(53),
             f0_tilt_couple: opt(54),
             return_jitter: opt(55),
+            tract_cos1: opt(56),
+            tract_cos2: opt(57),
+            tract_cos3: opt(58),
+            tract_cos4: opt(59),
+            tract_cos5: opt(60),
+            tract_cos6: opt(61),
+            tract_cos7: opt(62),
+            tract_cos8: opt(63),
+            lip_baffle: opt(64),
+            thermal_hz: opt(65),
+            open_asp_low: opt(66),
             ..Default::default()
         }
     }

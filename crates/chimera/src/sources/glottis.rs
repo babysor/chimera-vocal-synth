@@ -378,7 +378,14 @@ impl ParametricGlottis {
             oq_base
                 + headroom * p.dp_couple * (0.24 * dp_drop - 0.06 * dp_lift)
                 + headroom * p.onset_couple * (0.18 * v_soft)
-                - (if tc != 0.0 { headroom * 0.16 * tc } else { 0.0 }),
+                - (if tc != 0.0 {
+                    // Use downward adduction headroom when pitch-accenting upward so high-OQ
+                    // female voices retain full H1-H2 dynamic swing without clipping to whisper.
+                    let hr_tc = if tc > 0.0 { clamp((oq_base - 0.38) / 0.30, 0.25, 1.0) } else { headroom };
+                    hr_tc * 0.20 * tc
+                } else {
+                    0.0
+                }),
             0.25,
             0.93,
         );

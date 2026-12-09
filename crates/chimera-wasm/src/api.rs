@@ -304,7 +304,12 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                         .collect();
                     let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
                     let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
-                    let cfg = ProsodyConfig::default();
+                    let mut cfg = ProsodyConfig::default();
+                    if let Some(eb) = arg::<Option<f64>>(req, "endBreath")? {
+                        if eb.is_finite() {
+                            cfg.end_br = eb.clamp(0.62, 1.05);
+                        }
+                    }
                     model.apply_english_prosody(&full_phrases, &mut plan, is_female, base_f0, false, &cfg);
                 }
             }

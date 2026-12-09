@@ -6,7 +6,7 @@
 
 use crate::airway::network::{AirwayNetwork, Area, NoiseSpec, PortSpec, Tube, TubeSpec};
 use crate::anatomy::human::{HumanArtic, HumanBody, HumanFrame, HumanVocalTract};
-use crate::math::{PI, cbrt, clamp, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
+use crate::math::{PI, cbrt, clamp, cos, exp, js_max, js_min, js_round, pow, smoothstep as smooth, sqrt};
 use crate::physics::{C_SOUND, CM_H2O, RHO, WALL_CHEEK, WALL_NASAL, WALL_TRACHEA, WallParams};
 
 /// The teeth source's band tops out at f = St·u/δ, the jet's speed and eddy size where it meets the
@@ -250,6 +250,12 @@ pub struct HumanAirway {
     profile_mucosa_hz: f64,
     profile_fossa_scale: f64,
     profile_fossa_area_scale: f64,
+    /// Schroeder-Fant 8-mode cosine vocal-tract log-area perturbation (0 = off, bit-identical).
+    profile_tract_cos: [f64; 8],
+    profile_tract_cos_on: bool,
+    profile_thermal_scale: f64,
+    profile_thermal_hz: f64,
+    profile_lip_baffle: f64,
     nasal_coupling: f64,
     tr_len_base: f64,
     na_len_base: f64,
@@ -446,6 +452,11 @@ impl HumanAirway {
             profile_mucosa_hz: SPOKEN_MUCOSA_HZ,
             profile_fossa_scale: 1.0,
             profile_fossa_area_scale: 1.0,
+            profile_tract_cos: [0.0; 8],
+            profile_tract_cos_on: false,
+            profile_thermal_scale: 1.0,
+            profile_thermal_hz: SPOKEN_THERMAL_HZ,
+            profile_lip_baffle: 1.0,
             nasal_coupling: 1.0,
             tr_len_base: tr_len,
             na_len_base: na_len,
@@ -617,15 +628,55 @@ impl HumanAirway {
             }
         }
         if let Some(ts) = thermal_loss_scale {
-            let ts = ts.clamp(0.0, 2.5);
-            if ts <= 0.0 {
+            self.profile_thermal_scale = ts.clamp(0.0, 2.5);
+            if self.profile_thermal_scale <= 0.0 {
                 self.net.set_thermal_loss(0.0, 0.0, &[]);
             } else {
-                self.net.set_thermal_loss(SPOKEN_THERMAL_G * ts, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
+                self.net.set_thermal_loss(
+                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                    self.profile_thermal_hz,
+                    &[self.pharynx, self.oral, self.nasal],
+                );
             }
         }
         if let Some(tr) = trachea_rad {
             self.net.set_tube_wall_radiation(self.trachea, tr.clamp(0.0, 0.50));
+        }
+    }
+
+    /// Zero-allocation speaker-profile thermal boundary-layer corner frequency override (Hz).
+    pub fn set_profile_thermal_hz(&mut self, hz: Option<f64>) {
+        if let Some(f) = hz {
+            self.profile_thermal_hz = f.clamp(1100.0, 6500.0);
+            if self.profile_thermal_scale > 0.0 {
+                self.net.set_thermal_loss(
+                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                    self.profile_thermal_hz,
+                    &[self.pharynx, self.oral, self.nasal],
+                );
+            }
+        }
+    }
+
+    /// Zero-allocation speaker-profile Flanagan lip-baffle inertance multiplier.
+    pub fn set_profile_lip_baffle(&mut self, baffle: Option<f64>) {
+        if let Some(b) = baffle {
+            self.profile_lip_baffle = b.clamp(0.45, 2.20);
+            self.net.set_lip_radiation_baffle(self.profile_lip_baffle);
+        }
+    }
+
+    /// Zero-allocation Schroeder-Fant 8-mode cosine vocal-tract log-area basis coefficients.
+    pub fn set_profile_tract_cos(&mut self, coeffs: [Option<f64>; 8]) {
+        let mut touched = false;
+        for (i, c) in coeffs.iter().enumerate() {
+            if let Some(v) = c {
+                self.profile_tract_cos[i] = v.clamp(-0.35, 0.35);
+                touched = true;
+            }
+        }
+        if touched {
+            self.profile_tract_cos_on = self.profile_tract_cos.iter().any(|&x| x != 0.0);
         }
     }
 
@@ -693,6 +744,12 @@ impl HumanAirway {
         self.profile_mucosa_hz = SPOKEN_MUCOSA_HZ;
         self.profile_fossa_scale = 1.0;
         self.profile_fossa_area_scale = 1.0;
+        self.profile_tract_cos = [0.0; 8];
+        self.profile_tract_cos_on = false;
+        self.profile_thermal_scale = 1.0;
+        self.profile_thermal_hz = SPOKEN_THERMAL_HZ;
+        self.profile_lip_baffle = 1.0;
+        self.net.set_lip_radiation_baffle(1.0);
         self.nasal_coupling = 1.0;
         let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
         let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
@@ -783,6 +840,60 @@ impl HumanAirway {
                         let w_m = smooth(lo, hi, self.or_min[i]);
                         self.or_areas[i] *= 1.0 + d * w_a;
                         self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * (1.0 + d * w_m));
+                    }
+                }
+            }
+        }
+        // Schroeder-Fant 8-mode cosine vocal-tract log-area perturbation: applies smoothly across
+        // BOTH open AND close vowels (/i, u/) while guarding narrow consonant constrictions (<0.16 k²).
+        if self.profile_tract_cos_on {
+            let k2 = self.body.scale * self.body.scale;
+            let lo = 0.16 * k2;
+            let hi = 0.55 * k2;
+            let voice_w = if self.spoken_noise {
+                smooth(0.15, 0.55, self.glottal_voicing)
+            } else {
+                1.0
+            };
+            if voice_w > 0.0 {
+                let n_tot = (self.n_ph + self.n_or).max(1) as f64;
+                let d_ph = (self.n_ph.saturating_sub(1).max(1)) as f64;
+                let c = self.profile_tract_cos;
+                let eval_cos = |u: f64| -> f64 {
+                    let c1 = cos(PI * u);
+                    let mut t_prev = 1.0;
+                    let mut t_cur = c1;
+                    let mut sum = c[0] * t_cur;
+                    let mut m = 1usize;
+                    while m < 8 {
+                        let t_next = 2.0 * c1 * t_cur - t_prev;
+                        sum += c[m] * t_next;
+                        t_prev = t_cur;
+                        t_cur = t_next;
+                        m += 1;
+                    }
+                    clamp(sum, -0.52, 0.52)
+                };
+                for i in 0..self.n_ph {
+                    let u = (i as f64 + 0.5) / n_tot;
+                    let w_epi = smooth(0.18, 0.36, i as f64 / d_ph);
+                    let log_s = eval_cos(u) * w_epi * voice_w;
+                    let w_a = smooth(lo, hi, self.ph_areas[i]);
+                    let w_m = smooth(lo, hi, self.ph_min[i]);
+                    self.ph_areas[i] *= exp(log_s * w_a);
+                    self.ph_min[i] = js_min(self.ph_areas[i], self.ph_min[i] * exp(log_s * w_m));
+                }
+                let cons_guard = (1.0 - smooth(0.15, 0.55, a.labiodental))
+                    * (1.0 - smooth(0.20, 0.60, a.lateral))
+                    * (1.0 - smooth(8.15, 8.60, a.tt_y));
+                if cons_guard > 0.0 {
+                    for i in 0..self.n_or {
+                        let u = ((self.n_ph + i) as f64 + 0.5) / n_tot;
+                        let log_s = eval_cos(u) * cons_guard * voice_w;
+                        let w_a = smooth(lo, hi, self.or_areas[i]);
+                        let w_m = smooth(lo, hi, self.or_min[i]);
+                        self.or_areas[i] *= exp(log_s * w_a);
+                        self.or_min[i] = js_min(self.or_areas[i], self.or_min[i] * exp(log_s * w_m));
                     }
                 }
             }

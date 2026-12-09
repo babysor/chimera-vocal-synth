@@ -270,6 +270,11 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[53] = 0.78;
     buf[54] = 0.50;
     buf[55] = 0.14;
+    buf[56] = 0.12;
+    buf[63] = -0.09;
+    buf[64] = 1.35;
+    buf[65] = 3600.0;
+    buf[66] = 0.75;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
@@ -300,6 +305,11 @@ fn presets_and_wasm_slice_roundtrip() {
     assert_eq!(p.sheen_band_scale, Some(0.78));
     assert_eq!(p.f0_tilt_couple, Some(0.50));
     assert_eq!(p.return_jitter, Some(0.14));
+    assert_eq!(p.tract_cos1, Some(0.12));
+    assert_eq!(p.tract_cos8, Some(-0.09));
+    assert_eq!(p.lip_baffle, Some(1.35));
+    assert_eq!(p.thermal_hz, Some(3600.0));
+    assert_eq!(p.open_asp_low, Some(0.75));
     assert_eq!(p.oral_wall_r, None);
 }
 
@@ -631,4 +641,89 @@ fn pitch_synchronous_glottal_excitation_and_f0_tilt() {
     let low_sr = render_phrase(16000.0, 4, Some(&active_prof), false);
     let peak_16k = low_sr.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
     assert!(peak_16k > 1e-3 && peak_16k < 1.0, "16 kHz output out of bounds: {peak_16k}");
+}
+
+#[test]
+fn chassis_v5_cosine_tract_baffle_asp_low_and_vowel_affine_hold_and_reshape_close_vowels() {
+    let v5_prof = VoiceProfile {
+        tract_cos1: Some(0.16),
+        tract_cos2: Some(-0.14),
+        tract_cos3: Some(0.18),
+        tract_cos5: Some(-0.15),
+        tract_cos7: Some(0.12),
+        lip_baffle: Some(1.45),
+        thermal_hz: Some(2100.0),
+        open_asp_low: Some(0.90),
+        vowel_tb_xx: Some(1.15),
+        vowel_tb_yy: Some(0.90),
+        vowel_tb_xy: Some(0.12),
+        vowel_tb_x_shift: Some(-0.20),
+        vowel_jaw_scale: Some(1.12),
+        vowel_lip_round: Some(1.15),
+        rhotic_curl: Some(1.18),
+        ..Default::default()
+    };
+
+    let render_i = |fs: f64, prof: Option<&VoiceProfile>, clear: bool| -> Vec<f32> {
+        let os = oversample_for(fs);
+        let mut v = HumanVoice::new(fs, BODY_FEMALE, os);
+        v.set_spoken_english(true);
+        if let Some(p) = prof {
+            v.apply_voice_profile(p);
+            if clear {
+                v.clear_voice_profile();
+            }
+        }
+        let segs = tokenize_ipa("sˈiː");
+        let plan = plan_utterance(
+            &segs,
+            &PlanOptions {
+                body: BodyMix::FEMALE,
+                t0: 0.03,
+                f0: Some(190.0),
+                english_speech: true,
+                ipa_input: true,
+                vowel_affine: prof.filter(|_| !clear).and_then(|p| p.vowel_affine()),
+                ..Default::default()
+            },
+        );
+        v.schedule(&plan.gestures);
+        let mut out = vec![0.0f32; (fs * 0.45) as usize];
+        for c in out.chunks_mut(128) {
+            v.render(c);
+        }
+        assert!(out.iter().all(|s| s.is_finite()), "non-finite sample at {fs} Hz");
+        out
+    };
+
+    let base = render_i(48000.0, None, false);
+    let cleared = render_i(48000.0, Some(&v5_prof), true);
+    assert_eq!(base, cleared, "clear_voice_profile() must restore bit-identical v5 baseline");
+
+    let shaped = render_i(48000.0, Some(&v5_prof), false);
+    // Close vowel /i/ MUST be reshaped (not killed by vowel_gate!)
+    let diff_vowel = base[8000..18000]
+        .iter()
+        .zip(&shaped[8000..18000])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff_vowel > 1e-3, "v5 tract_cos + vowel_affine must reshape close vowel /i/ (diff={diff_vowel})");
+
+    for &sr in &[16000.0, 24000.0, 32000.0, 48000.0, 96000.0] {
+        let y = render_i(sr, Some(&v5_prof), false);
+        let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-3 && peak < 1.0, "v5 unstable at {sr} Hz: peak={peak}");
+    }
+
+    // Both canonical serde camelCase (`vowelTbXx`) and uppercase-pair aliases (`vowelTbXX`) deserialize cleanly.
+    let from_alias: VoiceProfile = serde_json::from_str(
+        r#"{"vowelTbXX":1.14,"vowelTbYY":0.88,"vowelTbXY":0.06,"vowelTbYX":-0.05,"f0Decl":0.24,"vowelDurScale":1.08,"endBreath":0.76}"#,
+    )
+    .expect("deserialize alias JSON");
+    let af = from_alias.vowel_affine().expect("alias JSON should produce VowelAffine");
+    assert!((af.tb_xx - 1.14).abs() < 1e-9 && (af.tb_yy - 0.88).abs() < 1e-9);
+    assert!((af.tb_xy - 0.06).abs() < 1e-9 && (af.tb_yx + 0.05).abs() < 1e-9);
+    assert_eq!(from_alias.f0_decl, Some(0.24));
+    assert_eq!(from_alias.vowel_dur_scale, Some(1.08));
+    assert_eq!(from_alias.end_breath, Some(0.76));
 }

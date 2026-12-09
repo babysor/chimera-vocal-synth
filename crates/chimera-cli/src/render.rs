@@ -12,6 +12,7 @@ use chimera::creatures::voice::CreatureVoice;
 use chimera::creatures::{CREATURES, creature_by_id};
 use chimera::math::{js_max, js_min, js_round, log10, pow};
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BEAT_SOUNDS, BeatStep, beat_ready, parse_beat};
+use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
 use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::ipa::{skipped_ipa, tokenize_ipa};
 use chimera::phonetics::planner::{
@@ -73,6 +74,38 @@ fn gunzip_bytes(path: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut out).map_err(|e| format!("{path}: {e}"))?;
     Ok(out)
+}
+
+/// Optional offline CHCF0002 neural prosody model (`--conformer` or `--conformer <path>`).
+fn load_conformer_flag(a: &[String]) -> Result<Option<ConformerModel>, String> {
+    let Some(pos) = a.iter().position(|s| s == "--conformer") else {
+        return Ok(None);
+    };
+    let path = match a.get(pos + 1).map(|s| s.as_str()) {
+        Some(p) if !p.starts_with("--") => p.to_string(),
+        _ => repo_path("public/data/prosody-en.chcf.gz"),
+    };
+    let bytes = gunzip_bytes(&path)?;
+    let model = ConformerModel::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(model))
+}
+
+fn apply_conformer_opt(
+    conformer: Option<&ConformerModel>,
+    phrases: &[Phrase],
+    plan: &mut Plan,
+    mix: BodyMix,
+    f0: f64,
+    end_breath: Option<f64>,
+) {
+    if let Some(model) = conformer {
+        let is_female = mix.female >= 0.5 || f0 > 145.0;
+        let mut cfg = ProsodyConfig::default();
+        if let Some(eb) = end_breath {
+            cfg.end_br = eb;
+        }
+        model.apply_english_prosody(phrases, plan, is_female, f0, false, &cfg);
+    }
 }
 
 fn ja_segmenter() -> Option<chimera::phonetics::linear_tagger::LinearModel> {
@@ -412,6 +445,17 @@ fn say_phrases_with_profile(
     profile: Option<&VoiceProfile>,
     align: Option<&AlignOverride>,
 ) -> Result<Spoken, String> {
+    say_phrases_with_profile_and_conformer(phrases, body_mix_in, english_speech, profile, align, None)
+}
+
+fn say_phrases_with_profile_and_conformer(
+    phrases: &[Phrase],
+    body_mix_in: BodyMix,
+    english_speech: bool,
+    profile: Option<&VoiceProfile>,
+    align: Option<&AlignOverride>,
+    conformer: Option<&ConformerModel>,
+) -> Result<Spoken, String> {
     let mix = profile.and_then(|p| p.base).unwrap_or(body_mix_in);
     let b = mix.body();
     let base_f0 = align
@@ -464,11 +508,12 @@ fn say_phrases_with_profile(
             }
         }
     }
+    let clamped_prof = profile.map(|p| p.clamped());
     let rate_opt = align
         .and_then(|a| a.rate)
-        .or_else(|| profile.and_then(|p| p.rate).map(|r| READING_RATE * r))
+        .or_else(|| clamped_prof.as_ref().and_then(|p| p.rate).map(|r| READING_RATE * r))
         .or_else(|| english_speech.then_some(READING_RATE));
-    let accent_opt = align.and_then(|a| a.accent).or_else(|| profile.and_then(|p| p.accent));
+    let accent_opt = align.and_then(|a| a.accent).or_else(|| clamped_prof.as_ref().and_then(|p| p.accent));
     let t0 = align.and_then(|a| a.t0).unwrap_or(0.05);
     let mut plan = plan_phrases(
         &inputs,
@@ -479,9 +524,22 @@ fn say_phrases_with_profile(
             rate: rate_opt,
             accent: accent_opt,
             english_speech,
+            vowel_affine: clamped_prof.as_ref().and_then(|p| p.vowel_affine()),
+            f0_decl: clamped_prof.as_ref().and_then(|p| p.f0_decl),
+            vowel_dur_scale: clamped_prof.as_ref().and_then(|p| p.vowel_dur_scale),
             ..Default::default()
         })?,
     );
+    if english_speech {
+        apply_conformer_opt(
+            conformer,
+            phrases,
+            &mut plan,
+            mix,
+            f0,
+            clamped_prof.as_ref().and_then(|p| p.end_breath),
+        );
+    }
     if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
         apply_f0_track(&mut plan.gestures, track);
     }
@@ -508,6 +566,7 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
         Some(spec) => Some(load_profile(spec)?),
         None => None,
     };
+    let conformer = std::sync::Arc::new(load_conformer_flag(a)?);
     let raw = std::fs::read_to_string(jobs_path).map_err(|e| format!("{jobs_path}: {e}"))?;
     let jobs: Vec<serde_json::Value> = serde_json::from_str(&raw).map_err(|e| format!("{jobs_path}: {e}"))?;
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
@@ -581,11 +640,14 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         || align.accent.is_some()
                         || align.f0_track.is_some()
                         || align.seg_durs.is_some();
-                    let res = if job_profile.is_none() && !has_align {
-                        say_phrases_with_profile(&g.to_phrases(text), mix, true, None, None)
-                    } else {
-                        say_with_profile(&g, text, mix, job_profile.as_ref(), has_align.then_some(&align))
-                    };
+                    let res = say_phrases_with_profile_and_conformer(
+                        &g.to_phrases(text),
+                        mix,
+                        true,
+                        job_profile.as_ref(),
+                        has_align.then_some(&align),
+                        conformer.as_ref().as_ref(),
+                    );
                     match res {
                         Ok(s) => {
                             let file = format!("{out_dir}/{stem}.wav");
@@ -617,7 +679,11 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
 struct CachedPlan {
     mix: BodyMix,
     f0: f64,
+    f0_scale: f64,
     tail: f64,
+    phrases: Vec<Phrase>,
+    inputs: Vec<PhraseInput>,
+    align: AlignOverride,
     plan: Plan,
 }
 
@@ -644,7 +710,7 @@ fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
     }
 }
 
-fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String, CachedPlan), String> {
+fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option<&ConformerModel>) -> Result<(String, CachedPlan), String> {
     let id = item
         .get("id")
         .and_then(|v| v.as_str())
@@ -661,7 +727,8 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String
     let align = parse_align_from_job(item);
     let base_f0 = align.f0_hz.unwrap_or_else(|| text_f0_mix(mix));
     let over = style_env()?;
-    let f0 = base_f0 * over.get("f0Scale").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let f0_scale = over.get("f0Scale").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let f0 = base_f0 * f0_scale;
     let phrases = g.to_phrases(text);
     let mut inputs: Vec<PhraseInput> = phrases
         .iter()
@@ -700,6 +767,7 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String
             ..Default::default()
         })?,
     );
+    apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None);
     if let Some(track) = align.f0_track.as_ref() {
         apply_f0_track(&mut plan.gestures, track);
     }
@@ -709,7 +777,11 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String
         CachedPlan {
             mix,
             f0: base_f0,
+            f0_scale,
             tail,
+            phrases,
+            inputs,
+            align,
             plan,
         },
     ))
@@ -718,7 +790,7 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value) -> Result<(String
 /// Persistent render worker: loads G2P once, caches speech `Plan`s across generations, and
 /// renders parallel batches of `VoiceProfile` candidates over a line-delimited JSON stdin/stdout
 /// protocol.
-/// `render daemon [--jobs n] [--fs hz]`
+/// `render daemon [--jobs n] [--fs hz] [--conformer [path]]`
 pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     use std::collections::HashMap;
     use std::io::{BufRead, Write};
@@ -732,6 +804,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
         .unwrap_or(FS);
     let os = chimera::voice::human_voice::oversample_for(fs_out);
     let g = g2p()?;
+    let conformer = load_conformer_flag(a)?;
     let mut plans: HashMap<String, CachedPlan> = HashMap::new();
     let stdout = std::io::stdout();
     let mut out_lock = stdout.lock();
@@ -774,7 +847,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 };
                 let mut err: Option<String> = None;
                 for item in items {
-                    match build_cached_plan(&g, item) {
+                    match build_cached_plan(&g, item, conformer.as_ref()) {
                         Ok((id, cached)) => {
                             plans.insert(id, cached);
                         }
@@ -860,8 +933,55 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 if let Some(prof) = job_profile.as_ref() {
                                     voice.apply_voice_profile(prof);
                                 }
-                                voice.schedule(&cached.plan.gestures);
-                                let total = js_round(fs_out * (cached.plan.end + cached.tail)) as usize;
+                                let clamped = job_profile.as_ref().map(|p| p.clamped());
+                                let needs_replan = clamped.as_ref().is_some_and(|p| {
+                                    p.vowel_affine().is_some()
+                                        || p.f0_decl.is_some()
+                                        || p.vowel_dur_scale.is_some()
+                                        || p.end_breath.is_some()
+                                        || (cached.align.rate.is_none() && p.rate.is_some())
+                                        || (cached.align.accent.is_none() && p.accent.is_some())
+                                        || (cached.align.f0_hz.is_none() && p.f0_hz.is_some())
+                                });
+                                let dyn_plan = if needs_replan {
+                                    let p = clamped.as_ref().unwrap();
+                                    let f0_eff = cached.align.f0_hz.or(p.f0_hz).unwrap_or(cached.f0) * cached.f0_scale;
+                                    let rate_eff = cached
+                                        .align
+                                        .rate
+                                        .or_else(|| p.rate.map(|r| READING_RATE * r))
+                                        .or(Some(READING_RATE));
+                                    let accent_eff = cached.align.accent.or(p.accent);
+                                    let opts = match speech_style(PlanOptions {
+                                        body: mix,
+                                        t0: cached.align.t0.unwrap_or(0.05),
+                                        f0: Some(f0_eff),
+                                        rate: rate_eff,
+                                        accent: accent_eff,
+                                        english_speech: true,
+                                        vowel_affine: p.vowel_affine(),
+                                        f0_decl: p.f0_decl,
+                                        vowel_dur_scale: p.vowel_dur_scale,
+                                        ..Default::default()
+                                    }) {
+                                        Ok(o) => o,
+                                        Err(e) => {
+                                            errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                            continue;
+                                        }
+                                    };
+                                    let mut pl = plan_phrases(&cached.inputs, &opts);
+                                    apply_conformer_opt(conformer.as_ref(), &cached.phrases, &mut pl, mix, f0_eff, p.end_breath);
+                                    if let Some(track) = cached.align.f0_track.as_ref() {
+                                        apply_f0_track(&mut pl.gestures, track);
+                                    }
+                                    Some(pl)
+                                } else {
+                                    None
+                                };
+                                let plan_ref = dyn_plan.as_ref().unwrap_or(&cached.plan);
+                                voice.schedule(&plan_ref.gestures);
+                                let total = js_round(fs_out * (plan_ref.end + cached.tail)) as usize;
                                 let mut buf = vec![0f32; total];
                                 render_blocks(&mut voice, &mut buf);
                                 let file = format!("{out_dir}/{stem}.wav");
