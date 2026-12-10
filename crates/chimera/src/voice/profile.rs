@@ -114,7 +114,7 @@ macro_rules! define_voice_profile {
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 85;
+pub const VOICE_PROFILE_WASM_LEN: usize = 87;
 
 define_voice_profile! {
     engine: [
@@ -160,7 +160,7 @@ define_voice_profile! {
         (34, pharynx_area_scale, 0.55,    1.75),
         (35, oral_area_scale,    0.55,    1.75),
         (36, lip_area_scale,     0.50,    1.85),
-        (37, dp_couple,          0.0,     1.50),
+        (37, dp_couple,         -0.80,    1.50),
         (38, onset_couple,       0.0,     1.50),
         (39, f0_per_cm,          0.0,     1.20),
         // ---- Chassis v3: taper, tongue setting, fossa, source micro-dynamics (slots 40..51) ----
@@ -175,11 +175,11 @@ define_voice_profile! {
         (48, posterior_gap,      0.0,     0.10),
         (49, source_drift,       0.0,     0.14),
         (50, effort_sharp,       0.0,     1.00),
-        (51, effort_oq,         -0.70,    0.0),
+        (51, effort_oq,         -0.85,    0.40),
         // ---- Chassis v4: pitch-synchronous open aspiration & F0 tilt (slots 52..55) ----
         (52, open_aspiration,    0.0,     5.00),
         (53, sheen_band_scale,   0.45,    1.65),
-        (54, f0_tilt_couple,    -0.60,    1.20),
+        (54, f0_tilt_couple,    -1.00,    1.20),
         (55, return_jitter,      0.0,     0.35),
         // ---- Chassis v5: 8-mode cosine tract basis, lip baffle, thermal corner, sub-2kHz asp (slots 56..66) ----
         (56, tract_cos1,        -0.35,    0.35),
@@ -214,6 +214,9 @@ define_voice_profile! {
         (82, phrase_rough,       0.0,     0.45),
         (83, artic_zeta,         0.75,    1.65),
         (84, sibilant_band_scale,0.72,    1.35),
+        // ---- Chassis v8: female & expressive dynamic range unlocks (slots 85..86) ----
+        (85, tail_oq,           -0.32,    0.20),
+        (86, oq_dyn,             0.40,    2.40),
     ],
     planner: [
         (f0_hz,            60.0,  340.0),
@@ -237,6 +240,9 @@ define_voice_profile! {
         (artic_speed,       0.72,   1.42),
         (overlap,           0.75,   1.30),
         (velum_coart,       0.00,   2.20),
+        (vowel_space,       0.70,   1.45),
+        (breath_dyn,        0.00,   0.30),
+        (breath_span,       0.55,   2.20),
     ]
 }
 

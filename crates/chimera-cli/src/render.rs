@@ -539,6 +539,9 @@ fn say_phrases_with_profile_and_conformer(
             artic_speed: clamped_prof.as_ref().and_then(|p| p.artic_speed),
             overlap: clamped_prof.as_ref().and_then(|p| p.overlap),
             velum_coart: clamped_prof.as_ref().and_then(|p| p.velum_coart),
+            vowel_space: clamped_prof.as_ref().and_then(|p| p.vowel_space),
+            breath_dyn: clamped_prof.as_ref().and_then(|p| p.breath_dyn),
+            breath_span: clamped_prof.as_ref().and_then(|p| p.breath_span),
             ..Default::default()
         })?,
     );
@@ -956,6 +959,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                             || p.artic_speed.is_some()
                                             || p.overlap.is_some()
                                             || p.velum_coart.is_some()
+                                            || p.vowel_space.is_some()
+                                            || p.breath_dyn.is_some()
+                                            || p.breath_span.is_some()
                                             || p.end_breath.is_some()
                                             || p.f0_gain.is_some()
                                             || (cached.align.rate.is_none() && p.rate.is_some())
@@ -985,6 +991,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         artic_speed: p.and_then(|x| x.artic_speed),
                                         overlap: p.and_then(|x| x.overlap),
                                         velum_coart: p.and_then(|x| x.velum_coart),
+                                        vowel_space: p.and_then(|x| x.vowel_space),
+                                        breath_dyn: p.and_then(|x| x.breath_dyn),
+                                        breath_span: p.and_then(|x| x.breath_span),
                                         ..Default::default()
                                     }) {
                                         Ok(o) => o,

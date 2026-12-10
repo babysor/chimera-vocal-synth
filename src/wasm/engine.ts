@@ -357,6 +357,12 @@ export interface PlanOptions {
   articSpeed?: number;
   /** Speaker velar nasal coarticulation scale (0.0..2.2; default 1.0). */
   velumCoart?: number;
+  /** Speaker vowel-space dispersion scale (0.70..1.45; default 1.0). */
+  vowelSpace?: number;
+  /** Speaker syllable stress-to-unstressed breath contrast (0.0..0.30; default 0.0). */
+  breathDyn?: number;
+  /** Speaker phrase breath declination span multiplier (0.55..2.2; default 1.0). */
+  breathSpan?: number;
 }
 
 export function planUtterance(segments: Segment[], options: PlanOptions): Plan {

@@ -247,6 +247,8 @@ export interface VoiceProfile {
   phraseRough?: number;
   articZeta?: number;
   sibilantBandScale?: number;
+  tailOq?: number;
+  oqDyn?: number;
   phoneShift?: Record<string, Record<string, number>>;
   vowelTbXx?: number;
   vowelTbYy?: number;
@@ -270,6 +272,9 @@ export interface VoiceProfile {
   articSpeed?: number;
   overlap?: number;
   velumCoart?: number;
+  vowelSpace?: number;
+  breathDyn?: number;
+  breathSpan?: number;
 }
 
 /** Speaker-specific 2×2 articulatory vowel-space affine warp (`crates/chimera/src/phonetics/planner.rs`). */
@@ -304,6 +309,7 @@ export const VOICE_PROFILE_KEYS: readonly string[] = [
   "tractCos9", "tractCos10", "tractCos11", "tractCos12", "tractCos13", "tractCos14", "tractCos15", "tractCos16",
   "oralMucosa", "teethNoiseScale", "constrictionNoiseScale",
   "fossaAsym", "tracheaAreaScale", "openSkew", "voicePoleHz", "phraseRough", "articZeta", "sibilantBandScale",
+  "tailOq", "oqDyn",
 ];
 
 export interface VoiceTelemetry {

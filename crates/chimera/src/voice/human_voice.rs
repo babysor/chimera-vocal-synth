@@ -140,6 +140,8 @@ pub struct ZipperConfig {
     pub f0_tilt_couple: f64,
     pub return_jitter: f64,
     pub open_skew: f64,
+    pub tail_oq: f64,
+    pub oq_dyn: f64,
 }
 
 impl ZipperConfig {
@@ -160,6 +162,8 @@ impl ZipperConfig {
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
             open_skew: 1.0,
+            tail_oq: 0.0,
+            oq_dyn: 1.0,
         }
     }
 
@@ -180,6 +184,8 @@ impl ZipperConfig {
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
             open_skew: 1.0,
+            tail_oq: 0.0,
+            oq_dyn: 1.0,
         }
     }
 
@@ -200,6 +206,8 @@ impl ZipperConfig {
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
             open_skew: 1.0,
+            tail_oq: 0.0,
+            oq_dyn: 1.0,
         }
     }
 }
@@ -723,6 +731,7 @@ impl HumanVoice {
         gp.f0_tilt_couple = cfg.f0_tilt_couple;
         gp.return_jitter = cfg.return_jitter;
         gp.open_skew = cfg.open_skew;
+        gp.oq_dyn = cfg.oq_dyn;
     }
 
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
@@ -1077,6 +1086,8 @@ impl HumanVoice {
             || p.f0_tilt_couple.is_some()
             || p.return_jitter.is_some()
             || p.open_skew.is_some()
+            || p.tail_oq.is_some()
+            || p.oq_dyn.is_some()
         {
             let mut z = self.zipper;
             if let Some(v) = p.zipper_wedge_ms {
@@ -1114,6 +1125,12 @@ impl HumanVoice {
             }
             if let Some(v) = p.open_skew {
                 z.open_skew = v;
+            }
+            if let Some(v) = p.tail_oq {
+                z.tail_oq = v;
+            }
+            if let Some(v) = p.oq_dyn {
+                z.oq_dyn = v;
             }
             self.set_zipper_config(z);
         }
@@ -1494,22 +1511,35 @@ impl HumanVoice {
             let gp = &mut self.glottis.params;
             gp.jitter = self.jitter_floor + 0.0245 * rough;
             gp.shimmer = self.shimmer_floor + 0.22 * rough;
+            let mut t_rel = 1.0;
             if self.zipper.enabled {
                 let t_delta = self.source.tension - 0.5;
                 let b_delta = self.source.brightness - DEFAULT_SOURCE.brightness;
                 let br_delta = self.source.breathiness - 0.08;
                 gp.kinematic_zipper = true;
-                gp.adduction_bias = clamp(self.zipper.adduction_bias - 0.16 * t_delta + 0.22 * br_delta + 0.04 * tail, -0.15, 0.18);
-                gp.mucosal_lag = clamp(self.zipper.mucosal_lag + 0.06 * b_delta, -0.08, 0.10);
-                gp.zipper_wedge = clamp(self.zipper.zipper_wedge * (1.0 - 0.35 * b_delta) * (1.0 + 0.35 * son + 0.22 * tail), 0.05, 0.55);
-                gp.return_fillet_ms = clamp(self.zipper.return_fillet_ms * (1.0 - 0.35 * b_delta) * (1.0 + 0.30 * son + 0.20 * tail), 0.02, 0.28);
-                gp.posterior_gap = clamp(self.zipper.posterior_gap + 0.12 * br_delta + 0.015 * tail, 0.0, 0.10);
+                if self.zipper.tail_oq == 0.0 {
+                    gp.adduction_bias = clamp(self.zipper.adduction_bias - 0.16 * t_delta + 0.22 * br_delta + 0.04 * tail, -0.15, 0.18);
+                    gp.mucosal_lag = clamp(self.zipper.mucosal_lag + 0.06 * b_delta, -0.08, 0.10);
+                    gp.zipper_wedge = clamp(self.zipper.zipper_wedge * (1.0 - 0.35 * b_delta) * (1.0 + 0.35 * son + 0.22 * tail), 0.05, 0.55);
+                    gp.return_fillet_ms = clamp(self.zipper.return_fillet_ms * (1.0 - 0.35 * b_delta) * (1.0 + 0.30 * son + 0.20 * tail), 0.02, 0.28);
+                    gp.posterior_gap = clamp(self.zipper.posterior_gap + 0.12 * br_delta + 0.015 * tail, 0.0, 0.10);
+                } else {
+                    let toq = self.zipper.tail_oq;
+                    t_rel = clamp(1.0 + toq * 4.5, 0.0, 1.8);
+                    gp.adduction_bias = clamp(self.zipper.adduction_bias - 0.16 * t_delta + 0.22 * br_delta + (0.04 + toq) * tail, -0.34, 0.24);
+                    gp.mucosal_lag = clamp(self.zipper.mucosal_lag + 0.06 * b_delta, -0.08, 0.10);
+                    gp.zipper_wedge = clamp(self.zipper.zipper_wedge * (1.0 - 0.35 * b_delta) * (1.0 + 0.35 * son + 0.22 * t_rel * tail), 0.05, 0.55);
+                    gp.return_fillet_ms = clamp(self.zipper.return_fillet_ms * (1.0 - 0.35 * b_delta) * (1.0 + 0.30 * son + 0.20 * t_rel * tail), 0.02, 0.28);
+                    gp.posterior_gap = clamp(self.zipper.posterior_gap + 0.12 * br_delta + 0.015 * t_rel * tail, 0.0, 0.10);
+                }
                 gp.skew2 = clamp(self.zipper.skew2 + 0.25 * t_delta + 0.20 * b_delta - 0.18 * son, 0.30, 0.95);
                 gp.source_drift = self.zipper.source_drift;
                 gp.dp_couple = self.zipper.dp_couple;
                 gp.onset_couple = self.zipper.onset_couple;
                 gp.f0_tilt_couple = self.zipper.f0_tilt_couple;
                 gp.return_jitter = self.zipper.return_jitter;
+                gp.open_skew = self.zipper.open_skew;
+                gp.oq_dyn = self.zipper.oq_dyn;
                 if self.zipper.tail_creak > 0.0 {
                     let p_cm = self.source.pressure * self.gate;
                     let low_p = smoothstep(6.8, 4.4, p_cm);
@@ -1526,10 +1556,11 @@ impl HumanVoice {
             // The first 80 ms of pressure used to phonate a schwa Whisper heard as "a" / "to".
             let age = t - self.phrase_t0;
             let onset = smoothstep(0.045, 0.090, age);
-            let sheen = base * self.sheen_scale * (1.0 + boost * tail) * voice * onset;
+            let boost_eff = if self.zipper.tail_oq < 0.0 { boost * t_rel } else { boost };
+            let sheen = base * self.sheen_scale * (1.0 + boost_eff * tail) * voice * onset;
             self.airway.net.set_sheen_gain(if son > 0.0 { sheen * (1.0 - SONORANT_SHEEN_CUT * son) } else { sheen });
             if self.open_aspiration > 0.0 {
-                let open_asp = base * self.open_aspiration * (1.0 + boost * tail) * voice * onset;
+                let open_asp = base * self.open_aspiration * (1.0 + boost_eff * tail) * voice * onset;
                 self.airway.net.set_sheen_open_gain(if son > 0.0 {
                     open_asp * (1.0 - SONORANT_SHEEN_CUT * son)
                 } else {

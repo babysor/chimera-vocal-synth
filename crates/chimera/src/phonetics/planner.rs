@@ -341,6 +341,19 @@ pub fn init() {
     super::inventory::init();
 }
 
+/// Apply a speaker's uniform articulatory vowel-space scale around `schwa` on [`SPACE_KEYS`].
+/// Shared by [`plan_speech`] and `chimera calibrate speaker`.
+pub fn apply_vowel_space(v: &mut ArticPatch, schwa: &ArticPatch, space: f64) {
+    if (space - 1.0).abs() <= 1e-12 {
+        return;
+    }
+    for k in SPACE_KEYS {
+        if let (Some(x), Some(c)) = (v.get(k), schwa.get(k)) {
+            v.set(k, c + space * (x - c));
+        }
+    }
+}
+
 /// Apply a speaker's 2×2 articulatory vowel-space affine warp to a single vowel patch `v`
 /// centred on `schwa`. Shared by [`plan_speech`] and `chimera calibrate speaker`.
 pub fn apply_vowel_affine(v: &mut ArticPatch, schwa: &ArticPatch, ipa: &str, af: &VowelAffine) {
@@ -526,6 +539,12 @@ pub struct PlanOptions {
     /// Speaker velar nasal coarticulation multiplier on vowels next to /m n ŋ/ (`1.0` = default, bit-identical).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub velum_coart: Option<f64>,
+    /// Speaker syllable stress-to-unstressed subglottal breath modulation (`0.0` = default, bit-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breath_dyn: Option<f64>,
+    /// Speaker phrase Q1->Q4 breath declination span multiplier (`1.0` = default, bit-identical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breath_span: Option<f64>,
     /// The previous phrase was a continuation: lift the first vowel slightly (phrase-start reset).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub onset_reset: bool,
@@ -943,11 +962,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let v = vowel_artic(s.ipa, body);
         if let Some(mut v) = v {
             if let Some(n) = schwa.as_ref() {
-                for k in SPACE_KEYS {
-                    if let (Some(x), Some(c)) = (v.get(k), n.get(k)) {
-                        v.set(k, c + space * (x - c));
-                    }
-                }
+                apply_vowel_space(&mut v, n, space);
             }
             if base_of(s.ipa) == "ɔ" {
                 if let Some(dx) = o.vowel_back.filter(|_| spoken) {
@@ -2534,6 +2549,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     } else {
         (PHRASE_BREATH_SUPPORT_0, PHRASE_BREATH_SUPPORT_1)
     };
+    let b_span = o.breath_span.filter(|&s| spoken && (s - 1.0).abs() > 1e-6);
+    let (breath0, breath1) = if let Some(bs) = b_span {
+        (clamp(breath0 * bs, -0.36, 0.45), clamp(breath1 * bs, -0.46, 0.25))
+    } else {
+        (breath0, breath1)
+    };
+    let b_dyn = o.breath_dyn.filter(|&d| spoken && d > 1e-4);
+    let primary_breath = b_dyn.unwrap_or(PRIMARY_BREATH);
     if phrase_breath {
         push_breath_declination(gestures, breath_a, breath_end, open_end, breath0, breath1, breath_curve);
     } else {
@@ -2557,7 +2580,17 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 continue;
             }
             let db = if let Some(p) = prom.as_ref() {
-                tier_breath(s, i, p, exclaim_breath, PRIMARY_BREATH)
+                let base_db = tier_breath(s, i, p, exclaim_breath, primary_breath);
+                if let Some(bd) = b_dyn
+                    && base_db == 0.0
+                    && s.stress == Some(0)
+                    && s.pitch_role != 1
+                    && p.nuclear_i != i
+                {
+                    -0.75 * bd
+                } else {
+                    base_db
+                }
             } else if s.stress == Some(1) {
                 stress_breath
             } else if s.stress == Some(2) {
@@ -2585,11 +2618,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             if st1 >= st0 {
                 let sr_in = js_min(0.035, st0 - breath_a);
                 let sr_out = js_min(0.035, breath_end - st1);
-                let target = if phrase_breath {
+                let mut target = if phrase_breath {
                     breath_step(0.5 * (st0 + st1), breath_a, breath_end, breath0, breath1, breath_curve) + 2.0 * lift
                 } else {
                     1.0 + 2.0 * db
                 };
+                if b_dyn.is_some() || b_span.is_some() {
+                    target = clamp(target, 0.62, 1.48);
+                }
                 let label = if db == 0.0 { "vowel-openness" } else { "stress-breath" };
                 gestures.push(Gesture::new(st0, st1, sr_in, sr_out, 1.0, one(ControlKey::BREATH, target)).label(label));
             }

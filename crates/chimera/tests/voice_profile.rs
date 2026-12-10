@@ -287,6 +287,8 @@ fn presets_and_wasm_slice_roundtrip() {
     buf[82] = 0.28;
     buf[83] = 1.32;
     buf[84] = 0.88;
+    buf[85] = -0.22;
+    buf[86] = 1.65;
     let p = VoiceProfile::from_wasm_slice(&buf);
     assert_eq!(p.pharynx_scale, Some(1.12));
     assert_eq!(p.oral_scale, Some(0.94));
@@ -334,6 +336,8 @@ fn presets_and_wasm_slice_roundtrip() {
     assert_eq!(p.phrase_rough, Some(0.28));
     assert_eq!(p.artic_zeta, Some(1.32));
     assert_eq!(p.sibilant_band_scale, Some(0.88));
+    assert_eq!(p.tail_oq, Some(-0.22));
+    assert_eq!(p.oq_dyn, Some(1.65));
     assert_eq!(p.oral_wall_r, None);
 }
 
@@ -1061,4 +1065,127 @@ fn chassis_v7_dynamic_tract_glottis_and_kinematics() {
         a.label_str().starts_with("velum-") && a.targets.0.iter().zip(&b.targets.0).any(|(x, y)| x.is_finite() && y.is_finite() && (x - y).abs() > 0.05)
     });
     assert!(has_vel_diff, "velum_coart=2.0 should boost velum-ant/velum-car gestures");
+}
+
+#[test]
+fn chassis_v8_female_dynamic_range_and_stability() {
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    let v8_ext = VoiceProfile {
+        oq_delta: Some(-0.14),
+        dp_couple: Some(-0.65),
+        effort_oq: Some(0.32),
+        f0_tilt_couple: Some(-0.85),
+        tail_oq: Some(-0.30),
+        oq_dyn: Some(2.20),
+        tail_creak: Some(0.55),
+        vowel_space: Some(1.35),
+        breath_dyn: Some(0.24),
+        breath_span: Some(1.75),
+        ..Default::default()
+    };
+    let cl = v8_ext.clamped();
+    assert_eq!(cl.tail_oq, Some(-0.30));
+    assert_eq!(cl.oq_dyn, Some(2.20));
+    assert_eq!(cl.dp_couple, Some(-0.65));
+    assert_eq!(cl.effort_oq, Some(0.32));
+    assert_eq!(cl.f0_tilt_couple, Some(-0.85));
+    assert_eq!(cl.vowel_space, Some(1.35));
+    assert_eq!(cl.breath_dyn, Some(0.24));
+    assert_eq!(cl.breath_span, Some(1.75));
+
+    // 1. Stability across 16-96 kHz at extreme Chassis v8 female unlocks
+    for &sr in &[16000.0, 24000.0, 48000.0, 96000.0] {
+        let mut v = HumanVoice::new(sr, BODY_FEMALE, oversample_for(sr));
+        v.set_spoken_english(true);
+        v.apply_voice_profile(&v8_ext);
+        let y = render_voiced(&mut v, 0.22, 128);
+        assert!(y.iter().all(|s| s.is_finite()), "v8 profile non-finite at {sr} Hz");
+        let peak = y.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-3 && peak < 1.2, "v8 profile peak={peak} at {sr} Hz");
+    }
+
+    // 2. Neutral v8 defaults (tail_oq=0, oq_dyn=1, vowel_space=1, breath_dyn=0, breath_span=1) + reset stay bit-identical
+    for &spoken in &[false, true] {
+        let mut base = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+        let mut neut = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+        base.set_spoken_english(spoken);
+        neut.set_spoken_english(spoken);
+        neut.apply_voice_profile(&VoiceProfile {
+            tail_oq: Some(0.0),
+            oq_dyn: Some(1.0),
+            ..Default::default()
+        });
+        assert_eq!(render_voiced(&mut base, 0.20, 128), render_voiced(&mut neut, 0.20, 128));
+    }
+    let mut dirty = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let mut clean = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    dirty.set_spoken_english(true);
+    dirty.apply_voice_profile(&v8_ext);
+    dirty.set_spoken_english(false);
+    clean.set_spoken_english(true);
+    clean.set_spoken_english(false);
+    assert_eq!(render_voiced(&mut clean, 0.18, 128), render_voiced(&mut dirty, 0.18, 128));
+
+    // 3. oq_dyn + tail_oq physically reshape female high-vs-low pressure OQ/closure & tail adduction
+    let mut v_stock = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    v_stock.set_spoken_english(true);
+    let mut v_dyn = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    v_dyn.set_spoken_english(true);
+    v_dyn.apply_voice_profile(&VoiceProfile {
+        oq_delta: Some(-0.08),
+        dp_couple: Some(1.2),
+        oq_dyn: Some(2.0),
+        tail_oq: Some(-0.24),
+        ..Default::default()
+    });
+    v_stock.set_source(&SourcePatch { pressure: Some(9.2), f0: Some(210.0), ..Default::default() });
+    v_dyn.set_source(&SourcePatch { pressure: Some(9.2), f0: Some(210.0), ..Default::default() });
+    let y_s = render_voiced(&mut v_stock, 0.20, 128);
+    let y_d = render_voiced(&mut v_dyn, 0.20, 128);
+    let diff = y_s.iter().zip(&y_d).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff > 0.02, "v8 oq_dyn/tail_oq should audibly reshape female phonation (diff={diff})");
+
+    // 4. breath_dyn, breath_span & vowel_space expand BREATH & articulatory excursion while neutral stays bit-identical
+    let mut segs = tokenize_ipa("ðə bˈɪɡ rˈɛd hˈɑːrs");
+    for idx in [1usize, 4, 7] {
+        if let Some(s) = segs.get_mut(idx) {
+            s.word_end = Some(true);
+        }
+    }
+    let p_def = plan_utterance(&segs, &PlanOptions { body: BodyMix::FEMALE, t0: 0.04, f0: Some(200.0), english_speech: true, ..Default::default() });
+    let p_neut = plan_utterance(&segs, &PlanOptions {
+        body: BodyMix::FEMALE,
+        t0: 0.04,
+        f0: Some(200.0),
+        english_speech: true,
+        vowel_space: Some(1.0),
+        breath_dyn: Some(0.0),
+        breath_span: Some(1.0),
+        ..Default::default()
+    });
+    assert_eq!(p_def.gestures.len(), p_neut.gestures.len());
+    for (a, b) in p_def.gestures.iter().zip(&p_neut.gestures) {
+        assert_eq!(a.targets.0.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.targets.0.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+    }
+    let p_v8 = plan_utterance(&segs, &PlanOptions {
+        body: BodyMix::FEMALE,
+        t0: 0.04,
+        f0: Some(200.0),
+        english_speech: true,
+        vowel_space: Some(1.30),
+        breath_dyn: Some(0.18),
+        breath_span: Some(1.60),
+        ..Default::default()
+    });
+    let min_br = p_v8.gestures.iter().filter_map(|g| g.targets.get(ControlKey::BREATH)).fold(f64::INFINITY, f64::min);
+    let max_br = p_v8.gestures.iter().filter_map(|g| g.targets.get(ControlKey::BREATH)).fold(f64::NEG_INFINITY, f64::max);
+    assert!(min_br >= 0.58 && max_br <= 1.50 && (max_br - min_br) > 0.55, "breath span min={min_br:.3}, max={max_br:.3}");
+    let br_def_rng = {
+        let lo = p_def.gestures.iter().filter_map(|g| g.targets.get(ControlKey::BREATH)).fold(f64::INFINITY, f64::min);
+        let hi = p_def.gestures.iter().filter_map(|g| g.targets.get(ControlKey::BREATH)).fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    };
+    assert!((max_br - min_br) > br_def_rng + 0.15, "v8 breath_dyn/breath_span should widen BREATH dynamic range ({} vs {br_def_rng})", max_br - min_br);
 }

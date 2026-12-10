@@ -10,7 +10,7 @@ use chimera::anatomy::human::{
 };
 use chimera::math::{clamp, js_max, js_min, js_round, ln, pow};
 use chimera::phonetics::inventory::consonants as inventory;
-use chimera::phonetics::planner::{VowelTable, apply_vowel_affine, vowel_artic};
+use chimera::phonetics::planner::{VowelTable, apply_vowel_affine, apply_vowel_space, vowel_artic};
 use chimera::phonetics::vowel_data::VOWELS;
 use chimera::util::optimize::{NelderMeadOpts, nelder_mead};
 use chimera::voice::human_airway::HumanAirway;
@@ -569,6 +569,9 @@ pub fn speaker(a: &[String]) -> Result<(), String> {
                 let k = voice.airway.body.scale;
 
                 if let Some(mut base_patch) = vowel_artic(ipa, mix) {
+                    if let (Some(sp), Some(sch)) = (clamped.vowel_space, schwa.as_ref()) {
+                        apply_vowel_space(&mut base_patch, sch, sp);
+                    }
                     if let (Some(af), Some(sch)) = (affine.as_ref(), schwa.as_ref()) {
                         apply_vowel_affine(&mut base_patch, sch, ipa, af);
                     }
