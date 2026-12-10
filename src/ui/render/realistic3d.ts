@@ -24,7 +24,7 @@ import type { BiomechTelemetry, CalloutItem } from "./realisticHud.ts";
 import { applyBioSSS, createBioEnvMap, makeBoneMaps, makeGlandMaps, makeMuscleMaps, makeTongueMaps } from "./bioMaterials.ts";
 import { bakeBioVertexAO, generateBioUVs, subdivideLoop } from "./meshTools.ts";
 import { BioTranslucentTract } from "./translucentTract.ts";
-import { AnatomyPartsOverlay3D, type PartAnchor3D, type PartsMapMode } from "./partsOverlay3d.ts";
+import { AnatomyPartsOverlay3D, type PartAnchor3D } from "./partsOverlay3d.ts";
 
 const REST_TIP = restTip(NEUTRAL.jaw, NEUTRAL.tbX, NEUTRAL.tbY);
 
@@ -672,7 +672,7 @@ export class RealisticAnatomy3D {
     f: HumanFrame,
     a: HumanArtic,
     tele: TelemetryMessage | null,
-    view: ViewFlags & { throat?: boolean; nasalOpen?: boolean; partsMap?: PartsMapMode; spokenActive?: boolean; hoveredPartId?: string | null },
+    view: ViewFlags & { throat?: boolean; nasalOpen?: boolean; partsMap?: boolean; hoveredPartId?: string | null },
     dt: number,
     bio?: BiomechTelemetry | null,
   ): void {
@@ -699,14 +699,13 @@ export class RealisticAnatomy3D {
       this.tract.update(model, f, a, tele, this.facing, nasalEnabled);
     }
 
-    // 2b. 3D New vs. Old Anatomical Parts Overlay (side cavities, wavefronts & glowing beacons)
+    // 2b. 3D Anatomical Parts Overlay (side cavities, wavefronts & glowing beacons)
     this.partsOverlay.update(
       model,
       f,
       a,
       this.facing,
-      view.partsMap ?? "off",
-      view.spokenActive !== false,
+      Boolean(view.partsMap),
       view.hoveredPartId ?? null,
       this.camera,
       dt,

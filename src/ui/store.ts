@@ -10,7 +10,6 @@ import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "..
 import { stopSpeaking, useSpeech } from "./speech.ts";
 import { voicePresetById } from "./voicePresets.ts";
 import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";
-import type { PartsMapMode } from "./render/partsOverlay3d.ts";
 
 // Lazy-loaded Sing module so opening Speak never loads Sing's songs/syllable tables up front
 type SingMod = typeof import("./singing.ts");
@@ -47,8 +46,8 @@ export interface ViewOptions {
   throat: boolean;
   /** show interactive draggable articulator control handles */
   handles: boolean;
-  /** 3D anatomical new-vs-old parts highlight & callout overlay */
-  partsMap: PartsMapMode;
+  /** 3D anatomical parts highlight & callout overlay */
+  partsMap: boolean;
 }
 
 interface State {
@@ -196,8 +195,8 @@ export const useStore = create<State>((set, get) => ({
   hold: false,
   heldNotes: [],
   view: inPlugin
-    ? { pressure: true, particles: true, grid: false, calipers: true, threeD: false, style: "vector", throat: true, handles: true, partsMap: "off" }
-    : { pressure: true, particles: true, grid: false, calipers: true, threeD: true, style: "realistic", throat: true, handles: true, partsMap: "all" },
+    ? { pressure: true, particles: true, grid: false, calipers: true, threeD: false, style: "vector", throat: true, handles: true, partsMap: false }
+    : { pressure: true, particles: true, grid: false, calipers: true, threeD: true, style: "realistic", throat: true, handles: true, partsMap: true },
   // Speak is the primary focus in the browser (the plugin still opens on Sing)
   mode: inPlugin ? "sing" : "speak",
   setMode: (m) => {

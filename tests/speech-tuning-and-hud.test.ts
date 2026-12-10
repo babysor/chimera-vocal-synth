@@ -376,7 +376,7 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(voicePresetById(parsed.id)).toBeUndefined();
   });
 
-  test("3D New vs. Old anatomical parts overlay filters cleanly, scales female fossa 0.80x, and hits labels", async () => {
+  test("3D anatomical parts overlay renders all 13 vocal-tract structures, scales female fossa 0.80x, and hits labels", async () => {
     const THREE = await import("three");
     const { RealisticAnatomy3D } = await import("../src/ui/render/realistic3d.ts");
     const { ANATOMY_PARTS, hitTestPartsOverlay } = await import("../src/ui/render/partsOverlay3d.ts");
@@ -392,45 +392,38 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     const ff = female.frame(NEUTRAL);
     const mf = male.frame(NEUTRAL);
 
-    // All mode shows all 13 parts (7 new + 6 old) with finite 3D coordinates
-    r.update(female, ff, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "all", spokenActive: true }, 0.016);
+    // Enabled: shows all 13 anatomical structures with finite 3D coordinates
+    r.update(female, ff, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: true }, 0.016);
     const allAnchors = r.partsAnchors();
     expect(allAnchors.length).toBe(ANATOMY_PARTS.length);
-    expect(allAnchors.filter((a) => a.spec.category === "new").length).toBe(7);
-    expect(allAnchors.filter((a) => a.spec.category === "old").length).toBe(6);
+    expect(allAnchors.length).toBe(13);
     for (const a of allAnchors) {
       expect(Number.isFinite(a.pos.x)).toBe(true);
       expect(Number.isFinite(a.pos.y)).toBe(true);
       expect(Number.isFinite(a.pos.z)).toBe(true);
-      expect(a.active).toBe(true);
     }
 
-    // Female spoken piriform fossa scales Y to 0.80 * k vs male 1.0 * k
+    // Female piriform fossa scales Y to 0.80 * k vs male 1.0 * k
     let femFossaY = 0;
     r.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.name === "part-new-piriform-l") femFossaY = obj.scale.y;
+      if (obj instanceof THREE.Mesh && obj.name === "part-piriform-l") femFossaY = obj.scale.y;
     });
     expect(femFossaY).toBeCloseTo(female.tract.scale * 0.80, 4);
 
-    // New-only & Legacy mode marks new parts inactive
-    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "new", spokenActive: false }, 0.016);
-    const newLegacy = r.partsAnchors();
-    expect(newLegacy.length).toBe(7);
-    expect(newLegacy.every((a) => a.spec.category === "new" && !a.active)).toBe(true);
+    let maleFossaY = 0;
+    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: true }, 0.016);
+    r.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name === "part-piriform-l") maleFossaY = obj.scale.y;
+    });
+    expect(maleFossaY).toBeCloseTo(male.tract.scale, 4);
 
-    // Old-only mode shows 6 baseline structures
-    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "old", spokenActive: true }, 0.016);
-    const oldOnly = r.partsAnchors();
-    expect(oldOnly.length).toBe(6);
-    expect(oldOnly.every((a) => a.spec.category === "old" && a.active)).toBe(true);
-
-    // Off mode hides all beacons
-    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "off", spokenActive: true }, 0.016);
+    // Disabled: hides all beacons
+    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: false }, 0.016);
     expect(r.partsAnchors().length).toBe(0);
 
     // Hit-test picks both pill boxes and anchor dots
     const hits = [
-      { spec: ANATOMY_PARTS[0], ax: 300, ay: 200, pillX: 12, pillY: 190, pillW: 110, pillH: 20, active: true },
+      { spec: ANATOMY_PARTS[0], ax: 300, ay: 200, pillX: 12, pillY: 190, pillW: 110, pillH: 20 },
     ];
     expect(hitTestPartsOverlay(hits, 40, 200)).toBe("sphenoid");
     expect(hitTestPartsOverlay(hits, 304, 203)).toBe("sphenoid");

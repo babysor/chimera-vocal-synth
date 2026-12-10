@@ -11,7 +11,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Anatomy3D } from "../render/anatomy3d.ts";
 import { RealisticAnatomy3D } from "../render/realistic3d.ts";
 import { BiomechTracker, drawRealisticHud } from "../render/realisticHud.ts";
-import { drawPartsOverlay, hitTestPartsOverlay, type PartsMapMode, type ProjectedPartHit } from "../render/partsOverlay3d.ts";
+import { drawPartsOverlay, hitTestPartsOverlay, type ProjectedPartHit } from "../render/partsOverlay3d.ts";
 import { Petting } from "../render/petting.ts";
 import { drawReadouts } from "../render/readouts.ts";
 import { recording } from "../../song/record.ts";
@@ -392,12 +392,11 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       }
       const speechSt = useSpeech.getState();
       const nasalOn = (speechSt.tuning.nasalOpen ?? 1) >= 0.5;
-      const spokenActive = speechSt.spokenProfile;
       const a = nasalOn ? smoothA : { ...smoothA, velum: 0 };
       // recording a clip: the head without the measurements
       const clean = !feed && recording.on;
       const view = feed ? feed.view : clean ? { ...st.view, calipers: false, grid: false } : (viewRef.current ?? st.view);
-      const partsMap: PartsMapMode = feed || clean ? "off" : (st.view.partsMap ?? "off");
+      const partsMap = !feed && !clean && Boolean(st.view.partsMap);
       const activePartId = hoverPart ?? pinnedPart;
       if (vecRenderer) {
         vecRenderer.face.content = pet.content;
@@ -432,9 +431,9 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         if (readouts && (++fTick % 4 === 0 || formants.length === 0)) formants = m.transfer(a).formants;
         const bio = realRenderer && biomech ? biomech.update(a, f, tele, dt) : null;
         if (realRenderer) {
-          realRenderer.update(m, f, a, tele, { ...view, nasalOpen: nasalOn, partsMap, spokenActive, hoveredPartId: activePartId }, dt, bio);
+          realRenderer.update(m, f, a, tele, { ...view, nasalOpen: nasalOn, partsMap, hoveredPartId: activePartId }, dt, bio);
         } else {
-          vecRenderer!.update(m, f, a, tele, { ...view, partsMap, spokenActive, hoveredPartId: activePartId }, dt);
+          vecRenderer!.update(m, f, a, tele, { ...view, partsMap, hoveredPartId: activePartId }, dt);
         }
         gl.render(active.scene, camera);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -443,13 +442,13 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
         cssScale(ctx, w, h);
-        if (vecRenderer?.caliper && partsMap === "off") {
+        if (vecRenderer?.caliper && !partsMap) {
           const [cx, cy] = vecRenderer.project(vecRenderer.caliper.x, vecRenderer.caliper.y, vecRenderer.caliper.z);
           label(ctx, vecRenderer.caliper.area <= 0.0005 ? "CLOSED" : `${vecRenderer.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
         }
         const hudVisible = Boolean(realRenderer && bio && readouts && view.calipers);
         if (hudVisible && realRenderer && bio) {
-          const calls = partsMap === "off" ? realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn) : [];
+          const calls = !partsMap ? realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn) : [];
           const slots = slotsRef.current(m, a, f, formants, tele);
           const soundVal = slots[0]?.label === "Sound" && slots[0].value !== "-" ? slots[0].value : null;
           drawRealisticHud(ctx, w, h, bio, tele, calls, {
@@ -462,12 +461,11 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
             velumOpen: nasalOn && f.velumPort > 0.02,
           });
         }
-        // New vs. Old 3D anatomical parts leader-line annotations + interactive detail card
-        if (partsMap !== "off") {
+        // 3D anatomical parts leader-line annotations + interactive detail card
+        if (partsMap) {
           const anchors = active.partsAnchors();
           projParts = drawPartsOverlay(ctx, w, h, anchors, (x, y, z) => active.project(x, y, z), {
-            mode: partsMap,
-            spokenActive,
+            visible: true,
             isFemaleOrChild: m.bodyParams.openPhase >= 0.02,
             hudVisible,
             hoveredId: hoverPart,

@@ -385,13 +385,6 @@
   box-shadow: 0 0 8px rgba(46, 232, 165, 0.22);
 }
 
-.st-pill.sky.on {
-  background: rgba(96, 165, 250, 0.15);
-  border-color: #60a5fa;
-  color: #e2efff;
-  box-shadow: 0 0 8px rgba(96, 165, 250, 0.22);
-}
-
 /* ---------- Main Stage Split (60% Cinema Anatomy Hero / 40% Bio-Code Rack) */
 .st-main {
   display: grid;

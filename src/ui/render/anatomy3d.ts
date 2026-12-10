@@ -27,7 +27,7 @@ import { Beams, Poly } from "./beams3d.ts";
 import { bodyPoint, buildProfile, Gaze, jawAngle, wallX } from "./profile.ts";
 import { faceHandles, type FaceView, type ViewFlags } from "./anatomy.ts";
 import { Expression } from "./expression.ts";
-import { AnatomyPartsOverlay3D, type PartAnchor3D, type PartsMapMode } from "./partsOverlay3d.ts";
+import { AnatomyPartsOverlay3D, type PartAnchor3D } from "./partsOverlay3d.ts";
 
 type Table = readonly (readonly [number, number])[];
 type V3 = [number, number, number];
@@ -924,7 +924,7 @@ export class Anatomy3D {
     f: HumanFrame,
     a: HumanArtic,
     tele: TelemetryMessage | null,
-    view: ViewFlags & { partsMap?: PartsMapMode; spokenActive?: boolean; hoveredPartId?: string | null },
+    view: ViewFlags & { partsMap?: boolean; hoveredPartId?: string | null },
     dt: number,
   ): void {
     this.clock += dt;
@@ -1082,8 +1082,7 @@ export class Anatomy3D {
       f,
       a,
       this.facing,
-      view.partsMap ?? "off",
-      view.spokenActive !== false,
+      Boolean(view.partsMap),
       view.hoveredPartId ?? null,
       this.camera,
       dt,

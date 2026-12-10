@@ -128,8 +128,8 @@ function ViewToggles() {
       {!bestiary && view.threeD && (
         <Toggle
           label="Parts"
-          checked={view.partsMap !== "off"}
-          onChange={(v) => setView({ partsMap: v ? "all" : "off" })}
+          checked={view.partsMap}
+          onChange={(v) => setView({ partsMap: v })}
         />
       )}
       {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}

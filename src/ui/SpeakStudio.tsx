@@ -544,40 +544,13 @@ export function SpeakStudio() {
                 </button>
               )}
               {view.threeD && (
-                <>
-                  <button
-                    className={`st-pill emerald${view.partsMap !== "off" ? " on" : ""}`}
-                    onClick={() => setView({ partsMap: view.partsMap === "off" ? "all" : "off" })}
-                    title="Annotate New (emerald) vs Old (blue) physical anatomical parts on the 3D model"
-                  >
-                    新旧部位
-                  </button>
-                  {view.partsMap !== "off" && (
-                    <>
-                      <button
-                        className={`st-pill emerald${view.partsMap === "all" ? " on" : ""}`}
-                        onClick={() => setView({ partsMap: "all" })}
-                        title="Show both New/Upgraded and Old baseline parts"
-                      >
-                        全部
-                      </button>
-                      <button
-                        className={`st-pill emerald${view.partsMap === "new" ? " on" : ""}`}
-                        onClick={() => setView({ partsMap: "new" })}
-                        title="Highlight only New / Upgraded Spoken-EN physical parts"
-                      >
-                        新
-                      </button>
-                      <button
-                        className={`st-pill sky${view.partsMap === "old" ? " on" : ""}`}
-                        onClick={() => setView({ partsMap: "old" })}
-                        title="Highlight only Old baseline constructor parts"
-                      >
-                        旧
-                      </button>
-                    </>
-                  )}
-                </>
+                <button
+                  className={`st-pill emerald${view.partsMap ? " on" : ""}`}
+                  onClick={() => setView({ partsMap: !view.partsMap })}
+                  title="Annotate 3D physical vocal-tract anatomical parts"
+                >
+                  部位标注
+                </button>
               )}
               <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title="Interactive draggable organ handles">
                 Handles
