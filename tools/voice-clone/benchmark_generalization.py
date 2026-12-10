@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""17-Speaker Completely Unseen Real-Human Generalization Benchmark (Chassis v7).
+"""17-Speaker Completely Unseen Real-Human Generalization Benchmark (Chassis v8).
 
 Evaluates true out-of-distribution generalization across ALL 17 unseen adult studio speakers
 in TSP (`~/datasets/tsp/48k/`) — 9 unseen women (FB, FD, FE, FF, FG, FH, FJ, FK, FL) and
@@ -8,10 +8,10 @@ a full 23-speaker adult gallery (Core-6 + Unseen-17) for rigorous 17-spk & 23-sp
 
 Speed-Accuracy Frontier on Unseen Humans (100% pure-physical FDTD synthesis, zero real audio in training):
   1. `default_chcf`    : Stock male/female + CHCF0002 (0 s)
-  2. `encoder_v7`      : PhysicalVoiceEncoder v7 forward pass (<0.15 s)
-  3. `surrogate_v7`    : 3-Member DifferentiableForwardSurrogate v7 GPU Adam (<0.5 s)
-  4. `surr_v7_vcal`    : Surrogate v7 + exact F0 cal + analytical per-vowel cal (<2.0 s, zero CMA-ES!)
-  5. `fast_adapt_v7`   : (Optional unseen 6-spk panel: FB, FD, FJ + MA, MC, MJ) Surrogate v7 + fast FDTD (~90 s/spk)
+  2. `encoder_v8`      : PhysicalVoiceEncoder v8 forward pass (<0.15 s)
+  3. `surrogate_v8`    : 3-Member DifferentiableForwardSurrogate v8 GPU Adam (~7 s)
+  4. `surr_v8_vcal`    : Surrogate v8 + exact F0 cal + analytical per-vowel cal (~14 s, zero CMA-ES!)
+  5. `fast_adapt_bal`  : (Optional unseen 6-spk panel: FB, FD, FJ + MA, MC, MJ) Surrogate v8 + fast FDTD (~95 s/spk)
 """
 
 from __future__ import annotations
@@ -103,11 +103,11 @@ def build_gen_listen_html(
     labels = {
         "human": "Real Human",
         "default_chcf": "Default + CHCF (0s)",
-        "encoder_v7": "Encoder v7 (<0.15s)",
-        "surrogate_v7": "Surrogate v7 (<0.5s)",
-        "surr_v7_vcal": "Surr v7 + VCal (<2s)",
-        "fast_adapt_bal": "Fast-Adapt v7 Bal (~90s)",
-        "fast_adapt_max": "Fast-Adapt v7 Max (~90s)",
+        "encoder_v8": "Encoder v8 (<0.15s)",
+        "surrogate_v8": "Surrogate v8 (<0.5s)",
+        "surr_v8_vcal": "Surr v8 + VCal (<2s)",
+        "fast_adapt_bal": "Fast-Adapt v8 Bal (~90s)",
+        "fast_adapt_max": "Fast-Adapt v8 Max (~90s)",
     }
 
     def tbl_rows(summ: dict[str, Any], ms: list[str]) -> str:
@@ -162,7 +162,7 @@ def build_gen_listen_html(
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>CHIMERA Chassis v7 — 17-Speaker Unseen Real-Human Generalization</title>
+<title>CHIMERA Chassis v8 — 17-Speaker Unseen Real-Human Generalization</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 24px; line-height: 1.45; }}
   h1 {{ font-size: 1.45rem; margin-bottom: 6px; }}
@@ -184,7 +184,7 @@ def build_gen_listen_html(
 </style>
 </head>
 <body>
-  <h1>CHIMERA Chassis v7 — 17-Speaker Unseen Real-Human Generalization (102 Unseen Utterances)</h1>
+  <h1>CHIMERA Chassis v8 — 17-Speaker Unseen Real-Human Generalization (102 Unseen Utterances)</h1>
   <p class="sub">100% pure-physical FDTD + Birkholz–Titze zipper glottis synthesis. Zero real audio in Encoder/Surrogate training. Evaluated on ALL 17 unseen TSP adult speakers (9 Women + 8 Men) with full 17-spk &amp; 23-spk gallery ID.</p>
 
   <h2 class="tbl">All 17 Completely Unseen Adults (102 unseen utterances: 9F + 8M)</h2>
@@ -213,7 +213,7 @@ def build_gen_listen_html(
 def main() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone-v7-gen")
+    ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone-v8-gen")
     ap.add_argument("--chimera-bin", type=Path, default=repo_root / "target/release/chimera")
     ap.add_argument("--encoder", type=Path, required=True)
     ap.add_argument("--surrogate", type=Path, required=True)
@@ -237,7 +237,7 @@ def main() -> None:
 
     unseen_spks: list[tuple[str, str]] = [(s, "female") for s in UNSEEN_FEMALE] + [(s, "male") for s in UNSEEN_MALE]
     adapt_panel = set(args.adapt_panel)
-    modes_17 = ["default_chcf", "encoder_v7", "surrogate_v7", "surr_v7_vcal"]
+    modes_17 = ["default_chcf", "encoder_v8", "surrogate_v8", "surr_v8_vcal"]
     modes_panel = modes_17 + ["fast_adapt_bal", "fast_adapt_max"]
     for sub in ["human"] + modes_panel:
         (audio_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -267,7 +267,7 @@ def main() -> None:
     tmp_root = "/dev/shm" if Path("/dev/shm").is_dir() else None
     with tempfile.TemporaryDirectory(prefix="chimera_gen17_", dir=tmp_root) as td:
         tmp_dir = Path(td)
-        # 1. Zero-shot Encoder v7 (<0.15s), Surrogate v7 (<0.5s), and Surrogate+VCal (<2s) for ALL 17 unseen humans!
+        # 1. Zero-shot Encoder v8 (<0.15s), Surrogate v8 (~7s), and Surrogate+VCal (~14s) for ALL 17 unseen humans!
         for spk, sex in unseen_spks:
             ws = [w for w in sorted((args.tsp_root / spk).glob("*.wav")) if w.stem in transcripts]
             held_ws = ws[4:10]
@@ -288,23 +288,23 @@ def main() -> None:
                 raw, sr = load_mono(w)
                 sf.write(str(audio_dir / "human" / f"{t.utt_id}.wav"), active_rms_normalize(raw, sr).astype(np.float32), sr)
 
-            # (a) Encoder v7 (<0.15s)
+            # (a) Encoder v8 (<0.15s)
             t0 = time.time()
-            p_enc = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v7")
-            timings["encoder_v7"][spk] = round(time.time() - t0, 3)
-            profs["encoder_v7"][spk] = p_enc
+            p_enc = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v8")
+            timings["encoder_v8"][spk] = round(time.time() - t0, 3)
+            profs["encoder_v8"][spk] = p_enc
             (prof_dir / f"{spk}_encoder.voice.json").write_text(json.dumps(p_enc, indent=2) + "\n")
 
-            # (b) Surrogate v7 GPU Adam (<0.5s)
+            # (b) Surrogate v8 GPU Adam (<0.5s)
             t0 = time.time()
             p_surr, sdiag = surrogate_optimize_profile(
-                args.surrogate, fit_tgts, enc_ckpt_path=args.encoder, init_profile=p_enc, sex_override=sex, name=f"{spk}_surr_v7"
+                args.surrogate, fit_tgts, enc_ckpt_path=args.encoder, init_profile=p_enc, sex_override=sex, name=f"{spk}_surr_v8"
             )
-            timings["surrogate_v7"][spk] = round(time.time() - t0, 3)
-            profs["surrogate_v7"][spk] = p_surr
+            timings["surrogate_v8"][spk] = round(time.time() - t0, 3)
+            profs["surrogate_v8"][spk] = p_surr
             (prof_dir / f"{spk}_surrogate.voice.json").write_text(json.dumps(p_surr, indent=2) + "\n")
 
-            # (c) Surrogate v7 + exact F0 cal + analytical per-vowel cal (<2.0s, zero CMA-ES!)
+            # (c) Surrogate v8 + exact F0 cal + analytical per-vowel cal (<2.0s, zero CMA-ES!)
             t0 = time.time()
             p_vcal = calibrate_f0_fast(p_surr, fit_tgts, sex, args.chimera_bin, conf_p, tmp_dir, args.jobs)
             shifts = calibrate_speaker_vowels(
@@ -316,19 +316,19 @@ def main() -> None:
                     for ipa, dm in shifts.items()
                 }
                 p_vcal["phoneShift"] = {ipa: dm for ipa, dm in p_vcal["phoneShift"].items() if dm}
-            timings["surr_v7_vcal"][spk] = round(timings["surrogate_v7"][spk] + (time.time() - t0), 2)
-            profs["surr_v7_vcal"][spk] = p_vcal
+            timings["surr_v8_vcal"][spk] = round(timings["surrogate_v8"][spk] + (time.time() - t0), 2)
+            profs["surr_v8_vcal"][spk] = p_vcal
             (prof_dir / f"{spk}_surr_vcal.voice.json").write_text(json.dumps(p_vcal, indent=2) + "\n")
             print(
-                f"  [Unseen {spk} ({sex})] enc={timings['encoder_v7'][spk]*1000:.0f}ms "
-                f"surr={timings['surrogate_v7'][spk]:.2f}s (pred_sv={sdiag['pred_sv_cos']:.3f} pred_ec2={sdiag['pred_ec2_cos']:.3f} utm={sdiag['pred_utmos']:.2f}) "
-                f"vcal={timings['surr_v7_vcal'][spk]:.2f}s (ps={len(p_vcal.get('phoneShift',{}))})",
+                f"  [Unseen {spk} ({sex})] enc={timings['encoder_v8'][spk]*1000:.0f}ms "
+                f"surr={timings['surrogate_v8'][spk]:.2f}s (pred_sv={sdiag['pred_sv_cos']:.3f} pred_ec2={sdiag['pred_ec2_cos']:.3f} utm={sdiag['pred_utmos']:.2f}) "
+                f"vcal={timings['surr_v8_vcal'][spk]:.2f}s (ps={len(p_vcal.get('phoneShift',{}))})",
                 flush=True,
             )
 
-        # 2. Fast-Adapt Precision v7 on the 6-speaker completely unseen panel (FB, FD, FJ + MA, MC, MJ)
+        # 2. Fast-Adapt Precision v8 on the 6-speaker completely unseen panel (FB, FD, FJ + MA, MC, MJ)
         if adapt_panel:
-            print(f"\n=== Fast-Adapt Precision v7 on {len(adapt_panel)} Completely Unseen Humans ===", flush=True)
+            print(f"\n=== Fast-Adapt Precision v8 on {len(adapt_panel)} Completely Unseen Humans ===", flush=True)
             utmos_d = PersistentUTMOS()
             ren_d = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=32000, conformer_path=conf_p)
             pol_d = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=48000, conformer_path=conf_p)
@@ -344,9 +344,9 @@ def main() -> None:
                         engine,
                         cal_targets=fit_by_spk[spk],
                         sex=sex,
-                        name=f"{spk}_fast_v7",
-                        init_profile=profs["surrogate_v7"][spk],
-                        extra_init_profiles=[profs["encoder_v7"][spk]],
+                        name=f"{spk}_fast_v8",
+                        init_profile=profs["surrogate_v8"][spk],
+                        extra_init_profiles=[profs["encoder_v8"][spk]],
                         iters=args.adapt_s2,
                         stage1_iters=args.adapt_s1,
                         polish_iters=args.adapt_s3,
@@ -495,6 +495,12 @@ def main() -> None:
             "hnr_target": round(float(np.mean([x["praat"]["hnr_target"] for x in items])), 2),
             "band_signed_db": {b: round(float(np.mean([x["band_signed_db"][b] for x in items])), 3) for b, _, _ in PHYS_BANDS},
         }
+        for dk in ("env_p95_p15", "crest_db", "q1_q4_db", "h1h2_tail_lift", "h1h2_lo_minus_hi", "vsa_log2", "f2_std"):
+            if all(dk in x for x in items):
+                out[f"{dk}_synth"] = round(float(np.mean([x[dk] for x in items])), 3)
+            tk = f"{dk}_target"
+            if all(tk in x for x in items):
+                out[tk] = round(float(np.mean([x[tk] for x in items])), 3)
         uvs = [utmos_map.get(str(audio_dir / mode / f"{x['utt_id']}.wav")) for x in items]
         uvs = [v for v in uvs if v is not None]
         if uvs:

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Chassis v7 PhysicalVoiceEncoder (instant <0.15s zero-shot) & DifferentiableForwardSurrogate Ensemble (<0.5s GPU grad-opt).
+"""Chassis v8 PhysicalVoiceEncoder (instant <0.15s zero-shot) & DifferentiableForwardSurrogate Ensemble (GPU grad-opt).
 
 100% pure-physical parameter inversion:
-  - `PhysicalVoiceEncoder`: maps 945-d speaker acoustic/neural fingerprint
-    (WavLM-SV 512 + ECAPA2 192 + Log-Mel mean/std 160 + 24kHz LPC-22 voiced env 64 + 6-band dB + 11-d GPU source stats)
+  - `PhysicalVoiceEncoder`: maps 959-d speaker acoustic/neural fingerprint
+    (WavLM-SV 512 + ECAPA2 192 + Log-Mel mean/std 160 + 24kHz LPC-22 voiced env 64 + 6-band dB + 11-d GPU source stats + 14-d dynamic range stats)
     -> normalized physical VoiceProfile vector `u in (0, 1)^D`.
   - `DifferentiableForwardSurrogate`: 3-member Deep Ensemble mapping `(u, is_female)`
-    -> predicted `(WavLM-SV, ECAPA2, Log-Mel mean, LPC-22 env, 6-band dB, 11-d source stats, UTMOS)`.
+    -> predicted `(WavLM-SV, ECAPA2, Log-Mel mean/std, LPC-22 env, 6-band dB, 11-d source stats, 14-d dyn stats, UTMOS)`.
     Because its input is ALWAYS a valid physical `u`, it has ZERO input domain shift on real human voices;
     multi-start GPU Adam optimization (`surrogate_optimize_profile`) projects any unseen real human directly
-    onto the CHIMERA physical manifold in <0.5 s while enforcing `UTMOS >= 3.68` and ensemble confidence!
+    onto the CHIMERA physical manifold while enforcing `UTMOS >= 3.74`, noise/prosody guardrails, and ensemble confidence!
 """
 
 from __future__ import annotations
@@ -43,7 +43,8 @@ from param_space import (
 from tts_losses import ModernTTSLossEngine, TargetCache
 
 FEAT_DIM_V7 = 512 + 192 + 80 + 80 + 64 + 6 + 11  # 945
-FEAT_DIM = FEAT_DIM_V7
+FEAT_DIM_V8 = FEAT_DIM_V7 + 14  # 959
+FEAT_DIM = FEAT_DIM_V8
 _LPC_SRC_IDX = np.linspace(5.0, 171.0, 64, dtype=np.float32)  # 234 Hz .. 8015 Hz at 24 kHz / 512 FFT
 
 
@@ -69,7 +70,7 @@ def lpc_env_64_from_frames(lpc_env_db: np.ndarray | None, mel_db: np.ndarray | N
     return np.ascontiguousarray(b64, dtype=np.float32)
 
 
-def build_feature_vector_v7(
+def build_feature_vector_v8(
     sv_emb_cm: np.ndarray,
     ecapa2_emb_cm: np.ndarray | None,
     mel_mean: np.ndarray,
@@ -79,7 +80,7 @@ def build_feature_vector_v7(
     gpu_src_stats: dict[str, Any] | None,
     f0_override: float | None = None,
 ) -> np.ndarray:
-    """Pack utterance acoustic/neural stats into a loudness-invariant 945-d float32 vector."""
+    """Pack utterance acoustic/neural stats into a loudness-invariant 959-d float32 vector."""
     sv = np.asarray(sv_emb_cm, dtype=np.float32)
     sv = sv / (float(np.linalg.norm(sv)) + 1e-8)
     if ecapa2_emb_cm is not None:
@@ -109,13 +110,36 @@ def build_feature_vector_v7(
         ],
         dtype=np.float32,
     )
-    return np.concatenate([sv, ec2, mel_m, mel_s, lpc, bands, src], axis=0)
+    mel_hi_s = float(np.mean(mel_std[50:])) if len(mel_std) > 50 else 8.5
+    dyn = np.array(
+        [
+            (float(st.get("env_p95_p15", 19.5)) - 19.5) / 4.0,
+            (float(st.get("crest_db", 18.0)) - 18.0) / 2.5,
+            (float(st.get("q1_q4_db", 6.0)) - 6.0) / 3.0,
+            (float(st.get("f0_iqr_st", 3.8)) - 3.8) / 2.0,
+            (float(st.get("f0_p90_p10_st", 6.8)) - 6.8) / 3.0,
+            (float(st.get("f0_drop_st", 3.8)) - 3.8) / 3.0,
+            float(st.get("h1h2_tail_lift", 0.0)) / 4.0,
+            (float(st.get("h1h2_lo_minus_hi", 4.0)) - 4.0) / 5.0,
+            (float(st.get("h1a3_std", 9.5)) - 9.5) / 3.5,
+            (float(st.get("hnr_tail_drop", 1.0)) - 1.0) / 3.5,
+            (float(st.get("f1_std", 90.0)) - 90.0) / 35.0,
+            (float(st.get("f2_std", 380.0)) - 380.0) / 110.0,
+            (float(st.get("vsa_log2", 0.12)) - 0.12) / 0.05,
+            (float(st.get("mel_hi_std", mel_hi_s)) - 8.5) / 3.0,
+        ],
+        dtype=np.float32,
+    )
+    return np.concatenate([sv, ec2, mel_m, mel_s, lpc, bands, src, dyn], axis=0)
 
 
-def target_to_feature_v7(t: TargetCache) -> np.ndarray:
+build_feature_vector_v7 = build_feature_vector_v8
+
+
+def target_to_feature_v8(t: TargetCache) -> np.ndarray:
     lpc64 = lpc_env_64_from_frames(t.lpc_env_db, t.mel_db)
     f0_med = float(t.praat.get("f0_median", 0.0)) if t.praat else None
-    return build_feature_vector_v7(
+    return build_feature_vector_v8(
         t.sv_emb_cm,
         t.ecapa2_emb_cm,
         t.mel_mean,
@@ -127,10 +151,13 @@ def target_to_feature_v7(t: TargetCache) -> np.ndarray:
     )
 
 
-def unpack_feature_v7(feat: np.ndarray) -> dict[str, np.ndarray]:
-    """Unpack 945-d feature vector into named acoustic components."""
+target_to_feature_v7 = target_to_feature_v8
+
+
+def unpack_feature_v8(feat: np.ndarray) -> dict[str, np.ndarray]:
+    """Unpack 959-d (or legacy 945-d) feature vector into named acoustic components."""
     f = np.asarray(feat, dtype=np.float32)
-    return {
+    out = {
         "sv": f[0:512],
         "ec2": f[512:704],
         "mel_m": f[704:784],
@@ -139,6 +166,12 @@ def unpack_feature_v7(feat: np.ndarray) -> dict[str, np.ndarray]:
         "bands": f[928:934],
         "src": f[934:945],
     }
+    if len(f) >= FEAT_DIM_V8:
+        out["dyn"] = f[945:959]
+    return out
+
+
+unpack_feature_v7 = unpack_feature_v8
 
 
 class ResBlock(nn.Module):
@@ -162,7 +195,7 @@ class ResBlock(nn.Module):
 class PhysicalVoiceEncoder(nn.Module):
     """Inverse physical encoder: (audio_features_945, is_female) -> normalized u in (0, 1)^D."""
 
-    def __init__(self, in_dim: int = FEAT_DIM_V7, out_dim: int = 116, hidden: int = 640, n_blocks: int = 4, dropout: float = 0.16):
+    def __init__(self, in_dim: int = FEAT_DIM_V8, out_dim: int = 108, hidden: int = 640, n_blocks: int = 4, dropout: float = 0.16):
         super().__init__()
         self.in_proj = nn.Sequential(
             nn.Linear(in_dim + 1, hidden),
@@ -186,8 +219,9 @@ class PhysicalVoiceEncoder(nn.Module):
 class DifferentiableForwardSurrogate(nn.Module):
     """Differentiable forward acoustic emulator: (u in [0,1]^D, is_female) -> acoustic & neural targets."""
 
-    def __init__(self, u_dim: int = 116, hidden: int = 640, n_blocks: int = 4, dropout: float = 0.08):
+    def __init__(self, u_dim: int = 108, hidden: int = 640, n_blocks: int = 4, dropout: float = 0.08, v8_heads: bool = True):
         super().__init__()
+        self.v8_heads = bool(v8_heads)
         self.in_proj = nn.Sequential(
             nn.Linear(u_dim + 1, hidden),
             nn.LayerNorm(hidden),
@@ -202,12 +236,15 @@ class DifferentiableForwardSurrogate(nn.Module):
         self.head_bands = nn.Linear(hidden, 6)
         self.head_src = nn.Linear(hidden, 11)
         self.head_utmos = nn.Linear(hidden, 1)
+        if self.v8_heads:
+            self.head_mel_s = nn.Linear(hidden, 80)
+            self.head_dyn = nn.Linear(hidden, 14)
 
     def forward(self, u: torch.Tensor, is_female: torch.Tensor) -> dict[str, torch.Tensor]:
         # Center u around 0.5 for well-conditioned gradients
         x = torch.cat([2.0 * u - 1.0, is_female.unsqueeze(-1)], dim=-1)
         h = F.silu(self.norm(self.blocks(self.in_proj(x))))
-        return {
+        out = {
             "sv": F.normalize(self.head_sv(h), dim=-1),
             "ec2": F.normalize(self.head_ec2(h), dim=-1),
             "mel_m": self.head_mel(h),
@@ -216,6 +253,10 @@ class DifferentiableForwardSurrogate(nn.Module):
             "src": self.head_src(h),
             "utmos": self.head_utmos(h).squeeze(-1),
         }
+        if self.v8_heads:
+            out["mel_s"] = self.head_mel_s(h)
+            out["dyn"] = self.head_dyn(h)
+        return out
 
 
 _MODEL_CACHE: dict[str, Any] = {}
@@ -250,6 +291,7 @@ def _load_surrogate_cached(ckpt_path: str | Path, dev: torch.device) -> tuple[li
             hidden=int(ckpt.get("hidden", 640)),
             n_blocks=int(ckpt.get("n_blocks", 4)),
             dropout=0.0,
+            v8_heads=bool(ckpt.get("v8_heads", False)),
         ).to(dev).eval()
         m.load_state_dict(sd)
         for p in m.parameters():
@@ -278,8 +320,11 @@ def _calibrated_f0_and_accent(targets: list[TargetCache], sex: str) -> tuple[flo
     f0_ratio = 0.965 if sex == "female" else 0.975
     f0_cal = float(np.clip(f0_med / f0_ratio, 62.0, 315.0))
     iqr = float(np.median([t.praat["f0_iqr_st"] for t in targets]))
-    accent_est = float(np.clip(0.22 * (iqr / 3.85), 0.10, 0.36))
-    f0_gain = float(np.clip(iqr / 3.85, 0.72, 1.48))
+    # Sex-specific realized stock CHCF0002 IQR baseline (`3.27 st` female, `3.10 st` male)
+    base_iqr = 3.27 if sex == "female" else 3.10
+    ratio = iqr / base_iqr
+    accent_est = float(np.clip(0.22 * ratio, 0.10, 0.40))
+    f0_gain = float(np.clip(ratio, 0.68, 1.70))
     return f0_cal, accent_est, f0_gain
 
 
@@ -292,18 +337,19 @@ def predict_profile_from_targets(
     name: str | None = None,
     device: str | None = None,
 ) -> dict[str, Any]:
-    """Predict a CHIMERA Chassis v7 VoiceProfile from 1..N TargetCache clips in <50 ms."""
+    """Predict a CHIMERA Chassis v8 VoiceProfile from 1..N TargetCache clips in <50 ms."""
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     model, ckpt = _load_encoder_cached(ckpt_path, dev)
     mean = np.asarray(ckpt["feat_mean"], dtype=np.float32)
     std = np.asarray(ckpt["feat_std"], dtype=np.float32)
+    in_dim = int(ckpt["in_dim"])
 
     sex = sex_override
     if sex is None:
         votes = [t.praat["sex"] for t in targets]
         sex = "female" if votes.count("female") > len(votes) / 2 else "male"
 
-    feat_avg = _targets_avg_feature(targets)[None, :]
+    feat_avg = _targets_avg_feature(targets)[:in_dim][None, :]
     feat_norm = (feat_avg - mean[None, :]) / np.maximum(std[None, :], 1e-5)
 
     x = torch.from_numpy(feat_norm).to(dev)
@@ -322,9 +368,17 @@ def predict_profile_from_targets(
         if i > 0 and s.key not in LASER_ALL_KEYS:
             u_pred[i] = u_def[i]
 
-    f0_cal, accent_est, _ = _calibrated_f0_and_accent(targets, sex)
+    f0_cal, accent_est, f0_gain_est = _calibrated_f0_and_accent(targets, sex)
     u_pred[0] = specs[0].encode(f0_cal)
-    return u_to_profile(u_pred, sex, include_f0=True, accent=accent_est, name=name)
+    if in_dim < FEAT_DIM_V8:
+        key_idx = {s.key: i for i, s in enumerate(specs)}
+        if "f0Gain" in key_idx:
+            ig = key_idx["f0Gain"]
+            u_pred[ig] = 0.55 * specs[ig].encode(f0_gain_est) + 0.45 * u_pred[ig]
+        accent_use = accent_est
+    else:
+        accent_use = 0.22
+    return u_to_profile(u_pred, sex, include_f0=True, accent=accent_use, name=name)
 
 
 def surrogate_optimize_profile(
@@ -337,12 +391,12 @@ def surrogate_optimize_profile(
     name: str | None = None,
     steps: int = 360,
     lr: float = 0.055,
-    utmos_floor: float = 3.68,
+    utmos_floor: float = 3.74,
     prior_weight: float = 0.022,
     n_restarts: int = 8,
     device: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, float]]:
-    """Optimize a Chassis v7 VoiceProfile via Deep Ensemble Forward Surrogate GPU Adam in <0.5s.
+    """Optimize a Chassis v8 VoiceProfile via Deep Ensemble Forward Surrogate GPU Adam.
 
     Returns `(profile_dict, predicted_diagnostics_dict)`.
     """
@@ -358,7 +412,7 @@ def surrogate_optimize_profile(
     d = len(specs)
     assert int(ckpt["u_dim"]) == d, f"surrogate u_dim={ckpt['u_dim']} != param_space {d}"
 
-    f0_cal, accent_est, _ = _calibrated_f0_and_accent(targets, sex)
+    f0_cal, accent_est, f0_gain_est = _calibrated_f0_and_accent(targets, sex)
     u_def = default_u(sex, include_f0=True, f0_hz=f0_cal)
     z_def_np = u_to_z(u_def)
 
@@ -369,6 +423,9 @@ def surrogate_optimize_profile(
         u_start = profile_to_u(enc_prof, sex, include_f0=True)
     else:
         u_start = u_def.copy()
+        if "f0Gain" in {s.key for s in specs}:
+            ig = [s.key for s in specs].index("f0Gain")
+            u_start[ig] = specs[ig].encode(f0_gain_est)
     z_start_np = u_to_z(u_start)
 
     active_mask_np = np.array([i > 0 and (s.key in LASER_ALL_KEYS) for i, s in enumerate(specs)], dtype=np.float32)
@@ -377,7 +434,11 @@ def surrogate_optimize_profile(
         if key in MUFFLE_RISK_KEYS:
             return 2.6
         if key == "tension" and sex == "female":
-            return 2.4
+            return 0.95
+        if key in {"constrictionNoiseScale", "teethNoiseScale", "glottalNoiseScale"}:
+            return 1.50
+        if key in {"breathSpan", "vowelSpace", "breathDyn", "articZeta"}:
+            return 0.85
         if key in CLEAN_GLOTTAL_KEYS:
             return 0.30
         if key in WALL_DAMP_KEYS:
@@ -396,19 +457,40 @@ def surrogate_optimize_profile(
     key_to_idx = {s.key: i for i, s in enumerate(specs)}
     idx_ph = key_to_idx["pharynxScale"]
     idx_or = key_to_idx["oralScale"]
+    guard_pairs = [
+        (key_to_idx[k], specs[key_to_idx[k]].encode(cap), wt)
+        for k, cap, wt in (
+            ("constrictionNoiseScale", 1.38, 1.8),
+            ("teethNoiseScale", 1.42, 1.4),
+            ("glottalNoiseScale", 1.35, 1.2),
+            ("breathSpan", 1.62, 1.8),
+            ("vowelSpace", 1.24, 1.4),
+            ("articZeta", 1.28, 1.4),
+        )
+        if k in key_to_idx
+    ]
     ph_spec, or_spec = specs[idx_ph], specs[idx_or]
     ph_log_lo, ph_log_span = math.log(ph_spec.lo), math.log(ph_spec.hi) - math.log(ph_spec.lo)
     or_log_lo, or_log_span = math.log(or_spec.lo), math.log(or_spec.hi) - math.log(or_spec.lo)
 
     feat_avg = _targets_avg_feature(targets)
-    tgt = unpack_feature_v7(feat_avg)
+    tgt = unpack_feature_v8(feat_avg)
     tgt_sv = torch.from_numpy(tgt["sv"]).to(dev)[None, :]
     tgt_ec2 = torch.from_numpy(tgt["ec2"]).to(dev)[None, :]
     has_ec2 = float(np.linalg.norm(tgt["ec2"])) > 1e-3
     tgt_mel = torch.from_numpy(tgt["mel_m"]).to(dev)[None, :]
+    tgt_mel_s = torch.from_numpy(tgt["mel_s"]).to(dev)[None, :]
     tgt_lpc = torch.from_numpy(tgt["lpc"]).to(dev)[None, :]
     tgt_bands = torch.from_numpy(tgt["bands"]).to(dev)[None, :]
     tgt_src = torch.from_numpy(tgt["src"]).to(dev)[None, :]
+    tgt_dyn = torch.from_numpy(tgt["dyn"]).to(dev)[None, :] if "dyn" in tgt else None
+    has_v8 = bool(ckpt.get("v8_heads", False)) and tgt_dyn is not None
+    # Dynamic weights across the 14 dyn targets: emphasize env_p95_p15, crest_db, q1_q4_db, f0_iqr, h12_tail_lift, vsa_log2
+    dyn_w = torch.tensor(
+        [1.45, 1.35, 1.15, 1.25, 0.85, 0.70, 1.65, 1.05, 0.80, 0.55, 0.80, 1.15, 1.35, 0.90],
+        device=dev,
+        dtype=torch.float32,
+    )[None, :]
 
     # Build multi-start initial batch [B, D]
     rng = np.random.default_rng(42)
@@ -473,6 +555,15 @@ def surrogate_optimize_profile(
         l_band = 0.90 * (band_mean - tgt_bands).abs().mean(dim=-1)
         # Skip index 0 (F0) in src_mean since F0 is pinned; weight 4-band HNR + H1-H2 + H1-A1/A2/A3
         l_src = 0.85 * (src_mean[:, 1:] - tgt_src[:, 1:]).abs().mean(dim=-1)
+        l_dyn = torch.zeros_like(l_sv)
+        if has_v8 and "dyn" in preds[0] and tgt_dyn is not None:
+            mel_s_mean = torch.stack([p["mel_s"] for p in preds], dim=0).mean(dim=0)
+            dyn_mean = torch.stack([p["dyn"] for p in preds], dim=0).mean(dim=0)
+            l_mel_s = 0.90 * (mel_s_mean - tgt_mel_s).abs().mean(dim=-1)
+            l_dyn_core = 1.25 * ((dyn_mean - tgt_dyn).abs() * dyn_w).mean(dim=-1)
+            # Soft directional hinge preventing female dynamic compression below target
+            shortfall = F.relu(tgt_dyn[:, [0, 1, 2, 3, 11, 12]] - dyn_mean[:, [0, 1, 2, 3, 11, 12]])
+            l_dyn = l_mel_s + l_dyn_core + 0.70 * shortfall.pow(2).sum(dim=-1)
         l_utm = 18.0 * F.relu(utmos_floor - utmos_pess).pow(2)
         l_unc = 2.2 * sv_dis + 2.6 * ec2_dis
 
@@ -480,8 +571,11 @@ def surrogate_optimize_profile(
         log_or = or_log_lo + u_eff[:, idx_or] * or_log_span
         l_ratio = 9.0 * (log_ph - log_or).pow(2)
         l_prior = prior_weight * (dim_pw[None, :] * ((z_eff - z_def_t[None, :]) ** 2) * mask_t[None, :]).sum(dim=-1) / mask_t.sum().clamp_min(1.0)
+        l_guard = torch.zeros_like(l_sv)
+        for g_idx, g_cap, g_wt in guard_pairs:
+            l_guard = l_guard + g_wt * F.relu(u_eff[:, g_idx] - g_cap).pow(2)
 
-        per_loss = l_sv + l_ec2 + l_mel + l_lpc + l_band + l_src + l_utm + l_unc + l_ratio + l_prior
+        per_loss = l_sv + l_ec2 + l_mel + l_lpc + l_band + l_src + l_dyn + l_utm + l_unc + l_ratio + l_prior + l_guard
         with torch.no_grad():
             improved = per_loss < best_loss_per
             best_loss_per = torch.where(improved, per_loss, best_loss_per)
@@ -507,14 +601,15 @@ def surrogate_optimize_profile(
             "surr_loss": round(float(best_loss_per[best_i].item()), 4),
         }
 
-    prof = u_to_profile(u_best, sex, include_f0=True, accent=accent_est, name=name)
+    accent_use = 0.22 if has_v8 else accent_est
+    prof = u_to_profile(u_best, sex, include_f0=True, accent=accent_use, name=name)
     return prof, diag
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Instant zero-shot & surrogate-grad physical voice cloning (Chassis v7).")
-    ap.add_argument("--ckpt", type=Path, required=True, help="Trained PhysicalVoiceEncoder v7 .pt checkpoint")
-    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v7 .pt checkpoint")
+    ap = argparse.ArgumentParser(description="Instant zero-shot & surrogate-grad physical voice cloning (Chassis v8).")
+    ap.add_argument("--ckpt", type=Path, required=True, help="Trained PhysicalVoiceEncoder v8 .pt checkpoint")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v8 .pt checkpoint")
     ap.add_argument("--ref", nargs="+", type=Path, required=True, help="Reference WAV file(s)")
     ap.add_argument("--out", type=Path, required=True, help="Output VoiceProfile JSON")
     ap.add_argument("--sex", choices=["male", "female"], default=None)
@@ -527,10 +622,10 @@ def main() -> None:
         prof, diag = surrogate_optimize_profile(
             args.surrogate, targets, enc_ckpt_path=args.ckpt, sex_override=args.sex, name=args.name or args.out.stem
         )
-        print(f"Surrogate-v7 optimized VoiceProfile -> {args.out} ({diag})")
+        print(f"Surrogate-v8 optimized VoiceProfile -> {args.out} ({diag})")
     else:
         prof = predict_profile_from_targets(args.ckpt, targets, sex_override=args.sex, name=args.name or args.out.stem)
-        print(f"Encoder-v7 predicted VoiceProfile -> {args.out}")
+        print(f"Encoder-v8 predicted VoiceProfile -> {args.out}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(prof, indent=2) + "\n")
 

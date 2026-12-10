@@ -409,6 +409,72 @@ def _dtw_align_indices(cost_mat: np.ndarray, band_ratio: float = 0.28) -> tuple[
     return np.asarray(ii, dtype=np.int64), np.asarray(jj, dtype=np.int64)
 
 
+def extract_lpc_formant_dyn(
+    lpc_env_db: np.ndarray | None,
+    mel_db: np.ndarray | None,
+    sex: str = "female",
+) -> tuple[float, float, float]:
+    """Fast CPU/NumPy vocalic F1/F2 dispersion (`f1_std_hz`, `f2_std_hz`, `vsa_log2`) from GPU LPC-22 frames."""
+    if lpc_env_db is None or len(lpc_env_db) < 8:
+        return 90.0, 380.0, 0.12
+    env = np.asarray(lpc_env_db, dtype=np.float32)
+    if mel_db is not None and len(mel_db) >= 6:
+        n_min = min(len(env), len(mel_db))
+        e_v = np.mean(mel_db[:n_min, 4:44], axis=1)
+        thr = float(np.percentile(e_v, 95)) - 18.0
+        mask = e_v >= thr
+        if int(np.sum(mask)) >= 8:
+            env = env[:n_min][mask]
+    if len(env) < 8:
+        return 90.0, 380.0, 0.12
+    df = 12000.0 / float(max(env.shape[1] - 1, 1))
+    s1 = env[:, 5:22]
+    i1 = 5 + np.argmax(s1, axis=1)
+    rows = np.arange(len(env))
+    ym1 = env[rows, np.maximum(i1 - 1, 0)]
+    y01 = env[rows, i1]
+    yp1 = env[rows, np.minimum(i1 + 1, env.shape[1] - 1)]
+    den1 = 2.0 * (ym1 - 2.0 * y01 + yp1)
+    d1 = np.where(np.abs(den1) > 1e-6, (ym1 - yp1) / np.where(np.abs(den1) > 1e-6, den1, 1.0), 0.0)
+    f1 = (i1 + np.clip(d1, -0.5, 0.5)) * df
+    hi_b = 64 if sex == "female" else 56
+    f2_slice = env[:, :hi_b].copy()
+    cols = np.arange(hi_b)[None, :]
+    min_i2 = np.maximum(i1 + 5, 15)[:, None]
+    f2_slice = np.where(cols >= min_i2, f2_slice, -1e4)
+    i2 = np.argmax(f2_slice, axis=1)
+    ym2 = env[rows, np.maximum(i2 - 1, 0)]
+    y02 = env[rows, i2]
+    yp2 = env[rows, np.minimum(i2 + 1, env.shape[1] - 1)]
+    den2 = 2.0 * (ym2 - 2.0 * y02 + yp2)
+    d2 = np.where(np.abs(den2) > 1e-6, (ym2 - yp2) / np.where(np.abs(den2) > 1e-6, den2, 1.0), 0.0)
+    f2 = (i2 + np.clip(d2, -0.5, 0.5)) * df
+    ok = (f1 >= 220.0) & (f1 <= 1050.0) & (f2 >= 650.0) & (f2 <= 2950.0) & (f2 > f1 + 180.0)
+    if int(np.sum(ok)) < 8:
+        return 90.0, 380.0, 0.12
+    f1v = f1[ok]
+    f2v = f2[ok]
+    cov = np.cov(np.log2(f1v), np.log2(f2v))
+    vsa = float(math.sqrt(max(0.0, float(np.linalg.det(cov)))))
+    return float(np.std(f1v)), float(np.std(f2v)), vsa
+
+
+def enrich_src_stats(
+    src: dict[str, float],
+    lpc_env_db: np.ndarray | None,
+    mel_db: np.ndarray | None,
+    mel_std: np.ndarray | None,
+    sex: str = "female",
+) -> dict[str, float]:
+    """Attach LPC vocalic formant dispersion & high-band Mel temporal std onto `src` in-place."""
+    f1s, f2s, vsa = extract_lpc_formant_dyn(lpc_env_db, mel_db, sex)
+    src["f1_std"] = f1s
+    src["f2_std"] = f2s
+    src["vsa_log2"] = vsa
+    src["mel_hi_std"] = float(np.mean(mel_std[50:])) if (mel_std is not None and len(mel_std) > 50) else 8.5
+    return src
+
+
 @dataclass
 class TargetCache:
     """Precomputed target acoustic/neural features for one reference utterance."""
@@ -905,6 +971,7 @@ class ModernTTSLossEngine:
         y_trim_t = torch.from_numpy(np.ascontiguousarray(trim_active(wav_24k, SR_SPEC, pad_s=0.03), dtype=np.float32)).to(self.device)
         gpu_src = self._gpu_source_stats_batch([y_trim_t], [str(praat["sex"])])[0]
         lpc_env = self._gpu_lpc_env_batch([y_trim_t])[0]
+        enrich_src_stats(gpu_src, lpc_env, mel_db, mel_std, str(praat["sex"]))
         l13 = l57 = None
         if with_wavlm_layers:
             l13_l, l57_l = self.wavlm_layer_features([wav_16k_cm], batch_size=1)
@@ -983,6 +1050,7 @@ class ModernTTSLossEngine:
         y_trim_t = torch.from_numpy(np.ascontiguousarray(trim_active(wav_24k, SR_SPEC, pad_s=0.03), dtype=np.float32)).to(self.device)
         src_s = self._gpu_source_stats_batch([y_trim_t], [str(target.praat["sex"])])[0]
         lpc_s = self._gpu_lpc_env_batch([y_trim_t])[0]
+        enrich_src_stats(src_s, lpc_s, mel_db, mel_std, str(target.praat["sex"]))
 
         # DTW alignment on 80-bin Log-Mel (10.67 ms frames)
         # Cost matrix: mean L1 in dB per frame pair (normalized)
@@ -1046,6 +1114,11 @@ class ModernTTSLossEngine:
             "target_band_db": {PHYS_BANDS[k][0]: round(float(target.band_db[k]), 3) for k in range(len(PHYS_BANDS))},
             "mel_band_signed_db": [round(float(x), 3) for x in mel_band_signed],
         }
+        for dk in ("env_p95_p15", "crest_db", "q1_q4_db", "h1h2_tail_lift", "h1h2_lo_minus_hi", "vsa_log2", "f2_std"):
+            if dk in src_s:
+                res[dk] = round(float(src_s[dk]), 3)
+            if dk in src_t:
+                res[f"{dk}_target"] = round(float(src_t[dk]), 3)
 
         if with_wavlm_layers and target.wavlm_l13 is not None and target.wavlm_l57 is not None:
             w16_cm = w16_cm_cache if w16_cm_cache is not None else channel_match_16k(norm, sr)
@@ -1088,10 +1161,12 @@ class ModernTTSLossEngine:
         return w24_trim, w16_raw, w16_cm
 
     def _get_target_gpu(self, tgt: TargetCache) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        key = id(tgt)
+        key = (tgt.utt_id, int(tgt.mel_db.shape[0]), int(round(float(tgt.sv_emb_cm[0]) * 1e6)))
         cached = self._tgt_gpu_cache.get(key)
         if cached is not None:
             return cached
+        if len(self._tgt_gpu_cache) >= 128:
+            self._tgt_gpu_cache.clear()
         mel_t = torch.from_numpy(np.ascontiguousarray(tgt.mel_db, dtype=np.float32)).to(self.device)
         l13_t = (
             torch.from_numpy(np.ascontiguousarray(tgt.wavlm_l13, dtype=np.float32)).to(self.device)
@@ -1312,6 +1387,16 @@ class ModernTTSLossEngine:
             "h1a1": 0.0,
             "h1a2": 8.0,
             "h1a3": 18.0,
+            "env_p95_p15": 19.5,
+            "crest_db": 18.0,
+            "q1_q4_db": 6.0,
+            "f0_iqr_st": 3.8,
+            "f0_p90_p10_st": 6.8,
+            "f0_drop_st": 3.8,
+            "h1h2_tail_lift": 0.0,
+            "h1h2_lo_minus_hi": 4.0,
+            "h1a3_std": 9.5,
+            "hnr_tail_drop": 1.0,
         }
         if not fr_chunks:
             return [dict(default_row) for _ in trimmed_24k]
@@ -1331,11 +1416,34 @@ class ModernTTSLossEngine:
 
         out: list[dict[str, float]] = []
         freqs = self._hnr_freqs
-        for (s0, s1), sex in zip(spans, sex_hints):
+        for idx_u, ((s0, s1), sex) in enumerate(zip(spans, sex_hints)):
             if s1 - s0 < 3:
                 out.append(dict(default_row))
                 continue
+            y_u = trimmed_24k[idx_u]
+            y_abs = y_u.abs()
+            y_act = y_u[y_abs > 1e-4]
+            crest_db = (
+                float((20.0 * torch.log10(y_abs.max().clamp_min(1e-6) / y_act.pow(2).mean().sqrt().clamp_min(1e-6))).item())
+                if int(y_act.numel()) >= 16
+                else 18.0
+            )
             fr_en = fr_en_all[s0:s1]
+            fr_db = 10.0 * torch.log10(fr_en.clamp_min(1e-12))
+            pk98 = torch.quantile(fr_db, 0.98)
+            act_m = fr_db >= (pk98 - 32.0)
+            db_act = fr_db[act_m] if int(act_m.sum().item()) >= 6 else fr_db
+            env_p95_p15 = float((torch.quantile(db_act, 0.95) - torch.quantile(db_act, 0.15)).item())
+            med_db = torch.median(db_act)
+            q_len = max(1, (s1 - s0) // 4)
+            q1_s = fr_db[:q_len]
+            q4_s = fr_db[3 * q_len :]
+            q1_m = q1_s >= (pk98 - 35.0)
+            q4_m = q4_s >= (pk98 - 35.0)
+            q1_db = q1_s[q1_m].mean() if bool(q1_m.any().item()) else med_db
+            q4_db = q4_s[q4_m].mean() if bool(q4_m.any().item()) else med_db
+            q1_q4_db = float((q1_db - q4_db).item())
+
             thr = torch.quantile(fr_en, 0.90) * (10.0 ** (-22.0 / 10.0))
             lag_lo = int(round(SR_SPEC / (420.0 if sex == "female" else 260.0)))
             lag_hi = int(round(SR_SPEC / (110.0 if sex == "female" else 55.0)))
@@ -1343,18 +1451,40 @@ class ModernTTSLossEngine:
             r_max, lag_idx = r_slice.max(dim=1)
             voiced = (fr_en >= thr) & (r_max > 0.38) & (r_max < 0.998)
             if int(voiced.sum().item()) < 3:
-                out.append(dict(default_row))
+                row_d = dict(default_row)
+                row_d.update({"crest_db": crest_db, "env_p95_p15": env_p95_p15, "q1_q4_db": q1_q4_db})
+                out.append(row_d)
                 continue
             r_v = r_max[voiced].clamp(0.04, 0.996)
-            hnr_mean = float((10.0 * torch.log10(r_v / (1.0 - r_v))).mean().item())
+            hnr_fr = 10.0 * torch.log10(r_v / (1.0 - r_v))
+            hnr_mean = float(hnr_fr.mean().item())
             tau_v = lag_lo + lag_idx[voiced]
-            v_idx = torch.nonzero(voiced, as_tuple=False).flatten() + s0
+            voiced_local = torch.nonzero(voiced, as_tuple=False).flatten()
+            v_idx = voiced_local + s0
+            u_v = voiced_local.float() / max(float((s1 - s0) - 1), 1.0)
             sub_hnrs = []
             for sr_all in sub_r_all:
                 rb = sr_all[v_idx, tau_v].clamp(0.02, 0.994)
                 sub_hnrs.append(float((10.0 * torch.log10(rb / (1.0 - rb))).mean().item()))
 
             f0_v = SR_SPEC / tau_v.float()
+            f0_med_t = torch.median(f0_v)
+            f0_st = 12.0 * torch.log2(f0_v / f0_med_t.clamp_min(40.0))
+            f0_iqr_st = float((torch.quantile(f0_st, 0.75) - torch.quantile(f0_st, 0.25)).item())
+            f0_p90_p10_st = float((torch.quantile(f0_st, 0.90) - torch.quantile(f0_st, 0.10)).item())
+            q1_vm, q4_vm = (u_v < 0.25), (u_v >= 0.75)
+            f0_drop_st = (
+                float((torch.median(f0_st[q1_vm]) - torch.median(f0_st[q4_vm])).item())
+                if (bool(q1_vm.any().item()) and bool(q4_vm.any().item()))
+                else 0.0
+            )
+            hq1_m, hq4_m = (u_v < 0.35), (u_v > 0.72)
+            hnr_tail_drop = (
+                float((hnr_fr[hq1_m].mean() - hnr_fr[hq4_m].mean()).item())
+                if (bool(hq1_m.any().item()) and bool(hq4_m.any().item()))
+                else 1.0
+            )
+
             mag_db = 10.0 * torch.log10(mag2_all[v_idx].clamp_min(1e-12))
             bw = torch.clamp(0.22 * f0_v, min=25.0)
             m1 = (freqs[None, :] >= (f0_v - bw)[:, None]) & (freqs[None, :] <= (f0_v + bw)[:, None])
@@ -1363,12 +1493,28 @@ class ModernTTSLossEngine:
             h1 = torch.where(m1, mag_db, neg_inf).max(dim=1).values
             h2 = torch.where(m2, mag_db, neg_inf).max(dim=1).values
             valid_hh = (h1 > -5e3) & (h2 > -5e3)
-            if int(valid_hh.sum().item()) >= 3:
+            if int(valid_hh.sum().item()) >= 4:
                 hh = h1[valid_hh] - h2[valid_hh]
                 h1h2_m = float(hh.mean().item())
                 h1h2_s = float(hh.std().item())
+                u_hh = u_v[valid_hh]
+                tail_hh = u_hh >= 0.72
+                body_hh = u_hh <= 0.65
+                h1h2_tail_lift = (
+                    float((hh[tail_hh].mean() - hh[body_hh].mean()).item())
+                    if (bool(tail_hh.any().item()) and bool(body_hh.any().item()))
+                    else 0.0
+                )
+                en_hh = fr_en[voiced_local][valid_hh]
+                q75, q25 = torch.quantile(en_hh, 0.75), torch.quantile(en_hh, 0.25)
+                hi_hh, lo_hh = (en_hh >= q75), (en_hh <= q25)
+                h1h2_lo_minus_hi = (
+                    float((hh[lo_hh].mean() - hh[hi_hh].mean()).item())
+                    if (bool(lo_hh.any().item()) and bool(hi_hh.any().item()))
+                    else 0.0
+                )
             else:
-                h1h2_m, h1h2_s = 0.0, 3.5
+                h1h2_m, h1h2_s, h1h2_tail_lift, h1h2_lo_minus_hi = 0.0, 3.5, 0.0, 0.0
             # Hanson (1997) glottal spectral tilt: H1-A1 (F1 damping), H1-A2, H1-A3 (LF return phase T_a)
             sex_k = "female" if sex == "female" else "male"
             ma1, ma2, ma3 = self._tilt_masks[sex_k]
@@ -1376,16 +1522,18 @@ class ModernTTSLossEngine:
             a2 = mag_db[:, ma2].max(dim=1).values
             a3 = mag_db[:, ma3].max(dim=1).values
             valid_h1 = h1 > -5e3
-            if int(valid_h1.sum().item()) >= 3:
+            if int(valid_h1.sum().item()) >= 4:
                 h1v = h1[valid_h1]
+                h1a3_fr = h1v - a3[valid_h1]
                 h1a1 = float((h1v - a1[valid_h1]).mean().item())
                 h1a2 = float((h1v - a2[valid_h1]).mean().item())
-                h1a3 = float((h1v - a3[valid_h1]).mean().item())
+                h1a3 = float(h1a3_fr.mean().item())
+                h1a3_std = float(h1a3_fr.std().item())
             else:
-                h1a1, h1a2, h1a3 = 0.0, 8.0, 18.0
+                h1a1, h1a2, h1a3, h1a3_std = 0.0, 8.0, 18.0, 9.5
             out.append(
                 {
-                    "f0_med": float(torch.median(f0_v).item()),
+                    "f0_med": float(f0_med_t.item()),
                     "hnr_mean": hnr_mean,
                     "hnr_b0": sub_hnrs[0],
                     "hnr_b1": sub_hnrs[1],
@@ -1396,6 +1544,16 @@ class ModernTTSLossEngine:
                     "h1a1": h1a1,
                     "h1a2": h1a2,
                     "h1a3": h1a3,
+                    "env_p95_p15": env_p95_p15,
+                    "crest_db": crest_db,
+                    "q1_q4_db": q1_q4_db,
+                    "f0_iqr_st": f0_iqr_st,
+                    "f0_p90_p10_st": f0_p90_p10_st,
+                    "f0_drop_st": f0_drop_st,
+                    "h1h2_tail_lift": h1h2_tail_lift,
+                    "h1h2_lo_minus_hi": h1h2_lo_minus_hi,
+                    "h1a3_std": h1a3_std,
+                    "hnr_tail_drop": hnr_tail_drop,
                 }
             )
         return out
@@ -1643,7 +1801,7 @@ class ModernTTSLossEngine:
                 w5i, w5j = _dtw_align_indices(lc57_mat, band_ratio=0.30)
                 l57_dist = float(np.mean(lc57_mat[w5i, w5j])) if len(w5i) else 1.0
 
-            f1_err = f2_err = f3_err = f2_abs_hz = hnr_err = h1h2_err = b1_hnr_err = tilt_err = 0.0
+            f1_err = f2_err = f3_err = f2_abs_hz = hnr_err = h1h2_err = b1_hnr_err = tilt_err = dyn_err = 0.0
             if praat_list is not None:
                 sp = praat_list[idx]
                 f1_err = abs(math.log(max(sp["f1_med"], 150.0) / max(tgt.praat["f1_med"], 150.0)))
@@ -1657,6 +1815,7 @@ class ModernTTSLossEngine:
                 )
             elif gpu_src_stats is not None:
                 gs = gpu_src_stats[idx]
+                enrich_src_stats(gs, lpc_batch[idx], ms, mel_std, str(tgt.praat["sex"]))
                 gt = tgt.gpu_src_stats or tgt.praat
                 b1_hnr_err = abs(gs["hnr_b1"] - gt.get("hnr_b1", gs["hnr_b1"]))
                 b2_hnr_err = abs(gs["hnr_b2"] - gt.get("hnr_b2", gs["hnr_b2"]))
@@ -1669,12 +1828,31 @@ class ModernTTSLossEngine:
                 )
                 h1h2_err = (
                     abs(gs["h1h2_mean"] - gt["h1h2_mean"]) / 6.0
-                    + 0.60 * abs(gs["h1h2_std"] - gt["h1h2_std"]) / 4.0
+                    + 0.45 * abs(gs["h1h2_std"] - gt["h1h2_std"]) / 4.0
+                    + 0.75 * abs(gs["h1h2_tail_lift"] - gt.get("h1h2_tail_lift", gs["h1h2_tail_lift"])) / 3.0
+                    + 0.45 * abs(gs["h1h2_lo_minus_hi"] - gt.get("h1h2_lo_minus_hi", gs["h1h2_lo_minus_hi"])) / 4.0
                 )
                 tilt_err = (
                     0.85 * abs(gs["h1a1"] - gt.get("h1a1", gs["h1a1"])) / 8.0
                     + 0.85 * abs(gs["h1a2"] - gt.get("h1a2", gs["h1a2"])) / 10.0
                     + 1.30 * abs(gs["h1a3"] - gt.get("h1a3", gs["h1a3"])) / 10.0
+                    + 0.45 * abs(gs["h1a3_std"] - gt.get("h1a3_std", gs["h1a3_std"])) / 3.5
+                )
+                tgt_env_rng = gt.get("env_p95_p15", gs["env_p95_p15"])
+                tgt_crest = gt.get("crest_db", gs["crest_db"])
+                env_drop = max(0.0, (tgt_env_rng - 1.2) - gs["env_p95_p15"])
+                crest_drop = max(0.0, (tgt_crest - 0.8) - gs["crest_db"])
+                dyn_err = (
+                    0.65 * abs(gs["env_p95_p15"] - tgt_env_rng) / 3.5
+                    + 0.55 * abs(gs["crest_db"] - tgt_crest) / 2.2
+                    + 0.50 * abs(gs["q1_q4_db"] - gt.get("q1_q4_db", gs["q1_q4_db"])) / 2.8
+                    + 0.45 * abs(gs["f0_iqr_st"] - gt.get("f0_iqr_st", gs["f0_iqr_st"])) / 1.5
+                    + 0.30 * abs(gs["f0_drop_st"] - gt.get("f0_drop_st", gs["f0_drop_st"])) / 2.5
+                    + 0.55 * abs(gs["vsa_log2"] - gt.get("vsa_log2", gs["vsa_log2"])) / 0.045
+                    + 0.45 * abs(gs["f2_std"] - gt.get("f2_std", gs["f2_std"])) / 110.0
+                    + 0.35 * abs(gs["mel_hi_std"] - gt.get("mel_hi_std", gs["mel_hi_std"])) / 2.5
+                    + 0.70 * ((env_drop / 3.0) ** 2)
+                    + 0.65 * ((crest_drop / 2.0) ** 2)
                 )
 
             utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
@@ -1708,7 +1886,7 @@ class ModernTTSLossEngine:
                 + 2.50 * fmt_cent_err
                 + ((1.75 * l13_dist + 1.50 * l57_dist) if use_wavlm_l13 else 0.0)
                 + ((1.10 * f1_err + 1.45 * f2_err + 1.25 * f3_err) if use_praat else 0.0)
-                + ((1.35 * hnr_err + 1.05 * h1h2_err + 0.90 * tilt_err) if (use_praat or gpu_src_stats is not None) else 0.0)
+                + ((1.35 * hnr_err + 1.05 * h1h2_err + 0.90 * tilt_err + 0.50 * dyn_err) if (use_praat or gpu_src_stats is not None) else 0.0)
                 + utmos_pen
                 + mel_guard_pen
                 + clarity_pen

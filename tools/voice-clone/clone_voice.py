@@ -666,6 +666,16 @@ class _OnlineGPSurrogate:
             return np.asarray(chosen[:k], dtype=np.int64)
 
 
+_CMA_GUARD_CAPS = (
+    ("constrictionNoiseScale", 1.38, 1.8),
+    ("teethNoiseScale", 1.42, 1.4),
+    ("glottalNoiseScale", 1.35, 1.2),
+    ("breathSpan", 1.62, 1.8),
+    ("vowelSpace", 1.24, 1.4),
+    ("articZeta", 1.28, 1.4),
+)
+
+
 def clone_speaker(
     targets: list[TargetCache],
     chimera_bin: Path,
@@ -760,7 +770,11 @@ def clone_speaker(
                 if key in MUFFLE_RISK_KEYS:
                     return 2.6
                 if key == "tension" and sex == "female":
-                    return 2.4
+                    return 0.95
+                if key in {"constrictionNoiseScale", "teethNoiseScale", "glottalNoiseScale"}:
+                    return 1.45
+                if key in {"breathSpan", "vowelSpace", "articZeta"}:
+                    return 0.85
                 if key in CLEAN_GLOTTAL_KEYS:
                     return 0.28
                 if key in WALL_DAMP_KEYS:
@@ -864,6 +878,8 @@ def clone_speaker(
                         seed_zs.append(u_to_z(u_e))
 
             rate_for_profile = rate_est if fit_rate else None
+            if init_profile is not None and "f0Gain" in init_profile:
+                accent_est = float(init_profile.get("accent", 0.22))
             history: list[dict[str, float]] = []
             surrogate = _OnlineGPSurrogate(loss_engine.device)
             best_z = z0.copy()
@@ -961,11 +977,19 @@ def clone_speaker(
                         cen_loss = 2.40 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw)) + 3.60 * (1.0 - ec2_cen_cm)
                     else:
                         cen_loss = 3.60 * (0.74 * (1.0 - cen_cm) + 0.26 * (1.0 - cen_raw))
-                    # Physical anatomical pharynx/oral length ratio guard: keeps vocal tract proportions realistic
-                    ph_v = float(cand_profiles[ci].get("pharynxScale", 1.0))
-                    or_v = float(cand_profiles[ci].get("oralScale", 1.0))
+                    # Physical anatomical pharynx/oral length ratio + noise/prosody stability guard
+                    prof_ci = cand_profiles[ci]
+                    ph_v = float(prof_ci.get("pharynxScale", 1.0))
+                    or_v = float(prof_ci.get("oralScale", 1.0))
                     ratio_pen = 9.0 * (math.log(max(ph_v, 0.5) / max(or_v, 0.5)) ** 2)
-                    prior = prior_weight * float(np.mean(dim_prior_w * ((zs[ci] - z_def) ** 2))) + ratio_pen
+                    guard_pen = 0.0
+                    for gk, gcap, gwt in _CMA_GUARD_CAPS:
+                        if gk in prof_ci:
+                            gv = float(prof_ci[gk])
+                            if gv > gcap:
+                                exc = (gv - gcap) / max(gcap * 0.25, 0.1)
+                                guard_pen += gwt * (exc * exc)
+                    prior = prior_weight * float(np.mean(dim_prior_w * ((zs[ci] - z_def) ** 2))) + ratio_pen + guard_pen
                     fitness[ci] = raw_loss + cen_loss + 0.34 * sys_band + prior
                     cand_metrics.append(
                         {
@@ -1193,15 +1217,15 @@ def clone_speaker(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Clone a real speaker into a pure-physical CHIMERA v5 VoiceProfile JSON.")
+    ap = argparse.ArgumentParser(description="Clone a real speaker into a pure-physical CHIMERA Chassis v8 VoiceProfile JSON.")
     ap.add_argument("--ref", nargs="+", type=Path, help="Reference WAV files (1..N clips, ~5-20s total)")
     ap.add_argument("--text", nargs="*", help="Transcripts matching --ref (auto-transcribed via Whisper if omitted)")
     ap.add_argument("--manifest", type=Path, help="JSON list of {id, wav, text} entries (alternative to --ref/--text)")
     ap.add_argument("--out", type=Path, required=True, help="Output VoiceProfile JSON path")
     ap.add_argument("--name", type=str, default=None, help="Display name saved in VoiceProfile")
     ap.add_argument("--sex", choices=["male", "female"], default=None, help="Anchor anatomy (auto-detected if omitted)")
-    ap.add_argument("--encoder", type=Path, default=None, help="Optional trained PhysicalVoiceEncoder v7 checkpoint for warm-start")
-    ap.add_argument("--surrogate", type=Path, default=None, help="Optional trained DifferentiableForwardSurrogate v7 checkpoint for <0.5s GPU grad-opt warm-start")
+    ap.add_argument("--encoder", type=Path, default=None, help="Optional trained PhysicalVoiceEncoder v8 checkpoint for warm-start")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional trained DifferentiableForwardSurrogate v8 checkpoint for GPU grad-opt warm-start")
     ap.add_argument("--chimera-bin", type=Path, default=REPO_ROOT / "target/release/chimera")
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
     ap.add_argument("--iters", type=int, default=12)
@@ -1239,7 +1263,7 @@ def main() -> None:
         init_prof, sdiag = surrogate_optimize_profile(
             args.surrogate, targets, enc_ckpt_path=args.encoder, sex_override=args.sex
         )
-        print(f"Warm-started from DifferentiableForwardSurrogate v7 ({args.surrogate.name}: {sdiag})", flush=True)
+        print(f"Warm-started from DifferentiableForwardSurrogate v8 ({args.surrogate.name}: {sdiag})", flush=True)
         if args.encoder and args.encoder.exists():
             extra_profs.append(predict_profile_from_targets(args.encoder, targets, sex_override=args.sex))
     elif args.encoder and args.encoder.exists():

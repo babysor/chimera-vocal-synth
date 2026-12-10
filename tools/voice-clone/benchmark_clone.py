@@ -157,12 +157,12 @@ def build_listen_html(
         "human": "Target Real Human",
         "default": "Default CHIMERA (Rule)",
         "default_chcf": "Default + CHCF0002",
-        "encoder": "Encoder v7 (<0.15s Zero-Shot)",
-        "surrogate": "Surrogate v7 (<0.5s GPU Grad)",
-        "cloned_bal": "v7 Balanced (Crisp / Low-WER)",
-        "cloned_max": "v7 Max-SV (Free Text)",
+        "encoder": "Encoder v8 (<0.15s Zero-Shot)",
+        "surrogate": "Surrogate v8 (<0.5s GPU Grad)",
+        "cloned_bal": "v8 Balanced (Crisp / Low-WER)",
+        "cloned_max": "v8 Max-SV (Free Text)",
         "cloned": "Precision Cloned (Free Text)",
-        "cloned_cs": "v7 Cloned + Copy-Synth (F0+Dur)",
+        "cloned_cs": "v8 Cloned + Copy-Synth (F0+Dur)",
     }
 
     rows_html = []
@@ -268,8 +268,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone")
     ap.add_argument("--chimera-bin", type=Path, default=repo_root / "target/release/chimera")
-    ap.add_argument("--encoder", type=Path, default=None, help="Optional PhysicalVoiceEncoder v7 .pt checkpoint")
-    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v7 .pt checkpoint")
+    ap.add_argument("--encoder", type=Path, default=None, help="Optional PhysicalVoiceEncoder v8 .pt checkpoint")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v8 .pt checkpoint")
     ap.add_argument("--tsp-root", type=Path, default=Path.home() / "datasets/tsp/48k")
     ap.add_argument("--align-gz", type=Path, default=repo_root / "tools/phone-compare/alignment.tsv.gz")
     ap.add_argument("--iters", type=int, default=16)
@@ -287,6 +287,7 @@ def main() -> None:
     ap.add_argument("--skip-cma", action="store_true", help="Only evaluate zero-shot encoder & surrogate (skip CMA-ES)")
     ap.add_argument("--jobs", type=int, default=_effective_cpus())
     ap.add_argument("--eval-only", action="store_true", help="Reuse existing profiles/wavs in --out-dir and only run scoring + listen.html")
+    ap.add_argument("--resume", action="store_true", help="Reuse already-cloned <SPK>.voice.json profiles in --out-dir and run remaining speakers + scoring")
     args = ap.parse_args()
 
     out_dir = args.out_dir
@@ -381,9 +382,9 @@ def main() -> None:
                     enc_prof = json.loads(enc_path.read_text())
                 else:
                     t_e0 = time.time()
-                    enc_prof = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v7")
+                    enc_prof = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v8")
                     enc_path.write_text(json.dumps(enc_prof, indent=2) + "\n")
-                    print(f"  [Encoder v7] {spk} predicted in {(time.time() - t_e0)*1000:.0f} ms", flush=True)
+                    print(f"  [Encoder v8] {spk} predicted in {(time.time() - t_e0)*1000:.0f} ms", flush=True)
                 encoder_profiles[spk] = enc_prof
 
             if use_surr:
@@ -398,16 +399,16 @@ def main() -> None:
                         enc_ckpt_path=args.encoder if use_enc else None,
                         init_profile=enc_prof,
                         sex_override=sex,
-                        name=f"{spk}_surr_v7",
+                        name=f"{spk}_surr_v8",
                     )
                     surr_path.write_text(json.dumps(surr_prof, indent=2) + "\n")
-                    print(f"  [Surrogate v7] {spk} optimized in {time.time() - t_s0:.2f}s ({sdiag})", flush=True)
+                    print(f"  [Surrogate v8] {spk} optimized in {time.time() - t_s0:.2f}s ({sdiag})", flush=True)
                 surrogate_profiles[spk] = surr_prof
 
             if not args.skip_cma:
                 cln_path = prof_dir / f"{spk}.voice.json"
                 bal_path = prof_dir / f"{spk}_balanced.voice.json"
-                if args.eval_only and cln_path.exists():
+                if (args.eval_only or args.resume) and cln_path.exists():
                     best_max = json.loads(cln_path.read_text())
                     best_bal = json.loads(bal_path.read_text()) if bal_path.exists() else blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=True)
                     clone_times_s[spk] = 0.0
@@ -635,6 +636,12 @@ def main() -> None:
         out["h1h2_abs_err_db"] = round(float(np.mean([abs(x["praat"]["h1h2_mean_err_db"]) for x in items])), 2)
         out["h1h2_std_synth"] = round(float(np.mean([x["praat"]["h1h2_std_synth"] for x in items])), 2)
         out["h1h2_std_target"] = round(float(np.mean([x["praat"]["h1h2_std_target"] for x in items])), 2)
+        for dk in ("env_p95_p15", "crest_db", "q1_q4_db", "h1h2_tail_lift", "h1h2_lo_minus_hi", "vsa_log2", "f2_std"):
+            if all(dk in x for x in items):
+                out[f"{dk}_synth"] = round(float(np.mean([x[dk] for x in items])), 3)
+            tk = f"{dk}_target"
+            if all(tk in x for x in items):
+                out[tk] = round(float(np.mean([x[tk] for x in items])), 3)
         return out
 
     summary: dict[str, Any] = {}

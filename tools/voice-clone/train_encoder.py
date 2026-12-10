@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Train Chassis v7 PhysicalVoiceEncoder + 3-Member DifferentiableForwardSurrogate Ensemble.
+"""Train Chassis v8 PhysicalVoiceEncoder + 3-Member DifferentiableForwardSurrogate Ensemble.
 
 100% synthetic self-supervised training (ZERO real/copyrighted audio):
-  1. Samples N physically realistic Chassis v7 speakers (half male, half female) via
-     `sample_realistic_v7_u` across all active clean physical dimensions.
+  1. Samples N physically realistic Chassis v8 speakers (half male, half female) via
+     `sample_realistic_v7_u` across all active clean physical dimensions (108-d).
   2. Renders 2 phonetically rich Harvard sentences per speaker using `PersistentRenderDaemon`
      (`--fs 32000 --conformer`, 64 kHz FDTD) — ~8x faster than subprocess `render texts`.
-  3. Extracts ALL 945-d acoustic & neural features + UTMOS22 directly on GPU in large batches
-     (zero slow CPU Praat bottleneck!):
+  3. Extracts ALL 959-d acoustic, dynamic-range & neural features + UTMOS22 directly on GPU in large batches:
      - WavLM-SV (512) + ECAPA2 (192) + Log-Mel mean/std (160) + 24 kHz LPC-22 voiced env (64)
-     - 6-band dB (6) + 11-d GPU Boersma 4-band HNR / H1-H2 / Hanson H1-A1/A2/A3 / F0 + UTMOS22 (1)
+     - 6-band dB (6) + 11-d GPU source stats + 14-d dynamic range stats + UTMOS22 (1)
   4. Trains BOTH models on RTX 5090 (~60s total):
-     - `encoder_v7.pt`: instant (<0.15s) zero-shot inverse mapping `945-d -> u_v7`
-     - `surrogate_v7.pt`: 3-member Deep Ensemble forward emulator `(u_v7, is_female) -> 866-d acoustic+UTMOS`
-       for <0.5s GPU gradient-based projection of ANY unseen real human voice!
+     - `encoder_v8.pt`: instant (<0.15s) zero-shot inverse mapping `959-d -> u_v8`
+     - `surrogate_v8.pt`: 3-member Deep Ensemble forward emulator `(u_v8, is_female) -> 959-d acoustic+dyn+UTMOS`
+       for GPU gradient-based projection of ANY unseen real human voice!
 """
 
 from __future__ import annotations
@@ -43,14 +42,14 @@ from param_space import (
     u_to_profile,
 )
 from predict_profile import (
-    FEAT_DIM_V7,
+    FEAT_DIM_V8,
     DifferentiableForwardSurrogate,
     PhysicalVoiceEncoder,
-    build_feature_vector_v7,
+    build_feature_vector_v8,
     lpc_env_64_from_frames,
-    unpack_feature_v7,
+    unpack_feature_v8,
 )
-from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus
+from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus, enrich_src_stats
 
 TRAIN_SENTENCES = [
     "The birch canoe slid on the smooth planks.",
@@ -140,8 +139,9 @@ def generate_dataset_v7(
                 for bi, (sid, sex, u_vec, _, _) in enumerate(batch):
                     _, mel_db_cpu, mel_mean, mel_std, _, band_db = spec_list[bi]
                     lpc64 = lpc_env_64_from_frames(lpc_list[bi], mel_db_cpu)
+                    enrich_src_stats(src_list[bi], lpc_list[bi], mel_db_cpu, mel_std, sex)
                     ec2_i = ec2_embs[bi] if ec2_embs is not None else None
-                    fv = build_feature_vector_v7(sv_embs[bi], ec2_i, mel_mean, mel_std, lpc64, band_db, src_list[bi])
+                    fv = build_feature_vector_v8(sv_embs[bi], ec2_i, mel_mean, mel_std, lpc64, band_db, src_list[bi])
                     if np.all(np.isfinite(fv)):
                         all_feats.append(fv)
                         all_utmos.append(float(utmos_vals[bi]))
@@ -259,7 +259,7 @@ def train_encoder_v7(
     w_vec = torch.tensor(w_list, dtype=torch.float32, device=device)
     w_vec = w_vec / w_vec.mean()
 
-    model = PhysicalVoiceEncoder(in_dim=FEAT_DIM_V7, out_dim=len(specs), hidden=640, n_blocks=4, dropout=0.18).to(device)
+    model = PhysicalVoiceEncoder(in_dim=FEAT_DIM_V8, out_dim=len(specs), hidden=640, n_blocks=4, dropout=0.18).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=3e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.02)
 
@@ -314,7 +314,7 @@ def train_encoder_v7(
             "state_dict": best_state,
             "feat_mean": feat_mean,
             "feat_std": feat_std,
-            "in_dim": FEAT_DIM_V7,
+            "in_dim": FEAT_DIM_V8,
             "out_dim": len(specs),
             "hidden": 640,
             "n_blocks": 4,
@@ -324,7 +324,7 @@ def train_encoder_v7(
         str(out_ckpt),
     )
     top_r2 = sorted(per_param.items(), key=lambda kv: -kv[1]["r2"])[:14]
-    print(f"Trained PhysicalVoiceEncoder v7 -> {out_ckpt}  best_val={best_val:.5f}", flush=True)
+    print(f"Trained PhysicalVoiceEncoder v8 -> {out_ckpt}  best_val={best_val:.5f}", flush=True)
     print("  Top recovered physical dims (val R^2):", ", ".join(f"{k}={v['r2']:.2f}" for k, v in top_r2), flush=True)
     return {"val_loss": best_val, "per_param_val": per_param}
 
@@ -362,9 +362,11 @@ def train_surrogate_ensemble_v7(
     va_sv = torch.from_numpy(mf[va_idx, 0:512]).to(device)
     va_ec2 = torch.from_numpy(mf[va_idx, 512:704]).to(device)
     va_mel = torch.from_numpy(mf[va_idx, 704:784]).to(device)
+    va_mels = torch.from_numpy(mf[va_idx, 784:864]).to(device)
     va_lpc = torch.from_numpy(mf[va_idx, 864:928]).to(device)
     va_bnd = torch.from_numpy(mf[va_idx, 928:934]).to(device)
     va_src = torch.from_numpy(mf[va_idx, 934:945]).to(device)
+    va_dyn = torch.from_numpy(mf[va_idx, 945:959]).to(device)
     va_utm = torch.from_numpy(mutm[va_idx]).to(device)
 
     tr_ds = TensorDataset(
@@ -373,9 +375,11 @@ def train_surrogate_ensemble_v7(
         torch.from_numpy(mf[tr_idx, 0:512]),
         torch.from_numpy(mf[tr_idx, 512:704]),
         torch.from_numpy(mf[tr_idx, 704:784]),
+        torch.from_numpy(mf[tr_idx, 784:864]),
         torch.from_numpy(mf[tr_idx, 864:928]),
         torch.from_numpy(mf[tr_idx, 928:934]),
         torch.from_numpy(mf[tr_idx, 934:945]),
+        torch.from_numpy(mf[tr_idx, 945:959]),
         torch.from_numpy(mutm[tr_idx]),
     )
 
@@ -383,7 +387,7 @@ def train_surrogate_ensemble_v7(
     member_metrics: list[dict[str, float]] = []
     for mi in range(n_members):
         torch.manual_seed(seed + 101 * mi)
-        model = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.10).to(device)
+        model = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.10, v8_heads=True).to(device)
         opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.02)
         dl = DataLoader(tr_ds, batch_size=batch_size, shuffle=True)
@@ -393,19 +397,23 @@ def train_surrogate_ensemble_v7(
         best_m: dict[str, float] = {}
         for ep in range(epochs):
             model.train()
-            for bu, bisf, bsv, bec2, bmel, blpc, bbnd, bsrc, butm in dl:
+            for bu, bisf, bsv, bec2, bmel, bmels, blpc, bbnd, bsrc, bdyn, butm in dl:
                 bu, bisf = bu.to(device), bisf.to(device)
                 bsv, bec2 = bsv.to(device), bec2.to(device)
-                bmel, blpc, bbnd, bsrc, butm = bmel.to(device), blpc.to(device), bbnd.to(device), bsrc.to(device), butm.to(device)
+                bmel, bmels, blpc, bbnd, bsrc, bdyn, butm = (
+                    bmel.to(device), bmels.to(device), blpc.to(device), bbnd.to(device), bsrc.to(device), bdyn.to(device), butm.to(device)
+                )
                 out = model(bu, bisf)
                 l_sv = (1.0 - (out["sv"] * bsv).sum(dim=-1)).mean()
                 l_ec2 = (1.0 - (out["ec2"] * bec2).sum(dim=-1)).mean()
                 l_mel = F.smooth_l1_loss(out["mel_m"], bmel, beta=0.05)
+                l_mels = F.smooth_l1_loss(out["mel_s"], bmels, beta=0.05)
                 l_lpc = F.smooth_l1_loss(out["lpc"], blpc, beta=0.05)
                 l_bnd = F.smooth_l1_loss(out["bands"], bbnd, beta=0.05)
                 l_src = F.smooth_l1_loss(out["src"], bsrc, beta=0.05)
+                l_dyn = F.smooth_l1_loss(out["dyn"], bdyn, beta=0.05)
                 l_utm = F.smooth_l1_loss(out["utmos"], butm, beta=0.10)
-                loss = 3.0 * l_sv + 3.8 * l_ec2 + 1.5 * l_mel + 1.8 * l_lpc + 1.0 * l_bnd + 1.0 * l_src + 0.6 * l_utm
+                loss = 3.0 * l_sv + 3.8 * l_ec2 + 1.5 * l_mel + 1.0 * l_mels + 1.8 * l_lpc + 1.0 * l_bnd + 1.0 * l_src + 1.3 * l_dyn + 0.6 * l_utm
                 opt.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
@@ -419,8 +427,9 @@ def train_surrogate_ensemble_v7(
                 ec2_cos = float((vo["ec2"] * va_ec2).sum(dim=-1).mean().item())
                 mel_mae = float((vo["mel_m"] - va_mel).abs().mean().item()) * 15.0
                 lpc_mae = float((vo["lpc"] - va_lpc).abs().mean().item()) * 12.0
+                dyn_mae = float((vo["dyn"] - va_dyn).abs().mean().item())
                 utm_mae = float((vo["utmos"] - va_utm).abs().mean().item())
-                vl = 3.0 * (1.0 - sv_cos) + 3.8 * (1.0 - ec2_cos) + 0.10 * mel_mae + 0.14 * lpc_mae + 0.6 * utm_mae
+                vl = 3.0 * (1.0 - sv_cos) + 3.8 * (1.0 - ec2_cos) + 0.10 * mel_mae + 0.14 * lpc_mae + 0.8 * dyn_mae + 0.6 * utm_mae
                 if vl < best_vl:
                     best_vl = vl
                     best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -429,17 +438,18 @@ def train_surrogate_ensemble_v7(
                         "val_ec2_cos": round(ec2_cos, 4),
                         "val_mel_mae_db": round(mel_mae, 3),
                         "val_lpc_mae_db": round(lpc_mae, 3),
+                        "val_dyn_mae": round(dyn_mae, 4),
                         "val_utmos_mae": round(utm_mae, 4),
                     }
         assert best_sd is not None
         state_dicts.append(best_sd)
         member_metrics.append(best_m)
-        print(f"  [Surrogate v7 member {mi+1}/{n_members}] {best_m}", flush=True)
+        print(f"  [Surrogate v8 member {mi+1}/{n_members}] {best_m}", flush=True)
 
     # Ensemble validation accuracy
     ens_models = []
     for sd in state_dicts:
-        m = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.0).to(device).eval()
+        m = DifferentiableForwardSurrogate(u_dim=u_dim, hidden=640, n_blocks=4, dropout=0.0, v8_heads=True).to(device).eval()
         m.load_state_dict(sd)
         ens_models.append(m)
     with torch.inference_mode():
@@ -448,12 +458,14 @@ def train_surrogate_ensemble_v7(
         e_ec2 = F.normalize(torch.stack([o["ec2"] for o in outs], dim=0).mean(dim=0), dim=-1)
         e_mel = torch.stack([o["mel_m"] for o in outs], dim=0).mean(dim=0)
         e_lpc = torch.stack([o["lpc"] for o in outs], dim=0).mean(dim=0)
+        e_dyn = torch.stack([o["dyn"] for o in outs], dim=0).mean(dim=0)
         e_utm = torch.stack([o["utmos"] for o in outs], dim=0).mean(dim=0)
         ens_summary = {
             "ens_val_sv_cos": round(float((e_sv * va_sv).sum(dim=-1).mean().item()), 4),
             "ens_val_ec2_cos": round(float((e_ec2 * va_ec2).sum(dim=-1).mean().item()), 4),
             "ens_val_mel_mae_db": round(float((e_mel - va_mel).abs().mean().item()) * 15.0, 3),
             "ens_val_lpc_mae_db": round(float((e_lpc - va_lpc).abs().mean().item()) * 12.0, 3),
+            "ens_val_dyn_mae": round(float((e_dyn - va_dyn).abs().mean().item()), 4),
             "ens_val_utmos_mae": round(float((e_utm - va_utm).abs().mean().item()), 4),
         }
 
@@ -464,38 +476,40 @@ def train_surrogate_ensemble_v7(
             "u_dim": u_dim,
             "hidden": 640,
             "n_blocks": 4,
+            "v8_heads": True,
+            "in_dim": FEAT_DIM_V8,
             "member_metrics": member_metrics,
             "ensemble_metrics": ens_summary,
         },
         str(out_ckpt),
     )
-    print(f"Trained 3-Member DifferentiableForwardSurrogate v7 -> {out_ckpt}  {ens_summary}", flush=True)
+    print(f"Trained 3-Member DifferentiableForwardSurrogate v8 -> {out_ckpt}  {ens_summary}", flush=True)
     return {"ensemble_metrics": ens_summary, "member_metrics": member_metrics}
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Train Chassis v7 Encoder + 3-Member Forward Surrogate Ensemble.")
+    ap = argparse.ArgumentParser(description="Train Chassis v8 Encoder + 3-Member Forward Surrogate Ensemble.")
     ap.add_argument("--n-speakers", type=int, default=2600, help="Number of synthetic physical speakers to render")
     ap.add_argument("--utts-per-spk", type=int, default=2, help="Utterances rendered per speaker")
-    ap.add_argument("--jobs", type=int, default=min(14, _effective_cpus()))
+    ap.add_argument("--jobs", type=int, default=min(32, _effective_cpus()))
     ap.add_argument("--daemon-fs", type=int, default=32000)
     ap.add_argument("--epochs", type=int, default=170)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--chimera-bin", type=Path, default=Path(__file__).resolve().parents[2] / "target/release/chimera")
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
-    ap.add_argument("--out", type=Path, required=True, help="Output PhysicalVoiceEncoder v7 .pt path")
-    ap.add_argument("--surrogate-out", type=Path, default=None, help="Output ForwardSurrogate Ensemble v7 .pt path")
+    ap.add_argument("--out", type=Path, required=True, help="Output PhysicalVoiceEncoder v8 .pt path")
+    ap.add_argument("--surrogate-out", type=Path, default=None, help="Output ForwardSurrogate Ensemble v8 .pt path")
     ap.add_argument("--cache-npz", type=Path, default=None, help="Optional .npz cache for extracted dataset")
     args = ap.parse_args()
 
-    surr_out = args.surrogate_out or args.out.with_name("surrogate_v7.pt")
+    surr_out = args.surrogate_out or args.out.with_name("surrogate_v8.pt")
 
     if args.cache_npz and args.cache_npz.exists():
-        print(f"Loading cached v7 dataset from {args.cache_npz}...", flush=True)
+        print(f"Loading cached v8 dataset from {args.cache_npz}...", flush=True)
         d = np.load(args.cache_npz)
         feats, utmos, isf, u, sids = d["feats"], d["utmos"], d["is_female"], d["targets_u"], d["spk_ids"]
     else:
-        print(f"Generating {args.n_speakers} Chassis v7 physical speakers x {args.utts_per_spk} utts (fs={args.daemon_fs})...", flush=True)
+        print(f"Generating {args.n_speakers} Chassis v8 physical speakers x {args.utts_per_spk} utts (fs={args.daemon_fs})...", flush=True)
         eng = ModernTTSLossEngine()
         feats, utmos, isf, u, sids = generate_dataset_v7(
             args.chimera_bin,
