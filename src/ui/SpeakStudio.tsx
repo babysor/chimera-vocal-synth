@@ -10,7 +10,17 @@ import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import { presetOf, PRESETS, speakingF0 } from "./body.ts";
 import type { BodyName } from "../worklet/protocol.ts";
-import { CLONED_VOICE_PRESETS, voicePresetById } from "./voicePresets.ts";
+import {
+  CLONED_VOICE_PRESETS,
+  addCustomVoicePreset,
+  cloneVoiceFromAudio,
+  getCustomVoicePresets,
+  parseVoiceProfileJson,
+  removeCustomVoicePreset,
+  subscribeCustomVoices,
+  voicePresetById,
+  type VoicePresetItem,
+} from "./voicePresets.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { AnatomyView } from "./components/AnatomyView.tsx";
 import { ScoreView } from "./components/ScoreView.tsx";
@@ -206,6 +216,28 @@ export function SpeakStudio() {
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0 });
   const [trans, setTrans] = useState(currentPlan()?.transcription ?? "");
   const [tags, setTags] = useState<string[]>([]);
+  const [customVoices, setCustomVoices] = useState<readonly VoicePresetItem[]>(() => getCustomVoicePresets());
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [cloneMode, setCloneMode] = useState<"fast" | "refine">("fast");
+  const [cloneSex, setCloneSex] = useState<"auto" | "female" | "male">("auto");
+  const [cloneStatus, setCloneStatus] = useState<string>("");
+  const [cloneErr, setCloneErr] = useState<string>("");
+  const [cloneDrag, setCloneDrag] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; timer: number; t0: number } | null>(null);
+
+  useEffect(() => subscribeCustomVoices(() => setCustomVoices(getCustomVoicePresets())), []);
+  useEffect(() => () => {
+    const r = recRef.current;
+    if (r) {
+      window.clearInterval(r.timer);
+      r.stream.getTracks().forEach((t) => t.stop());
+      recRef.current = null;
+    }
+  }, []);
   // Default to `code` so "MYOCODE · 声音即代码" shines immediately right beside the 3D wet CT anatomy!
   const [monitor, setMonitor] = useState<"code" | "score" | "airway" | "ipa">("code");
   const [padVowel, setPadVowel] = useState("ɑ");
@@ -283,6 +315,104 @@ export function SpeakStudio() {
     setSource({ f0: preset.f0Hz });
     setPlanner({ accent: preset.accent });
     if (started) engine.setVoiceProfile(preset.profile);
+  };
+
+  const activeCustomPreset = useMemo(
+    () => customVoices.find((p) => p.id === voicePresetId),
+    [customVoices, voicePresetId],
+  );
+
+  const handleCloneBlob = async (blob: Blob, filename: string) => {
+    setCloneErr("");
+    if (filename.toLowerCase().endsWith(".json")) {
+      try {
+        const textJson = await blob.text();
+        const preset = addCustomVoicePreset(parseVoiceProfileJson(textJson, filename));
+        pickVoicePreset(preset.id);
+        setCloneStatus(`Imported ${preset.label}`);
+      } catch (e) {
+        setCloneErr(e instanceof Error ? e.message : "Failed to import JSON");
+      }
+      return;
+    }
+    setCloneBusy(true);
+    setCloneStatus(`Cloning ${filename} (${cloneMode === "refine" ? "refine ~20s" : "fast ~2s"})…`);
+    try {
+      const res = await cloneVoiceFromAudio(blob, { filename, mode: cloneMode, sex: cloneSex });
+      const saved = addCustomVoicePreset(res.preset);
+      pickVoicePreset(saved.id);
+      setCloneStatus(`Cloned ${saved.label} · ${res.durationSec.toFixed(1)}s audio in ${res.elapsedSec.toFixed(1)}s`);
+    } catch (e) {
+      setCloneStatus("");
+      setCloneErr(e instanceof Error ? e.message : "Voice cloning failed");
+    } finally {
+      setCloneBusy(false);
+    }
+  };
+
+  const toggleMicRecord = async () => {
+    if (recording && recRef.current) {
+      recRef.current.recorder.stop();
+      return;
+    }
+    setCloneErr("");
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setCloneErr("Microphone recording is not supported in this browser; upload an audio file instead.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      const t0 = performance.now();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const cur = recRef.current;
+        if (cur) {
+          window.clearInterval(cur.timer);
+          cur.stream.getTracks().forEach((t) => t.stop());
+          recRef.current = null;
+        }
+        setRecording(false);
+        setRecSec(0);
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        const ext = (recorder.mimeType || "").includes("ogg") ? "ogg" : "webm";
+        if (blob.size > 0) void handleCloneBlob(blob, `mic_${Math.round(Date.now() / 1000) % 10000}.${ext}`);
+      };
+      const timer = window.setInterval(() => setRecSec((performance.now() - t0) / 1000), 100);
+      recRef.current = { recorder, stream, chunks, timer, t0 };
+      setRecording(true);
+      setRecSec(0);
+      setCloneStatus("Recording… speak 3–10 s then press Stop");
+      recorder.start();
+    } catch (e) {
+      setCloneErr(e instanceof Error ? e.message : "Microphone permission denied");
+    }
+  };
+
+  const exportActiveCustom = () => {
+    if (!activeCustomPreset) return;
+    const blob = new Blob([JSON.stringify(activeCustomPreset.profile, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeCustomPreset.id}.voice.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const deleteActiveCustom = () => {
+    if (!activeCustomPreset) return;
+    removeCustomVoicePreset(activeCustomPreset.id);
+    pickVoicePreset("default");
+    setCloneStatus("Removed custom voice");
   };
 
   const speak = async () => {
@@ -478,12 +608,31 @@ export function SpeakStudio() {
                   onChange={(e) => pickVoicePreset(e.target.value)}
                 >
                   <option value="default">Voice: Default</option>
-                  {CLONED_VOICE_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
+                  {customVoices.length > 0 && (
+                    <optgroup label="Custom Cloned">
+                      {customVoices.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          ★ {p.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Built-in Clones">
+                    {CLONED_VOICE_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
+                <button
+                  type="button"
+                  className={`st-clone-toggle${cloneOpen ? " active" : ""}`}
+                  onClick={() => setCloneOpen((v) => !v)}
+                  title="Clone a speaker timbre from a reference audio file or microphone"
+                >
+                  {cloneBusy ? "Cloning…" : "+ Clone"}
+                </button>
                 <select
                   className="st-select"
                   aria-label="Examples"
@@ -516,6 +665,87 @@ export function SpeakStudio() {
                   <span className="st-rate-val">{rate.toFixed(2)}×</span>
                 </label>
               </div>
+
+              {cloneOpen && (
+                <div
+                  className={`st-clone-bar${cloneDrag ? " drag" : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setCloneDrag(true);
+                  }}
+                  onDragLeave={() => setCloneDrag(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setCloneDrag(false);
+                    const f = e.dataTransfer.files?.[0];
+                    if (f && !cloneBusy) void handleCloneBlob(f, f.name);
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.webm,.json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void handleCloneBlob(f, f.name);
+                    }}
+                  />
+                  <div className="st-clone-row">
+                    <button
+                      type="button"
+                      className="st-clone-btn primary"
+                      disabled={cloneBusy || recording}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Upload Audio
+                    </button>
+                    <button
+                      type="button"
+                      className={`st-clone-btn${recording ? " rec" : ""}`}
+                      disabled={cloneBusy}
+                      onClick={() => void toggleMicRecord()}
+                    >
+                      {recording ? `■ Stop (${recSec.toFixed(1)}s)` : "● Mic"}
+                    </button>
+                    <select
+                      className="st-select st-clone-sel"
+                      aria-label="Clone speed mode"
+                      value={cloneMode}
+                      disabled={cloneBusy}
+                      onChange={(e) => setCloneMode(e.target.value as "fast" | "refine")}
+                    >
+                      <option value="fast">Fast (~2s)</option>
+                      <option value="refine">Refine (~20s)</option>
+                    </select>
+                    <select
+                      className="st-select st-clone-sel"
+                      aria-label="Speaker sex hint"
+                      value={cloneSex}
+                      disabled={cloneBusy}
+                      onChange={(e) => setCloneSex(e.target.value as "auto" | "female" | "male")}
+                    >
+                      <option value="auto">Sex: Auto</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                    </select>
+                    {activeCustomPreset && (
+                      <>
+                        <button type="button" className="st-clone-btn" onClick={exportActiveCustom} title="Download .voice.json">
+                          ↓ JSON
+                        </button>
+                        <button type="button" className="st-clone-btn danger" onClick={deleteActiveCustom} title="Remove custom voice">
+                          ×
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <div className={`st-clone-msg${cloneErr ? " err" : ""}`} aria-live="polite">
+                    {cloneErr || cloneStatus || "Upload / drop 2–15 s speech audio (WAV/MP3/M4A/WebM) or .voice.json — 100% pure-physical parameter inversion."}
+                  </div>
+                </div>
+              )}
 
               <div className="st-trans-row">
                 <p className="st-trans" aria-live="polite" title={trans ? `/${trans}/` : ""}>

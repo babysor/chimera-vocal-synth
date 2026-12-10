@@ -138,6 +138,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
       },
+      "/api/voice-clone": {
+        target: "http://127.0.0.1:8767",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/voice-clone/, ""),
+      },
     },
   },
   preview: {
@@ -150,6 +155,11 @@ export default defineConfig({
         target: "http://127.0.0.1:8766",
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
+      },
+      "/api/voice-clone": {
+        target: "http://127.0.0.1:8767",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/voice-clone/, ""),
       },
     },
   },

@@ -350,4 +350,29 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     r.dispose();
     model.dispose();
   });
+
+  test("custom cloned voice presets register, parse .voice.json, resolve via voicePresetById, and remove cleanly", async () => {
+    const {
+      addCustomVoicePreset,
+      getCustomVoicePresets,
+      parseVoiceProfileJson,
+      removeCustomVoicePreset,
+      voicePresetById,
+    } = await import("../src/ui/voicePresets.ts");
+
+    const parsed = parseVoiceProfileJson(
+      JSON.stringify({ base: "male", name: "Studio Test", f0Hz: 112.5, accent: 0.24, pharynxScale: 1.04, lipBaffle: 0.62 }),
+      "studio_test.voice.json",
+    );
+    expect(parsed.body).toBe("male");
+    expect(parsed.f0Hz).toBe(112.5);
+    expect(parsed.custom).toBe(true);
+
+    addCustomVoicePreset(parsed);
+    expect(voicePresetById(parsed.id)?.label).toBe(parsed.label);
+    expect(getCustomVoicePresets().some((p) => p.id === parsed.id)).toBe(true);
+
+    removeCustomVoicePreset(parsed.id);
+    expect(voicePresetById(parsed.id)).toBeUndefined();
+  });
 });

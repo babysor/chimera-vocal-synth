@@ -18,6 +18,7 @@ export interface VoicePresetItem {
   f0Hz: number;
   accent: number;
   profile: VoiceProfile;
+  custom?: boolean;
 }
 
 export interface ProfilePlanExtras {
@@ -281,6 +282,157 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
 ];
 
+const CUSTOM_STORAGE_KEY = "chimera:custom-voices:v1";
+const customListeners = new Set<() => void>();
+let customCache: VoicePresetItem[] | null = null;
+
+function readStorage(): VoicePresetItem[] {
+  if (customCache) return customCache;
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(CUSTOM_STORAGE_KEY) : null;
+    if (!raw) {
+      customCache = [];
+      return customCache;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      customCache = [];
+      return customCache;
+    }
+    customCache = parsed
+      .filter((x): x is VoicePresetItem => Boolean(x && typeof x.id === "string" && typeof x.label === "string" && x.profile && typeof x.profile === "object"))
+      .map((x) => ({ ...x, custom: true }));
+    return customCache;
+  } catch {
+    customCache = [];
+    return customCache;
+  }
+}
+
+function writeStorage(list: VoicePresetItem[]): void {
+  customCache = list;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(CUSTOM_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // ignore quota / unavailable storage
+  }
+  for (const fn of customListeners) fn();
+}
+
+export function getCustomVoicePresets(): readonly VoicePresetItem[] {
+  return readStorage();
+}
+
+export function addCustomVoicePreset(item: VoicePresetItem): VoicePresetItem {
+  const clean: VoicePresetItem = { ...item, custom: true };
+  const next = [clean, ...readStorage().filter((p) => p.id !== clean.id)].slice(0, 24);
+  writeStorage(next);
+  return clean;
+}
+
+export function removeCustomVoicePreset(id: string): void {
+  const cur = readStorage();
+  const next = cur.filter((p) => p.id !== id);
+  if (next.length !== cur.length) writeStorage(next);
+}
+
+export function subscribeCustomVoices(fn: () => void): () => void {
+  customListeners.add(fn);
+  return () => customListeners.delete(fn);
+}
+
 export function voicePresetById(id: string): VoicePresetItem | undefined {
-  return CLONED_VOICE_PRESETS.find((p) => p.id === id);
+  return CLONED_VOICE_PRESETS.find((p) => p.id === id) ?? readStorage().find((p) => p.id === id);
+}
+
+/** Parse a local `.voice.json` VoiceProfile file into a custom VoicePresetItem (works 100% offline). */
+export function parseVoiceProfileJson(raw: string, fallbackName = "Imported"): VoicePresetItem {
+  const obj = JSON.parse(raw) as Record<string, unknown>;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Error("Invalid VoiceProfile JSON");
+  }
+  const baseRaw = String(obj.base ?? "female").toLowerCase();
+  const body: BodyName = baseRaw === "male" ? "male" : baseRaw === "child" ? "child" : "female";
+  const f0Hz = typeof obj.f0Hz === "number" && Number.isFinite(obj.f0Hz) ? obj.f0Hz : body === "male" ? 118 : 195;
+  const accent = typeof obj.accent === "number" && Number.isFinite(obj.accent) ? obj.accent : 0.22;
+  const rawName = (typeof obj.name === "string" && obj.name.trim()) || fallbackName.replace(/\.voice\.json$|\.json$/i, "") || "Imported";
+  const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "voice";
+  return {
+    id: `custom_${slug}_${Date.now() % 100000}`,
+    label: `${rawName} · ${body[0].toUpperCase()} ~${Math.round(f0Hz)} Hz`,
+    body,
+    f0Hz,
+    accent,
+    profile: obj as VoiceProfile,
+    custom: true,
+  };
+}
+
+export interface CloneAudioOptions {
+  filename?: string;
+  mode?: "fast" | "refine";
+  sex?: "auto" | "male" | "female";
+  name?: string;
+}
+
+export interface CloneAudioResult {
+  preset: VoicePresetItem;
+  durationSec: number;
+  elapsedSec: number;
+  mode: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/** Invert a reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
+export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions = {}): Promise<CloneAudioResult> {
+  const buf = new Uint8Array(await audio.arrayBuffer());
+  const audioBase64 = bytesToBase64(buf);
+  const res = await fetch("/api/voice-clone/clone", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      audioBase64,
+      filename: opts.filename ?? "voice.wav",
+      mode: opts.mode ?? "fast",
+      sex: opts.sex ?? "auto",
+      name: opts.name ?? "",
+    }),
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // fall through to status error
+  }
+  if (!res.ok || !data.ok || !data.profile) {
+    const msg = typeof data.error === "string" ? data.error : `Voice clone server unavailable (HTTP ${res.status})`;
+    throw new Error(msg);
+  }
+  const bodyRaw = String(data.body ?? "female").toLowerCase();
+  const body: BodyName = bodyRaw === "male" ? "male" : bodyRaw === "child" ? "child" : "female";
+  const preset: VoicePresetItem = {
+    id: String(data.id ?? `custom_${Date.now()}`),
+    label: String(data.label ?? "Custom Voice"),
+    body,
+    f0Hz: Number(data.f0Hz ?? (body === "male" ? 118 : 195)),
+    accent: Number(data.accent ?? 0.22),
+    profile: data.profile as VoiceProfile,
+    custom: true,
+  };
+  return {
+    preset,
+    durationSec: Number(data.durationSec ?? 0),
+    elapsedSec: Number(data.elapsedSec ?? 0),
+    mode: String(data.mode ?? opts.mode ?? "fast"),
+  };
 }
