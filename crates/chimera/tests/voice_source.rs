@@ -373,3 +373,76 @@ fn spoken_nasal_murmur_is_not_choked_relative_to_vowel() {
         assert!(rel_db > -14.0, "{body} /n/ is hyponasally choked ({rel_db:.1} dB re /ɑ/)");
     }
 }
+
+#[test]
+fn spoken_female_hf_rolloff_crest_and_fossa_hold() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    let mut v = HumanVoice::new(48000.0, BODY_FEMALE, 2);
+    let base_fossa_len = v.airway.net.tube_length[v.airway.fossa.index];
+    v.set_spoken_english(true);
+    let spoken_fossa_len = v.airway.net.tube_length[v.airway.fossa.index];
+    assert!(
+        spoken_fossa_len < base_fossa_len * 0.85,
+        "spoken female piriform fossa should shorten anatomically ({spoken_fossa_len:.3} vs {base_fossa_len:.3})"
+    );
+    v.set_spoken_english(false);
+    assert!(
+        (v.airway.net.tube_length[v.airway.fossa.index] - base_fossa_len).abs() < 1e-12,
+        "set_spoken_english(false) must restore female piriform fossa length"
+    );
+
+    // Render a spoken female vowel and check physiological GCI crest + clean >13 kHz rolloff
+    // (Flanagan dU_L/dt + 4-pole Kolmogorov turbulence + 1.58x LF accelerating mucosal closure).
+    let mix: BodyMix = "female".into();
+    let plan = plan_utterance(
+        &tokenize_ipa("hˈɑ"),
+        &PlanOptions { body: mix, t0: 0.05, f0: Some(195.0), rate: Some(0.86), english_speech: true, ..Default::default() },
+    );
+    v.set_spoken_english(true);
+    v.set_source(&SourcePatch::f0(195.0));
+    v.schedule(&plan.gestures);
+    let mut out = vec![0.0f32; (48000.0 * (plan.end + 0.10)).round() as usize];
+    for c in out.chunks_mut(128) {
+        v.render(c);
+    }
+    let v_seg = plan.segments.iter().find(|s| s.kind == "vowel").expect("vowel segment");
+    let i0 = ((v_seg.t0 + 0.03) * 48000.0) as usize;
+    let i1 = (i0 + 4096).min(out.len());
+    let seg = &out[i0..i1];
+    let rms = (seg.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / seg.len() as f64).sqrt();
+    let peak = seg.iter().fold(0.0f64, |m, &x| m.max((x as f64).abs()));
+    let crest_db = 20.0 * (peak / rms.max(1e-12)).log10();
+    assert!(crest_db > 7.5, "spoken female vowel crest {crest_db:.2} dB should stay crisp (>7.5 dB)");
+
+    // Measure 80-500 Hz vs 13-20 kHz DFT power on the steady vowel window (Hann-windowed).
+    let n = 1024usize.min(seg.len());
+    let mut e_lo = 0.0f64;
+    let mut e_hi = 0.0f64;
+    let two_pi = 2.0 * std::f64::consts::PI;
+    for k in 1..(n / 2) {
+        let freq = k as f64 * 48000.0 / n as f64;
+        if !(80.0..=500.0).contains(&freq) && !(13000.0..=20000.0).contains(&freq) {
+            continue;
+        }
+        let mut re = 0.0;
+        let mut im = 0.0;
+        for (j, &s) in seg[..n].iter().enumerate() {
+            let w = 0.5 - 0.5 * (two_pi * j as f64 / n as f64).cos();
+            let ang = two_pi * (k * j) as f64 / n as f64;
+            let x = s as f64 * w;
+            re += x * ang.cos();
+            im -= x * ang.sin();
+        }
+        let p = re * re + im * im;
+        if freq <= 500.0 {
+            e_lo += p;
+        } else {
+            e_hi += p;
+        }
+    }
+    let hf_rel_db = 10.0 * (e_hi / e_lo.max(1e-24)).log10();
+    assert!(hf_rel_db < -42.0, "spoken female vowel 13-20 kHz ({hf_rel_db:.1} dB re 80-500 Hz) must stay cleanly rolled off");
+}

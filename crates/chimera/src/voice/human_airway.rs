@@ -582,16 +582,28 @@ impl HumanAirway {
             self.net.set_port_target(self.sphenoid_port, SPOKEN_SPHENOID_PORT_AREA * k2);
             self.net.set_thermal_loss(SPOKEN_THERMAL_G, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
             self.net.set_tube_wall_radiation(self.trachea, SPOKEN_TRACHEA_RAD);
+            self.net.set_flanagan_rad_out(true);
             let w = 2.0 * PI * SPOKEN_MUCOSA_HZ;
             let m = SPOKEN_MUCOSA_Q * SPOKEN_MUCOSA_R / w;
             let k = m * w * w;
             self.net.set_mucosa(&[self.pharynx], m, SPOKEN_MUCOSA_R, k);
+            // Adult female/child piriform fossa is anatomically shallower (~1.45 cm vs 2.0 cm male,
+            // Dang & Honda 1997), placing its antiresonance near ~4.8 kHz above female F4 (~3.9 kHz)
+            // instead of notching F4 at 3.8 kHz.
+            if self.body.open_phase >= 0.02 {
+                let flen = js_max(self.fossa_len_base * 0.80, self.fossa.n as f64 * self.dx_stable);
+                self.net.set_tube_length(self.fossa, flen);
+            }
         } else {
             self.net.set_branch_active(self.vallecula_port, false);
             self.net.set_branch_active(self.sphenoid_port, false);
             self.net.set_thermal_loss(0.0, 0.0, &[]);
             self.net.set_tube_wall_radiation(self.trachea, 0.0);
+            self.net.set_flanagan_rad_out(false);
             self.net.set_mucosa(&[], 0.0, 0.0, 0.0);
+            if self.body.open_phase >= 0.02 {
+                self.net.set_tube_length(self.fossa, self.fossa_len_base);
+            }
         }
     }
 
@@ -1299,7 +1311,12 @@ impl HumanAirway {
                         let v_jet = self.net.u[src as usize].abs() / a_jet;
                         let d_jet = 2.0 * sqrt(a_jet / PI);
                         let eddy = js_max(d_jet, JET_SPREAD * (f.teeth_s - s_min));
-                        let top = TEETH_STROUHAL * (v_jet * d_jet / (eddy * eddy));
+                        let mut top = TEETH_STROUHAL * (v_jet * d_jet / (eddy * eddy));
+                        if self.spoken_noise {
+                            // Finite incisor-edge vortex scale caps sibilant turbulence near ~10.8 kHz
+                            // so narrow female jets do not push white hiss up into 14–22 kHz.
+                            top = js_min(top, 10800.0);
+                        }
                         // Anchor /s/ (about 10.5 kHz) at 0 dB. The extra √(10.5 kHz / f_top) — the
                         // kept teethRadExp of 0.5 — stops a slower jet (/ʃ/, a stop burst) being
                         // diluted by a band the lips then radiate harder (experiment 200).

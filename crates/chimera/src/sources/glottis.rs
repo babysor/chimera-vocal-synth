@@ -448,7 +448,11 @@ impl ParametricGlottis {
         if tc != 0.0 {
             sharp = clamp(sharp + 0.24 * tc, 0.24, 0.96);
         }
-        let slope_end = 0.5 * PI * sharp;
+        // Accelerating mucosal-wave closing edge (Titze 1988 / LF model): area stays fuller
+        // early in closing (preserving warm H1-H2) then accelerates 1.58x into vocal-fold collision
+        // for a crisp physiological GCI excitation impulse.
+        const CLOSE_ACCEL: f64 = 0.58;
+        let slope_end = 0.5 * PI * sharp * (1.0 + CLOSE_ACCEL);
 
         // Convert physical zipper closure duration (ms) & contact fillet (ms) into phase units via f0
         // so the spectral rolloff knee f_c ≈ 0.44 / zip_ms stays invariant across Male 85–130 Hz & Female 165–220 Hz!
@@ -518,7 +522,8 @@ impl ParametricGlottis {
             } else {
                 let u = (ph - tp) * self.zip_inv_tc[i];
                 let raw = if u <= 1.0 {
-                    one_m_sharp * (0.5 + 0.5 * cos(PI * u)) + sharp * cos(0.5 * PI * u)
+                    let ua = u * (0.42 + 0.58 * u);
+                    one_m_sharp * (0.5 + 0.5 * cos(PI * ua)) + sharp * cos(0.5 * PI * ua)
                 } else {
                     js_max(-2.0, -slope_end * (u - 1.0))
                 };

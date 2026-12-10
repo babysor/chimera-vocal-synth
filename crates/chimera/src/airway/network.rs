@@ -227,7 +227,10 @@ pub struct NoiseSource {
     hp: f64,
     lp1: f64,
     lp2: f64,
+    lp3: f64,
+    lp4: f64,
     lp_coef: f64,
+    lp4_coef: f64,
     hp_coef: f64,
     /// last amplitude (telemetry)
     pub level: f64,
@@ -363,6 +366,9 @@ pub struct AirwayNetwork {
     lip_rad_scale: f64,
     /// Flanagan lip-baffle inertance multiplier (`1.0` = geometric default, bit-identical).
     lip_rad_baffle: f64,
+    /// When true, radiate physical Flanagan far-field pressure `dU_L/dt = p_lip / L_r`
+    /// (`jω/(1 + jω/ω_r) · U_rad`) instead of unbounded `d(U_L + U_R)/dt` on the lip radiator.
+    flanagan_rad_out: bool,
     /// Nostril radiator (-1 until spoken English names it). Scale 1 and a zero
     /// low-pass coefficient leave that radiator on the geometric, unfiltered path.
     nose_rad: i32,
@@ -404,7 +410,10 @@ pub struct AirwayNetwork {
     sheen_hp: f64,
     sheen_lp1: f64,
     sheen_lp2: f64,
+    sheen_lp3: f64,
+    sheen_lp4: f64,
     sheen_lp_coef: f64,
+    sheen_lp4_coef: f64,
     sheen_hp_coef: f64,
     sheen_rng: Rng,
     /// Optional sub-2 kHz flow-modulated open-phase glottal jet aspiration (0 = off, bit-identical).
@@ -522,6 +531,7 @@ impl AirwayNetwork {
             lip_rad: -1,
             lip_rad_scale: 1.0,
             lip_rad_baffle: 1.0,
+            flanagan_rad_out: false,
             nose_rad: -1,
             nose_rad_scale: 1.0,
             nose_lp_coef: 0.0,
@@ -546,7 +556,10 @@ impl AirwayNetwork {
             sheen_hp: 0.0,
             sheen_lp1: 0.0,
             sheen_lp2: 0.0,
+            sheen_lp3: 0.0,
+            sheen_lp4: 0.0,
             sheen_lp_coef: 0.0,
+            sheen_lp4_coef: 0.0,
             sheen_hp_coef: 0.0,
             sheen_rng: Rng::new(0x5eed_2342),
             asp_low_gain: 0.0,
@@ -572,8 +585,9 @@ impl AirwayNetwork {
     pub fn configure_sheen(&mut self, fwd: usize, glottis: usize) {
         self.sheen_fwd = fwd as i32;
         self.sheen_glottis = glottis as i32;
-        // Mid band 1.5–4.5 kHz: inter-harmonic air, not the broadband hiss of a wide jet.
+        // Mid band 1.5–4.5 kHz (legacy 2-pole) or smooth 4-pole Kolmogorov air (~4.5 kHz spoken).
         self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * 4500.0) / self.fs);
+        self.sheen_lp4_coef = 1.0 - exp((-2.0 * PI * js_min(4500.0 * 1.48, 0.44 * self.fs)) / self.fs);
         self.sheen_hp_coef = exp((-2.0 * PI * 1500.0) / self.fs);
         // Sub-2 kHz glottal jet aspiration (320–1650 Hz): modulates low-mid HNR naturally.
         self.asp_hp_coef = exp((-2.0 * PI * 320.0) / self.fs);
@@ -590,6 +604,8 @@ impl AirwayNetwork {
                 self.sheen_hp = 0.0;
                 self.sheen_lp1 = 0.0;
                 self.sheen_lp2 = 0.0;
+                self.sheen_lp3 = 0.0;
+                self.sheen_lp4 = 0.0;
             }
         }
     }
@@ -602,6 +618,8 @@ impl AirwayNetwork {
             self.sheen_hp = 0.0;
             self.sheen_lp1 = 0.0;
             self.sheen_lp2 = 0.0;
+            self.sheen_lp3 = 0.0;
+            self.sheen_lp4 = 0.0;
         }
     }
 
@@ -611,6 +629,7 @@ impl AirwayNetwork {
         let hp_hz = 1500.0 * s;
         let lp_hz = clamp(4500.0 * s, hp_hz + 600.0, 0.42 * self.fs);
         self.sheen_lp_coef = 1.0 - exp((-2.0 * PI * lp_hz) / self.fs);
+        self.sheen_lp4_coef = 1.0 - exp((-2.0 * PI * js_min(lp_hz * 1.48, 0.44 * self.fs)) / self.fs);
         self.sheen_hp_coef = exp((-2.0 * PI * hp_hz) / self.fs);
         let s_lo = clamp(s, 0.70, 1.45);
         let hp_lo = 320.0 * s_lo;
@@ -876,6 +895,11 @@ impl AirwayNetwork {
     /// Flanagan lip-baffle inertance multiplier (`1.0` = unmodified Flanagan radiation).
     pub fn set_lip_radiation_baffle(&mut self, baffle: f64) {
         self.lip_rad_baffle = clamp(baffle, 0.45, 2.20);
+    }
+
+    /// Enable physical Flanagan far-field pressure `p_lip / L_r = dU_L/dt` on the lip radiator.
+    pub fn set_flanagan_rad_out(&mut self, on: bool) {
+        self.flanagan_rad_out = on;
     }
 
     /// Nostril aperture and a one-pole on that radiator's flow.
@@ -1295,8 +1319,8 @@ impl AirwayNetwork {
         let per_node = [&self.p, &self.wall_v, &self.wall_y, &self.vol_src1, &self.vol_src2, &self.th_p, &self.muc_y, &self.muc_v];
         let per_branch = [&self.u, &self.mom, &self.rad_ul, &self.rad_u];
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
-        let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
-        let sheen = [self.sheen_hp, self.sheen_lp1, self.sheen_lp2].iter().filter(|x| is_denormal(**x)).count();
+        let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.lp3, s.lp4, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
+        let sheen = [self.sheen_hp, self.sheen_lp1, self.sheen_lp2, self.sheen_lp3, self.sheen_lp4].iter().filter(|x| is_denormal(**x)).count();
         arrays + noise + sheen + is_denormal(self.rad_prev_total) as usize + is_denormal(self.nose_lp) as usize
     }
 
@@ -1333,11 +1357,15 @@ impl AirwayNetwork {
             tiny(&mut s.hp);
             tiny(&mut s.lp1);
             tiny(&mut s.lp2);
+            tiny(&mut s.lp3);
+            tiny(&mut s.lp4);
             tiny(&mut s.level);
         }
         tiny(&mut self.sheen_hp);
         tiny(&mut self.sheen_lp1);
         tiny(&mut self.sheen_lp2);
+        tiny(&mut self.sheen_lp3);
+        tiny(&mut self.sheen_lp4);
         tiny(&mut self.nose_lp);
     }
 
@@ -1357,7 +1385,10 @@ impl AirwayNetwork {
                 hp: prev.map_or(0.0, |p| p.hp),
                 lp1: prev.map_or(0.0, |p| p.lp1),
                 lp2: prev.map_or(0.0, |p| p.lp2),
+                lp3: prev.map_or(0.0, |p| p.lp3),
+                lp4: prev.map_or(0.0, |p| p.lp4),
                 lp_coef: 1.0 - exp((-2.0 * PI * s.lowpass_hz) / self.fs),
+                lp4_coef: 1.0 - exp((-2.0 * PI * js_min(s.lowpass_hz * 1.48, 0.44 * self.fs)) / self.fs),
                 hp_coef: exp((-2.0 * PI * s.highpass_hz) / self.fs),
                 level: 0.0,
             });
@@ -1676,6 +1707,7 @@ impl AirwayNetwork {
         // 5) nodes (radiation loads handled semi-implicitly)
         let t2 = t * t;
         let mut rad_total = wall_rad_sum;
+        let mut rad_direct = 0.0;
         let cl = self.closed_area;
         for k in 0..n {
             if self.fixed[k] {
@@ -1707,10 +1739,15 @@ impl AirwayNetwork {
                 if rr >= 0 {
                     let idx = rr as usize;
                     // sealed aperture: let the radiated flow die away smoothly (no derivative step)
-                    self.rad_ul[idx] *= 0.995;
+                    let ul_old = self.rad_ul[idx];
+                    self.rad_ul[idx] = ul_old * 0.995;
                     self.rad_u[idx] = self.rad_ul[idx];
                     let flow = self.rad_ul[idx];
-                    rad_total += self.nasal_radiated(rr, flow);
+                    if self.flanagan_rad_out && rr == self.lip_rad {
+                        rad_direct += (flow - ul_old) * inv_t;
+                    } else {
+                        rad_total += self.nasal_radiated(rr, flow);
+                    }
                 }
                 continue;
             }
@@ -1786,10 +1823,14 @@ impl AirwayNetwork {
                 self.rad_ul[r] = ul;
                 let ur = 0.5 * (ul_prev + ul) + g * (p_new + p_old);
                 self.rad_u[r] = ur;
-                rad_total += self.nasal_radiated(rad_i, ur);
+                if self.flanagan_rad_out && rad_i == self.lip_rad {
+                    rad_direct += (0.5 * (p_old + p_new)) / lr;
+                } else {
+                    rad_total += self.nasal_radiated(rad_i, ur);
+                }
             }
         }
-        let out = (rad_total - self.rad_prev_total) * inv_t;
+        let out = (rad_total - self.rad_prev_total) * inv_t + rad_direct;
         self.rad_prev_total = rad_total;
         self.out = out;
         out
@@ -1805,21 +1846,40 @@ impl AirwayNetwork {
         let area = self.port_area[self.sheen_glottis as usize];
         let scale = sqrt(self.fs / 96000.0);
         if self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 {
-            let closed = 1.0 - smoothstep(0.004, 0.030, area);
-            // A small open-phase floor fills the gaps between harmonics; the closed phase carries the rest.
-            let gate = 0.20 + 0.80 * closed;
+            let gate = if self.flanagan_rad_out {
+                // Physical pitch-synchronous glottal-jet shear aspiration (Re^2 ∝ (|U|/√A)^2):
+                // peaks during high-velocity open & closing phases instead of filling the closed-phase valley.
+                let u_abs = self.u[self.sheen_glottis as usize].abs();
+                let re_proxy = u_abs / sqrt(js_max(area, 0.006));
+                let jet = smoothstep(140.0, 820.0, re_proxy);
+                0.06 + 1.25 * jet * jet
+            } else {
+                let closed = 1.0 - smoothstep(0.004, 0.030, area);
+                // A small open-phase floor fills the gaps between harmonics; the closed phase carries the rest.
+                0.20 + 0.80 * closed
+            };
             let w = self.sheen_rng.bipolar() * 1.732;
             self.sheen_hp += (1.0 - self.sheen_hp_coef) * (w - self.sheen_hp);
             let hp_out = w - self.sheen_hp;
-            self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
-            self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
+            let sheen_filt = if self.flanagan_rad_out {
+                let c = self.sheen_lp4_coef;
+                self.sheen_lp1 += c * (hp_out - self.sheen_lp1);
+                self.sheen_lp2 += c * (self.sheen_lp1 - self.sheen_lp2);
+                self.sheen_lp3 += c * (self.sheen_lp2 - self.sheen_lp3);
+                self.sheen_lp4 += c * (self.sheen_lp3 - self.sheen_lp4);
+                self.sheen_lp4
+            } else {
+                self.sheen_lp1 += self.sheen_lp_coef * (hp_out - self.sheen_lp1);
+                self.sheen_lp2 += self.sheen_lp_coef * (self.sheen_lp1 - self.sheen_lp2);
+                self.sheen_lp2
+            };
             if self.sheen_open_gain > 0.0 {
                 let open = smoothstep(0.008, 0.055, area);
                 let flow_w = smoothstep(15.0, 140.0, self.u[self.sheen_glottis as usize].abs());
                 let amp = self.sheen_gain * gate + self.sheen_open_gain * open * flow_w;
-                self.psrc[self.sheen_fwd as usize] += amp * scale * self.sheen_lp2;
+                self.psrc[self.sheen_fwd as usize] += amp * scale * sheen_filt;
             } else {
-                self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * self.sheen_lp2;
+                self.psrc[self.sheen_fwd as usize] += self.sheen_gain * scale * gate * sheen_filt;
             }
         }
         if self.asp_low_gain > 0.0 {
@@ -1857,13 +1917,25 @@ impl AirwayNetwork {
             let w = self.rng.bipolar() * 1.732;
             s.hp += (1.0 - s.hp_coef) * (w - s.hp); // s.hp holds a low-passed copy
             let hp_out = w - s.hp;
-            s.lp1 += s.lp_coef * (hp_out - s.lp1);
-            s.lp2 += s.lp_coef * (s.lp1 - s.lp2);
+            let filt = if self.flanagan_rad_out {
+                // 4th-order Kolmogorov turbulent viscous-dissipation rolloff (-24 dB/oct above cutoff,
+                // -3 dB corner matched to legacy 2-pole via 1.48x pole scaling, smooth natural rolloff).
+                let c = s.lp4_coef;
+                s.lp1 += c * (hp_out - s.lp1);
+                s.lp2 += c * (s.lp1 - s.lp2);
+                s.lp3 += c * (s.lp2 - s.lp3);
+                s.lp4 += c * (s.lp3 - s.lp4);
+                s.lp4
+            } else {
+                s.lp1 += s.lp_coef * (hp_out - s.lp1);
+                s.lp2 += s.lp_coef * (s.lp1 - s.lp2);
+                s.lp2
+            };
             s.level = amp;
             if amp == 0.0 {
                 continue;
             }
-            let v = amp * s.lp2;
+            let v = amp * filt;
             if u >= 0.0 {
                 self.psrc[s.fwd] += v;
             } else {
