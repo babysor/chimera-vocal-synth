@@ -1505,18 +1505,27 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             (times[i].t0, r_in)
         };
         let mut vowel_targets = artic_targets(segs[i].vowel.as_ref().unwrap());
-        // An intervocalic /s/ keeps its tongue groove into GOAT or stressed GOOSE.
+        // An intervocalic or post-nasal/post-liquid /s z/ keeps its tongue groove into GOAT or stressed GOOSE.
         // The acoustic release lags the planned segment boundary by about 25 ms. Reaching the
-        // fully rounded outlet sooner pulls the noise peak down more than a kilohertz in both bodies.
+        // fully rounded outlet sooner pulls the noise peak down more than a kilohertz in both bodies
+        // (and on /n z # oʊ/ like "runs over", premature rounding drops /z/ to ~2.9 kHz like /ʃ/).
         let goat = segs[i].ipa == "o\u{0320}"
             && segs.get(i + 1).is_some_and(|next| next.glide_from && next.ipa == "u\u{031F}");
         let goose = segs[i].ipa == "u\u{031F}" && segs[i].stress == Some(1) && !segs[i].glide_from;
-        let rounded_after_s = spoken && o.english_speech && !o.ipa_input && o.open_end != Some(true)
-            && i >= 2 && (goat || goose) && segs[i - 1].ipa == "s"
-            && matches!(base_of(segs[i - 2].ipa), "i" | "ɪ" | "e" | "ɛ" | "æ" | "a" | "ɑ" | "ʌ" | "ə" | "ɐ")
+        let prev_is_s = i >= 2 && segs[i - 1].ipa == "s";
+        let prev_is_z = i >= 2 && segs[i - 1].ipa == "z";
+        let sibilant_left_ok = i >= 2
+            && ((prev_is_s
+                && (matches!(base_of(segs[i - 2].ipa), "i" | "ɪ" | "e" | "ɛ" | "æ" | "a" | "ɑ" | "ʌ" | "ə" | "ɐ")
+                    || matches!(base_of(segs[i - 2].ipa), "m" | "n" | "ŋ")))
+                || (prev_is_z
+                    && (segs[i - 2].vowel.is_some()
+                        || matches!(base_of(segs[i - 2].ipa), "m" | "n" | "ŋ" | "l" | "ɫ" | "ɹ"))));
+        let rounded_after_sibilant = spoken && o.english_speech && !o.ipa_input && o.open_end != Some(true)
+            && (goat || goose) && sibilant_left_ok
             && o.overlap.is_none() && o.phone_overlap.as_ref().is_none_or(|m| !m.contains_key(segs[i].ipa))
             && segs[i].glide.is_none() && !segs[i - 1].short_ramp.unwrap_or(false);
-        if rounded_after_s {
+        if rounded_after_sibilant {
             let mut lips = Targets::default();
             for key in [ArticKey::LipAp, ArticKey::LipWidth, ArticKey::LipProt] {
                 if let Some(value) = vowel_targets.get(key) {
@@ -1525,19 +1534,25 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 }
             }
             let onset = hold0 + js_min(0.025, (times[i].t1 - hold0) * 0.5);
-            gestures.push(Gesture::new(onset, times[i].t1, js_min(hold_in, 0.045), r_out, 1.0, lips).label(if goose { "GOOSE lips after s" } else { "GOAT lips after s" }));
+            let label = match (goose, prev_is_z) {
+                (true, false) => "GOOSE lips after s",
+                (false, false) => "GOAT lips after s",
+                (true, true) => "GOOSE lips after z",
+                (false, true) => "GOAT lips after z",
+            };
+            gestures.push(Gesture::new(onset, times[i].t1, js_min(hold_in, 0.045), r_out, 1.0, lips).label(label));
         }
         gestures.push(Gesture::new(hold0, times[i].t1, hold_in, r_out, 1.0, vowel_targets).label(segs[i].ipa));
         // Vowel-inherent spectral change (VISC) for long connected English monophthongs:
         // prevents >85 ms vowels from freezing on a flat synthetic boxcar while keeping the
         // calibrated nucleus target intact across the core. Typed IPA, singing, live notes,
-        // citation words, diphthongs, and s-rounded GOOSE/GOAT stay untouched.
+        // citation words, diphthongs, and s/z-rounded GOOSE/GOAT stay untouched.
         if connected_en
             && !o.ipa_input
             && o.open_end != Some(true)
             && !segs[i].glide_from
             && !(i + 1 < segs.len() && segs[i + 1].glide_from)
-            && !rounded_after_s
+            && !rounded_after_sibilant
             && let Some(sch) = lax_schwa.as_ref()
         {
             let vdur = times[i].t1 - times[i].t0;
@@ -1865,19 +1880,36 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             Manner::Fricative | Manner::Approximant | Manner::Lateral => {
                 let mut a = t0;
                 let mut b = t1;
+                let after_word_final_rhotic = reading_english
+                    && connected_en
+                    && !o.ipa_input
+                    && o.open_end != Some(true)
+                    && def.ipa == "ɹ"
+                    && prev_seg.is_some_and(|p| p.word_end && (p.ipa == "ɹ" || matches!(base_of(p.ipa), "ɝ" | "ɚ")));
+                let before_word_initial_r = reading_english
+                    && connected_en
+                    && !o.ipa_input
+                    && o.open_end != Some(true)
+                    && def.ipa == "ɹ"
+                    && s.word_end
+                    && segs.get(i + 1).is_some_and(|n| n.ipa == "ɹ");
                 if spoken && o.english_speech && def.ipa == "ɹ" {
-                    let early_r = if reading_english && prev_seg.is_some_and(|p| p.vowel.is_some()) {
+                    let early_r = if after_word_final_rhotic {
+                        0.0
+                    } else if reading_english && prev_seg.is_some_and(|p| p.vowel.is_some()) {
                         let pd = times[i - 1].t1 - times[i - 1].t0;
                         if pd < 0.070 { js_max(0.0, js_min(0.018, pd - 0.045)) } else { 0.018 }
                     } else {
                         0.018
                     };
                     a = t0 - early_r;
-                    if next_vowel {
-                        // After a rhotic nucleus ("every", "memory"), release earlier so F2 rises
-                        // and F3 recovers into a clear non-rhotic /i/ instead of syllabic ER.
+                    if before_word_initial_r {
+                        b = js_max(t0 + 0.015, t1 - 0.012);
+                    } else if next_vowel {
+                        // After a rhotic nucleus ("every", "memory") or a cross-word rhotic boundary
+                        // ("clear river", "river runs"), release earlier so F2 rises into the vowel.
                         let after_er = prev_seg.is_some_and(|p| p.ipa.starts_with('ɝ') || p.ipa.starts_with('ɚ'));
-                        let early = if after_er { 0.032 } else { 0.020 };
+                        let early = if after_er { 0.032 } else if after_word_final_rhotic { 0.025 } else { 0.020 };
                         b = js_max(t0 + 0.015, t1 - early);
                     }
                 }
@@ -1926,8 +1958,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     && prev_seg.is_some_and(|p| p.vowel.is_some() || p.def.as_ref().is_some_and(|d| matches!(d.manner, Manner::Approximant | Manner::Nasal)))
                 {
                     // Same 10 Hz tuck as /f/: from a vowel it is still at the voice-bar
-                    // aperture halfway through /v/ ("every"). Land it 20 ms early.
-                    a = js_max(times[i - 1].t0 + 0.02, t0 - 0.020);
+                    // aperture halfway through /v/ ("every"). Land it 20 ms early, except after
+                    // a short same-word stressed vowel (<95 ms, e.g. "river") where 20 ms eats the nucleus.
+                    let lead = if reading_english
+                        && prev_seg.is_some_and(|p| p.vowel.is_some() && !p.word_end && p.stress.unwrap_or(0) > 0)
+                    {
+                        let prev_dur = times[i - 1].t1 - times[i - 1].t0;
+                        if prev_dur < 0.095 {
+                            (prev_dur - 0.072).clamp(0.006, 0.020)
+                        } else {
+                            0.020
+                        }
+                    } else {
+                        0.020
+                    };
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - lead);
                     fric_speed = 1.45;
                 }
                 // /j/ after /v/ ("view"): the glide's 24 ms early start plus its 30 ms ramp
@@ -2012,6 +2057,23 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     if next_bilabial && !same_word_m {
                         gestures.push(
                             Gesture::new(t0, t1, 0.018, 0.012, R_OPEN_LIP_STRENGTH, one(ArticKey::LipAp, R_OPEN_LIP)).label("ɹ-open"),
+                        );
+                    }
+                    if after_word_final_rhotic {
+                        let r_end = t0 + js_min(0.045, 0.65 * dur);
+                        let mut reartic = Targets::default();
+                        reartic.set(ArticKey::LipAp, 0.34);
+                        reartic.set(ArticKey::LipProt, 1.05);
+                        reartic.set(ArticKey::LipWidth, 0.16);
+                        reartic.set(ArticKey::TtX, 5.20);
+                        reartic.set(ArticKey::TtY, 9.52);
+                        reartic.set(ArticKey::TtCurl, 1.0);
+                        reartic.set(ArticKey::Root, -0.95);
+                        gestures.push(
+                            Gesture::new(t0, r_end, 0.014, 0.018, 28.0, reartic).label("r-onset-reartic"),
+                        );
+                        gestures.push(
+                            Gesture::new(t0 - 0.004, js_min(t0 + 0.024, t1), 0.016, 0.022, 2.8, one(ControlKey::BREATH, 0.45)).label("r-onset-dip"),
                         );
                     }
                 }

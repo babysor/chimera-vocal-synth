@@ -4012,3 +4012,213 @@ fn connected_english_reading_adds_velar_nasal_coarticulation() {
     let cite_plan = plan_for("man", read_opts);
     assert!(!cite_plan.gestures.iter().any(|g| matches!(g.label_str(), "velum-ant" | "velum-car")), "single-word citation must not emit velum coartic");
 }
+
+#[test]
+fn goat_and_goose_delay_lips_after_z_and_nasal_sibilants() {
+    use chimera::anatomy::human::ArticKey::{Epilarynx, LipAp, LipProt, LipWidth, TbX};
+    use chimera::anatomy::human::{ArticPatch, BodyMix};
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance};
+    use chimera::voice::human_voice::{HumanVoice, SourcePatch};
+
+    const FS: f64 = 48000.0;
+    let g = g2p();
+    let plan_all = |text: &str, opts: &PlanOptions| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, opts)
+    };
+
+    for body in ["male", "female"] {
+        let opts = PlanOptions { body: body.into(), t0: 0.08, english_speech: true, rate: Some(0.86), ..Default::default() };
+
+        // "runs over" and "goes over" emit "GOAT lips after z" and move lip targets off o̠.
+        for text in ["The bright, clear river runs over there!", "It goes over."] {
+            let p = plan_all(text, &opts);
+            let lips = p.gestures.iter().find(|g| g.label_str() == "GOAT lips after z").unwrap_or_else(|| panic!("{body}: {text} missing GOAT lips after z"));
+            let vowel = p.gestures.iter().find(|g| g.label_str() == "o\u{0320}" && (g.t1 - lips.t1).abs() < 1e-6).expect("matching o̠ gesture");
+            assert!(vowel.targets.has(TbX) && !lips.targets.has(TbX));
+            for key in [LipAp, LipProt, LipWidth] {
+                assert!(lips.targets.has(key) && !vowel.targets.has(key));
+            }
+            assert!(lips.t0 - vowel.t0 > 0.014 && lips.t0 - vowel.t0 <= 0.025001, "{body}: {text} dt={:.4}", lips.t0 - vowel.t0);
+        }
+
+        // Post-nasal /s/ and post-vowel /z/ variants.
+        assert!(plan_all("Once over.", &opts).gestures.iter().any(|g| g.label_str() == "GOAT lips after s"));
+        assert!(plan_all("A man soon left.", &opts).gestures.iter().any(|g| g.label_str() == "GOOSE lips after s"));
+        assert!(plan_all("They zoom.", &opts).gestures.iter().any(|g| g.label_str() == "GOOSE lips after z"));
+
+        // Acoustic check on "The bright, clear river runs over there!": /z/ core spectral peak > 4500 Hz.
+        let p = plan_all("The bright, clear river runs over there!", &opts);
+        let z_seg = p.segments.iter().find(|s| s.ipa == "z").expect("/z/ in runs");
+        let f0 = if body == "female" { 168.0 } else { 84.5 };
+        let mix: BodyMix = body.into();
+        let mut voice = HumanVoice::new(FS, mix.body(), 2);
+        voice.set_spoken_english(true);
+        voice.set_source(&SourcePatch { f0: Some(f0), breathiness: Some(0.08), ..Default::default() });
+        let mut rest = ArticPatch::default();
+        rest.set(Epilarynx, 0.8);
+        voice.set_articulation(&rest, None);
+        voice.artic.snap(&rest);
+        let x = voice.artic.x;
+        voice.airway.apply(&x, 0.0);
+        voice.airway.net.snap_to_targets();
+        voice.schedule(&p.gestures);
+        let n_samp = (FS * (p.end + 0.15)).round() as usize;
+        let mut pcm = vec![0.0f32; n_samp];
+        for chunk in pcm.chunks_mut(128) {
+            voice.render(chunk);
+        }
+        let i0 = ((z_seg.t0 + 0.030) * FS) as usize;
+        let i1 = ((z_seg.t1 - 0.010) * FS) as usize;
+        let seg = &pcm[i0.min(pcm.len())..i1.min(pcm.len())];
+        let n = seg.len().max(64);
+        let win: Vec<f64> = seg
+            .iter()
+            .enumerate()
+            .map(|(k, &s)| s as f64 * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * k as f64 / n as f64).cos()))
+            .collect();
+        let mut best_f = 0.0;
+        let mut best_p = -1.0;
+        for k in 1..n / 2 {
+            let freq = k as f64 * FS / n as f64;
+            if freq < 1500.0 {
+                continue;
+            }
+            if freq > 10000.0 {
+                break;
+            }
+            let mut rr = 0.0;
+            let mut ii = 0.0;
+            for (idx, &a) in win.iter().enumerate() {
+                let ang = -2.0 * std::f64::consts::PI * (k * idx) as f64 / n as f64;
+                rr += a * ang.cos();
+                ii += a * ang.sin();
+            }
+            let power = rr * rr + ii * ii;
+            if power > best_p {
+                best_p = power;
+                best_f = freq;
+            }
+        }
+        assert!(best_f > 3600.0, "{body}: runs over /z/ spectral peak collapsed to {best_f:.0} Hz");
+
+        // Negative controls: double-s cluster, singing, raw IPA, live open-end, non-English.
+        let render_p0 = |text: &str, o: &PlanOptions| plan_utterance(&g.to_phrases(text)[0].segments, o);
+        let is_sibilant_lip_g = |l: &str| {
+            matches!(l, "GOAT lips after s" | "GOOSE lips after s" | "GOAT lips after z" | "GOOSE lips after z")
+        };
+        assert!(render_p0("The bus sold out.", &opts).gestures.iter().all(|g| !is_sibilant_lip_g(g.label_str())));
+        for alt in [
+            PlanOptions { sung: Some(true), ..opts.clone() },
+            PlanOptions { ipa_input: true, ..opts.clone() },
+            PlanOptions { open_end: Some(true), ..opts.clone() },
+            PlanOptions { english_speech: false, ..opts.clone() },
+        ] {
+            assert!(plan_all("It goes over.", &alt).gestures.iter().all(|g| !is_sibilant_lip_g(g.label_str())));
+        }
+    }
+}
+
+#[test]
+fn cross_word_rhotic_boundary_separates_onset_r() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance};
+
+    let g = g2p();
+    let opts = PlanOptions { body: "male".into(), t0: 0.08, english_speech: true, rate: Some(0.86), ..Default::default() };
+    let plan_all = |text: &str, o: &PlanOptions| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, o)
+    };
+
+    // "The bright, clear river runs over there!" has two post-rhotic word-initial /ɹ/s (river, runs).
+    let p = plan_all("The bright, clear river runs over there!", &opts);
+    let reartic: Vec<_> = p.gestures.iter().filter(|g| g.label_str() == "r-onset-reartic").collect();
+    let dips: Vec<_> = p.gestures.iter().filter(|g| g.label_str() == "r-onset-dip").collect();
+    assert_eq!(reartic.len(), 2, "expected 2 r-onset-reartic gestures, got {}", reartic.len());
+    assert_eq!(dips.len(), 2, "expected 2 r-onset-dip gestures, got {}", dips.len());
+
+    // Check clear # river (segments 10 and 11 are coda ɹ and onset ɹ):
+    // coda ɹ releases early (< t1 - 0.008) and onset ɹ does NOT start 18 ms before t0.
+    let r_pair_idx = p.segments.windows(2).position(|w| w[0].ipa == "ɹ" && w[1].ipa == "ɹ").expect("ɹ#ɹ in clear river");
+    let coda_r = &p.segments[r_pair_idx];
+    let onset_r = &p.segments[r_pair_idx + 1];
+    let coda_g = p
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "ɹ" && g.strength >= 39.0 && (g.t0 - (coda_r.t0 - 0.026)).abs() < 0.020)
+        .expect("coda ɹ dominant gesture");
+    assert!(coda_g.t1 < coda_r.t1 - 0.008, "coda ɹ should release early before onset ɹ: g.t1={:.3}, seg.t1={:.3}", coda_g.t1, coda_r.t1);
+    let onset_g = p
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "ɹ" && g.strength >= 39.0 && (g.t0 - (onset_r.t0 - 0.008)).abs() < 0.005)
+        .expect("onset ɹ dominant gesture without -18ms overlap");
+    assert!(onset_g.t0 >= onset_r.t0 - 0.010, "onset ɹ started too early across boundary: g.t0={:.3}, seg.t0={:.3}", onset_g.t0, onset_r.t0);
+
+    // "Her round table sings the dark rope." also triggers at "Her round".
+    let her = plan_all("Her round table sings the dark rope.", &opts);
+    assert_eq!(her.gestures.iter().filter(|g| g.label_str() == "r-onset-reartic").count(), 1);
+    assert_eq!(her.gestures.iter().filter(|g| g.label_str() == "r-onset-dip").count(), 1);
+
+    // Negative controls: singing, raw IPA, live open-end, non-English, single-word citation, and lateral#r ("small river").
+    for alt in [
+        PlanOptions { sung: Some(true), ..opts.clone() },
+        PlanOptions { ipa_input: true, ..opts.clone() },
+        PlanOptions { open_end: Some(true), ..opts.clone() },
+        PlanOptions { english_speech: false, ..opts.clone() },
+    ] {
+        let p_alt = plan_all("Her round table.", &alt);
+        assert!(p_alt.gestures.iter().all(|g| !matches!(g.label_str(), "r-onset-reartic" | "r-onset-dip")));
+    }
+    let cite = plan_utterance(&g.word("river", false), &opts);
+    assert!(cite.gestures.iter().all(|g| !matches!(g.label_str(), "r-onset-reartic" | "r-onset-dip")));
+    let small_river = plan_all("The small river eats the black chain.", &opts);
+    assert!(small_river.gestures.iter().all(|g| !matches!(g.label_str(), "r-onset-reartic" | "r-onset-dip")));
+}
+
+#[test]
+fn short_vowel_before_v_scales_labiodental_anticipation() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let opts = PlanOptions { body: "male".into(), t0: 0.08, english_speech: true, rate: Some(0.86), ..Default::default() };
+    let plan_all = |text: &str| {
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &opts)
+    };
+
+    let river = plan_all("The bright, clear river runs over there!");
+    let v_idx = river.segments.windows(2).position(|w| w[0].ipa.starts_with('ɪ') && w[1].ipa == "v").expect("ɪ+v in river");
+    let v_riv = &river.segments[v_idx + 1];
+    let slit_riv = river
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "v-slit" && (g.t1 - v_riv.t1).abs() < 0.005)
+        .expect("v-slit in river");
+    let lead_riv = v_riv.t0 - slit_riv.t0;
+
+    let every = plan_all("I see every bird.");
+    let ev_idx = every.segments.windows(2).position(|w| w[0].ipa.starts_with('ɛ') && w[1].ipa == "v").expect("ɛ+v in every");
+    let v_ev = &every.segments[ev_idx + 1];
+    let slit_ev = every
+        .gestures
+        .iter()
+        .find(|g| g.label_str() == "v-slit" && (g.t1 - v_ev.t1).abs() < 0.005)
+        .expect("v-slit in every");
+    let lead_ev = v_ev.t0 - slit_ev.t0;
+
+    assert!(lead_riv < lead_ev - 0.005, "expected shorter v-slit lead after short ɪ ({lead_riv:.4}) than ɛ ({lead_ev:.4})");
+    assert!(lead_riv >= 0.012, "expected non-zero lead on river /v/, got {lead_riv:.4}");
+}
