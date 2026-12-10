@@ -1189,3 +1189,88 @@ fn chassis_v8_female_dynamic_range_and_stability() {
     };
     assert!((max_br - min_br) > br_def_rng + 0.15, "v8 breath_dyn/breath_span should widen BREATH dynamic range ({} vs {br_def_rng})", max_br - min_br);
 }
+
+#[test]
+fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
+    for (body, male) in [(BODY_MALE, true), (BODY_FEMALE, false)] {
+        let mut base = HumanVoice::new(48000.0, body, 2);
+        let mut prof_v = HumanVoice::new(48000.0, body, 2);
+        base.set_spoken_english(true);
+        prof_v.set_spoken_english(true);
+        let neutral = VoiceProfile {
+            pharynx_scale: Some(1.0),
+            oral_scale: Some(1.0),
+            trachea_scale: Some(1.0),
+            nasal_scale: Some(1.0),
+            vallecula_scale: Some(1.0),
+            sphenoid_scale: Some(1.0),
+            nasal_coupling: Some(1.0),
+            pharynx_wall_r: Some(1.0),
+            oral_wall_r: Some(1.0),
+            wall_mass_scale: Some(1.0),
+            thermal_loss_scale: Some(1.0),
+            thermal_hz: Some(2800.0),
+            lip_radiation: Some(1.35),
+            lip_baffle: Some(0.62),
+            trachea_rad: Some(0.18),
+            larynx_offset: Some(0.0),
+            epilarynx: Some(if male { 0.76 } else { 0.60 }),
+            root_offset: Some(0.0),
+            velum_bias: Some(0.0),
+            jaw_offset: Some(0.0),
+            lip_prot_offset: Some(0.0),
+            tension: Some(0.5),
+            brightness: Some(0.25),
+            breathiness: Some(0.08),
+            roughness: Some(0.0),
+            oq_delta: Some(0.0),
+            chink_scale: Some(0.0),
+            zipper_wedge_ms: Some(0.24),
+            return_fillet_ms: Some(0.095),
+            skew2: Some(if male { 0.649 } else { 0.66 }),
+            mucosal_lag: Some(if male { 0.02 } else { 0.01 }),
+            sheen_scale: Some(0.40),
+            tail_creak: Some(0.28),
+            mucosa_r: Some(1.0),
+            mucosa_hz: Some(650.0),
+            oral_mucosa: Some(0.0),
+            pharynx_area_scale: Some(1.0),
+            oral_area_scale: Some(1.0),
+            oral_area_taper: Some(0.0),
+            lip_area_scale: Some(1.0),
+            dp_couple: Some(0.65),
+            onset_couple: Some(0.60),
+            f0_per_cm: Some(0.45),
+            fossa_scale: Some(1.0),
+            fossa_area_scale: Some(1.0),
+            fossa_asym: Some(1.0),
+            trachea_area_scale: Some(1.0),
+            jitter_floor: Some(0.0),
+            shimmer_floor: Some(0.0),
+            glottal_noise_scale: Some(1.0),
+            teeth_noise_scale: Some(1.0),
+            constriction_noise_scale: Some(1.0),
+            sibilant_band_scale: Some(1.0),
+            posterior_gap: Some(0.0),
+            source_drift: Some(0.0),
+            effort_sharp: Some(0.40),
+            effort_oq: Some(-0.25),
+            open_aspiration: Some(0.0),
+            open_asp_low: Some(0.0),
+            sheen_band_scale: Some(1.0),
+            f0_tilt_couple: Some(0.0),
+            return_jitter: Some(0.0),
+            open_skew: Some(1.50),
+            voice_pole_hz: Some(45.0),
+            phrase_rough: Some(0.15),
+            artic_zeta: Some(1.15),
+            tail_oq: Some(0.0),
+            oq_dyn: Some(1.0),
+            ..Default::default()
+        };
+        prof_v.apply_voice_profile(&neutral);
+        let ya = render_voiced(&mut base, 0.30, 128);
+        let yb = render_voiced(&mut prof_v, 0.30, 128);
+        assert_eq!(ya, yb, "explicit neutral spoken profile diverged for {}", body.name);
+    }
+}

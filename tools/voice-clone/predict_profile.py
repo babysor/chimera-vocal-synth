@@ -381,6 +381,130 @@ def predict_profile_from_targets(
     return u_to_profile(u_pred, sex, include_f0=True, accent=accent_use, name=name)
 
 
+V9_FROZEN_KEYS: frozenset[str] = frozenset(
+    {
+        "vowelDurScale", "articZeta", "articSpeed", "overlap", "endBreath", "breathDyn", "breathSpan",
+        "jitterFloor", "shimmerFloor", "returnJitter", "openAspLow", "chinkScale", "posteriorGap",
+        "velumBias", "jawOffset", "tbXOffset", "tbYOffset", "sourceDrift",
+        "vowelTbXy", "vowelTbYx", "vowelTbXShift", "vowelTbYShift", "vowelJawShift", "vowelRootShift",
+    }
+)
+
+V9_GUARD_CAPS: tuple[tuple[str, float, float], ...] = (
+    ("constrictionNoiseScale", 1.18, 2.5),
+    ("teethNoiseScale", 1.20, 2.4),
+    ("glottalNoiseScale", 1.18, 2.4),
+    ("oralMucosa", 0.18, 3.4),
+    ("zipperWedgeMs", 0.30, 3.4),
+    ("returnFilletMs", 0.13, 3.4),
+    ("openAspiration", 0.65, 3.0),
+    ("lipBaffle", 0.92, 3.2),
+    ("lipRadiation", 1.54, 2.6),
+    ("thermalLossScale", 1.18, 2.6),
+    ("pharynxWallR", 1.24, 2.5),
+    ("oralWallR", 1.24, 2.5),
+    ("wallMassScale", 1.15, 2.5),
+    ("mucosaR", 1.24, 2.8),
+    ("tracheaRad", 0.23, 2.6),
+    ("tracheaScale", 1.14, 2.4),
+    ("tracheaAreaScale", 1.28, 2.0),
+    ("valleculaScale", 1.65, 2.0),
+    ("sphenoidScale", 1.55, 2.2),
+    ("fossaScale", 1.28, 2.0),
+    ("fossaAreaScale", 1.62, 2.0),
+    ("pharynxAreaScale", 1.16, 2.2),
+    ("oralAreaScale", 1.16, 2.2),
+    ("lipAreaScale", 1.16, 2.2),
+    ("vowelTbXx", 1.08, 3.2),
+    ("vowelTbYy", 1.08, 3.2),
+    ("vowelSpace", 1.08, 3.2),
+    ("vowelLipRound", 1.12, 2.6),
+    ("vowelJawScale", 1.08, 3.0),
+    ("larynxOffset", 0.14, 2.6),
+    ("rootOffset", 0.14, 2.6),
+    ("f0Gain", 1.22, 2.8),
+    ("tension", 0.64, 3.4),
+    ("phraseRough", 0.22, 2.6),
+)
+
+V9_FLOOR_GUARDS: tuple[tuple[str, float, float], ...] = (
+    ("vowelTbXx", 0.92, 3.2),
+    ("vowelTbYy", 0.92, 3.2),
+    ("vowelSpace", 0.92, 3.2),
+    ("vowelLipRound", 0.88, 2.6),
+    ("vowelJawScale", 0.92, 3.0),
+    ("larynxOffset", -0.14, 2.6),
+    ("rootOffset", -0.14, 2.6),
+    ("mucosaR", 0.80, 2.8),
+    ("tracheaRad", 0.13, 3.0),
+    ("tracheaScale", 0.86, 2.4),
+    ("tracheaAreaScale", 0.68, 2.0),
+    ("valleculaScale", 0.50, 2.2),
+    ("sphenoidScale", 0.34, 2.2),
+    ("fossaScale", 0.74, 2.0),
+    ("fossaAreaScale", 0.65, 2.0),
+    ("pharynxAreaScale", 0.84, 2.2),
+    ("oralAreaScale", 0.84, 2.2),
+    ("lipAreaScale", 0.84, 2.2),
+    ("thermalLossScale", 0.85, 2.8),
+    ("pharynxWallR", 0.84, 2.8),
+    ("oralWallR", 0.84, 2.8),
+    ("wallMassScale", 0.86, 2.8),
+    ("lipBaffle", 0.46, 2.8),
+    ("lipRadiation", 1.14, 2.4),
+    ("f0Gain", 0.84, 3.0),
+    ("tension", 0.38, 3.2),
+    ("sheenScale", 0.26, 2.8),
+)
+
+V9_RATIO_PEN_W = 30.0
+V9_LEN_DEADZONE = 0.075
+V9_LEN_IN_W = 8.0
+V9_LEN_OUT_W = 85.0
+V9_COS_BASE = 0.032
+V9_COS_SLOPE = 0.05
+V9_COS_DIFF = 0.06
+
+
+def v9_prior_weight(key: str, sex: str, *, default_w: float = 1.4) -> float:
+    if key in MUFFLE_RISK_KEYS:
+        return 3.4
+    if key in {"vowelDurScale", "articZeta", "articSpeed", "overlap", "endBreath", "breathDyn", "breathSpan"}:
+        return 7.0
+    if key in {"chinkScale", "posteriorGap", "jitterFloor", "shimmerFloor", "returnJitter", "openAspLow"}:
+        return 4.2
+    if key in {"openAspiration", "oralMucosa", "zipperWedgeMs", "returnFilletMs"}:
+        return 2.6
+    if key in {"larynxOffset", "rootOffset", "velumBias", "velumCoart", "jawOffset", "lipProtOffset", "tbXOffset", "tbYOffset"}:
+        return 2.4
+    if key in {"tracheaRad", "thermalLossScale", "pharynxWallR", "oralWallR", "wallMassScale", "mucosaR"}:
+        return 2.0
+    if key in {"constrictionNoiseScale", "teethNoiseScale", "glottalNoiseScale"}:
+        return 2.0
+    if key in {"vowelSpace", "vowelLipRound", "vowelJawScale", "vowelTbXx", "vowelTbYy"}:
+        return 1.6
+    if key in {"vowelTbXy", "vowelTbYx", "vowelTbXShift", "vowelTbYShift", "vowelJawShift", "vowelRootShift"}:
+        return 2.0
+    if key in V5_AFFINE_KEYS:
+        return 1.3
+    if key == "tension" and sex == "female":
+        return 1.2
+    if key in {"pharynxScale", "oralScale"}:
+        return 1.8
+    if key in V5_COSINE_KEYS:
+        mode_k = int(key[8:])
+        return 0.28 + 0.04 * mode_k
+    if key in CLEAN_GLOTTAL_KEYS:
+        return 0.70
+    if key in PROSODY_KEYS:
+        return 1.8
+    if key in WALL_DAMP_KEYS:
+        return 1.6
+    if key in TRACT_KEYS or key == "f0Hz":
+        return 0.80
+    return default_w
+
+
 def surrogate_optimize_profile(
     surr_ckpt_path: str | Path,
     targets: list[TargetCache],
@@ -391,12 +515,13 @@ def surrogate_optimize_profile(
     name: str | None = None,
     steps: int = 360,
     lr: float = 0.055,
-    utmos_floor: float = 3.74,
-    prior_weight: float = 0.022,
+    utmos_floor: float = 4.00,
+    utmos_weight: float = 1.8,
+    prior_weight: float = 0.024,
     n_restarts: int = 8,
     device: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, float]]:
-    """Optimize a Chassis v8 VoiceProfile via Deep Ensemble Forward Surrogate GPU Adam.
+    """Optimize a Chassis v9-phys VoiceProfile via Deep Ensemble Forward Surrogate GPU Adam.
 
     Returns `(profile_dict, predicted_diagnostics_dict)`.
     """
@@ -414,7 +539,13 @@ def surrogate_optimize_profile(
 
     f0_cal, accent_est, f0_gain_est = _calibrated_f0_and_accent(targets, sex)
     u_def = default_u(sex, include_f0=True, f0_hz=f0_cal)
-    z_def_np = u_to_z(u_def)
+    f0_ref = 168.0 if sex == "female" else 84.5
+    len_f0_prior = float(np.clip((f0_ref / max(f0_cal, 50.0)) ** 0.22, 0.90, 1.12))
+    u_prior = u_def.copy()
+    for _i, _s in enumerate(specs):
+        if _s.key in {"pharynxScale", "oralScale"}:
+            u_prior[_i] = _s.encode(len_f0_prior)
+    z_def_np = u_to_z(u_prior)
 
     if init_profile is not None:
         u_start = profile_to_u({**init_profile, "base": sex, "f0Hz": f0_cal}, sex, include_f0=True)
@@ -428,47 +559,29 @@ def surrogate_optimize_profile(
             u_start[ig] = specs[ig].encode(f0_gain_est)
     z_start_np = u_to_z(u_start)
 
-    active_mask_np = np.array([i > 0 and (s.key in LASER_ALL_KEYS) for i, s in enumerate(specs)], dtype=np.float32)
+    active_mask_np = np.array([i > 0 and (s.key in LASER_ALL_KEYS) and (s.key not in V9_FROZEN_KEYS) for i, s in enumerate(specs)], dtype=np.float32)
 
-    def _prior_w(key: str) -> float:
-        if key in MUFFLE_RISK_KEYS:
-            return 2.6
-        if key == "tension" and sex == "female":
-            return 0.95
-        if key in {"constrictionNoiseScale", "teethNoiseScale", "glottalNoiseScale"}:
-            return 1.50
-        if key in {"breathSpan", "vowelSpace", "breathDyn", "articZeta"}:
-            return 0.85
-        if key in CLEAN_GLOTTAL_KEYS:
-            return 0.30
-        if key in WALL_DAMP_KEYS:
-            return 0.38
-        if key in V5_COSINE_KEYS:
-            return 0.55
-        if key in V5_AFFINE_KEYS:
-            return 0.72
-        if key in PROSODY_KEYS:
-            return 0.55
-        if key in TRACT_KEYS:
-            return 0.90
-        return 1.15
-
-    dim_pw = torch.tensor([_prior_w(s.key) for s in specs], device=dev, dtype=torch.float32)
+    dim_pw = torch.tensor([v9_prior_weight(s.key, sex, default_w=1.25) for s in specs], device=dev, dtype=torch.float32)
     key_to_idx = {s.key: i for i, s in enumerate(specs)}
     idx_ph = key_to_idx["pharynxScale"]
     idx_or = key_to_idx["oralScale"]
+    epi_cap = 0.70 if sex == "female" else 0.86
+    epi_flr = 0.46 if sex == "female" else 0.62
     guard_pairs = [
         (key_to_idx[k], specs[key_to_idx[k]].encode(cap), wt)
-        for k, cap, wt in (
-            ("constrictionNoiseScale", 1.38, 1.8),
-            ("teethNoiseScale", 1.42, 1.4),
-            ("glottalNoiseScale", 1.35, 1.2),
-            ("breathSpan", 1.62, 1.8),
-            ("vowelSpace", 1.24, 1.4),
-            ("articZeta", 1.28, 1.4),
-        )
+        for k, cap, wt in (*V9_GUARD_CAPS, ("epilarynx", epi_cap, 2.5))
         if k in key_to_idx
     ]
+    floor_pairs = [
+        (key_to_idx[k], specs[key_to_idx[k]].encode(flr), wt)
+        for k, flr, wt in (*V9_FLOOR_GUARDS, ("epilarynx", epi_flr, 2.5))
+        if k in key_to_idx
+    ]
+    log_len_prior = math.log(len_f0_prior)
+    cos_indices = [key_to_idx[f"tractCos{k}"] for k in range(1, 17)]
+    cos_lo = specs[cos_indices[0]].lo
+    cos_span = specs[cos_indices[0]].hi - cos_lo
+    cos_weights = torch.tensor([V9_COS_BASE * (1.0 + V9_COS_SLOPE * k) for k in range(1, 17)], device=dev, dtype=torch.float32)
     ph_spec, or_spec = specs[idx_ph], specs[idx_or]
     ph_log_lo, ph_log_span = math.log(ph_spec.lo), math.log(ph_spec.hi) - math.log(ph_spec.lo)
     or_log_lo, or_log_span = math.log(or_spec.lo), math.log(or_spec.hi) - math.log(or_spec.lo)
@@ -548,8 +661,8 @@ def surrogate_optimize_profile(
             ec2_dis = torch.zeros_like(cos_sv)
             utmos_pess = utmos_stack[0]
 
-        l_sv = 2.60 * (1.0 - cos_sv)
-        l_ec2 = (4.20 * (1.0 - cos_ec2)) if has_ec2 else torch.zeros_like(l_sv)
+        l_sv = 3.40 * (1.0 - cos_sv)
+        l_ec2 = (7.20 * (1.0 - cos_ec2)) if has_ec2 else torch.zeros_like(l_sv)
         l_mel = 1.25 * (mel_mean - tgt_mel).abs().mean(dim=-1)
         l_lpc = 1.65 * (lpc_mean - tgt_lpc).abs().mean(dim=-1)
         l_band = 0.90 * (band_mean - tgt_bands).abs().mean(dim=-1)
@@ -564,18 +677,26 @@ def surrogate_optimize_profile(
             # Soft directional hinge preventing female dynamic compression below target
             shortfall = F.relu(tgt_dyn[:, [0, 1, 2, 3, 11, 12]] - dyn_mean[:, [0, 1, 2, 3, 11, 12]])
             l_dyn = l_mel_s + l_dyn_core + 0.70 * shortfall.pow(2).sum(dim=-1)
-        l_utm = 18.0 * F.relu(utmos_floor - utmos_pess).pow(2)
+        l_utm = 22.0 * F.relu(utmos_floor - utmos_pess).pow(2) - utmos_weight * (utmos_pess - utmos_floor).clamp(-0.50, 0.35)
         l_unc = 2.2 * sv_dis + 2.6 * ec2_dis
 
         log_ph = ph_log_lo + u_eff[:, idx_ph] * ph_log_span
         log_or = or_log_lo + u_eff[:, idx_or] * or_log_span
-        l_ratio = 9.0 * (log_ph - log_or).pow(2)
+        l_ratio = V9_RATIO_PEN_W * (log_ph - log_or).pow(2)
+        l_len = V9_LEN_IN_W * ((log_ph - log_len_prior).pow(2) + (log_or - log_len_prior).pow(2)) + V9_LEN_OUT_W * (
+            F.relu((log_ph - log_len_prior).abs() - V9_LEN_DEADZONE).pow(2)
+            + F.relu((log_or - log_len_prior).abs() - V9_LEN_DEADZONE).pow(2)
+        )
         l_prior = prior_weight * (dim_pw[None, :] * ((z_eff - z_def_t[None, :]) ** 2) * mask_t[None, :]).sum(dim=-1) / mask_t.sum().clamp_min(1.0)
+        cos_phys = cos_lo + u_eff[:, cos_indices] * cos_span
+        l_cos = (cos_weights[None, :] * cos_phys.pow(2)).sum(dim=-1) + V9_COS_DIFF * (cos_phys[:, 8:] - cos_phys[:, 7:-1]).pow(2).sum(dim=-1)
         l_guard = torch.zeros_like(l_sv)
         for g_idx, g_cap, g_wt in guard_pairs:
-            l_guard = l_guard + g_wt * F.relu(u_eff[:, g_idx] - g_cap).pow(2)
+            l_guard = l_guard + g_wt * F.relu((u_eff[:, g_idx] - g_cap) / 0.14).pow(2)
+        for f_idx, f_min, f_wt in floor_pairs:
+            l_guard = l_guard + f_wt * F.relu((f_min - u_eff[:, f_idx]) / 0.14).pow(2)
 
-        per_loss = l_sv + l_ec2 + l_mel + l_lpc + l_band + l_src + l_dyn + l_utm + l_unc + l_ratio + l_prior + l_guard
+        per_loss = l_sv + l_ec2 + l_mel + l_lpc + l_band + l_src + l_dyn + l_utm + l_unc + l_ratio + l_len + l_prior + l_cos + l_guard
         with torch.no_grad():
             improved = per_loss < best_loss_per
             best_loss_per = torch.where(improved, per_loss, best_loss_per)
@@ -607,25 +728,31 @@ def surrogate_optimize_profile(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Instant zero-shot & surrogate-grad physical voice cloning (Chassis v8).")
-    ap.add_argument("--ckpt", type=Path, required=True, help="Trained PhysicalVoiceEncoder v8 .pt checkpoint")
-    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v8 .pt checkpoint")
+    ap = argparse.ArgumentParser(description="Instant zero-shot & surrogate-grad physical voice cloning (Chassis v9-phys).")
+    ap.add_argument("--ckpt", type=Path, required=True, help="Trained PhysicalVoiceEncoder v9 .pt checkpoint")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v9 .pt checkpoint")
     ap.add_argument("--ref", nargs="+", type=Path, required=True, help="Reference WAV file(s)")
     ap.add_argument("--out", type=Path, required=True, help="Output VoiceProfile JSON")
     ap.add_argument("--sex", choices=["male", "female"], default=None)
     ap.add_argument("--name", type=str, default=None)
+    ap.add_argument("--utmos-floor", type=float, default=4.00)
     args = ap.parse_args()
 
     engine = ModernTTSLossEngine()
     targets = [engine.prepare_target(p.stem, p, "", sex_hint=args.sex) for p in args.ref]
     if args.surrogate and args.surrogate.exists():
         prof, diag = surrogate_optimize_profile(
-            args.surrogate, targets, enc_ckpt_path=args.ckpt, sex_override=args.sex, name=args.name or args.out.stem
+            args.surrogate,
+            targets,
+            enc_ckpt_path=args.ckpt,
+            sex_override=args.sex,
+            name=args.name or args.out.stem,
+            utmos_floor=args.utmos_floor,
         )
-        print(f"Surrogate-v8 optimized VoiceProfile -> {args.out} ({diag})")
+        print(f"Surrogate-v9 optimized VoiceProfile -> {args.out} ({diag})")
     else:
         prof = predict_profile_from_targets(args.ckpt, targets, sex_override=args.sex, name=args.name or args.out.stem)
-        print(f"Encoder-v8 predicted VoiceProfile -> {args.out}")
+        print(f"Encoder-v9 predicted VoiceProfile -> {args.out}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(prof, indent=2) + "\n")
 

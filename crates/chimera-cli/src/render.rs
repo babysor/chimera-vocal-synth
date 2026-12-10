@@ -12,7 +12,9 @@ use chimera::creatures::voice::CreatureVoice;
 use chimera::creatures::{CREATURES, creature_by_id};
 use chimera::math::{js_max, js_min, js_round, log10, pow};
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BEAT_SOUNDS, BeatStep, beat_ready, parse_beat};
-use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
+use chimera::phonetics::conformer::{
+    ConformerModel, ExternalProsodyOverride, ProsodyConfig, apply_external_override, sample_plan_f0_frames,
+};
 use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::ipa::{skipped_ipa, tokenize_ipa};
 use chimera::phonetics::planner::{
@@ -372,6 +374,8 @@ pub struct AlignOverride {
     pub f0_track: Option<Vec<(f64, f64)>>,
     /// Optional per-segment durations (s) replacing Klatt durations when length matches.
     pub seg_durs: Option<Vec<f64>>,
+    /// Optional external neural prosody override (e.g. G384 GPU server) replacing Conformer.
+    pub external_override: Option<ExternalProsodyOverride>,
 }
 
 /// Replace all `ControlKey::F0` targets in `gestures` with a smooth piecewise track from `(t, hz)`.
@@ -546,15 +550,19 @@ fn say_phrases_with_profile_and_conformer(
         })?,
     );
     if english_speech {
-        apply_conformer_opt(
-            conformer,
-            phrases,
-            &mut plan,
-            mix,
-            f0,
-            clamped_prof.as_ref().and_then(|p| p.end_breath),
-            clamped_prof.as_ref().and_then(|p| p.f0_gain),
-        );
+        if let Some(ov) = align.and_then(|a| a.external_override.as_ref()) {
+            apply_external_override(&mut plan, ov);
+        } else {
+            apply_conformer_opt(
+                conformer,
+                phrases,
+                &mut plan,
+                mix,
+                f0,
+                clamped_prof.as_ref().and_then(|p| p.end_breath),
+                clamped_prof.as_ref().and_then(|p| p.f0_gain),
+            );
+        }
     }
     if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
         apply_f0_track(&mut plan.gestures, track);
@@ -640,6 +648,26 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                     let seg_durs = job.get("seg_durs").and_then(|v| v.as_array()).map(|arr| {
                         arr.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()
                     });
+                    let ext_override: Option<ExternalProsodyOverride> = match job.get("override") {
+                        Some(v @ serde_json::Value::Object(_)) => match serde_json::from_value::<ExternalProsodyOverride>(v.clone()) {
+                            Ok(ov) => Some(ov),
+                            Err(e) => {
+                                errors.lock().unwrap().push(format!("{stem}: override: {e}"));
+                                continue;
+                            }
+                        },
+                        _ => None,
+                    };
+                    let custom_phrases: Option<Vec<Phrase>> = match job.get("phrases") {
+                        Some(v @ serde_json::Value::Array(_)) => match serde_json::from_value::<Vec<Phrase>>(v.clone()) {
+                            Ok(ps) => Some(ps),
+                            Err(e) => {
+                                errors.lock().unwrap().push(format!("{stem}: phrases: {e}"));
+                                continue;
+                            }
+                        },
+                        _ => None,
+                    };
                     let align = AlignOverride {
                         t0: job.get("t0").and_then(|v| v.as_f64()),
                         tail: job.get("tail").and_then(|v| v.as_f64()),
@@ -648,6 +676,7 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         accent: job.get("accent").and_then(|v| v.as_f64()),
                         f0_track,
                         seg_durs,
+                        external_override: ext_override,
                     };
                     let has_align = align.t0.is_some()
                         || align.tail.is_some()
@@ -655,9 +684,18 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         || align.rate.is_some()
                         || align.accent.is_some()
                         || align.f0_track.is_some()
-                        || align.seg_durs.is_some();
+                        || align.seg_durs.is_some()
+                        || align.external_override.is_some();
+                    let parsed_phrases;
+                    let ph_slice = match custom_phrases.as_ref() {
+                        Some(ps) => ps.as_slice(),
+                        None => {
+                            parsed_phrases = g.to_phrases(text);
+                            parsed_phrases.as_slice()
+                        }
+                    };
                     let res = say_phrases_with_profile_and_conformer(
-                        &g.to_phrases(text),
+                        ph_slice,
                         mix,
                         true,
                         job_profile.as_ref(),
@@ -715,6 +753,7 @@ fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
     let seg_durs = job.get("seg_durs").and_then(|v| v.as_array()).map(|arr| {
         arr.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()
     });
+    let external_override = job.get("override").and_then(|v| serde_json::from_value::<ExternalProsodyOverride>(v.clone()).ok());
     AlignOverride {
         t0: job.get("t0").and_then(|v| v.as_f64()),
         tail: job.get("tail").and_then(|v| v.as_f64()),
@@ -723,6 +762,7 @@ fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
         accent: job.get("accent").and_then(|v| v.as_f64()),
         f0_track,
         seg_durs,
+        external_override,
     }
 }
 
@@ -745,7 +785,10 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
     let over = style_env()?;
     let f0_scale = over.get("f0Scale").and_then(|x| x.as_f64()).unwrap_or(1.0);
     let f0 = base_f0 * f0_scale;
-    let phrases = g.to_phrases(text);
+    let phrases: Vec<Phrase> = item
+        .get("phrases")
+        .and_then(|v| serde_json::from_value::<Vec<Phrase>>(v.clone()).ok())
+        .unwrap_or_else(|| g.to_phrases(text));
     let mut inputs: Vec<PhraseInput> = phrases
         .iter()
         .map(|p| PhraseInput {
@@ -783,7 +826,11 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
             ..Default::default()
         })?,
     );
-    apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None);
+    if let Some(ov) = align.external_override.as_ref() {
+        apply_external_override(&mut plan, ov);
+    } else {
+        apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None);
+    }
     if let Some(track) = align.f0_track.as_ref() {
         apply_f0_track(&mut plan.gestures, track);
     }
@@ -853,6 +900,69 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
             "clear" => {
                 plans.clear();
                 writeln!(out_lock, "{{\"ok\":true}}").map_err(|e| e.to_string())?;
+                out_lock.flush().map_err(|e| e.to_string())?;
+            }
+            "plan_info" => {
+                let Some(items) = req.get("plans").and_then(|v| v.as_array()) else {
+                    writeln!(out_lock, "{{\"ok\":false,\"error\":\"missing plans array\"}}").map_err(|e| e.to_string())?;
+                    out_lock.flush().map_err(|e| e.to_string())?;
+                    continue;
+                };
+                let mut res_items: Vec<serde_json::Value> = Vec::with_capacity(items.len());
+                let mut err: Option<String> = None;
+                for item in items {
+                    let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let mix = match item.get("body") {
+                        Some(v) => match serde_json::from_value::<BodyMix>(v.clone()) {
+                            Ok(m) => m,
+                            Err(e) => { err = Some(format!("body: {e}")); break; }
+                        },
+                        None => BodyMix::MALE,
+                    };
+                    let f0 = item.get("f0_hz").and_then(|v| v.as_f64()).unwrap_or_else(|| text_f0_mix(mix));
+                    let raw = item.get("raw_phrases").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let phrases: Vec<Phrase> = if let Some(ps) = item.get("phrases") {
+                        match serde_json::from_value::<Vec<Phrase>>(ps.clone()) {
+                            Ok(p) => p,
+                            Err(e) => { err = Some(format!("phrases: {e}")); break; }
+                        }
+                    } else if raw {
+                        g.to_phrases_raw(text)
+                    } else {
+                        g.to_phrases(text)
+                    };
+                    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+                        segments: p.segments.clone(),
+                        intonation: Some(p.intonation),
+                        pause: Some(p.pause),
+                    }).collect();
+                    let opts = match speech_style(PlanOptions {
+                        body: mix,
+                        t0: 0.05,
+                        f0: Some(f0),
+                        rate: Some(READING_RATE),
+                        accent: item.get("accent").and_then(|v| v.as_f64()),
+                        english_speech: true,
+                        ..Default::default()
+                    }) {
+                        Ok(o) => o,
+                        Err(e) => { err = Some(e); break; }
+                    };
+                    let plan = plan_phrases(&inputs, &opts);
+                    let f0_frames = sample_plan_f0_frames(&plan, f0);
+                    res_items.push(serde_json::json!({
+                        "f0": f0,
+                        "phrases": phrases,
+                        "segments": plan.segments,
+                        "f0Frames": f0_frames,
+                        "end": plan.end,
+                    }));
+                }
+                if let Some(e) = err {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": false, "error": e})).map_err(|e| e.to_string())?;
+                } else {
+                    writeln!(out_lock, "{}", serde_json::json!({"ok": true, "items": res_items})).map_err(|e| e.to_string())?;
+                }
                 out_lock.flush().map_err(|e| e.to_string())?;
             }
             "plan" => {
@@ -1003,15 +1113,19 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         }
                                     };
                                     let mut pl = plan_phrases(&cached.inputs, &opts);
-                                    apply_conformer_opt(
-                                        conformer.as_ref(),
-                                        &cached.phrases,
-                                        &mut pl,
-                                        mix,
-                                        f0_eff,
-                                        p.and_then(|x| x.end_breath),
-                                        p.and_then(|x| x.f0_gain),
-                                    );
+                                    if let Some(ov) = cached.align.external_override.as_ref() {
+                                        apply_external_override(&mut pl, ov);
+                                    } else {
+                                        apply_conformer_opt(
+                                            conformer.as_ref(),
+                                            &cached.phrases,
+                                            &mut pl,
+                                            mix,
+                                            f0_eff,
+                                            p.and_then(|x| x.end_breath),
+                                            p.and_then(|x| x.f0_gain),
+                                        );
+                                    }
                                     if let Some(track) = cached.align.f0_track.as_ref() {
                                         apply_f0_track(&mut pl.gestures, track);
                                     }

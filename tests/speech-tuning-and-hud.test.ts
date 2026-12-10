@@ -138,7 +138,7 @@ describe("engine_set_speech_tuning (WASM)", () => {
 
   test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (87 slots + Chassis v8 planner) and render finite non-silent audio", async () => {
     await initChimera(bytes);
-    const { CLONED_VOICE_PRESETS, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
+    const { CLONED_VOICE_PRESETS, presetBodyMix, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
     const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
     const { planPhrases, tokenizeIpa } = await import("../src/wasm/engine.ts");
     expect(VOICE_PROFILE_KEYS.length).toBe(87);
@@ -152,9 +152,10 @@ describe("engine_set_speech_tuning (WASM)", () => {
     const mod = new WebAssembly.Module(bytes);
     const phrase = [{ segments: tokenizeIpa("ðə ˈbɝtʃ kəˈnu"), intonation: "statement" as const, pause: 0.2 }];
     for (const preset of CLONED_VOICE_PRESETS) {
+      const body = presetBodyMix(preset);
       const x = new WebAssembly.Instance(mod, {}).exports as { memory: WebAssembly.Memory } & Record<string, Fn>;
       const h = x.engine_new(48000);
-      if (preset.body === "female") x.engine_set_body(h, 1, 0);
+      if (body.female > 0 || body.child > 0) x.engine_set_body(h, body.female, body.child);
       x.engine_set_spoken_english(h, 1);
       const vals = new Float64Array(x.memory.buffer, x.engine_values(h), 128).fill(NaN);
       for (const [k, v] of Object.entries(preset.profile)) {
@@ -176,8 +177,7 @@ describe("engine_set_speech_tuning (WASM)", () => {
       expect(energy).toBeGreaterThan(1e-5);
       x.engine_free(h);
 
-      // Verify Chassis v5 planner extras (vowelAffine / f0Decl / vowelDurScale / endBreath) plan cleanly via WASM
-      const body = preset.body === "female" ? { female: 1, child: 0 } : { female: 0, child: 0 };
+      // Verify Chassis v9-phys planner extras (vowelAffine / f0Decl / vowelDurScale / endBreath) plan cleanly via WASM
       const extras = profilePlanExtras(preset.profile);
       expect(extras.vowelAffine).toBeDefined();
       expect(extras.f0Decl).toBeDefined();

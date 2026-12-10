@@ -84,7 +84,7 @@ pub struct GlottisParams {
     pub f0_anchor: f64,
     /// Cycle-to-cycle return-phase mucosal slope micro-jitter (`0.0..0.35`; 0 = bit-identical default).
     pub return_jitter: f64,
-    /// Opening-phase raised-cosine curvature exponent (`0.55..1.65`; 1.0 = bit-identical default).
+    /// Opening-phase raised-cosine curvature exponent (`0.55..1.85`; 1.0 = bit-identical default).
     /// Sculpting `<1.0` broadens opening (`+H1`), `>1.0` sharpens opening (`+H2/H3`) in `0–1.5 kHz`.
     pub open_skew: f64,
     /// Dynamic OQ/sharpness excursion multiplier & downward closing headroom unlock (`0.40..2.40`; 1.0 = bit-identical).
@@ -479,7 +479,7 @@ impl ParametricGlottis {
         self.zip_sharp = sharp;
         self.zip_slope_end = slope_end;
         self.zip_post = clamp(p.posterior_gap, 0.0, 0.12);
-        self.zip_open_skew = clamp(p.open_skew, 0.55, 1.65);
+        self.zip_open_skew = clamp(p.open_skew, 0.55, 1.85);
 
         for i in 0..4 {
             let oq_i = clamp(oq_mean + zip_ph * (GL_Y[i] - 0.5), 0.25, 0.95);

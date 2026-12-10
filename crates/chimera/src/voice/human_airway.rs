@@ -259,6 +259,8 @@ pub struct HumanAirway {
     profile_mucosa_r: f64,
     profile_mucosa_hz: f64,
     profile_oral_mucosa: f64,
+    /// Spoken-English baseline piriform fossa length multiplier (0.80 on female/child, 1.0 on male/non-spoken).
+    spoken_fossa_scale: f64,
     profile_fossa_scale: f64,
     profile_fossa_area_scale: f64,
     profile_fossa_asym: f64,
@@ -478,6 +480,7 @@ impl HumanAirway {
             profile_mucosa_r: 1.0,
             profile_mucosa_hz: SPOKEN_MUCOSA_HZ,
             profile_oral_mucosa: 0.0,
+            spoken_fossa_scale: 1.0,
             profile_fossa_scale: 1.0,
             profile_fossa_area_scale: 1.0,
             profile_fossa_asym: 1.0,
@@ -600,10 +603,14 @@ impl HumanAirway {
             // Dang & Honda 1997), placing its antiresonance near ~4.8 kHz above female F4 (~3.9 kHz)
             // instead of notching F4 at 3.8 kHz.
             if self.body.open_phase >= 0.02 {
-                let flen = js_max(self.fossa_len_base * 0.80, self.fossa.n as f64 * self.dx_stable);
+                self.spoken_fossa_scale = 0.80;
+                let flen = js_max(self.fossa_len_base * self.spoken_fossa_scale, self.fossa.n as f64 * self.dx_stable);
                 self.net.set_tube_length(self.fossa, flen);
+            } else {
+                self.spoken_fossa_scale = 1.0;
             }
         } else {
+            self.spoken_fossa_scale = 1.0;
             self.net.set_branch_active(self.vallecula_port, false);
             self.net.set_branch_active(self.sphenoid_port, false);
             self.net.set_thermal_loss(0.0, 0.0, &[]);
@@ -853,7 +860,7 @@ impl HumanAirway {
             self.profile_fossa_asym = ay.clamp(0.72, 1.38);
         }
         let min_len = self.fossa.n as f64 * self.dx_stable;
-        let base_len = self.fossa_len_base * self.profile_fossa_scale;
+        let base_len = self.fossa_len_base * self.spoken_fossa_scale * self.profile_fossa_scale;
         let total_area = self.fossa_area_base * self.profile_fossa_area_scale;
         let n = self.fossa.n.min(8);
         if (self.profile_fossa_asym - 1.0).abs() > 1e-4 {
@@ -925,7 +932,7 @@ impl HumanAirway {
         self.nasal_coupling = 1.0;
         let tr_len = js_max(self.tr_len_base, self.trachea.n as f64 * self.dx_stable);
         let na_len = js_max(self.na_len_base, self.nasal.n as f64 * self.dx_stable);
-        let fo_len = js_max(self.fossa_len_base, self.fossa.n as f64 * self.dx_stable);
+        let fo_len = js_max(self.fossa_len_base * self.spoken_fossa_scale, self.fossa.n as f64 * self.dx_stable);
         let tr_a = [self.tr_area_base; 64];
         let n_tr = self.trachea.n.min(64);
         let fo_a = [self.fossa_area_base; 8];

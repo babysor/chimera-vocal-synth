@@ -1332,9 +1332,11 @@ class ModernTTSLossEngine:
         l57_out: list[np.ndarray] | None = None
         if need_sv:
             sv_chunks = []
-            for s0 in range(0, n_b, 32):
+            for s0 in range(0, n_b, 12):
+                sub_l = lengths_16k[s0 : s0 + 12]
+                sub_max = max(sub_l)
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    emb = self.sv_model(input_values=vals[s0 : s0 + 32], attention_mask=attn[s0 : s0 + 32]).embeddings
+                    emb = self.sv_model(input_values=vals[s0 : s0 + 12, :sub_max], attention_mask=attn[s0 : s0 + 12, :sub_max]).embeddings
                 sv_chunks.append(F.normalize(emb.float(), dim=-1).cpu().numpy())
             sv_out = np.concatenate(sv_chunks, axis=0)
         if need_l13:
@@ -1342,13 +1344,13 @@ class ModernTTSLossEngine:
             assert self.wavlm_model is not None
             l13_out = []
             l57_out = []
-            for s0 in range(0, n_b, 32):
-                sub_l = lengths_16k[s0 : s0 + 32]
+            for s0 in range(0, n_b, 12):
+                sub_l = lengths_16k[s0 : s0 + 12]
                 sub_max = max(sub_l)
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     hs = self.wavlm_model(
-                        input_values=vals[s0 : s0 + 32],
-                        attention_mask=attn[s0 : s0 + 32],
+                        input_values=vals[s0 : s0 + 12, :sub_max],
+                        attention_mask=attn[s0 : s0 + 12, :sub_max],
                         output_hidden_states=True,
                     ).hidden_states
                 l13 = F.normalize(torch.stack([hs[1], hs[2], hs[3]], dim=0).mean(dim=0).float(), dim=-1).cpu().numpy()
@@ -1682,6 +1684,7 @@ class ModernTTSLossEngine:
         fast_sv: bool = False,
         utmos_scorer: PersistentUTMOS | None = None,
         utmos_floor: float = 3.50,
+        utmos_weight: float = 0.0,
         utmos_floors: list[float] | None = None,
         mel_ceilings: list[float] | None = None,
     ) -> list[dict[str, Any]]:
@@ -1858,7 +1861,7 @@ class ModernTTSLossEngine:
             utmos_val = utmos_vals[idx] if idx < len(utmos_vals) else 0.0
             eff_floor = utmos_floors[idx] if (utmos_floors is not None and idx < len(utmos_floors)) else utmos_floor
             u_drop = max(0.0, eff_floor - utmos_val)
-            utmos_pen = (6.5 * u_drop + 18.0 * (u_drop ** 2)) if utmos_vals else 0.0
+            utmos_pen = (8.0 * u_drop + 28.0 * (u_drop ** 2) - utmos_weight * (utmos_val - eff_floor)) if utmos_vals else 0.0
             mel_over = max(0.0, dtw_mel - mel_ceilings[idx]) if (mel_ceilings is not None and idx < len(mel_ceilings)) else 0.0
             mel_guard_pen = 0.65 * mel_over + 0.80 * (mel_over ** 2)
             hf_drop_24 = max(0.0, -0.8 - float(band_signed[4]))

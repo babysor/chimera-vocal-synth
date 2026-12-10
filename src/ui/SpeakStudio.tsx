@@ -19,6 +19,7 @@ import {
   formatCloneDiagnostics,
   getCustomVoicePresets,
   parseVoiceProfileJson,
+  presetBodyMix,
   removeCustomVoicePreset,
   setBuiltinVoiceTweaks,
   subscribeCustomVoices,
@@ -334,7 +335,7 @@ export function SpeakStudio() {
     }
     const preset = voicePresetById(id);
     if (!preset) return;
-    setBody(PRESETS[preset.body]);
+    setBody(presetBodyMix(preset));
     setVoicePreset(preset.id);
     setSource({ f0: preset.f0Hz });
     setPlanner({ accent: preset.accent });

@@ -35,6 +35,7 @@ from clone_voice import (
     calibrate_speaker_vowels,
     clone_speaker,
     render_batch,
+    select_pareto_profile,
 )
 from param_space import blend_profile
 from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
@@ -73,7 +74,7 @@ def calibrate_f0_fast(
     sub = fit_tgts[:8]
     cdir = tmp_dir / f"_f0_{time.time_ns()}"
     cdir.mkdir(parents=True, exist_ok=True)
-    jobs = [{"stem": f"c_{i}", "text": t.text, "body": sex, "profile": out} for i, t in enumerate(sub)]
+    jobs = [{"stem": f"c_{i}", "text": t.text, "body": out.get("base", sex), "profile": out} for i, t in enumerate(sub)]
     render_batch(chimera_bin, jobs, cdir, num_jobs=min(num_jobs, len(jobs)), conformer_path=conf_p)
     ratios = []
     for i, t in enumerate(sub):
@@ -103,11 +104,11 @@ def build_gen_listen_html(
     labels = {
         "human": "Real Human",
         "default_chcf": "Default + CHCF (0s)",
-        "encoder_v8": "Encoder v8 (<0.15s)",
-        "surrogate_v8": "Surrogate v8 (<0.5s)",
-        "surr_v8_vcal": "Surr v8 + VCal (<2s)",
-        "fast_adapt_bal": "Fast-Adapt v8 Bal (~90s)",
-        "fast_adapt_max": "Fast-Adapt v8 Max (~90s)",
+        "encoder_v9": "Encoder v9 (<0.15s)",
+        "surrogate_v9": "Surrogate v9 (<0.5s)",
+        "surr_v9_vcal": "Surr v9 + VCal (<2s)",
+        "fast_adapt_bal": "Fast-Adapt v9 Bal (~90s)",
+        "fast_adapt_max": "Fast-Adapt v9 Max (~90s)",
     }
 
     def tbl_rows(summ: dict[str, Any], ms: list[str]) -> str:
@@ -162,7 +163,7 @@ def build_gen_listen_html(
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>CHIMERA Chassis v8 — 17-Speaker Unseen Real-Human Generalization</title>
+<title>CHIMERA Chassis v9-phys — 17-Speaker Unseen Real-Human Generalization</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 24px; line-height: 1.45; }}
   h1 {{ font-size: 1.45rem; margin-bottom: 6px; }}
@@ -184,7 +185,7 @@ def build_gen_listen_html(
 </style>
 </head>
 <body>
-  <h1>CHIMERA Chassis v8 — 17-Speaker Unseen Real-Human Generalization (102 Unseen Utterances)</h1>
+  <h1>CHIMERA Chassis v9-phys — 17-Speaker Unseen Real-Human Generalization (102 Unseen Utterances)</h1>
   <p class="sub">100% pure-physical FDTD + Birkholz–Titze zipper glottis synthesis. Zero real audio in Encoder/Surrogate training. Evaluated on ALL 17 unseen TSP adult speakers (9 Women + 8 Men) with full 17-spk &amp; 23-spk gallery ID.</p>
 
   <h2 class="tbl">All 17 Completely Unseen Adults (102 unseen utterances: 9F + 8M)</h2>
@@ -213,7 +214,7 @@ def build_gen_listen_html(
 def main() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone-v8-gen")
+    ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone-v9-gen")
     ap.add_argument("--chimera-bin", type=Path, default=repo_root / "target/release/chimera")
     ap.add_argument("--encoder", type=Path, required=True)
     ap.add_argument("--surrogate", type=Path, required=True)
@@ -225,8 +226,9 @@ def main() -> None:
     ap.add_argument("--adapt-s2", type=int, default=9)
     ap.add_argument("--adapt-s3", type=int, default=3)
     ap.add_argument("--pop", type=int, default=12)
+    ap.add_argument("--utmos-floor", type=float, default=4.00)
     ap.add_argument("--fit-utts", type=int, default=12)
-    ap.add_argument("--jobs", type=int, default=min(14, _effective_cpus()))
+    ap.add_argument("--jobs", type=int, default=min(48, _effective_cpus()))
     args = ap.parse_args()
 
     out_dir = args.out_dir
@@ -237,7 +239,7 @@ def main() -> None:
 
     unseen_spks: list[tuple[str, str]] = [(s, "female") for s in UNSEEN_FEMALE] + [(s, "male") for s in UNSEEN_MALE]
     adapt_panel = set(args.adapt_panel)
-    modes_17 = ["default_chcf", "encoder_v8", "surrogate_v8", "surr_v8_vcal"]
+    modes_17 = ["default_chcf", "encoder_v9", "surrogate_v9", "surr_v9_vcal"]
     modes_panel = modes_17 + ["fast_adapt_bal", "fast_adapt_max"]
     for sub in ["human"] + modes_panel:
         (audio_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -288,23 +290,29 @@ def main() -> None:
                 raw, sr = load_mono(w)
                 sf.write(str(audio_dir / "human" / f"{t.utt_id}.wav"), active_rms_normalize(raw, sr).astype(np.float32), sr)
 
-            # (a) Encoder v8 (<0.15s)
+            # (a) Encoder v9 (<0.15s)
             t0 = time.time()
-            p_enc = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v8")
-            timings["encoder_v8"][spk] = round(time.time() - t0, 3)
-            profs["encoder_v8"][spk] = p_enc
+            p_enc = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v9")
+            timings["encoder_v9"][spk] = round(time.time() - t0, 3)
+            profs["encoder_v9"][spk] = p_enc
             (prof_dir / f"{spk}_encoder.voice.json").write_text(json.dumps(p_enc, indent=2) + "\n")
 
-            # (b) Surrogate v8 GPU Adam (<0.5s)
+            # (b) Surrogate v9 GPU Adam (<0.5s)
             t0 = time.time()
             p_surr, sdiag = surrogate_optimize_profile(
-                args.surrogate, fit_tgts, enc_ckpt_path=args.encoder, init_profile=p_enc, sex_override=sex, name=f"{spk}_surr_v8"
+                args.surrogate,
+                fit_tgts,
+                enc_ckpt_path=args.encoder,
+                init_profile=p_enc,
+                sex_override=sex,
+                name=f"{spk}_surr_v9",
+                utmos_floor=args.utmos_floor,
             )
-            timings["surrogate_v8"][spk] = round(time.time() - t0, 3)
-            profs["surrogate_v8"][spk] = p_surr
+            timings["surrogate_v9"][spk] = round(time.time() - t0, 3)
+            profs["surrogate_v9"][spk] = p_surr
             (prof_dir / f"{spk}_surrogate.voice.json").write_text(json.dumps(p_surr, indent=2) + "\n")
 
-            # (c) Surrogate v8 + exact F0 cal + analytical per-vowel cal (<2.0s, zero CMA-ES!)
+            # (c) Surrogate v9 + exact F0 cal + analytical per-vowel cal (<2.0s, zero CMA-ES!)
             t0 = time.time()
             p_vcal = calibrate_f0_fast(p_surr, fit_tgts, sex, args.chimera_bin, conf_p, tmp_dir, args.jobs)
             shifts = calibrate_speaker_vowels(
@@ -316,22 +324,21 @@ def main() -> None:
                     for ipa, dm in shifts.items()
                 }
                 p_vcal["phoneShift"] = {ipa: dm for ipa, dm in p_vcal["phoneShift"].items() if dm}
-            timings["surr_v8_vcal"][spk] = round(timings["surrogate_v8"][spk] + (time.time() - t0), 2)
-            profs["surr_v8_vcal"][spk] = p_vcal
+            timings["surr_v9_vcal"][spk] = round(timings["surrogate_v9"][spk] + (time.time() - t0), 2)
+            profs["surr_v9_vcal"][spk] = p_vcal
             (prof_dir / f"{spk}_surr_vcal.voice.json").write_text(json.dumps(p_vcal, indent=2) + "\n")
             print(
-                f"  [Unseen {spk} ({sex})] enc={timings['encoder_v8'][spk]*1000:.0f}ms "
-                f"surr={timings['surrogate_v8'][spk]:.2f}s (pred_sv={sdiag['pred_sv_cos']:.3f} pred_ec2={sdiag['pred_ec2_cos']:.3f} utm={sdiag['pred_utmos']:.2f}) "
-                f"vcal={timings['surr_v8_vcal'][spk]:.2f}s (ps={len(p_vcal.get('phoneShift',{}))})",
+                f"  [Unseen {spk} ({sex})] enc={timings['encoder_v9'][spk]*1000:.0f}ms "
+                f"surr={timings['surrogate_v9'][spk]:.2f}s (pred_sv={sdiag['pred_sv_cos']:.3f} pred_ec2={sdiag['pred_ec2_cos']:.3f} utm={sdiag['pred_utmos']:.2f}) "
+                f"vcal={timings['surr_v9_vcal'][spk]:.2f}s (ps={len(p_vcal.get('phoneShift',{}))})",
                 flush=True,
             )
 
-        # 2. Fast-Adapt Precision v8 on the 6-speaker completely unseen panel (FB, FD, FJ + MA, MC, MJ)
+        # 2. Fast-Adapt Precision v9-phys on the 6-speaker completely unseen panel (FB, FD, FJ + MA, MC, MJ)
         if adapt_panel:
-            print(f"\n=== Fast-Adapt Precision v8 on {len(adapt_panel)} Completely Unseen Humans ===", flush=True)
+            print(f"\n=== Fast-Adapt Precision v9-phys on {len(adapt_panel)} Completely Unseen Humans ===", flush=True)
             utmos_d = PersistentUTMOS()
-            ren_d = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=32000, conformer_path=conf_p)
-            pol_d = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=48000, conformer_path=conf_p)
+            ren_d = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=48000, conformer_path=conf_p)
             try:
                 for spk, sex in unseen_spks:
                     if spk not in adapt_panel:
@@ -344,9 +351,9 @@ def main() -> None:
                         engine,
                         cal_targets=fit_by_spk[spk],
                         sex=sex,
-                        name=f"{spk}_fast_v8",
-                        init_profile=profs["surrogate_v8"][spk],
-                        extra_init_profiles=[profs["encoder_v8"][spk]],
+                        name=f"{spk}_fast_v9",
+                        init_profile=profs["surrogate_v9"][spk],
+                        extra_init_profiles=[profs["encoder_v9"][spk]],
                         iters=args.adapt_s2,
                         stage1_iters=args.adapt_s1,
                         polish_iters=args.adapt_s3,
@@ -355,17 +362,32 @@ def main() -> None:
                         source_strength=1.0,
                         fit_rate=False,
                         use_vowel_cal=True,
-                        daemon_fs=32000,
+                        utmos_floor=args.utmos_floor,
+                        daemon_fs=48000,
                         conformer_path=conf_p,
                         render_daemon=ren_d,
-                        polish_daemon=pol_d,
                         utmos_scorer=utmos_d,
                         num_jobs=args.jobs,
                         seed=42,
                         verbose=True,
                     )
                     timings["fast_adapt_max"][spk] = round(time.time() - t0, 1)
-                    p_bal = blend_profile(p_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=False)
+                    pareto_tgts = fit_by_spk[spk][4:10] if len(fit_by_spk[spk]) >= 10 else fit_by_spk[spk][:6]
+                    p_bal = select_pareto_profile(
+                        p_max,
+                        pareto_tgts,
+                        sex,
+                        args.chimera_bin,
+                        engine,
+                        cal_targets=fit_by_spk[spk],
+                        target_utmos=args.utmos_floor,
+                        keep_rate=False,
+                        conformer_path=conf_p,
+                        render_daemon=ren_d,
+                        utmos_scorer=utmos_d,
+                        num_jobs=args.jobs,
+                        verbose=True,
+                    )
                     profs["fast_adapt_max"][spk] = p_max
                     profs["fast_adapt_bal"][spk] = p_bal
                     (prof_dir / f"{spk}_fast_max.voice.json").write_text(json.dumps(p_max, indent=2) + "\n")
@@ -373,7 +395,6 @@ def main() -> None:
                     print(f"  -> Unseen {spk} adapted in {timings['fast_adapt_max'][spk]:.1f}s", flush=True)
             finally:
                 ren_d.close()
-                pol_d.close()
                 utmos_d.close()
 
     # 3. Render all held-out utterances across all modes
@@ -384,9 +405,10 @@ def main() -> None:
             if m.startswith("fast_adapt") and spk not in adapt_panel:
                 continue
             for t in held_by_spk[spk]:
-                job: dict[str, Any] = {"stem": t.utt_id, "text": t.text, "body": sex}
-                if m != "default_chcf":
-                    job["profile"] = profs[m][spk]
+                prof_m = profs[m][spk] if m != "default_chcf" else None
+                job: dict[str, Any] = {"stem": t.utt_id, "text": t.text, "body": (prof_m.get("base", sex) if prof_m else sex)}
+                if prof_m is not None:
+                    job["profile"] = prof_m
                 jobs.append(job)
         if jobs:
             render_batch(args.chimera_bin, jobs, audio_dir / m, num_jobs=args.jobs, conformer_path=conf_p)

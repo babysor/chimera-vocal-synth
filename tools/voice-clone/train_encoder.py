@@ -483,33 +483,33 @@ def train_surrogate_ensemble_v7(
         },
         str(out_ckpt),
     )
-    print(f"Trained 3-Member DifferentiableForwardSurrogate v8 -> {out_ckpt}  {ens_summary}", flush=True)
+    print(f"Trained 3-Member DifferentiableForwardSurrogate v9-phys -> {out_ckpt}  {ens_summary}", flush=True)
     return {"ensemble_metrics": ens_summary, "member_metrics": member_metrics}
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Train Chassis v8 Encoder + 3-Member Forward Surrogate Ensemble.")
-    ap.add_argument("--n-speakers", type=int, default=2600, help="Number of synthetic physical speakers to render")
+    ap = argparse.ArgumentParser(description="Train Chassis v9-phys Encoder + 3-Member Forward Surrogate Ensemble.")
+    ap.add_argument("--n-speakers", type=int, default=2200, help="Number of synthetic physical speakers to render")
     ap.add_argument("--utts-per-spk", type=int, default=2, help="Utterances rendered per speaker")
-    ap.add_argument("--jobs", type=int, default=min(32, _effective_cpus()))
-    ap.add_argument("--daemon-fs", type=int, default=32000)
+    ap.add_argument("--jobs", type=int, default=min(48, _effective_cpus()))
+    ap.add_argument("--daemon-fs", type=int, default=48000)
     ap.add_argument("--epochs", type=int, default=170)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--chimera-bin", type=Path, default=Path(__file__).resolve().parents[2] / "target/release/chimera")
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
-    ap.add_argument("--out", type=Path, required=True, help="Output PhysicalVoiceEncoder v8 .pt path")
-    ap.add_argument("--surrogate-out", type=Path, default=None, help="Output ForwardSurrogate Ensemble v8 .pt path")
+    ap.add_argument("--out", type=Path, required=True, help="Output PhysicalVoiceEncoder v9 .pt path")
+    ap.add_argument("--surrogate-out", type=Path, default=None, help="Output ForwardSurrogate Ensemble v9 .pt path")
     ap.add_argument("--cache-npz", type=Path, default=None, help="Optional .npz cache for extracted dataset")
     args = ap.parse_args()
 
-    surr_out = args.surrogate_out or args.out.with_name("surrogate_v8.pt")
+    surr_out = args.surrogate_out or args.out.with_name("surrogate_v9.pt")
 
     if args.cache_npz and args.cache_npz.exists():
-        print(f"Loading cached v8 dataset from {args.cache_npz}...", flush=True)
+        print(f"Loading cached v9 dataset from {args.cache_npz}...", flush=True)
         d = np.load(args.cache_npz)
         feats, utmos, isf, u, sids = d["feats"], d["utmos"], d["is_female"], d["targets_u"], d["spk_ids"]
     else:
-        print(f"Generating {args.n_speakers} Chassis v8 physical speakers x {args.utts_per_spk} utts (fs={args.daemon_fs})...", flush=True)
+        print(f"Generating {args.n_speakers} Chassis v9-phys physical speakers x {args.utts_per_spk} utts (fs={args.daemon_fs})...", flush=True)
         eng = ModernTTSLossEngine()
         feats, utmos, isf, u, sids = generate_dataset_v7(
             args.chimera_bin,

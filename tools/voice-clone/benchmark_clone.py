@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon, clone_speaker, render_batch
+from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon, clone_speaker, render_batch, select_pareto_profile
 from param_space import blend_profile
 from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
 from tts_losses import PHYS_BANDS, ModernTTSLossEngine, PersistentUTMOS, TargetCache, _effective_cpus, active_rms_normalize, load_mono, resample_audio
@@ -157,19 +157,19 @@ def build_listen_html(
         "human": "Target Real Human",
         "default": "Default CHIMERA (Rule)",
         "default_chcf": "Default + CHCF0002",
-        "encoder": "Encoder v8 (<0.15s Zero-Shot)",
-        "surrogate": "Surrogate v8 (<0.5s GPU Grad)",
-        "cloned_bal": "v8 Balanced (Crisp / Low-WER)",
-        "cloned_max": "v8 Max-SV (Free Text)",
+        "encoder": "Encoder v9 (<0.15s Zero-Shot)",
+        "surrogate": "Surrogate v9 (<0.5s GPU Grad)",
+        "cloned_bal": "v9-phys Balanced (4.0+ UTMOS)",
+        "cloned_max": "v9-phys Max-ID (Free Text)",
         "cloned": "Precision Cloned (Free Text)",
-        "cloned_cs": "v8 Cloned + Copy-Synth (F0+Dur)",
+        "cloned_cs": "v9-phys Cloned + Copy-Synth (F0+Dur)",
     }
 
     rows_html = []
     for spk, sex, desc in speakers:
         sp_s = per_spk_summary[spk]
         metric_line = " | ".join(
-            f"<b>{m}</b>: SV={sp_s[m]['sv_cos_cm']:.3f}, EC2={sp_s[m].get('ecapa2_cos_cm',0):.3f}, "
+            f"<b>{m}</b>: UTM={sp_s[m].get('utmos',0):.3f}, SV={sp_s[m]['sv_cos_cm']:.3f}, EC2={sp_s[m].get('ecapa2_cos_cm',0):.3f}, "
             f"Mel={sp_s[m]['dtw_mel_l1_db']:.2f}dB, B1-3={sp_s[m].get('b1_synth',0):.0f}/{sp_s[m].get('b2_synth',0):.0f}/{sp_s[m].get('b3_synth',0):.0f}"
             for m in modes
         )
@@ -268,21 +268,23 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=repo_root / "out/hill/voice-clone")
     ap.add_argument("--chimera-bin", type=Path, default=repo_root / "target/release/chimera")
-    ap.add_argument("--encoder", type=Path, default=None, help="Optional PhysicalVoiceEncoder v8 .pt checkpoint")
-    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v8 .pt checkpoint")
+    ap.add_argument("--encoder", type=Path, default=None, help="Optional PhysicalVoiceEncoder v9 .pt checkpoint")
+    ap.add_argument("--surrogate", type=Path, default=None, help="Optional DifferentiableForwardSurrogate v9 .pt checkpoint")
     ap.add_argument("--tsp-root", type=Path, default=Path.home() / "datasets/tsp/48k")
     ap.add_argument("--align-gz", type=Path, default=repo_root / "tools/phone-compare/alignment.tsv.gz")
-    ap.add_argument("--iters", type=int, default=16)
-    ap.add_argument("--stage1-iters", type=int, default=10)
-    ap.add_argument("--polish-iters", type=int, default=4)
+    ap.add_argument("--iters", type=int, default=14)
+    ap.add_argument("--stage1-iters", type=int, default=8)
+    ap.add_argument("--polish-iters", type=int, default=3)
     ap.add_argument("--pop", type=int, default=12)
-    ap.add_argument("--daemon-fs", type=int, default=32000)
+    ap.add_argument("--utmos-floor", type=float, default=3.98)
+    ap.add_argument("--utmos-weight", type=float, default=1.8)
+    ap.add_argument("--daemon-fs", type=int, default=48000)
     ap.add_argument("--fit-rate", action="store_true")
     ap.add_argument("--conformer", type=Path, default=DEFAULT_CONFORMER)
     ap.add_argument("--no-conformer", action="store_true")
     ap.add_argument("--speakers", nargs="*", default=None, help="Optional subset of speaker IDs (e.g. FA ML)")
     ap.add_argument("--fit-utts", type=int, default=16, help="Total disjoint enrollment clips for analytical vowel cal & centroids (default 16)")
-    ap.add_argument("--cma-utts", type=int, default=4, help="Core enrollment clips rendered per CMA-ES candidate (default 4)")
+    ap.add_argument("--cma-utts", type=int, default=6, help="Core enrollment clips rendered per CMA-ES candidate (default 6)")
     ap.add_argument("--no-vowel-cal", action="store_true", help="Disable Stage 2.5 analytical per-vowel calibration")
     ap.add_argument("--skip-cma", action="store_true", help="Only evaluate zero-shot encoder & surrogate (skip CMA-ES)")
     ap.add_argument("--jobs", type=int, default=_effective_cpus())
@@ -382,9 +384,9 @@ def main() -> None:
                     enc_prof = json.loads(enc_path.read_text())
                 else:
                     t_e0 = time.time()
-                    enc_prof = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v8")
+                    enc_prof = predict_profile_from_targets(args.encoder, fit_tgts, sex_override=sex, name=f"{spk}_enc_v9")
                     enc_path.write_text(json.dumps(enc_prof, indent=2) + "\n")
-                    print(f"  [Encoder v8] {spk} predicted in {(time.time() - t_e0)*1000:.0f} ms", flush=True)
+                    print(f"  [Encoder v9] {spk} predicted in {(time.time() - t_e0)*1000:.0f} ms", flush=True)
                 encoder_profiles[spk] = enc_prof
 
             if use_surr:
@@ -399,10 +401,11 @@ def main() -> None:
                         enc_ckpt_path=args.encoder if use_enc else None,
                         init_profile=enc_prof,
                         sex_override=sex,
-                        name=f"{spk}_surr_v8",
+                        name=f"{spk}_surr_v9",
+                        utmos_floor=args.utmos_floor,
                     )
                     surr_path.write_text(json.dumps(surr_prof, indent=2) + "\n")
-                    print(f"  [Surrogate v8] {spk} optimized in {time.time() - t_s0:.2f}s ({sdiag})", flush=True)
+                    print(f"  [Surrogate v9] {spk} optimized in {time.time() - t_s0:.2f}s ({sdiag})", flush=True)
                 surrogate_profiles[spk] = surr_prof
 
             if not args.skip_cma:
@@ -433,6 +436,8 @@ def main() -> None:
                         source_strength=1.0,
                         fit_rate=args.fit_rate,
                         use_vowel_cal=not args.no_vowel_cal,
+                        utmos_floor=args.utmos_floor,
+                        utmos_weight=args.utmos_weight,
                         daemon_fs=args.daemon_fs,
                         conformer_path=conf_p,
                         render_daemon=render_daemon,
@@ -443,7 +448,22 @@ def main() -> None:
                         verbose=True,
                     )
                     clone_times_s[spk] = round(time.time() - t_c0, 2)
-                    best_bal = blend_profile(best_max, sex, tract_strength=1.0, source_strength=0.68, keep_rate=args.fit_rate)
+                    pareto_tgts = fit_tgts[cma_n : cma_n + 10] if len(fit_tgts) >= cma_n + 4 else fit_tgts[: min(10, len(fit_tgts))]
+                    best_bal = select_pareto_profile(
+                        best_max,
+                        pareto_tgts,
+                        sex,
+                        args.chimera_bin,
+                        engine,
+                        cal_targets=fit_tgts,
+                        target_utmos=args.utmos_floor,
+                        keep_rate=args.fit_rate,
+                        conformer_path=conf_p,
+                        render_daemon=(render_daemon if render_daemon is not None and render_daemon.fs == 48000 else None),
+                        utmos_scorer=utmos_daemon,
+                        num_jobs=args.jobs,
+                        verbose=True,
+                    )
                     cln_path.write_text(json.dumps(best_max, indent=2) + "\n")
                     bal_path.write_text(json.dumps(best_bal, indent=2) + "\n")
                     (prof_dir / f"{spk}.history.json").write_text(json.dumps(hist, indent=2) + "\n")
@@ -656,6 +676,22 @@ def main() -> None:
         u_vals = [v for v in u_vals if v is not None]
         if u_vals:
             s["utmos"] = round(float(np.mean(u_vals)), 4)
+        uf_vals = [
+            utmos_map.get(str(audio_dir / m / f"{x['utt_id']}.wav"), utmos_map.get(f"{x['utt_id']}.wav"))
+            for spk, sx, _ in speakers if sx == "female"
+            for x in all_eval[m][spk]
+        ]
+        um_vals = [
+            utmos_map.get(str(audio_dir / m / f"{x['utt_id']}.wav"), utmos_map.get(f"{x['utt_id']}.wav"))
+            for spk, sx, _ in speakers if sx == "male"
+            for x in all_eval[m][spk]
+        ]
+        uf_vals = [v for v in uf_vals if v is not None]
+        um_vals = [v for v in um_vals if v is not None]
+        if uf_vals:
+            s["utmos_f"] = round(float(np.mean(uf_vals)), 4)
+        if um_vals:
+            s["utmos_m"] = round(float(np.mean(um_vals)), 4)
         wer_pct, errs, tot = wer_by_mode[m]
         s["wer_pct"] = round(wer_pct, 2)
         s["wer_detail"] = f"{errs}/{tot}"
@@ -696,7 +732,8 @@ def main() -> None:
             f"Mel={s['dtw_mel_l1_db']:.2f}dB | B1-3={s['b1_synth']:.0f}/{s['b2_synth']:.0f}/{s['b3_synth']:.0f} "
             f"(H:{s['b1_target']:.0f}/{s['b2_target']:.0f}/{s['b3_target']:.0f}) | "
             f"HNRb1={s['hnr_b1_synth']:+.1f}(H:{s['hnr_b1_target']:+.1f}) | "
-            f"UTMOS={s.get('utmos', 0.0):.3f} | WER={s['wer_pct']:.2f}% ({s['wer_detail']})"
+            f"UTMOS={s.get('utmos', 0.0):.3f} (F:{s.get('utmos_f', 0.0):.3f} M:{s.get('utmos_m', 0.0):.3f}) | "
+            f"WER={s['wer_pct']:.2f}% ({s['wer_detail']})"
         )
     if "cloned_cs" in summary:
         print("\n6-Band Irreducible Signed Residual (synth - human, dB) on cloned_cs:")

@@ -1216,8 +1216,8 @@ impl HumanVoice {
             self.source.roughness = v;
         }
         if let Some(d) = p.oq_delta {
-            let base_oq = if self.spoken && !self.male_presence { 0.08 } else { 0.0 };
-            self.open_quotient_offset = clamp(base_oq + d, -0.20, 0.26);
+            let base_oq = if self.spoken { if self.male_presence { -0.10 } else { -0.08 } } else { 0.0 };
+            self.open_quotient_offset = clamp(base_oq + d, -0.26, 0.26);
         }
         if let Some(c) = p.chink_scale {
             self.chink_scale = c;
@@ -1250,11 +1250,11 @@ impl HumanVoice {
         }
         if let Some(tn) = p.teeth_noise_scale {
             let base_t = constructor_noise_gain(self.airway.body.scale).teeth;
-            self.airway.noise_gain.teeth = base_t * (if self.spoken { 1.55 } else { 1.0 }) * tn;
+            self.airway.noise_gain.teeth = base_t * (if self.spoken { SPOKEN_TEETH_GAIN } else { 1.0 }) * tn;
         }
         if let Some(cn) = p.constriction_noise_scale {
             let base_c = constructor_noise_gain(self.airway.body.scale).constriction;
-            self.airway.noise_gain.constriction = base_c * (if self.spoken { 2.10 } else { 1.0 }) * cn;
+            self.airway.noise_gain.constriction = base_c * (if self.spoken { SPOKEN_CONSTRICTION_GAIN } else { 1.0 }) * cn;
         }
         if p.effort_sharp.is_some() || p.effort_oq.is_some() {
             let (cur_s, cur_o) = self.speech_effort.unwrap_or(SPOKEN_EFFORT_SHAPE);

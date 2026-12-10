@@ -209,7 +209,7 @@ define_voice_profile! {
         //      voicing pole, phrase creak, articulator damping & sibilant band (slots 78..84) ----
         (78, fossa_asym,         0.72,    1.38),
         (79, trachea_area_scale, 0.55,    1.75),
-        (80, open_skew,          0.55,    1.65),
+        (80, open_skew,          0.55,    1.85),
         (81, voice_pole_hz,     18.0,    95.0),
         (82, phrase_rough,       0.0,     0.45),
         (83, artic_zeta,         0.75,    1.65),
