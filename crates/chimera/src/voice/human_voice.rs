@@ -109,10 +109,10 @@ const SONORANT_SHADE_SCALE: f64 = 0.60;
 /// Lung-pressure fraction removed on a voiced nasal (0 keeps nasal murmur unchoked).
 const NASAL_PRESSURE_CUT: f64 = 0.0;
 /// Spoken-English closed-phase sheen scale (paired with the dynamic zipper glottis).
-const SPOKEN_SHEEN_SCALE: f64 = 0.78;
-/// Spoken-English acoustic pharynx length multiplier (matches `body.pharynx * 1.07` on the
-/// lower pharynx without altering oral consonant geometry, turbulence scaling, or singing).
-const SPOKEN_PHARYNX_SCALE: f64 = 1.055;
+const SPOKEN_SHEEN_SCALE: f64 = 0.40;
+/// Spoken-English acoustic pharynx length multiplier (1.015 = near-anatomical pharynx once
+/// realistic heavy-mass walls and 3D finite-head lip radiation are active).
+const SPOKEN_PHARYNX_SCALE: f64 = 1.015;
 /// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
 fn male_anatomy(open_phase: f64) -> bool {
     open_phase < 0.02
@@ -161,7 +161,7 @@ impl ZipperConfig {
             tail_creak: 0.28,
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
-            open_skew: 1.0,
+            open_skew: 1.50,
             tail_oq: 0.0,
             oq_dyn: 1.0,
         }
@@ -211,12 +211,13 @@ impl ZipperConfig {
         }
     }
 }
-/// Spoken-English pharynx wall: relaxed neck soft tissue (widens B1 toward physiological
-/// conversational bandwidth and tames 500–1000 Hz without dulling F2/F3). Singing, creatures
-/// and the constructor never read this; `set_spoken_english(false)` writes [`WALL_CHEEK`] back.
-const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 2.00, resistance: 3250.0, stiffness: 3.0e5 };
-/// Spoken-English oral wall: damped oral cheek/floor tissue.
-const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 1.30, resistance: 1950.0, stiffness: 3.0e5 };
+/// Spoken-English pharynx wall: Ishizaka–Flanagan neck soft tissue backed by the rigid cervical
+/// spine (`mass 3.20 g/cm², resistance 2200 dyn·s/cm³`), keeping low-frequency wall hum out of
+/// 40–100 Hz while damping F1 cleanly. `set_spoken_english(false)` writes [`WALL_CHEEK`] back.
+const SPOKEN_PHARYNX_WALL: WallParams = WallParams { mass: 3.20, resistance: 2200.0, stiffness: 3.0e5 };
+/// Spoken-English oral wall: Ishizaka–Flanagan relaxed cheek mass (`2.10 g/cm²`) backed by the
+/// rigid hard palate (`resistance 1300 dyn·s/cm³`).
+const SPOKEN_ORAL_WALL: WallParams = WallParams { mass: 2.10, resistance: 1300.0, stiffness: 3.0e5 };
 
 /// Spoken-English closure. Copies only, so it can run while the glottis parameters are borrowed.
 fn shape_spoken_closure(source: VoiceSource, open_phase: f64, oq_offset: f64, slopes: (f64, f64), spoken: bool, male: bool, effort: f64) -> (f64, f64, f64) {
@@ -815,7 +816,7 @@ impl HumanVoice {
             self.artic.set_zeta(ArticKey::Labiodental, 1.0);
         }
         let rl = self.airway.rad_lips;
-        self.airway.net.set_lip_radiation(rl, if on { 1.5 } else { 1.0 });
+        self.airway.net.set_lip_radiation(rl, if on { 1.35 } else { 1.0 });
         // Spoken damping only. Off, and any voice that never turns this on, keeps WALL_CHEEK,
         // which is what the tubes were built with, so singing and the default voice stay put.
         self.airway.set_pharynx_oral_walls(if on { SPOKEN_PHARYNX_WALL } else { WALL_CHEEK }, if on { SPOKEN_ORAL_WALL } else { WALL_CHEEK });
@@ -829,13 +830,14 @@ impl HumanVoice {
         // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08
         // (Holmberg, Hillman & Perkell 1988, exp 223).
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
-        // Holmberg, Hillman & Perkell 1988 on the longer female open phase. The male template's
-        // open phase is already 0; another +0.08 left stressed vowels ~11 dB dark in 1–4 kHz.
-        self.set_open_quotient_offset(if on && !self.male_presence { 0.08 } else { 0.0 });
+        // Holmberg, Hillman & Perkell (1988) conversational modal open quotient with the zipper
+        // glottis: Male ~0.58 (-0.10 offset), Female ~0.66 (-0.08 offset on top of BODY_FEMALE's
+        // +0.13 open_phase), eliminating +5–7 dB excess H1 boom while preserving crisp closed phase.
+        self.set_open_quotient_offset(if on { if self.male_presence { -0.10 } else { -0.08 } } else { 0.0 });
         self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
         if on {
             let mut rest = ArticPatch::default();
-            rest.set(ArticKey::Epilarynx, 0.8);
+            rest.set(ArticKey::Epilarynx, if self.male_presence { 0.76 } else { 0.60 });
             self.set_articulation(&rest, None);
             self.artic.snap(&rest);
             let x = self.artic.x;

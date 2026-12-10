@@ -37,7 +37,7 @@ const NASAL_VISCOUS: f64 = 2.5;
 /// /m, n, ŋ/ match human murmur levels and 1–3.5 kHz nasal formants without hyponasality
 /// ("stuffy nose"), while a gentle 3.8 kHz pole pairs with the zipper glottis to tame >4 kHz hiss.
 const SPOKEN_NASAL_WALL: WallParams = WALL_NASAL;
-const SPOKEN_NASAL_VISCOUS: f64 = 2.8;
+const SPOKEN_NASAL_VISCOUS: f64 = 2.1;
 const SPOKEN_NOSE_APERTURE: f64 = 1.0;
 const SPOKEN_NOSE_LP_HZ: f64 = 3800.0;
 const NASAL_PERIMETER: f64 = 3.2;
@@ -170,12 +170,14 @@ const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.10;
 const SPOKEN_THERMAL_G: f64 = 3.6e-5;
 const SPOKEN_THERMAL_HZ: f64 = 2800.0;
 const SPOKEN_TRACHEA_RAD: f64 = 0.18;
-/// Non-radiated pharyngeal mucosal resonator (~650 Hz, Q = 0.9, R = 10000 dyn·s/cm³):
-/// bypasses the cheek wall's 1/(2ωm) inertance cap to damp the 500–1000 Hz F1 boom
-/// while keeping 2–4 kHz clarity and leaving singing/default voices bit-identical.
+/// Real 3D finite spherical-head lip radiation inertance factor (Levine & Schwinger 1948 /
+/// Caussé et al. 1984: unflanged/finite-head mouth end-correction is ~0.62× infinite rigid wall).
+const SPOKEN_LIP_BAFFLE: f64 = 0.62;
+/// Non-radiated pharyngeal mucosal resonator (~650 Hz, Q = 0.9, R = 18000 dyn·s/cm³):
+/// gently damps 500–1000 Hz F1 boom while keeping 2–4 kHz clarity and leaving singing bit-identical.
 const SPOKEN_MUCOSA_HZ: f64 = 650.0;
 const SPOKEN_MUCOSA_Q: f64 = 0.9;
-const SPOKEN_MUCOSA_R: f64 = 10000.0;
+const SPOKEN_MUCOSA_R: f64 = 18000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseGains {
@@ -583,6 +585,7 @@ impl HumanAirway {
             self.net.set_thermal_loss(SPOKEN_THERMAL_G, SPOKEN_THERMAL_HZ, &[self.pharynx, self.oral, self.nasal]);
             self.net.set_tube_wall_radiation(self.trachea, SPOKEN_TRACHEA_RAD);
             self.net.set_flanagan_rad_out(true);
+            self.net.set_lip_radiation_baffle(SPOKEN_LIP_BAFFLE);
             let w = 2.0 * PI * SPOKEN_MUCOSA_HZ;
             let m = SPOKEN_MUCOSA_Q * SPOKEN_MUCOSA_R / w;
             let k = m * w * w;
@@ -600,6 +603,7 @@ impl HumanAirway {
             self.net.set_thermal_loss(0.0, 0.0, &[]);
             self.net.set_tube_wall_radiation(self.trachea, 0.0);
             self.net.set_flanagan_rad_out(false);
+            self.net.set_lip_radiation_baffle(1.0);
             self.net.set_mucosa(&[], 0.0, 0.0, 0.0);
             if self.body.open_phase >= 0.02 {
                 self.net.set_tube_length(self.fossa, self.fossa_len_base);
