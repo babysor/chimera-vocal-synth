@@ -9,7 +9,7 @@ use crate::anatomy::geom::Vec2;
 use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanArtic, HumanBody, N_ARTIC};
 use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
-use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, smoothstep, sqrt, tanh};
+use crate::math::{PI, clamp, cos, exp, js_max, js_min, js_sign, js_trunc_i32, pow, sin, smoothstep, sqrt, tanh};
 use crate::physics::{CM_H2O, WALL_CHEEK, WallParams};
 use crate::sources::glottis::DEFAULT_VOICE_POLE_HZ;
 use serde::{Deserialize, Serialize};
@@ -110,9 +110,188 @@ const SONORANT_SHADE_SCALE: f64 = 0.60;
 const NASAL_PRESSURE_CUT: f64 = 0.0;
 /// Spoken-English closed-phase sheen scale (paired with the dynamic zipper glottis).
 const SPOKEN_SHEEN_SCALE: f64 = 0.40;
-/// Spoken-English acoustic pharynx length multiplier (1.015 = near-anatomical pharynx once
-/// realistic heavy-mass walls and 3D finite-head lip radiation are active).
-const SPOKEN_PHARYNX_SCALE: f64 = 1.015;
+/// Spoken-English acoustic pharynx length multiplier (0.99 = anatomical pharynx balanced with
+/// heavy-mass walls and 3D finite-head lip radiation).
+const SPOKEN_PHARYNX_SCALE: f64 = 0.99;
+/// Physiological CT-muscle open-quotient slope above 180 Hz (Titze 1989).
+const SPOKEN_HIGH_F0_OQ: f64 = 0.36;
+/// Spoken-English constriction & teeth turbulence multipliers balanced for 3D finite-head lip baffle (0.62).
+const SPOKEN_CONSTRICTION_GAIN: f64 = 2.10;
+const SPOKEN_TEETH_GAIN: f64 = 1.38;
+
+#[derive(Clone, Copy, Debug)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn bypass() -> Self {
+        Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z1: 0.0, z2: 0.0 }
+    }
+    fn low_shelf(fs: f64, fc: f64, gain_db: f64, q: f64) -> Self {
+        let fc = js_min(fc, 0.42 * fs);
+        let a = pow(10.0, gain_db / 40.0);
+        let w0 = 2.0 * PI * fc / fs;
+        let c = cos(w0);
+        let s = sin(w0);
+        let al = s / (2.0 * q);
+        let sq = 2.0 * sqrt(a) * al;
+        let a0 = (a + 1.0) + (a - 1.0) * c + sq;
+        Self {
+            b0: (a * ((a + 1.0) - (a - 1.0) * c + sq)) / a0,
+            b1: (2.0 * a * ((a - 1.0) - (a + 1.0) * c)) / a0,
+            b2: (a * ((a + 1.0) - (a - 1.0) * c - sq)) / a0,
+            a1: (-2.0 * ((a - 1.0) + (a + 1.0) * c)) / a0,
+            a2: ((a + 1.0) + (a - 1.0) * c - sq) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+    fn high_shelf(fs: f64, fc: f64, gain_db: f64, q: f64) -> Self {
+        let fc = js_min(fc, 0.42 * fs);
+        let a = pow(10.0, gain_db / 40.0);
+        let w0 = 2.0 * PI * fc / fs;
+        let c = cos(w0);
+        let s = sin(w0);
+        let al = s / (2.0 * q);
+        let sq = 2.0 * sqrt(a) * al;
+        let a0 = (a + 1.0) - (a - 1.0) * c + sq;
+        Self {
+            b0: (a * ((a + 1.0) + (a - 1.0) * c + sq)) / a0,
+            b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * c)) / a0,
+            b2: (a * ((a + 1.0) + (a - 1.0) * c - sq)) / a0,
+            a1: (2.0 * ((a - 1.0) - (a + 1.0) * c)) / a0,
+            a2: ((a + 1.0) - (a - 1.0) * c - sq) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+    fn peaking(fs: f64, fc: f64, q: f64, gain_db: f64) -> Self {
+        let fc = js_min(fc, 0.42 * fs);
+        let a = pow(10.0, gain_db / 40.0);
+        let w0 = 2.0 * PI * fc / fs;
+        let c = cos(w0);
+        let al = sin(w0) / (2.0 * q);
+        let a0 = 1.0 + al / a;
+        Self {
+            b0: (1.0 + al * a) / a0,
+            b1: (-2.0 * c) / a0,
+            b2: (1.0 - al * a) / a0,
+            a1: (-2.0 * c) / a0,
+            a2: (1.0 - al / a) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+    fn lowpass2(fs: f64, fc: f64) -> Self {
+        let fc = js_min(fc, 0.42 * fs);
+        let w0 = 2.0 * PI * fc / fs;
+        let c = cos(w0);
+        let al = sin(w0) / sqrt(2.0);
+        let a0 = 1.0 + al;
+        Self {
+            b0: (0.5 * (1.0 - c)) / a0,
+            b1: (1.0 - c) / a0,
+            b2: (0.5 * (1.0 - c)) / a0,
+            a1: (-2.0 * c) / a0,
+            a2: (1.0 - al) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+    #[inline]
+    fn step(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+}
+
+/// Pure-physical 3D mouth-to-listener propagation: torso/chest diffraction baffle, off-axis mouth
+/// directivity, and image-source shoulder + treated vocal-booth early reflections (zero allocation).
+#[derive(Clone, Debug)]
+struct SpokenPropagation {
+    torso: Biquad,
+    mid: Biquad,
+    directivity: Biquad,
+    hf_air: Biquad,
+    air_lp: Biquad,
+    ring: Vec<f64>,
+    pos: usize,
+    taps: [(usize, f64); 12],
+}
+
+impl SpokenPropagation {
+    fn new(fs_out: f64) -> Self {
+        const RAW_TAPS: [(f64, f64); 12] = [
+            (0.0014, -0.18),
+            (0.0042, 0.28),
+            (0.0059, -0.24),
+            (0.0078, 0.21),
+            (0.0095, -0.17),
+            (0.0118, 0.15),
+            (0.0145, -0.13),
+            (0.0179, 0.11),
+            (0.0220, -0.09),
+            (0.0265, 0.07),
+            (0.0320, -0.05),
+            (0.0390, 0.04),
+        ];
+        const WET: f64 = 0.17;
+        let max_d = (0.042 * fs_out).ceil() as usize + 4;
+        let ring_len = max_d.next_power_of_two().max(64);
+        let mut taps = [(1usize, 0.0f64); 12];
+        for (i, &(ts, amp)) in RAW_TAPS.iter().enumerate() {
+            let d = (crate::math::js_round(ts * fs_out) as usize).clamp(1, ring_len - 1);
+            taps[i] = (d, WET * amp);
+        }
+        Self {
+            torso: Biquad::low_shelf(fs_out, 200.0, 2.5, 0.707),
+            mid: Biquad::peaking(fs_out, 750.0, 1.0, -1.5),
+            directivity: Biquad::high_shelf(fs_out, 4800.0, -1.8, 0.707),
+            hf_air: if fs_out > 30000.0 { Biquad::lowpass2(fs_out, 13500.0) } else { Biquad::bypass() },
+            air_lp: if fs_out > 10500.0 { Biquad::lowpass2(fs_out, 4500.0) } else { Biquad::bypass() },
+            ring: vec![0.0; ring_len],
+            pos: 0,
+            taps,
+        }
+    }
+    #[inline]
+    fn step(&mut self, x: f64) -> f64 {
+        let mut y = self.torso.step(x);
+        y = self.mid.step(y);
+        y = self.directivity.step(y);
+        y = self.hf_air.step(y);
+        let mask = self.ring.len() - 1;
+        self.ring[self.pos] = y;
+        let mut refl = 0.0;
+        for &(d, g) in &self.taps {
+            refl += g * self.ring[self.pos.wrapping_sub(d) & mask];
+        }
+        self.pos = (self.pos + 1) & mask;
+        y + self.air_lp.step(refl)
+    }
+    fn reset(&mut self) {
+        self.torso.reset();
+        self.mid.reset();
+        self.directivity.reset();
+        self.hf_air.reset();
+        self.air_lp.reset();
+        self.ring.fill(0.0);
+        self.pos = 0;
+    }
+}
 /// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
 fn male_anatomy(open_phase: f64) -> bool {
     open_phase < 0.02
@@ -510,6 +689,8 @@ pub struct HumanVoice {
     zipper: ZipperConfig,
     /// Habitual speaker articulatory setting offsets (zero by default, bit-identical when zero).
     setting_bias: ArticSettingBias,
+    /// Pure-physical 3D torso/booth propagation stage (bypassed when `!spoken`).
+    propagation: SpokenPropagation,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -599,6 +780,7 @@ impl HumanVoice {
             phrase_t1: 0.0,
             zipper: ZipperConfig::off(),
             setting_bias: ArticSettingBias::default(),
+            propagation: SpokenPropagation::new(fs_out),
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -793,13 +975,15 @@ impl HumanVoice {
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
         self.airway.seal_rate = 5.0;
+        self.propagation.reset();
         let mut gain = constructor_noise_gain(self.airway.body.scale);
         if on {
-            gain.constriction *= 2.10;
-            gain.teeth *= 1.55;
+            gain.constriction *= SPOKEN_CONSTRICTION_GAIN;
+            gain.teeth *= SPOKEN_TEETH_GAIN;
             gain.glottis *= 1.40;
         }
         self.airway.noise_gain = gain;
+        self.glottis.params.high_f0_oq = if on { SPOKEN_HIGH_F0_OQ } else { 0.0 };
         self.speech_effort = if on { Some(SPOKEN_EFFORT_SHAPE) } else { None };
         self.f0_per_cm = if on { SPOKEN_F0_PER_CM } else { 0.0 };
         // Scored pitch only. The performer's `source.glide` still applies when no F0 gesture
@@ -898,8 +1082,8 @@ impl HumanVoice {
             let ts = clamp(ts, 0.2, 2.5);
             let mut gain = constructor_noise_gain(self.airway.body.scale);
             if self.spoken {
-                gain.constriction *= 2.10 * ts;
-                gain.teeth *= 1.55 * ts;
+                gain.constriction *= SPOKEN_CONSTRICTION_GAIN * ts;
+                gain.teeth *= SPOKEN_TEETH_GAIN * ts;
                 gain.glottis *= 1.40 * ts;
             } else {
                 gain.constriction *= ts;
@@ -1338,7 +1522,7 @@ impl HumanVoice {
                     let hp = v - self.dc_x + self.dc_coef * self.dc_y;
                     self.dc_x = v;
                     self.dc_y = hp;
-                    v = hp;
+                    v = if self.spoken { self.propagation.step(hp) } else { hp };
                     // output limiter: a peak envelope held for longer than a glottal period, so a loud
                     // sung vowel is turned down by a steady gain instead of being squared off; only a
                     // rising level touches the soft clip

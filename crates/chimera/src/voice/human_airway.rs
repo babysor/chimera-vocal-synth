@@ -169,6 +169,12 @@ const SPOKEN_VALLECULA_PORT_AREA: f64 = 0.24;
 const SPOKEN_SPHENOID_PORT_AREA: f64 = 0.10;
 const SPOKEN_THERMAL_G: f64 = 3.6e-5;
 const SPOKEN_THERMAL_HZ: f64 = 2800.0;
+/// Spoken female/child anatomical vocal-fold duct depth (cm per body scale, Titze 1989:
+/// ~0.18–0.22 cm vs male 0.30 cm) and membranous slit width factor (0.80× vs male 1.0×).
+/// Lowers open-phase glottal inertance & slit resistance so F2/F3 couple cleanly into the
+/// lossy subglottal trachea during the open phase while sealing completely when closed.
+const SPOKEN_FEMALE_GLOTTAL_LEN: f64 = 0.20;
+const SPOKEN_FEMALE_GLOTTAL_SLIT: f64 = 0.80;
 const SPOKEN_TRACHEA_RAD: f64 = 0.18;
 /// Real 3D finite spherical-head lip radiation inertance factor (Levine & Schwinger 1948 /
 /// Caussé et al. 1984: unflanged/finite-head mouth end-correction is ~0.62× infinite rigid wall).
@@ -608,6 +614,17 @@ impl HumanAirway {
             if self.body.open_phase >= 0.02 {
                 self.net.set_tube_length(self.fossa, self.fossa_len_base);
             }
+        }
+        // Anatomical thinner & shorter female/child vocal folds while spoken (Titze 1989);
+        // male (`open_phase` near 0) and `set_spoken_english(false)` keep the constructor duct & slit.
+        let len0 = 0.30 * self.body.scale;
+        let slit0 = 1.4 * self.body.scale;
+        if on && self.body.open_phase >= 0.02 {
+            self.net.set_port_length(self.glottis_port, SPOKEN_FEMALE_GLOTTAL_LEN * self.body.scale);
+            self.net.set_port_slit(self.glottis_port, slit0 * SPOKEN_FEMALE_GLOTTAL_SLIT);
+        } else {
+            self.net.set_port_length(self.glottis_port, len0);
+            self.net.set_port_slit(self.glottis_port, slit0);
         }
     }
 

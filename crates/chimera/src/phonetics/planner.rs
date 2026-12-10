@@ -2581,7 +2581,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
             }
             let db = if let Some(p) = prom.as_ref() {
                 let base_db = tier_breath(s, i, p, exclaim_breath, primary_breath);
-                if let Some(bd) = b_dyn
+                let tiered = if let Some(bd) = b_dyn
                     && base_db == 0.0
                     && s.stress == Some(0)
                     && s.pitch_role != 1
@@ -2590,6 +2590,11 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     -0.75 * bd
                 } else {
                     base_db
+                };
+                if connected_en && !o.ipa_input {
+                    syllabic_breath_contrast(s, i, p, tiered, !male_body)
+                } else {
+                    tiered
                 }
             } else if s.stress == Some(1) {
                 stress_breath
@@ -2857,6 +2862,30 @@ fn spoken_prominence(segs: &[Seg<'_>], v_idx: &[usize]) -> SpokenProminence {
         nuclear_i,
         post_from,
         primaries,
+    }
+}
+
+/// Zero-mean syllabic lung-pressure contrast for connected English reading: pushes ordinary
+/// primary-stressed vowels and relaxes unstressed nuclei so syllabic dynamic contrast matches
+/// studio speech without altering nuclear, focus, post-nuclear, typed IPA, or citation words.
+fn syllabic_breath_contrast(s: &Seg<'_>, i: usize, prom: &SpokenProminence, db: f64, female: bool) -> f64 {
+    let post = i >= prom.post_from;
+    let nuclear = prom.nuclear_i != usize::MAX && i == prom.nuclear_i;
+    let after_nuclear = prom.nuclear_i != usize::MAX && i > prom.nuclear_i;
+    if female || post || nuclear || s.pitch_role == 1 || s.pitch_role == 4 || (after_nuclear && s.pitch_role != 1) {
+        return db;
+    }
+    let (push, second, light, weak) = (0.09, 0.04, -0.04, -0.07);
+    if s.stress == Some(1) && db <= 0.0 {
+        push
+    } else if s.stress == Some(2) && db.abs() < 1e-9 {
+        second
+    } else if s.pitch_role == 3 {
+        light
+    } else if s.stress.unwrap_or(0) == 0 && s.pitch_role != 1 {
+        weak
+    } else {
+        db
     }
 }
 

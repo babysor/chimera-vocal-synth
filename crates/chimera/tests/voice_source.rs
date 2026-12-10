@@ -82,7 +82,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(nasal, chimera::physics::WALL_NASAL);
         assert!(v.glottis.params.kinematic_zipper);
         assert!(v.glottis.params.dp_couple > 0.0 && v.glottis.params.onset_couple > 0.0);
-        assert!((v.airway.spoken_pharynx_scale() - 1.015).abs() < 1e-9);
+        assert!((v.airway.spoken_pharynx_scale() - 0.99).abs() < 1e-9);
         assert!(v.airway.net.branch_active(v.airway.vallecula_port));
         assert!(v.airway.net.branch_active(v.airway.sphenoid_port));
         assert!(v.airway.net.thermal_loss() > 0.0);
@@ -92,7 +92,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
         assert_eq!(v.airway.seal_rate, 5.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.10);
-        assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.55);
+        assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.38);
         assert_eq!(v.airway.noise_gain.glottis, base.glottis * 1.40);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::Jaw), 1.15);
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::Labiodental), 1.0);
@@ -100,7 +100,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.artic.zeta(chimera::anatomy::human::ArticKey::TtY), 1.15);
         if body.scale == 1.0 {
             assert_eq!(v.airway.noise_gain.constriction, 1.364e-6 * 2.10);
-            assert_eq!(v.airway.noise_gain.teeth, 3.0e-6 * 1.55);
+            assert_eq!(v.airway.noise_gain.teeth, 3.0e-6 * 1.38);
             assert_eq!(v.airway.noise_gain.glottis, 6.4e-6 * 1.40);
         }
         assert_eq!(v.source.breathiness, 0.08);
@@ -447,4 +447,63 @@ fn spoken_female_hf_rolloff_crest_and_fossa_hold() {
     }
     let hf_rel_db = 10.0 * (e_hi / e_lo.max(1e-24)).log10();
     assert!(hf_rel_db < -42.0, "spoken female vowel 13-20 kHz ({hf_rel_db:.1} dB re 80-500 Hz) must stay cleanly rolled off");
+}
+
+#[test]
+fn spoken_3d_propagation_ct_high_f0_oq_and_female_duct_hold() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE};
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+
+    // 1. Verify spoken female shorter glottal duct, CT high-F0 OQ, and open_skew restore cleanly when off.
+    let mut vf = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    let base_len = vf.airway.net.port_length(vf.airway.glottis_port);
+    let base_slit = vf.airway.net.port_slit(vf.airway.glottis_port);
+    vf.set_spoken_english(true);
+    assert!(vf.airway.net.port_length(vf.airway.glottis_port) < base_len * 0.75, "female spoken glottal duct shortens anatomically");
+    assert!(vf.airway.net.port_slit(vf.airway.glottis_port) < base_slit * 0.85, "female spoken glottal slit narrows anatomically");
+    assert!((vf.glottis.params.high_f0_oq - 0.36).abs() < 1e-12);
+    assert!((vf.glottis.params.open_skew - 1.50).abs() < 1e-12);
+    vf.set_spoken_english(false);
+    assert!((vf.airway.net.port_length(vf.airway.glottis_port) - base_len).abs() < 1e-12);
+    assert!((vf.airway.net.port_slit(vf.airway.glottis_port) - base_slit).abs() < 1e-12);
+    assert_eq!(vf.glottis.params.high_f0_oq, 0.0);
+    assert_eq!(vf.glottis.params.open_skew, 1.0);
+
+    // 2. Verify male glottal duct stays at male anatomical length/slit while spoken.
+    let mut vm = HumanVoice::new(48_000.0, BODY_MALE, 2);
+    let m_len = vm.airway.net.port_length(vm.airway.glottis_port);
+    let m_slit = vm.airway.net.port_slit(vm.airway.glottis_port);
+    vm.set_spoken_english(true);
+    assert!((vm.airway.net.port_length(vm.airway.glottis_port) - m_len).abs() < 1e-12);
+    assert!((vm.airway.net.port_slit(vm.airway.glottis_port) - m_slit).abs() < 1e-12);
+
+    // 3. Verify 3D propagation stage is finite and block-size independent on spoken English at 16 kHz & 48 kHz.
+    for fs_out in [16_000.0, 48_000.0] {
+        let os = chimera::voice::human_voice::oversample_for(fs_out);
+        let plan = plan_utterance(
+            &tokenize_ipa("hˈɑ"),
+            &PlanOptions { body: "female".into(), t0: 0.02, f0: Some(220.0), rate: Some(0.9), english_speech: true, ..Default::default() },
+        );
+        let n = (fs_out * (plan.end + 0.06)).round() as usize;
+        let mut v1 = HumanVoice::new(fs_out, BODY_FEMALE, os);
+        let mut v2 = HumanVoice::new(fs_out, BODY_FEMALE, os);
+        v1.set_spoken_english(true);
+        v2.set_spoken_english(true);
+        v1.set_source(&SourcePatch::f0(220.0));
+        v2.set_source(&SourcePatch::f0(220.0));
+        v1.schedule(&plan.gestures);
+        v2.schedule(&plan.gestures);
+        let mut out1 = vec![0.0f32; n];
+        let mut out2 = vec![0.0f32; n];
+        for c in out1.chunks_mut(128) {
+            v1.render(c);
+        }
+        for c in out2.chunks_mut(37) {
+            v2.render(c);
+        }
+        assert!(out1.iter().all(|x| x.is_finite()), "spoken propagation finite at {fs_out} Hz");
+        let max_diff = out1.iter().zip(out2.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "spoken propagation block-size invariant at {fs_out} Hz (max_diff={max_diff})");
+    }
 }

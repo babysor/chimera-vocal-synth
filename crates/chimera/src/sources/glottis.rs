@@ -89,6 +89,8 @@ pub struct GlottisParams {
     pub open_skew: f64,
     /// Dynamic OQ/sharpness excursion multiplier & downward closing headroom unlock (`0.40..2.40`; 1.0 = bit-identical).
     pub oq_dyn: f64,
+    /// Physiological CT-muscle vocal-fold thinning above 180 Hz: d(OQ)/d(log2(f0/180)) (`0.0` = bit-identical off).
+    pub high_f0_oq: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -125,6 +127,7 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     return_jitter: 0.0,
     open_skew: 1.0,
     oq_dyn: 1.0,
+    high_f0_oq: 0.0,
 };
 
 #[derive(Clone, Debug)]
@@ -431,6 +434,9 @@ impl ParametricGlottis {
             (oqm, sdyn, dz, df)
         };
         oq_mean = js_min(0.94, oq_mean + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
+        if p.high_f0_oq > 0.0 && f0_ref > 180.0 {
+            oq_mean = clamp(oq_mean + p.high_f0_oq * log2(f0_ref / 180.0), 0.22, 0.93);
+        }
         if p.fry > 0.0 {
             // High-speed glottography (#190): physiological creak sits near OQ 0.14–0.18, not 0.28.
             oq_mean = oq_mean * (1.0 - p.fry) + 0.16 * p.fry;

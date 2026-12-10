@@ -1248,6 +1248,26 @@ impl AirwayNetwork {
         self.port_area_target[branch] = js_max(0.0, area);
     }
 
+    /// Glottal (or other port) duct length in cm. Read every sample; no allocation.
+    pub fn set_port_length(&mut self, branch: usize, len: f64) {
+        self.port_len[branch] = if len > 1e-4 { len } else { 1e-4 };
+    }
+
+    /// Current port duct length in cm.
+    pub fn port_length(&self, branch: usize) -> f64 {
+        self.port_len[branch]
+    }
+
+    /// Glottal (or other port) membranous slit width in cm. Read every sample; no allocation.
+    pub fn set_port_slit(&mut self, branch: usize, width: f64) {
+        self.port_slit[branch] = js_max(0.0, width);
+    }
+
+    /// Current port membranous slit width in cm.
+    pub fn port_slit(&self, branch: usize) -> f64 {
+        self.port_slit[branch]
+    }
+
     /// Immediately set a port area (per-sample sources such as the glottis call this every sample).
     #[inline]
     pub fn set_port_area(&mut self, branch: usize, area: f64) {
