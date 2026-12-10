@@ -14,6 +14,7 @@ import {
   CLONED_VOICE_PRESETS,
   addCustomVoicePreset,
   cloneVoiceFromAudio,
+  formatCloneDiagnostics,
   getCustomVoicePresets,
   parseVoiceProfileJson,
   removeCustomVoicePreset,
@@ -222,6 +223,7 @@ export function SpeakStudio() {
   const [cloneMode, setCloneMode] = useState<"fast" | "refine">("fast");
   const [cloneSex, setCloneSex] = useState<"auto" | "female" | "male">("auto");
   const [cloneStatus, setCloneStatus] = useState<string>("");
+  const [cloneMeta, setCloneMeta] = useState<{ id: string; durationSec: number; elapsedSec: number } | null>(null);
   const [cloneErr, setCloneErr] = useState<string>("");
   const [cloneDrag, setCloneDrag] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -321,6 +323,15 @@ export function SpeakStudio() {
     () => customVoices.find((p) => p.id === voicePresetId),
     [customVoices, voicePresetId],
   );
+  const activePresetItem = useMemo(
+    () => (voicePresetId !== "default" ? voicePresetById(voicePresetId) : undefined),
+    [voicePresetId, customVoices],
+  );
+  const activeCloneDiag = useMemo(() => {
+    if (!activePresetItem) return "";
+    const meta = cloneMeta && cloneMeta.id === activePresetItem.id ? cloneMeta : undefined;
+    return formatCloneDiagnostics(activePresetItem, meta);
+  }, [activePresetItem, cloneMeta]);
 
   const handleCloneBlob = async (blob: Blob, filename: string) => {
     setCloneErr("");
@@ -341,6 +352,7 @@ export function SpeakStudio() {
       const res = await cloneVoiceFromAudio(blob, { filename, mode: cloneMode, sex: cloneSex });
       const saved = addCustomVoicePreset(res.preset);
       pickVoicePreset(saved.id);
+      setCloneMeta({ id: saved.id, durationSec: res.durationSec, elapsedSec: res.elapsedSec });
       setCloneStatus(`Cloned ${saved.label} · ${res.durationSec.toFixed(1)}s audio in ${res.elapsedSec.toFixed(1)}s`);
     } catch (e) {
       setCloneStatus("");
@@ -530,6 +542,42 @@ export function SpeakStudio() {
                 <button className={`st-pill${view.throat ? " on" : ""}`} onClick={() => setView({ throat: !view.throat })} title="Translucent throat, pharynx, palate, teeth & lips">
                   Throat
                 </button>
+              )}
+              {view.threeD && (
+                <>
+                  <button
+                    className={`st-pill emerald${view.partsMap !== "off" ? " on" : ""}`}
+                    onClick={() => setView({ partsMap: view.partsMap === "off" ? "all" : "off" })}
+                    title="Annotate New (emerald) vs Old (blue) physical anatomical parts on the 3D model"
+                  >
+                    新旧部位
+                  </button>
+                  {view.partsMap !== "off" && (
+                    <>
+                      <button
+                        className={`st-pill emerald${view.partsMap === "all" ? " on" : ""}`}
+                        onClick={() => setView({ partsMap: "all" })}
+                        title="Show both New/Upgraded and Old baseline parts"
+                      >
+                        全部
+                      </button>
+                      <button
+                        className={`st-pill emerald${view.partsMap === "new" ? " on" : ""}`}
+                        onClick={() => setView({ partsMap: "new" })}
+                        title="Highlight only New / Upgraded Spoken-EN physical parts"
+                      >
+                        新
+                      </button>
+                      <button
+                        className={`st-pill sky${view.partsMap === "old" ? " on" : ""}`}
+                        onClick={() => setView({ partsMap: "old" })}
+                        title="Highlight only Old baseline constructor parts"
+                      >
+                        旧
+                      </button>
+                    </>
+                  )}
+                </>
               )}
               <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title="Interactive draggable organ handles">
                 Handles
@@ -744,6 +792,11 @@ export function SpeakStudio() {
                   <div className={`st-clone-msg${cloneErr ? " err" : ""}`} aria-live="polite">
                     {cloneErr || cloneStatus || "Upload / drop 2–15 s speech audio (WAV/MP3/M4A/WebM) or .voice.json — 100% pure-physical parameter inversion."}
                   </div>
+                  {activeCloneDiag && !cloneErr && (
+                    <div className="st-clone-diag" aria-live="polite">
+                      {activeCloneDiag}
+                    </div>
+                  )}
                 </div>
               )}
 

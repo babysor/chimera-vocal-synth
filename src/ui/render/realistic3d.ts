@@ -24,6 +24,7 @@ import type { BiomechTelemetry, CalloutItem } from "./realisticHud.ts";
 import { applyBioSSS, createBioEnvMap, makeBoneMaps, makeGlandMaps, makeMuscleMaps, makeTongueMaps } from "./bioMaterials.ts";
 import { bakeBioVertexAO, generateBioUVs, subdivideLoop } from "./meshTools.ts";
 import { BioTranslucentTract } from "./translucentTract.ts";
+import { AnatomyPartsOverlay3D, type PartAnchor3D, type PartsMapMode } from "./partsOverlay3d.ts";
 
 const REST_TIP = restTip(NEUTRAL.jaw, NEUTRAL.tbX, NEUTRAL.tbY);
 
@@ -59,6 +60,7 @@ export class RealisticAnatomy3D {
   /** Aligned container for the 13 BodyParts3D CT meshes (rotation.y = +PI/2 maps GLB +Z -> CHIMERA +X). */
   private readonly bp3dGroup = new THREE.Group();
   private readonly tract = new BioTranslucentTract();
+  private readonly partsOverlay = new AnatomyPartsOverlay3D();
 
   facing: 1 | -1 = 1;
   centred = false;
@@ -115,6 +117,7 @@ export class RealisticAnatomy3D {
     this.bp3dGroup.rotation.y = Math.PI / 2;
     this.root.add(this.bp3dGroup);
     this.root.add(this.tract.group);
+    this.root.add(this.partsOverlay.group);
 
     // ---- Studio Biological Lighting (crzytooth / Octane medical aesthetic)
     const hemi = new THREE.HemisphereLight(0xffe9ee, 0x26080d, 0.45);
@@ -660,12 +663,16 @@ export class RealisticAnatomy3D {
     return out;
   }
 
+  partsAnchors(): PartAnchor3D[] {
+    return this.partsOverlay.visibleAnchors();
+  }
+
   update(
     model: VoiceModel,
     f: HumanFrame,
     a: HumanArtic,
     tele: TelemetryMessage | null,
-    view: ViewFlags & { throat?: boolean; nasalOpen?: boolean },
+    view: ViewFlags & { throat?: boolean; nasalOpen?: boolean; partsMap?: PartsMapMode; spokenActive?: boolean; hoveredPartId?: string | null },
     dt: number,
     bio?: BiomechTelemetry | null,
   ): void {
@@ -691,6 +698,19 @@ export class RealisticAnatomy3D {
     if (showThroat) {
       this.tract.update(model, f, a, tele, this.facing, nasalEnabled);
     }
+
+    // 2b. 3D New vs. Old Anatomical Parts Overlay (side cavities, wavefronts & glowing beacons)
+    this.partsOverlay.update(
+      model,
+      f,
+      a,
+      this.facing,
+      view.partsMap ?? "off",
+      view.spokenActive !== false,
+      view.hoveredPartId ?? null,
+      this.camera,
+      dt,
+    );
 
     // 3. Callout anchor updates (velumWorld at true uvula / velopharyngeal port tip, not hard-palate root)
     this.tipWorld.set(f.tip.x, f.tip.y, 0);
@@ -777,6 +797,7 @@ export class RealisticAnatomy3D {
   dispose(): void {
     this.disposed = true;
     this.tract.dispose();
+    this.partsOverlay.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();

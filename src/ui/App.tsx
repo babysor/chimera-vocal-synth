@@ -125,6 +125,13 @@ function ViewToggles() {
       {!bestiary && realistic && view.threeD && (
         <Toggle label="Throat" checked={view.throat} onChange={(v) => setView({ throat: v })} />
       )}
+      {!bestiary && view.threeD && (
+        <Toggle
+          label="Parts"
+          checked={view.partsMap !== "off"}
+          onChange={(v) => setView({ partsMap: v ? "all" : "off" })}
+        />
+      )}
       {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}
       <Toggle label="Sound pressure" checked={view.pressure} onChange={(v) => setView({ pressure: v })} />
       {!bestiary && <Toggle label="Airflow" checked={view.particles} onChange={(v) => setView({ particles: v })} />}

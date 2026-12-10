@@ -27,6 +27,7 @@ import { Beams, Poly } from "./beams3d.ts";
 import { bodyPoint, buildProfile, Gaze, jawAngle, wallX } from "./profile.ts";
 import { faceHandles, type FaceView, type ViewFlags } from "./anatomy.ts";
 import { Expression } from "./expression.ts";
+import { AnatomyPartsOverlay3D, type PartAnchor3D, type PartsMapMode } from "./partsOverlay3d.ts";
 
 type Table = readonly (readonly [number, number])[];
 type V3 = [number, number, number];
@@ -707,9 +708,11 @@ export class Anatomy3D {
   private readonly toHead = new THREE.Matrix4();
   /** the narrowest constriction this frame (for the measurement label), body cm */
   caliper: { x: number; y: number; z: number; area: number } | null = null;
+  private readonly partsOverlay = new AnatomyPartsOverlay3D();
 
   constructor() {
     this.scene.add(this.beams.group);
+    this.beams.group.add(this.partsOverlay.group);
     this.scene.fog = new THREE.Fog(0x000000, 50, 100);
     for (let i = 0; i < 200; i++) this.particles.push({ s: Math.random() * 17, u: Math.random() * 2 - 1, v: Math.random() * 2 - 1, life: Math.random(), px: NaN, py: NaN, pz: NaN });
   }
@@ -827,6 +830,7 @@ export class Anatomy3D {
 
   dispose(): void {
     this.beams.dispose();
+    this.partsOverlay.dispose();
   }
 
   /** forget the motion so far (a replay jumped): the face's springs and held-note time, the
@@ -910,8 +914,19 @@ export class Anatomy3D {
     };
   }
 
+  partsAnchors(): PartAnchor3D[] {
+    return this.partsOverlay.visibleAnchors();
+  }
+
   // ------------------------------------------------------------------ one frame
-  update(model: VoiceModel, f: HumanFrame, a: HumanArtic, tele: TelemetryMessage | null, view: ViewFlags, dt: number): void {
+  update(
+    model: VoiceModel,
+    f: HumanFrame,
+    a: HumanArtic,
+    tele: TelemetryMessage | null,
+    view: ViewFlags & { partsMap?: PartsMapMode; spokenActive?: boolean; hoveredPartId?: string | null },
+    dt: number,
+  ): void {
     this.clock += dt;
     const rest = this.restFor(model);
     const k = model.tract.scale;
@@ -1062,6 +1077,17 @@ export class Anatomy3D {
     this.caliper = null;
     B.gain = 1;
     if (view.calipers) this.drawCaliper(f);
+    this.partsOverlay.update(
+      model,
+      f,
+      a,
+      this.facing,
+      view.partsMap ?? "off",
+      view.spokenActive !== false,
+      view.hoveredPartId ?? null,
+      this.camera,
+      dt,
+    );
     B.end();
   }
 

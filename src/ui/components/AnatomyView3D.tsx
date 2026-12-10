@@ -11,6 +11,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Anatomy3D } from "../render/anatomy3d.ts";
 import { RealisticAnatomy3D } from "../render/realistic3d.ts";
 import { BiomechTracker, drawRealisticHud } from "../render/realisticHud.ts";
+import { drawPartsOverlay, hitTestPartsOverlay, type PartsMapMode, type ProjectedPartHit } from "../render/partsOverlay3d.ts";
 import { Petting } from "../render/petting.ts";
 import { drawReadouts } from "../render/readouts.ts";
 import { recording } from "../../song/record.ts";
@@ -163,6 +164,9 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
     let projHandles: { id: HandleId; label: string; x: number; y: number; bx: number; by: number }[] = [];
     let hoverHandle: HandleId | null = null;
     let dragHandle: { id: HandleId; start: { x: number; y: number }; artic: HumanArtic; pointerId: number } | null = null;
+    let projParts: ProjectedPartHit[] = [];
+    let hoverPart: string | null = null;
+    let pinnedPart: string | null = null;
 
     const screenToBody = (clientX: number, clientY: number, fallbackPos?: { x: number; y: number }): { x: number; y: number } | null => {
       const rect = canvas.getBoundingClientRect();
@@ -195,10 +199,26 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       return best;
     };
 
+    const pickPart = (clientX: number, clientY: number): string | null => {
+      if (feedRef.current || projParts.length === 0) return null;
+      const rect = canvas.getBoundingClientRect();
+      return hitTestPartsOverlay(projParts, clientX - rect.left, clientY - rect.top);
+    };
+
     const onHandleDown = (e: PointerEvent) => {
       if (e.button !== 0 || feedRef.current) return;
       const id = pickHandle(e.clientX, e.clientY);
-      if (!id) return;
+      if (!id) {
+        const pid = pickPart(e.clientX, e.clientY);
+        if (pid) {
+          pinnedPart = pinnedPart === pid ? null : pid;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        } else if (pinnedPart) {
+          pinnedPart = null;
+        }
+        return;
+      }
       const hObj = projHandles.find((h) => h.id === id);
       const p = screenToBody(e.clientX, e.clientY, hObj ? { x: hObj.bx, y: hObj.by } : undefined);
       if (!p) return;
@@ -218,9 +238,11 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       if (feedRef.current) return;
       if (!dragHandle) {
         const id = pickHandle(e.clientX, e.clientY);
-        if (id !== hoverHandle) {
+        const pid = id ? null : pickPart(e.clientX, e.clientY);
+        if (id !== hoverHandle || pid !== hoverPart) {
           hoverHandle = id;
-          canvas.style.cursor = id ? "grab" : "";
+          hoverPart = pid;
+          canvas.style.cursor = id ? "grab" : pid ? "pointer" : "";
         }
         return;
       }
@@ -302,7 +324,10 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       if (near && lastPt) pet.stroke(Math.hypot(p[0] - lastPt[0], p[1] - lastPt[1]) / crown.cmPx);
       lastPt = near ? p : null;
     };
-    const offHead = () => (lastPt = null);
+    const offHead = () => {
+      lastPt = null;
+      hoverPart = null;
+    };
     canvas.addEventListener("pointermove", onHover);
     canvas.addEventListener("pointerleave", offHead);
 
@@ -365,11 +390,15 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
           smoothA[key] += (rawA[key] - smoothA[key]) * alpha;
         }
       }
-      const nasalOn = (useSpeech.getState().tuning.nasalOpen ?? 1) >= 0.5;
+      const speechSt = useSpeech.getState();
+      const nasalOn = (speechSt.tuning.nasalOpen ?? 1) >= 0.5;
+      const spokenActive = speechSt.spokenProfile;
       const a = nasalOn ? smoothA : { ...smoothA, velum: 0 };
       // recording a clip: the head without the measurements
       const clean = !feed && recording.on;
       const view = feed ? feed.view : clean ? { ...st.view, calipers: false, grid: false } : (viewRef.current ?? st.view);
+      const partsMap: PartsMapMode = feed || clean ? "off" : (st.view.partsMap ?? "off");
+      const activePartId = hoverPart ?? pinnedPart;
       if (vecRenderer) {
         vecRenderer.face.content = pet.content;
         vecRenderer.face.update(tele, elapsed);
@@ -402,8 +431,11 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         const readouts = readoutsRef.current && !clean;
         if (readouts && (++fTick % 4 === 0 || formants.length === 0)) formants = m.transfer(a).formants;
         const bio = realRenderer && biomech ? biomech.update(a, f, tele, dt) : null;
-        if (realRenderer) realRenderer.update(m, f, a, tele, { ...view, nasalOpen: nasalOn }, dt, bio);
-        else vecRenderer!.update(m, f, a, tele, view, dt);
+        if (realRenderer) {
+          realRenderer.update(m, f, a, tele, { ...view, nasalOpen: nasalOn, partsMap, spokenActive, hoveredPartId: activePartId }, dt, bio);
+        } else {
+          vecRenderer!.update(m, f, a, tele, { ...view, partsMap, spokenActive, hoveredPartId: activePartId }, dt);
+        }
         gl.render(active.scene, camera);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalCompositeOperation = "source-over";
@@ -411,12 +443,13 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
         cssScale(ctx, w, h);
-        if (vecRenderer?.caliper) {
+        if (vecRenderer?.caliper && partsMap === "off") {
           const [cx, cy] = vecRenderer.project(vecRenderer.caliper.x, vecRenderer.caliper.y, vecRenderer.caliper.z);
           label(ctx, vecRenderer.caliper.area <= 0.0005 ? "CLOSED" : `${vecRenderer.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
         }
-        if (realRenderer && bio && readouts && view.calipers) {
-          const calls = realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn);
+        const hudVisible = Boolean(realRenderer && bio && readouts && view.calipers);
+        if (hudVisible && realRenderer && bio) {
+          const calls = partsMap === "off" ? realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn) : [];
           const slots = slotsRef.current(m, a, f, formants, tele);
           const soundVal = slots[0]?.label === "Sound" && slots[0].value !== "-" ? slots[0].value : null;
           drawRealisticHud(ctx, w, h, bio, tele, calls, {
@@ -428,6 +461,20 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
             jaw: a.jaw,
             velumOpen: nasalOn && f.velumPort > 0.02,
           });
+        }
+        // New vs. Old 3D anatomical parts leader-line annotations + interactive detail card
+        if (partsMap !== "off") {
+          const anchors = active.partsAnchors();
+          projParts = drawPartsOverlay(ctx, w, h, anchors, (x, y, z) => active.project(x, y, z), {
+            mode: partsMap,
+            spokenActive,
+            isFemaleOrChild: m.bodyParams.openPhase >= 0.02,
+            hudVisible,
+            hoveredId: hoverPart,
+            pinnedId: pinnedPart,
+          });
+        } else {
+          projParts = [];
         }
         // Project & draw interactive 3D articulator control handles (hidden during duet replay, clip recording, or when toggled off)
         const showHandles = !feed && !clean && (st.view.handles !== false);

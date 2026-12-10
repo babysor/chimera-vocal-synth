@@ -375,4 +375,189 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     removeCustomVoicePreset(parsed.id);
     expect(voicePresetById(parsed.id)).toBeUndefined();
   });
+
+  test("3D New vs. Old anatomical parts overlay filters cleanly, scales female fossa 0.80x, and hits labels", async () => {
+    const THREE = await import("three");
+    const { RealisticAnatomy3D } = await import("../src/ui/render/realistic3d.ts");
+    const { ANATOMY_PARTS, hitTestPartsOverlay } = await import("../src/ui/render/partsOverlay3d.ts");
+    const { VoiceModel } = await import("../src/ui/analysis.ts");
+    const { PRESETS } = await import("../src/ui/body.ts");
+    const { NEUTRAL } = await import("../src/wasm/engine.ts");
+
+    const female = new VoiceModel(PRESETS.female, 48000);
+    const male = new VoiceModel(PRESETS.male, 48000);
+    const r = new RealisticAnatomy3D(null);
+    r.resize(800, 600);
+
+    const ff = female.frame(NEUTRAL);
+    const mf = male.frame(NEUTRAL);
+
+    // All mode shows all 13 parts (7 new + 6 old) with finite 3D coordinates
+    r.update(female, ff, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "all", spokenActive: true }, 0.016);
+    const allAnchors = r.partsAnchors();
+    expect(allAnchors.length).toBe(ANATOMY_PARTS.length);
+    expect(allAnchors.filter((a) => a.spec.category === "new").length).toBe(7);
+    expect(allAnchors.filter((a) => a.spec.category === "old").length).toBe(6);
+    for (const a of allAnchors) {
+      expect(Number.isFinite(a.pos.x)).toBe(true);
+      expect(Number.isFinite(a.pos.y)).toBe(true);
+      expect(Number.isFinite(a.pos.z)).toBe(true);
+      expect(a.active).toBe(true);
+    }
+
+    // Female spoken piriform fossa scales Y to 0.80 * k vs male 1.0 * k
+    let femFossaY = 0;
+    r.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name === "part-new-piriform-l") femFossaY = obj.scale.y;
+    });
+    expect(femFossaY).toBeCloseTo(female.tract.scale * 0.80, 4);
+
+    // New-only & Legacy mode marks new parts inactive
+    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "new", spokenActive: false }, 0.016);
+    const newLegacy = r.partsAnchors();
+    expect(newLegacy.length).toBe(7);
+    expect(newLegacy.every((a) => a.spec.category === "new" && !a.active)).toBe(true);
+
+    // Old-only mode shows 6 baseline structures
+    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "old", spokenActive: true }, 0.016);
+    const oldOnly = r.partsAnchors();
+    expect(oldOnly.length).toBe(6);
+    expect(oldOnly.every((a) => a.spec.category === "old" && a.active)).toBe(true);
+
+    // Off mode hides all beacons
+    r.update(male, mf, NEUTRAL, null, { pressure: false, particles: false, grid: false, calipers: true, throat: true, partsMap: "off", spokenActive: true }, 0.016);
+    expect(r.partsAnchors().length).toBe(0);
+
+    // Hit-test picks both pill boxes and anchor dots
+    const hits = [
+      { spec: ANATOMY_PARTS[0], ax: 300, ay: 200, pillX: 12, pillY: 190, pillW: 110, pillH: 20, active: true },
+    ];
+    expect(hitTestPartsOverlay(hits, 40, 200)).toBe("sphenoid");
+    expect(hitTestPartsOverlay(hits, 304, 203)).toBe("sphenoid");
+    expect(hitTestPartsOverlay(hits, 500, 500)).toBeNull();
+
+    r.dispose();
+    female.dispose();
+    male.dispose();
+  });
+
+  test("selected cloned voice preset persists across EN, ZH, JA, TR, FI, and IPA without clearing", async () => {
+    await initChimera(bytes);
+    const { engine } = await import("../src/audio/AudioEngine.ts");
+    const { tokenizeIpa, turkishPhrases, finnishPhrases, japanesePhrases, mandarinPhrases } = await import("../src/wasm/engine.ts");
+    const { speakPhrases, speakText, useSpeech, zh, g2p } = await import("../src/ui/speech.ts");
+    const { CLONED_VOICE_PRESETS, formatCloneDiagnostics } = await import("../src/ui/voicePresets.ts");
+
+    // Preload dictionaries from local public/data so speakText exercises ZH/EN paths offline.
+    const { gunzipSync } = await import("node:zlib");
+    if (!g2p.loaded) {
+      g2p.setDictionaryText(gunzipSync(readFileSync(`${ROOT}public/data/cmudict.txt.gz`)).toString());
+    }
+    if (!zh.loaded) {
+      const zhText = gunzipSync(readFileSync(`${ROOT}public/data/mandarin.txt.gz`)).toString();
+      const { call } = await import("../src/wasm/chimera.ts");
+      call("zhLoad", { text: zhText });
+    }
+
+    const calls: string[] = [];
+    const origSetSpoken = engine.setSpokenEnglish;
+    const origSetTuning = engine.setSpeechTuning;
+    const origSetProf = engine.setVoiceProfile;
+    const origClearProf = engine.clearVoiceProfile;
+    const origFetch = globalThis.fetch;
+
+    let lastSetProfile: unknown = null;
+    (engine as any).setSpokenEnglish = (on: boolean) => calls.push(`spoken:${on}`);
+    (engine as any).setSpeechTuning = () => calls.push("tuning");
+    (engine as any).setVoiceProfile = (p: unknown) => {
+      lastSetProfile = p;
+      calls.push("setVoiceProfile");
+    };
+    (engine as any).clearVoiceProfile = () => calls.push("clearVoiceProfile");
+    // Avoid calling live G384 server during unit test
+    globalThis.fetch = (async () => ({ ok: false, json: async () => ({}) })) as unknown as typeof fetch;
+
+    const prevPresetId = useSpeech.getState().voicePresetId;
+    const preset = CLONED_VOICE_PRESETS[3]; // FI female preset
+    try {
+      useSpeech.getState().setVoicePreset(preset.id);
+      const body = { female: 1, child: 0 };
+
+      // 1. English word reading: spoken=true + setVoiceProfile + planner extras
+      calls.length = 0;
+      lastSetProfile = null;
+      const enPlan = await speakText("Hello there.", { ipa: false, lang: "en", body, rate: 0.86, f0: preset.f0Hz });
+      expect(enPlan).not.toBeNull();
+      expect(calls).toContain("spoken:true");
+      expect(calls).toContain("setVoiceProfile");
+      expect(calls).not.toContain("clearVoiceProfile");
+      expect(lastSetProfile).toBe(preset.profile);
+
+      // 2. Mandarin Chinese (ZH): spoken=false + setVoiceProfile MUST still be sent!
+      calls.length = 0;
+      lastSetProfile = null;
+      const zhDirect = mandarinPhrases("你好。", preset.f0Hz);
+      expect(zhDirect.length).toBeGreaterThan(0);
+      const zhPlan = speakPhrases(zhDirect, { body, rate: 0.86, f0: preset.f0Hz, englishSpeech: false, ipaInput: false });
+      expect(zhPlan.plan.gestures.length).toBeGreaterThan(0);
+      expect(calls).toContain("spoken:false");
+      expect(calls).toContain("setVoiceProfile");
+      expect(calls).not.toContain("clearVoiceProfile");
+      expect(lastSetProfile).toBe(preset.profile);
+
+      // 3. Japanese (JA), Turkish (TR), Finnish (FI) via speakText
+      for (const [lang, sample] of [
+        ["ja", "こんにちは"],
+        ["tr", "Merhaba"],
+        ["fi", "Hei"],
+      ] as const) {
+        calls.length = 0;
+        lastSetProfile = null;
+        const p = await speakText(sample, { ipa: false, lang, body, rate: 0.86, f0: preset.f0Hz });
+        expect(p).not.toBeNull();
+        expect(calls).toContain("spoken:false");
+        expect(calls).toContain("setVoiceProfile");
+        expect(calls).not.toContain("clearVoiceProfile");
+        expect(lastSetProfile).toBe(preset.profile);
+      }
+
+      // Check direct planners for JA/TR/FI too
+      expect(japanesePhrases("こんにちは", preset.f0Hz).length).toBeGreaterThan(0);
+      expect(turkishPhrases("Merhaba").length).toBeGreaterThan(0);
+      expect(finnishPhrases("Hei").length).toBeGreaterThan(0);
+
+      // 4. Typed IPA: spoken=true, setVoiceProfile MUST be sent, but English word-only vowelAffine is NOT applied
+      calls.length = 0;
+      lastSetProfile = null;
+      const ipaSegs = [{ segments: tokenizeIpa("ˈhɛloʊ"), intonation: "statement" as const, pause: 0.2 }];
+      const ipaWithPreset = speakPhrases(ipaSegs, { body, rate: 0.86, f0: preset.f0Hz, englishSpeech: true, ipaInput: true });
+      expect(calls).toContain("spoken:true");
+      expect(calls).toContain("setVoiceProfile");
+      expect(calls).not.toContain("clearVoiceProfile");
+      expect(lastSetProfile).toBe(preset.profile);
+
+      useSpeech.getState().setVoicePreset("default");
+      calls.length = 0;
+      const ipaDefault = speakPhrases(ipaSegs, { body, rate: 0.86, f0: preset.f0Hz, englishSpeech: true, ipaInput: true });
+      expect(calls).toContain("clearVoiceProfile");
+      expect(JSON.stringify(ipaWithPreset.plan.gestures)).toBe(JSON.stringify(ipaDefault.plan.gestures));
+
+      // 5. Diagnostics formatting helper
+      const diagText = formatCloneDiagnostics(
+        { ...preset, diag: { sex: "female", f0Hz: 176.2, vtlScale: 1.02, f1ShiftPct: -3, f2ShiftPct: -2, f3ShiftPct: -1, hnrDb: 14.8, meas_ec2_cos: 0.48, meas_sv_cos: 0.85, meas_utmos: 3.92, method: "anchor+refine" } },
+        { elapsedSec: 12.4 },
+      );
+      expect(diagText).toContain("Sex F");
+      expect(diagText).toContain("F0 176 Hz");
+      expect(diagText).toContain("EC2 0.480");
+      expect(diagText).toContain("anchor+refine");
+    } finally {
+      useSpeech.getState().setVoicePreset(prevPresetId);
+      (engine as any).setSpokenEnglish = origSetSpoken;
+      (engine as any).setSpeechTuning = origSetTuning;
+      (engine as any).setVoiceProfile = origSetProf;
+      (engine as any).clearVoiceProfile = origClearProf;
+      globalThis.fetch = origFetch;
+    }
+  });
 });
