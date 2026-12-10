@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import json
 import os
@@ -36,9 +37,15 @@ import torch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from clone_voice import PersistentRenderDaemon
 from param_space import all_specs, profile_to_u, u_to_profile
 from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
-from tts_losses import ModernTTSLossEngine
+from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus
+from wild_clone import (
+    DEFAULT_WILD_ENCODER,
+    measure_or_load_chimera_calibration,
+    wild_clone_voice,
+)
 
 DEFAULT_ENCODERS = [
     REPO / "out/hill/voice-clone-v9/encoder_v9.pt",
@@ -47,6 +54,9 @@ DEFAULT_ENCODERS = [
 DEFAULT_SURROGATES = [
     REPO / "out/hill/voice-clone-v9/surrogate_v9.pt",
     REPO / "out/hill/voice-clone-v8/surrogate_v8.pt",
+]
+DEFAULT_WILD_ENCODERS = [
+    DEFAULT_WILD_ENCODER,
 ]
 CHIMERA_BIN = REPO / "target/release/chimera"
 DEFAULT_CONFORMER = REPO / "public/data/prosody-en.chcf.gz"
@@ -98,21 +108,21 @@ def decode_to_48k_mono_wav(raw_bytes: bytes, filename: str, dst_wav: Path) -> fl
             if x.ndim > 1:
                 x = x.mean(axis=1)
 
-        # Trim leading/trailing near-silence and keep up to 18 s of active speech for fast GPU analysis
+        # Trim only leading/trailing dead silence and keep up to 45s for wild speech-island VAD
         if len(x) < int(0.35 * sr):
             raise ValueError("Audio clip is too short (< 0.35 s); please provide 2–15 s of speech.")
         frame = 480
         n_fr = len(x) // frame
         if n_fr > 4:
             rms = np.sqrt(np.mean(x[: n_fr * frame].reshape(n_fr, frame) ** 2, axis=1) + 1e-12)
-            thr = float(np.percentile(rms, 95)) * 0.06
+            thr = float(np.percentile(rms, 95)) * 0.025
             active = np.where(rms >= thr)[0]
             if len(active) > 2:
                 i0 = max(0, (int(active[0]) - 2) * frame)
                 i1 = min(len(x), (int(active[-1]) + 3) * frame)
                 if i1 - i0 >= int(0.35 * sr):
                     x = x[i0:i1]
-        max_n = int(18.0 * sr)
+        max_n = int(45.0 * sr)
         if len(x) > max_n:
             x = x[:max_n]
         pk = float(np.max(np.abs(x)) + 1e-9)
@@ -166,95 +176,53 @@ class VoiceCloneServerEngine:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.enc_path: Path | None = None
         self.surr_path: Path | None = None
+        self.wild_enc_path: Path | None = None
         self.loss_engine: ModernTTSLossEngine | None = None
+        self.daemon: PersistentRenderDaemon | None = None
+        self.utmos_scorer: PersistentUTMOS | None = None
         self.ready = False
         self.load(enc_path, surr_path)
+
+    def close(self) -> None:
+        if self.daemon is not None:
+            try:
+                self.daemon.close()
+            except Exception:
+                pass
+            self.daemon = None
+        if self.utmos_scorer is not None:
+            try:
+                self.utmos_scorer.close()
+            except Exception:
+                pass
+            self.utmos_scorer = None
 
     def load(self, enc_path: str = "", surr_path: str = "") -> None:
         with self.lock:
             self.enc_path = pick_existing(enc_path, DEFAULT_ENCODERS)
             self.surr_path = pick_existing(surr_path, DEFAULT_SURROGATES)
+            self.wild_enc_path = pick_existing("", DEFAULT_WILD_ENCODERS)
             if self.loss_engine is None:
                 print(f"[VoiceClone Server] Loading acoustic/speaker extractors on {self.device}...", flush=True)
-                self.loss_engine = ModernTTSLossEngine()
-            self.ready = self.enc_path is not None or self.surr_path is not None
+                self.loss_engine = ModernTTSLossEngine(load_wavlm_layers=False)
+            conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
+            if CHIMERA_BIN.exists() and self.daemon is None:
+                n_jobs = min(12, max(4, _effective_cpus()))
+                print(f"[VoiceClone Server] Warming Wave 3.2b anchor & PersistentRenderDaemon(jobs={n_jobs})...", flush=True)
+                measure_or_load_chimera_calibration(CHIMERA_BIN, conf_p)
+                self.daemon = PersistentRenderDaemon(CHIMERA_BIN, num_jobs=n_jobs, fs=32000, conformer_path=conf_p)
+            if self.utmos_scorer is None:
+                try:
+                    self.utmos_scorer = PersistentUTMOS()
+                except Exception as exc:
+                    print(f"[VoiceClone Server] PersistentUTMOS unavailable ({exc}); continuing without UTMOS guard.", flush=True)
+                    self.utmos_scorer = None
+            self.ready = CHIMERA_BIN.exists() or self.enc_path is not None or self.surr_path is not None or self.wild_enc_path is not None
             print(
                 f"[VoiceClone Server] Ready={self.ready} device={self.device} "
-                f"encoder={self.enc_path} surrogate={self.surr_path}",
+                f"encoder={self.enc_path} wild_encoder={self.wild_enc_path} surrogate={self.surr_path}",
                 flush=True,
             )
-
-    def _refine_with_engine(self, prof0: dict[str, Any], target: Any, sex: str, work_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Lightweight 14-candidate real-engine refinement around the surrogate solution (~12–18 s)."""
-        from clone_voice import render_batch
-
-        if not CHIMERA_BIN.exists():
-            return prof0, {"refined": False}
-        probes = [
-            "The birch canoe slid on the smooth planks.",
-            "Glue the sheet to the dark blue background.",
-        ]
-        u0 = profile_to_u(prof0, sex)
-        specs = all_specs(sex)
-        d = len(specs)
-        # Focus micro-refinement on high-impact tract/source dimensions (keeps 14 evals crisp & fast)
-        focus_keys = {
-            "pharynxScale", "oralScale", "epilarynx", "larynxOffset", "fossaScale", "fossaAreaScale",
-            "pharynxAreaScale", "oralAreaScale", "lipAreaScale", "oralAreaTaper",
-            "tractCos1", "tractCos2", "tractCos3", "tractCos4", "tractCos5", "tractCos6",
-            "oqDelta", "tension", "skew2", "openSkew", "lipBaffle", "pharynxWallR", "oralWallR", "wallMassScale",
-        }
-        mask = np.array([1.0 if s.key in focus_keys else 0.0 for s in specs], dtype=np.float64)
-        rng = np.random.default_rng(1337)
-        cands_u = [u0.copy()]
-        for _ in range(11):
-            step = rng.normal(0.0, 0.085, size=d) * mask
-            cands_u.append(np.clip(u0 + step, 0.01, 0.99))
-
-        jobs = []
-        cand_profs = []
-        for ci, u in enumerate(cands_u):
-            p = apply_v9_phys_guardrails(u_to_profile(u, sex, include_f0=True, accent=0.22, name=prof0.get("name", "custom")))
-            p["f0Hz"] = prof0["f0Hz"]
-            cand_profs.append(p)
-            for pi, txt in enumerate(probes):
-                jobs.append({"stem": f"c{ci:02d}_p{pi}", "text": txt, "body": sex, "profile": p})
-
-        conformer = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
-        render_batch(CHIMERA_BIN, jobs, work_dir, num_jobs=min(12, os.cpu_count() or 8), conformer_path=conformer)
-
-        assert self.loss_engine is not None
-        best_i = 0
-        best_score = -1e9
-        best_sv = 0.0
-        best_ec2 = 0.0
-        for ci in range(len(cand_profs)):
-            wavs = [work_dir / f"c{ci:02d}_p{pi}.wav" for pi in range(len(probes))]
-            sv_list, ec2_list = [], []
-            for wp in wavs:
-                if not wp.exists():
-                    continue
-                res = self.loss_engine.score_candidate(wp, target)
-                sv_list.append(float(res.get("sv_cos", 0.0)))
-                ec2_list.append(float(res.get("ec2_cos", 0.0)))
-            if not sv_list:
-                continue
-            sv_m = float(np.mean(sv_list))
-            ec2_m = float(np.mean(ec2_list))
-            # Mild prior toward surrogate solution + strong EC2/SV similarity
-            prior_pen = 0.25 * float(np.mean((cands_u[ci] - u0) ** 2))
-            sc = 1.6 * ec2_m + 1.0 * sv_m - prior_pen
-            if sc > best_score:
-                best_score = sc
-                best_i = ci
-                best_sv = sv_m
-                best_ec2 = ec2_m
-        return cand_profs[best_i], {
-            "refined": True,
-            "best_cand": best_i,
-            "meas_sv_cos": round(best_sv, 4),
-            "meas_ec2_cos": round(best_ec2, 4),
-        }
 
     def clone(
         self,
@@ -269,6 +237,8 @@ class VoiceCloneServerEngine:
         t0 = time.time()
         clean_stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff ]+", "", (name or Path(filename).stem)).strip()[:28] or "Custom"
         sex_hint = sex if sex in ("male", "female") else None
+        mode_norm = "refine" if mode == "refine" else "fast"
+        conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
 
         with tempfile.TemporaryDirectory(prefix="chimera_gui_clone_") as td:
             td_p = Path(td)
@@ -276,45 +246,53 @@ class VoiceCloneServerEngine:
             dur_sec = decode_to_48k_mono_wav(raw_bytes, filename, wav_p)
 
             with self.lock:
-                target = self.loss_engine.prepare_target(clean_stem, wav_p, "", sex_hint=sex_hint)
-                # Auto-detect sex from Praat acoustic analysis when not explicitly specified
-                praat = getattr(target, "praat", None) or {}
-                f0_med = float(praat.get("f0_med", praat.get("f0_median", 0.0)) or 0.0)
-                if sex_hint:
-                    det_sex = sex_hint
-                elif praat.get("sex") in ("male", "female"):
-                    det_sex = str(praat["sex"])
-                elif f0_med > 0:
-                    det_sex = "male" if f0_med < 155.0 else "female"
-                else:
-                    det_sex = "female"
-
-                diag: dict[str, Any] = {}
-                if self.surr_path is not None and self.surr_path.exists():
-                    prof, diag = surrogate_optimize_profile(
-                        self.surr_path,
-                        [target],
-                        enc_ckpt_path=self.enc_path,
-                        sex_override=det_sex,
+                # Re-pick wild encoder in case newly trained checkpoint landed after boot
+                if self.wild_enc_path is None or not self.wild_enc_path.exists():
+                    self.wild_enc_path = pick_existing("", DEFAULT_WILD_ENCODERS)
+                if CHIMERA_BIN.exists() and self.daemon is not None:
+                    prof, diag = wild_clone_voice(
+                        wav_p,
+                        self.loss_engine,
+                        CHIMERA_BIN,
+                        mode=mode_norm,
+                        sex_hint=sex_hint,
                         name=clean_stem,
-                        steps=220,
-                        n_restarts=10,
+                        enc_ckpt_path=self.enc_path,
+                        surr_ckpt_path=self.surr_path,
+                        wild_enc_path=self.wild_enc_path,
+                        daemon=self.daemon,
+                        utmos_scorer=self.utmos_scorer,
+                        conformer_path=conf_p,
                     )
-                elif self.enc_path is not None and self.enc_path.exists():
-                    prof = predict_profile_from_targets(
-                        self.enc_path, [target], sex_override=det_sex, name=clean_stem
-                    )
+                    det_sex = str(diag.get("sex", sex_hint or "female"))
                 else:
-                    raise RuntimeError("No encoder or surrogate checkpoint available")
+                    target = self.loss_engine.prepare_target(clean_stem, wav_p, "", sex_hint=sex_hint)
+                    praat = getattr(target, "praat", None) or {}
+                    f0_med = float(praat.get("f0_med", praat.get("f0_median", 0.0)) or 0.0)
+                    det_sex = sex_hint or (str(praat["sex"]) if praat.get("sex") in ("male", "female") else ("male" if 0 < f0_med < 155.0 else "female"))
+                    diag = {}
+                    if self.surr_path is not None and self.surr_path.exists():
+                        prof, diag = surrogate_optimize_profile(
+                            self.surr_path,
+                            [target],
+                            enc_ckpt_path=self.enc_path,
+                            sex_override=det_sex,
+                            name=clean_stem,
+                            steps=200,
+                            n_restarts=8,
+                        )
+                    elif self.enc_path is not None and self.enc_path.exists():
+                        prof = predict_profile_from_targets(
+                            self.enc_path, [target], sex_override=det_sex, name=clean_stem
+                        )
+                    else:
+                        raise RuntimeError("No encoder or surrogate checkpoint available")
+                    prof = apply_v9_phys_guardrails(prof)
 
-                prof = apply_v9_phys_guardrails(prof)
-                if mode == "refine":
-                    prof, rdiag = self._refine_with_engine(prof, target, det_sex, td_p / "ref")
-                    diag.update(rdiag)
-
-        f0_out = float(prof.get("f0Hz", f0_med if f0_med > 50 else (118.0 if det_sex == "male" else 195.0)))
+        f0_out = float(prof.get("f0Hz", diag.get("f0Hz", 118.0 if det_sex == "male" else 195.0)))
         accent_out = float(prof.get("accent", 0.22))
         elapsed = round(time.time() - t0, 2)
+        diag["elapsedSec"] = elapsed
         slug = re.sub(r"[^a-z0-9]+", "_", clean_stem.lower()).strip("_") or "voice"
         cid = f"custom_{slug}_{int(time.time()) % 100000}"
         label = f"{clean_stem} · {det_sex[0].upper()} ~{round(f0_out)} Hz"
@@ -327,7 +305,7 @@ class VoiceCloneServerEngine:
             "accent": round(accent_out, 3),
             "durationSec": round(dur_sec, 2),
             "elapsedSec": elapsed,
-            "mode": mode,
+            "mode": mode_norm,
             "diag": diag,
             "profile": prof,
         }
@@ -359,6 +337,7 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "ready": engine.ready,
                     "device": engine.device,
                     "encoder": engine.enc_path.name if engine.enc_path else None,
+                    "wildEncoder": engine.wild_enc_path.name if engine.wild_enc_path else None,
                     "surrogate": engine.surr_path.name if engine.surr_path else None,
                     "hasRefine": CHIMERA_BIN.exists(),
                 })
@@ -428,9 +407,14 @@ def main():
     ap.add_argument("--surrogate", default="")
     args = ap.parse_args()
     eng = VoiceCloneServerEngine(args.encoder, args.surrogate)
+    atexit.register(eng.close)
     srv = ThreadingHTTPServer((args.host, args.port), make_handler(eng))
     print(f"[VoiceClone Server] Listening on http://{args.host}:{args.port}", flush=True)
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+        eng.close()
 
 
 if __name__ == "__main__":

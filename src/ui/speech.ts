@@ -231,11 +231,11 @@ export function speakPhrases(
   engine.setSpokenEnglish(useSpoken);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let profileExtras = {};
-  if (applyWordTuning && st.voicePresetId !== "default") {
+  if (st.voicePresetId !== "default") {
     const preset = voicePresetById(st.voicePresetId);
     if (preset) {
       engine.setVoiceProfile?.(preset.profile);
-      profileExtras = profilePlanExtras(preset.profile);
+      if (applyWordTuning) profileExtras = profilePlanExtras(preset.profile);
     } else engine.clearVoiceProfile?.();
   } else {
     engine.clearVoiceProfile?.();

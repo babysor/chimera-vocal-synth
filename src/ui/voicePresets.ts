@@ -11,6 +11,37 @@
 import type { VoiceProfile, VowelAffine } from "../wasm/types.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 
+export interface CloneDiagnostics {
+  sex?: "male" | "female";
+  f0Hz?: number;
+  f0MedHz?: number;
+  f0IqrSt?: number;
+  pharynxScale?: number;
+  oralScale?: number;
+  vtlScale?: number;
+  f1Hz?: number;
+  f2Hz?: number;
+  f3Hz?: number;
+  f4Hz?: number;
+  f1ShiftPct?: number;
+  f2ShiftPct?: number;
+  f3ShiftPct?: number;
+  f4ShiftPct?: number;
+  oqDelta?: number;
+  tension?: number;
+  breathiness?: number;
+  hnrDb?: number;
+  h1h2Db?: number;
+  pred_sv_cos?: number;
+  pred_ec2_cos?: number;
+  pred_utmos?: number;
+  meas_sv_cos?: number;
+  meas_ec2_cos?: number;
+  meas_utmos?: number;
+  method?: string;
+  channelNote?: string;
+}
+
 export interface VoicePresetItem {
   id: string;
   label: string;
@@ -19,6 +50,7 @@ export interface VoicePresetItem {
   accent: number;
   profile: VoiceProfile;
   custom?: boolean;
+  diag?: CloneDiagnostics;
 }
 
 export interface ProfilePlanExtras {
@@ -382,6 +414,49 @@ export interface CloneAudioResult {
   durationSec: number;
   elapsedSec: number;
   mode: string;
+  diag?: CloneDiagnostics;
+}
+
+/** Build a compact single-line physical acoustic & similarity summary for a cloned voice preset. */
+export function formatCloneDiagnostics(
+  preset: VoicePresetItem,
+  meta?: { durationSec?: number; elapsedSec?: number },
+): string {
+  const d = preset.diag ?? {};
+  const p = preset.profile;
+  const sexTag = (d.sex ?? (preset.body === "female" ? "female" : "male")) === "female" ? "F" : "M";
+  const f0Val = d.f0Hz ?? p.f0Hz ?? preset.f0Hz;
+  const ph = d.pharynxScale ?? p.pharynxScale;
+  const or = d.oralScale ?? p.oralScale;
+  const vtl = d.vtlScale ?? (ph && or ? 0.5 * (ph + or) : ph ?? or);
+  const parts: string[] = [`Sex ${sexTag}`, `F0 ${Math.round(f0Val)} Hz`];
+  if (typeof vtl === "number" && Number.isFinite(vtl)) {
+    const sub =
+      typeof ph === "number" && typeof or === "number" ? ` (Ph ${ph.toFixed(2)} / Or ${or.toFixed(2)})` : "";
+    parts.push(`VTL ${vtl.toFixed(2)}×${sub}`);
+  }
+  if (typeof d.f1ShiftPct === "number" && typeof d.f2ShiftPct === "number" && typeof d.f3ShiftPct === "number") {
+    const fmtPct = (v: number) => `${v >= 0 ? "+" : ""}${Math.round(v)}%`;
+    parts.push(`ΔF1-3 ${fmtPct(d.f1ShiftPct)}/${fmtPct(d.f2ShiftPct)}/${fmtPct(d.f3ShiftPct)}`);
+  } else if (typeof d.f1Hz === "number" && typeof d.f2Hz === "number" && typeof d.f3Hz === "number") {
+    parts.push(`F1-3 ${Math.round(d.f1Hz)}/${Math.round(d.f2Hz)}/${Math.round(d.f3Hz)} Hz`);
+  }
+  if (typeof p.oqDelta === "number" && Number.isFinite(p.oqDelta)) {
+    parts.push(`OQ ${p.oqDelta >= 0 ? "+" : ""}${p.oqDelta.toFixed(2)}`);
+  }
+  if (typeof d.hnrDb === "number" && Number.isFinite(d.hnrDb)) {
+    parts.push(`HNR ${d.hnrDb.toFixed(1)} dB`);
+  }
+  const ec2 = d.meas_ec2_cos ?? d.pred_ec2_cos;
+  const sv = d.meas_sv_cos ?? d.pred_sv_cos;
+  const utm = d.meas_utmos ?? d.pred_utmos;
+  if (typeof ec2 === "number" && Number.isFinite(ec2) && ec2 !== 0) parts.push(`EC2 ${ec2.toFixed(3)}`);
+  if (typeof sv === "number" && Number.isFinite(sv) && sv !== 0) parts.push(`SV ${sv.toFixed(3)}`);
+  if (typeof utm === "number" && Number.isFinite(utm) && utm > 0) parts.push(`UTMOS ${utm.toFixed(2)}`);
+  if (typeof meta?.elapsedSec === "number" && meta.elapsedSec > 0) parts.push(`${meta.elapsedSec.toFixed(1)}s`);
+  if (d.method) parts.push(d.method);
+  if (d.channelNote && d.channelNote !== "clean") parts.push(`ch:${d.channelNote}`);
+  return parts.join(" · ");
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -420,6 +495,10 @@ export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions =
   }
   const bodyRaw = String(data.body ?? "female").toLowerCase();
   const body: BodyName = bodyRaw === "male" ? "male" : bodyRaw === "child" ? "child" : "female";
+  const diag =
+    data.diag && typeof data.diag === "object" && !Array.isArray(data.diag)
+      ? (data.diag as CloneDiagnostics)
+      : undefined;
   const preset: VoicePresetItem = {
     id: String(data.id ?? `custom_${Date.now()}`),
     label: String(data.label ?? "Custom Voice"),
@@ -428,11 +507,13 @@ export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions =
     accent: Number(data.accent ?? 0.22),
     profile: data.profile as VoiceProfile,
     custom: true,
+    diag,
   };
   return {
     preset,
     durationSec: Number(data.durationSec ?? 0),
     elapsedSec: Number(data.elapsedSec ?? 0),
     mode: String(data.mode ?? opts.mode ?? "fast"),
+    diag,
   };
 }
