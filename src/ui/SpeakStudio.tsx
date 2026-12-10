@@ -45,6 +45,7 @@ import {
 } from "./speech.ts";
 import { skippedLines } from "./skipped.ts";
 import { tokenizeIpa } from "../wasm/engine.ts";
+import { setUiLang, uiText, useUiLang } from "./i18n.ts";
 
 const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));
 
@@ -170,14 +171,14 @@ interface VarSliderProps {
   onChange: (v: number) => void;
 }
 
-function VarSlider({ label, title, value, defaultVal, min, max, step, display, onChange }: VarSliderProps) {
+function VarSlider({ label, title, value, defaultVal, min, max, step, display, resetHint, onChange }: VarSliderProps & { resetHint: string }) {
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   const defPct = Math.max(0, Math.min(100, ((defaultVal - min) / (max - min)) * 100));
   const modified = Math.abs(value - defaultVal) > step * 1.5;
   return (
     <label
       className={`st-var${modified ? " modified" : ""}`}
-      title={`${title} (double-click to reset)`}
+      title={`${title} (${resetHint})`}
       onDoubleClick={() => onChange(defaultVal)}
     >
       <span className="st-var-name">{label}</span>
@@ -210,6 +211,8 @@ export function SpeakStudio() {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const start = useStore((s) => s.start);
+  const uiLang = useUiLang();
+  const t = uiText(uiLang);
 
   const { text, ipa, lang, rate, spokenProfile, voicePresetId, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setTuning, setPlanner, resetTuning } = useSpeech();
 
@@ -340,23 +343,23 @@ export function SpeakStudio() {
         const textJson = await blob.text();
         const preset = addCustomVoicePreset(parseVoiceProfileJson(textJson, filename));
         pickVoicePreset(preset.id);
-        setCloneStatus(`Imported ${preset.label}`);
+        setCloneStatus(t.importedProfile(preset.label));
       } catch (e) {
-        setCloneErr(e instanceof Error ? e.message : "Failed to import JSON");
+        setCloneErr(e instanceof Error ? e.message : t.invalidProfileJson);
       }
       return;
     }
     setCloneBusy(true);
-    setCloneStatus(`Cloning ${filename} (${cloneMode === "refine" ? "refine ~20s" : "fast ~2s"})…`);
+    setCloneStatus(t.cloningFile(filename, cloneMode === "refine"));
     try {
       const res = await cloneVoiceFromAudio(blob, { filename, mode: cloneMode, sex: cloneSex });
       const saved = addCustomVoicePreset(res.preset);
       pickVoicePreset(saved.id);
       setCloneMeta({ id: saved.id, durationSec: res.durationSec, elapsedSec: res.elapsedSec });
-      setCloneStatus(`Cloned ${saved.label} · ${res.durationSec.toFixed(1)}s audio in ${res.elapsedSec.toFixed(1)}s`);
+      setCloneStatus(t.clonedSummary(saved.label, res.durationSec.toFixed(1), res.elapsedSec.toFixed(1)));
     } catch (e) {
       setCloneStatus("");
-      setCloneErr(e instanceof Error ? e.message : "Voice cloning failed");
+      setCloneErr(e instanceof Error ? e.message : t.cloneFailed);
     } finally {
       setCloneBusy(false);
     }
@@ -369,7 +372,7 @@ export function SpeakStudio() {
     }
     setCloneErr("");
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setCloneErr("Microphone recording is not supported in this browser; upload an audio file instead.");
+      setCloneErr(t.micUnsupported);
       return;
     }
     try {
@@ -402,10 +405,10 @@ export function SpeakStudio() {
       recRef.current = { recorder, stream, chunks, timer, t0 };
       setRecording(true);
       setRecSec(0);
-      setCloneStatus("Recording… speak 3–10 s then press Stop");
+      setCloneStatus(t.micRecording);
       recorder.start();
     } catch (e) {
-      setCloneErr(e instanceof Error ? e.message : "Microphone permission denied");
+      setCloneErr(e instanceof Error ? e.message : t.micDenied);
     }
   };
 
@@ -424,7 +427,7 @@ export function SpeakStudio() {
     if (!activeCustomPreset) return;
     removeCustomVoicePreset(activeCustomPreset.id);
     pickVoicePreset("default");
-    setCloneStatus("Removed custom voice");
+    setCloneStatus(t.removedCustom);
   };
 
   const speak = async () => {
@@ -469,16 +472,16 @@ export function SpeakStudio() {
             </span>
           </div>
           <div className="st-brand-sub">
-            <strong>声音即代码</strong>
+            <strong>{t.brandLead}</strong>
             <span>·</span>
-            <span>biomimetic airway synthesis</span>
+            <span>{t.brandSub}</span>
           </div>
         </div>
 
         {/* Center: Live F0 readout + 14-segment glowing LED meter + Voice Body */}
         <div className="st-meter-strip">
           <div className="st-readout-block">
-            <span className="st-readout-cap">PITCH F0</span>
+            <span className="st-readout-cap">{t.pitchCap}</span>
             <span className="st-readout-num">{String(Math.round(activeF0)).padStart(3, "0")} Hz</span>
           </div>
           <div className="st-led-bar" aria-label="Live acoustic output meter">
@@ -489,24 +492,24 @@ export function SpeakStudio() {
           <div className="st-body-group" role="group" aria-label="Voice body">
             {(["male", "female", "child"] as BodyName[]).map((b) => (
               <button key={b} className={`st-pill${bodyKey === b ? " on" : ""}`} onClick={() => setBody(PRESETS[b])}>
-                {b}
+                {t.body[b]}
               </button>
             ))}
             <BodyPad />
           </div>
         </div>
 
-        {/* Right: LIVE status + Voice Clock + Volume */}
+        {/* Right: LIVE status + Voice Clock + Volume + UI Language Switch */}
         <div className="st-right-bar">
           <div className="st-live-meta">
             <span className={`st-live-row${live.speaking ? " on" : ""}`}>
               <span className="st-dot" />
-              {live.speaking ? "LIVE" : started ? `READY · ${Math.round(live.load * 100)}%` : "IDLE"}
+              {live.speaking ? t.live : started ? `${t.ready} · ${Math.round(live.load * 100)}%` : t.idle}
             </span>
             <span className="st-clock">{live.clock.toFixed(2)} s · 48 kHz</span>
           </div>
           <label className="st-vol">
-            <span>Vol</span>
+            <span>{t.vol}</span>
             <input
               className="st-slider"
               type="range"
@@ -518,6 +521,22 @@ export function SpeakStudio() {
               onChange={(e) => setVolume(Number(e.target.value))}
             />
           </label>
+          <div className="st-lang-switch" role="group" aria-label={t.langToggleTitle} title={t.langToggleTitle}>
+            <button
+              type="button"
+              className={`st-lang-btn${uiLang === "zh" ? " on" : ""}`}
+              onClick={() => setUiLang("zh")}
+            >
+              中
+            </button>
+            <button
+              type="button"
+              className={`st-lang-btn${uiLang === "en" ? " on" : ""}`}
+              onClick={() => setUiLang("en")}
+            >
+              EN
+            </button>
+          </div>
         </div>
       </header>
 
@@ -526,43 +545,43 @@ export function SpeakStudio() {
         {/* Left: Full-bleed 3D Real CT Anatomy + Translucent Throat & Clean Stage Toolbar */}
         <section className="st-stage" aria-label="Live 3D vocal anatomy">
           <div className="st-stage-toolbar">
-            <span className="st-stage-meta">ANATOMY IN MOTION · CT MESH + TRANSLUCENT TRACT</span>
+            <span className="st-stage-meta">{t.stageMeta}</span>
             <div className="st-pills" role="group" aria-label="Anatomy view options">
               <button
                 className={`st-pill${realistic ? " on" : ""}`}
                 onClick={() => setView(realistic ? { style: "vector" } : { style: "realistic", threeD: true })}
-                title="Toggle Realistic BodyParts3D CT style vs classic Vector wireframe"
+                title={t.realisticTitle}
               >
-                {realistic ? "Realistic" : "Vector"}
+                {realistic ? t.realistic : t.vector}
               </button>
               <button className={`st-pill${view.threeD ? " on" : ""}`} onClick={() => setView({ threeD: !view.threeD })}>
                 3D
               </button>
               {realistic && view.threeD && (
-                <button className={`st-pill${view.throat ? " on" : ""}`} onClick={() => setView({ throat: !view.throat })} title="Translucent throat, pharynx, palate, teeth & lips">
-                  Throat
+                <button className={`st-pill${view.throat ? " on" : ""}`} onClick={() => setView({ throat: !view.throat })} title={t.throatTitle}>
+                  {t.throat}
                 </button>
               )}
               {view.threeD && (
                 <button
                   className={`st-pill emerald${view.partsMap ? " on" : ""}`}
                   onClick={() => setView({ partsMap: !view.partsMap })}
-                  title="Annotate 3D physical vocal-tract anatomical parts"
+                  title={t.partsTitle}
                 >
-                  部位标注
+                  {t.parts}
                 </button>
               )}
-              <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title="Interactive draggable organ handles">
-                Handles
+              <button className={`st-pill violet${view.handles ? " on" : ""}`} onClick={() => setView({ handles: !view.handles })} title={t.handlesTitle}>
+                {t.handles}
               </button>
               <button className={`st-pill${view.particles ? " on" : ""}`} onClick={() => setView({ particles: !view.particles })}>
-                Flow
+                {t.flow}
               </button>
               <button className={`st-pill${view.pressure ? " on" : ""}`} onClick={() => setView({ pressure: !view.pressure })}>
-                Pressure
+                {t.pressure}
               </button>
-              <button className={`st-pill${view.calipers ? " on" : ""}`} onClick={() => setView({ calipers: !view.calipers })} title="Muscle load, cranial nerves & telemetry HUD">
-                HUD
+              <button className={`st-pill${view.calipers ? " on" : ""}`} onClick={() => setView({ calipers: !view.calipers })} title={t.hudTitle}>
+                {t.hud}
               </button>
             </div>
           </div>
@@ -572,7 +591,7 @@ export function SpeakStudio() {
               <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
             </Suspense>
             {realistic && view.threeD && (
-              <span className="st-stage-credit">Drag handles · Orbit space · BodyParts3D CC BY-SA</span>
+              <span className="st-stage-credit">{t.stageCredit}</span>
             )}
           </div>
         </section>
@@ -582,7 +601,7 @@ export function SpeakStudio() {
           {/* 1. Live Oscilloscope + Utterance Deck */}
           <section className="st-card st-frame" aria-label="Speak utterance">
             <div className="st-card-head">
-              <span className="st-card-title">Speech Synthesizer</span>
+              <span className="st-card-title">{t.synthTitle}</span>
               <div className="st-pills">
                 {(["en", "zh", "ja", "tr", "fi"] as SpeakLang[]).map((l) => (
                   <button key={l} className={`st-pill${!ipa && lang === l ? " on" : ""}`} onClick={() => pickLang(l)}>
@@ -599,7 +618,7 @@ export function SpeakStudio() {
               <div className="st-wave-strip">
                 <div className="st-wave-stats">
                   <span className="st-wave-hz">{activeF0.toFixed(1)} Hz</span>
-                  <span className="st-wave-sub">{(1000 / Math.max(40, activeF0)).toFixed(1)} ms / cycle</span>
+                  <span className="st-wave-sub">{(1000 / Math.max(40, activeF0)).toFixed(1)} {t.msPerCycle}</span>
                 </div>
                 <LiveWaveCanvas color={realistic ? "#ff6b81" : "#4fb6f2"} />
               </div>
@@ -615,12 +634,12 @@ export function SpeakStudio() {
                 rows={2}
                 spellCheck={!ipa}
                 lang={ipa ? undefined : lang === "zh" ? "zh-CN" : lang === "ja" ? "ja" : lang}
-                placeholder={ipa ? "Type IPA, e.g. ˈhɛloʊ" : "Type text to speak (use *word* for focus, Ctrl+Enter to speak)"}
+                placeholder={ipa ? t.placeholderIpa : t.placeholderText}
               />
 
               <div className="st-speak-controls">
                 <button className={`st-speak-btn${live.speaking ? " playing" : ""}`} onClick={toggleSpeak}>
-                  {busy ? "Preparing…" : live.speaking ? "■ Stop" : "▶ Speak"}
+                  {busy ? t.preparing : live.speaking ? t.stop : t.speak}
                 </button>
                 <select
                   className="st-select"
@@ -628,9 +647,9 @@ export function SpeakStudio() {
                   value={voicePresetId}
                   onChange={(e) => pickVoicePreset(e.target.value)}
                 >
-                  <option value="default">Voice: Default</option>
+                  <option value="default">{t.voiceDefault}</option>
                   {customVoices.length > 0 && (
-                    <optgroup label="Custom Cloned">
+                    <optgroup label={t.customClonedGroup}>
                       {customVoices.map((p) => (
                         <option key={p.id} value={p.id}>
                           ★ {p.label}
@@ -638,7 +657,7 @@ export function SpeakStudio() {
                       ))}
                     </optgroup>
                   )}
-                  <optgroup label="Built-in Clones">
+                  <optgroup label={t.builtinClonesGroup}>
                     {CLONED_VOICE_PRESETS.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label}
@@ -650,9 +669,9 @@ export function SpeakStudio() {
                   type="button"
                   className={`st-clone-toggle${cloneOpen ? " active" : ""}`}
                   onClick={() => setCloneOpen((v) => !v)}
-                  title="Clone a speaker timbre from a reference audio file or microphone"
+                  title={t.cloneBtnTitle}
                 >
-                  {cloneBusy ? "Cloning…" : "+ Clone"}
+                  {cloneBusy ? t.cloningBtn : t.cloneBtn}
                 </button>
                 <select
                   className="st-select"
@@ -663,7 +682,7 @@ export function SpeakStudio() {
                   }}
                 >
                   <option value="" disabled>
-                    Examples…
+                    {t.examplesPlaceholder}
                   </option>
                   {EXAMPLES[lang].map((ex) => (
                     <option key={ex} value={ex}>
@@ -672,7 +691,7 @@ export function SpeakStudio() {
                   ))}
                 </select>
                 <label className="st-rate">
-                  <span>Rate</span>
+                  <span>{t.rate}</span>
                   <input
                     className="st-slider"
                     type="range"
@@ -720,7 +739,7 @@ export function SpeakStudio() {
                       disabled={cloneBusy || recording}
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      Upload Audio
+                      {t.uploadAudio}
                     </button>
                     <button
                       type="button"
@@ -728,7 +747,7 @@ export function SpeakStudio() {
                       disabled={cloneBusy}
                       onClick={() => void toggleMicRecord()}
                     >
-                      {recording ? `■ Stop (${recSec.toFixed(1)}s)` : "● Mic"}
+                      {recording ? t.micStop(recSec.toFixed(1)) : t.micStart}
                     </button>
                     <select
                       className="st-select st-clone-sel"
@@ -737,8 +756,8 @@ export function SpeakStudio() {
                       disabled={cloneBusy}
                       onChange={(e) => setCloneMode(e.target.value as "fast" | "refine")}
                     >
-                      <option value="fast">Fast (~2s)</option>
-                      <option value="refine">Refine (~20s)</option>
+                      <option value="fast">{t.modeFast}</option>
+                      <option value="refine">{t.modeRefine}</option>
                     </select>
                     <select
                       className="st-select st-clone-sel"
@@ -747,23 +766,23 @@ export function SpeakStudio() {
                       disabled={cloneBusy}
                       onChange={(e) => setCloneSex(e.target.value as "auto" | "female" | "male")}
                     >
-                      <option value="auto">Sex: Auto</option>
-                      <option value="female">Female</option>
-                      <option value="male">Male</option>
+                      <option value="auto">{t.sexAuto}</option>
+                      <option value="female">{t.sexFemale}</option>
+                      <option value="male">{t.sexMale}</option>
                     </select>
                     {activeCustomPreset && (
                       <>
                         <button type="button" className="st-clone-btn" onClick={exportActiveCustom} title="Download .voice.json">
-                          ↓ JSON
+                          {t.exportJson}
                         </button>
-                        <button type="button" className="st-clone-btn danger" onClick={deleteActiveCustom} title="Remove custom voice">
+                        <button type="button" className="st-clone-btn danger" onClick={deleteActiveCustom} title={t.deleteCustomTitle}>
                           ×
                         </button>
                       </>
                     )}
                   </div>
                   <div className={`st-clone-msg${cloneErr ? " err" : ""}`} aria-live="polite">
-                    {cloneErr || cloneStatus || "Upload / drop 2–15 s speech audio (WAV/MP3/M4A/WebM) or .voice.json — 100% pure-physical parameter inversion."}
+                    {cloneErr || cloneStatus || t.cloneHint}
                   </div>
                   {activeCloneDiag && !cloneErr && (
                     <div className="st-clone-diag" aria-live="polite">
@@ -775,13 +794,13 @@ export function SpeakStudio() {
 
               <div className="st-trans-row">
                 <p className="st-trans" aria-live="polite" title={trans ? `/${trans}/` : ""}>
-                  {trans ? `/${trans}/` : "Ready — press Speak or Ctrl+Enter"}
+                  {trans ? `/${trans}/` : t.readyHint}
                 </p>
                 {tags.length > 0 && (
                   <div className="st-tags">
-                    {tags.map((t) => (
-                      <span key={t} className="st-tag">
-                        {t}
+                    {tags.map((tag) => (
+                      <span key={tag} className="st-tag">
+                        {tag}
                       </span>
                     ))}
                   </div>
@@ -795,38 +814,39 @@ export function SpeakStudio() {
             </div>
           </section>
 
-          {/* 2. All 12 New Physics & Speech Engine Variables (Custom Hairline Sliders + Baseline Notches) */}
+          {/* 2. Physical Airway & Speech Engine Variables */}
           <section className="st-card st-frame" aria-label="Speech engine variables">
             <div className="st-card-head">
-              <span className="st-card-title">Airway Physics · Variables</span>
+              <span className="st-card-title">{t.physicsTitle}</span>
               <div className="st-pills">
                 <button
                   className={`st-pill${tuning.nasalOpen >= 0.5 ? " on" : ""}`}
                   onClick={() => setTuning({ nasalOpen: tuning.nasalOpen >= 0.5 ? 0 : 1 })}
-                  title="Open or close velopharyngeal nasal-cavity coupling"
+                  title={t.nasalTitle}
                 >
-                  {tuning.nasalOpen >= 0.5 ? "Nasal ON" : "Nasal OFF"}
+                  {tuning.nasalOpen >= 0.5 ? t.nasalOn : t.nasalOff}
                 </button>
                 <button
                   className={`st-pill${spokenProfile ? " on" : ""}`}
                   onClick={() => setSpokenProfile(!spokenProfile, body)}
-                  title="A/B compare the Spoken-English Exp 200–239+ stack vs legacy constructor voice"
+                  title={t.profileTitle}
                 >
-                  {spokenProfile ? "Spoken EN" : "Legacy"}
+                  {spokenProfile ? t.profileOn : t.profileOff}
                 </button>
                 <button className="st-pill" onClick={() => resetTuning(body)}>
-                  Reset
+                  {t.reset}
                 </button>
               </div>
             </div>
             <div className="st-card-body">
               <div className="st-var-groups">
                 <div className="st-var-group">
-                  <div className="st-var-group-label">01 · Glottis &amp; Source</div>
+                  <div className="st-var-group-label">{t.groupGlottis}</div>
                   <div className="st-var-grid">
                     <VarSlider
-                      label="Chink"
-                      title="Posterior glottal chink scale (0.00 sealed in Spoken EN)"
+                      label={t.vars.chink[0]}
+                      title={t.vars.chink[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.chinkScale}
                       defaultVal={baseTuning.chinkScale}
                       min={0}
@@ -836,8 +856,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ chinkScale: v })}
                     />
                     <VarSlider
-                      label="OQ offset"
-                      title="Holmberg modal open-quotient offset (-0.10 male / -0.08 female)"
+                      label={t.vars.oq[0]}
+                      title={t.vars.oq[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.oqOffset}
                       defaultVal={baseTuning.oqOffset}
                       min={-0.15}
@@ -847,8 +868,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ oqOffset: v })}
                     />
                     <VarSlider
-                      label="P→F0"
-                      title="Titze passive subglottal-pressure → F0 coupling (st/cmH₂O)"
+                      label={t.vars.pToF0[0]}
+                      title={t.vars.pToF0[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.f0PerCm}
                       defaultVal={baseTuning.f0PerCm}
                       min={0}
@@ -858,8 +880,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ f0PerCm: v })}
                     />
                     <VarSlider
-                      label="Sheen"
-                      title="Closed-phase 1.5–4.5 kHz glottal sheen multiplier"
+                      label={t.vars.sheen[0]}
+                      title={t.vars.sheen[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.sheenScale}
                       defaultVal={baseTuning.sheenScale}
                       min={0}
@@ -872,11 +895,12 @@ export function SpeakStudio() {
                 </div>
 
                 <div className="st-var-group">
-                  <div className="st-var-group-label">02 · Tract, Walls &amp; Turbulence</div>
+                  <div className="st-var-group-label">{t.groupTract}</div>
                   <div className="st-var-grid">
                     <VarSlider
-                      label="Damping ζ"
-                      title="Articulator damping ratio ζ (1.15 overdamped in Spoken EN)"
+                      label={t.vars.zeta[0]}
+                      title={t.vars.zeta[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.articZeta}
                       defaultVal={baseTuning.articZeta}
                       min={0.8}
@@ -886,8 +910,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ articZeta: v })}
                     />
                     <VarSlider
-                      label="Lip rad"
-                      title="Flanagan lip radiation aperture scale (1.50× in Spoken EN)"
+                      label={t.vars.lipRad[0]}
+                      title={t.vars.lipRad[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.lipRad}
                       defaultVal={baseTuning.lipRad}
                       min={0.8}
@@ -897,8 +922,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ lipRad: v })}
                     />
                     <VarSlider
-                      label="Wall damp"
-                      title="Ishizaka neck (2320) & tensed cheek (1060) wall resistance scale"
+                      label={t.vars.wallDamp[0]}
+                      title={t.vars.wallDamp[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.wallDamping}
                       defaultVal={baseTuning.wallDamping}
                       min={0.4}
@@ -908,8 +934,9 @@ export function SpeakStudio() {
                       onChange={(v) => setTuning({ wallDamping: v })}
                     />
                     <VarSlider
-                      label="Turbulence"
-                      title="Spoken-English frication & glottal jet turbulence gain scale"
+                      label={t.vars.turb[0]}
+                      title={t.vars.turb[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.turbScale}
                       defaultVal={baseTuning.turbScale}
                       min={0.3}
@@ -922,11 +949,12 @@ export function SpeakStudio() {
                 </div>
 
                 <div className="st-var-group">
-                  <div className="st-var-group-label">03 · Prosody &amp; Phrase Dynamics</div>
+                  <div className="st-var-group-label">{t.groupProsody}</div>
                   <div className="st-var-grid">
                     <VarSlider
-                      label="Pitch F0"
-                      title="Speaking register baseline pitch (Hz)"
+                      label={t.vars.f0[0]}
+                      title={t.vars.f0[1]}
+                      resetHint={t.doubleClickReset}
                       value={f0}
                       defaultVal={bodyKey === "female" ? 168 : bodyKey === "child" ? 235 : 85}
                       min={55}
@@ -936,8 +964,9 @@ export function SpeakStudio() {
                       onChange={(v) => setSource({ f0: v })}
                     />
                     <VarSlider
-                      label="Accent"
-                      title="Stressed-syllable pitch excursion (22% default)"
+                      label={t.vars.accent[0]}
+                      title={t.vars.accent[1]}
+                      resetHint={t.doubleClickReset}
                       value={accent}
                       defaultVal={baseAccent}
                       min={0}
@@ -947,8 +976,9 @@ export function SpeakStudio() {
                       onChange={(v) => setPlanner({ accent: v })}
                     />
                     <VarSlider
-                      label="End taper"
-                      title="Phrase-final breathy taper glottal abduction (mm²)"
+                      label={t.vars.endTaper[0]}
+                      title={t.vars.endTaper[1]}
+                      resetHint={t.doubleClickReset}
                       value={phraseTaper}
                       defaultVal={baseTaper}
                       min={0}
@@ -958,8 +988,9 @@ export function SpeakStudio() {
                       onChange={(v) => setPlanner({ phraseTaper: v })}
                     />
                     <VarSlider
-                      label="End rough"
-                      title="Phrase-final roughness ramp over last quarter (%)"
+                      label={t.vars.endRough[0]}
+                      title={t.vars.endRough[1]}
+                      resetHint={t.doubleClickReset}
                       value={tuning.phraseRough}
                       defaultVal={baseTuning.phraseRough}
                       min={0}
@@ -977,19 +1008,19 @@ export function SpeakStudio() {
           {/* 3. Live `myocode.ts` Code Audio Terminal & Diagnostics Deck */}
           <section className="st-card st-frame st-monitor" aria-label="Live code audio and diagnostics">
             <div className="st-card-head">
-              <span className="st-card-title violet">Code Audio · 声音即代码</span>
+              <span className="st-card-title violet">{t.codeTitle}</span>
               <div className="st-pills">
                 <button className={`st-pill violet${monitor === "code" ? " on" : ""}`} onClick={() => setMonitor("code")}>
                   myocode.ts
                 </button>
                 <button className={`st-pill${monitor === "score" ? " on" : ""}`} onClick={() => setMonitor("score")}>
-                  Score
+                  {t.tabScore}
                 </button>
                 <button className={`st-pill${monitor === "airway" ? " on" : ""}`} onClick={() => setMonitor("airway")}>
-                  Tube &amp; Folds
+                  {t.tabAirway}
                 </button>
                 <button className={`st-pill${monitor === "ipa" ? " on" : ""}`} onClick={() => setMonitor("ipa")}>
-                  IPA Pad
+                  {t.tabIpa}
                 </button>
               </div>
             </div>
@@ -997,7 +1028,7 @@ export function SpeakStudio() {
               {monitor === "code" && (
                 <div className="st-code-wrap">
                   <div className="st-code-bar">
-                    <span>myocode.ts · live compiled airway spec</span>
+                    <span>{t.codeSubtitle}</span>
                     <button
                       className="st-pill violet"
                       onClick={() => {
@@ -1006,7 +1037,7 @@ export function SpeakStudio() {
                         setTimeout(() => setCopied(false), 1200);
                       }}
                     >
-                      {copied ? "Copied" : "Copy"}
+                      {copied ? t.copied : t.copy}
                     </button>
                   </div>
                   <div className="st-code-lines" role="region" aria-label="Live MYOCODE audio code">
@@ -1073,13 +1104,13 @@ export function SpeakStudio() {
               {monitor === "airway" && (
                 <div className="st-airway-split">
                   <div className="st-mini-pane">
-                    <span className="st-mini-label">Area Tube</span>
+                    <span className="st-mini-label">{t.areaTube}</span>
                     <div className="st-monitor-canvas">
                       <TubeView />
                     </div>
                   </div>
                   <div className="st-mini-pane">
-                    <span className="st-mini-label">Vocal Folds (100×)</span>
+                    <span className="st-mini-label">{t.vocalFolds}</span>
                     <div className="st-monitor-canvas">
                       <Stroboscope />
                     </div>

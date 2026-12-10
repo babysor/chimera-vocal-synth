@@ -434,6 +434,30 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     male.dispose();
   });
 
+  test("UI language switch toggles cleanly between zh and en with complete strings", async () => {
+    const { getUiLang, setUiLang, toggleUiLang, uiText } = await import("../src/ui/i18n.ts");
+    const { ANATOMY_PARTS } = await import("../src/ui/render/partsOverlay3d.ts");
+
+    setUiLang("zh");
+    expect(getUiLang()).toBe("zh");
+    expect(uiText().parts).toBe("部位标注");
+    expect(uiText().speak).toContain("朗读");
+
+    toggleUiLang();
+    expect(getUiLang()).toBe("en");
+    expect(uiText().parts).toBe("Parts");
+    expect(uiText().speak).toContain("Speak");
+
+    for (const p of ANATOMY_PARTS) {
+      expect(p.zh.length).toBeGreaterThan(0);
+      expect(p.en.length).toBeGreaterThan(0);
+      expect(p.detail.length).toBeGreaterThan(0);
+      expect(p.detailEn.length).toBeGreaterThan(0);
+    }
+
+    setUiLang("zh");
+  });
+
   test("selected cloned voice preset persists across EN, ZH, JA, TR, FI, and IPA without clearing", async () => {
     await initChimera(bytes);
     const { engine } = await import("../src/audio/AudioEngine.ts");

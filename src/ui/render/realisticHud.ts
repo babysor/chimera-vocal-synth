@@ -6,6 +6,7 @@
 import type { HumanArtic, HumanFrame } from "../../wasm/types.ts";
 import { NEUTRAL } from "../../wasm/engine.ts";
 import type { TelemetryMessage } from "../../worklet/protocol.ts";
+import { uiText, type UiLang } from "../i18n.ts";
 
 export interface MuscleLoad {
   code: string;
@@ -140,8 +141,10 @@ export function drawRealisticHud(
   tele: TelemetryMessage | null,
   callouts: CalloutItem[],
   footer?: RealisticFooterInfo,
+  lang: UiLang = "en",
 ): void {
   if (w < 240 || h < 220) return;
+  const t = uiText(lang);
 
   ctx.save();
   ctx.textBaseline = "middle";
@@ -187,11 +190,11 @@ export function drawRealisticHud(
   ctx.font = '600 11px "Archivo", system-ui, sans-serif';
   ctx.fillStyle = "#f2b8c2";
   ctx.textAlign = "left";
-  ctx.fillText("MUSCLE LOAD", pad + 10, pad + headerH * 0.5 + 1);
+  ctx.fillText(t.hudMuscle, pad + 10, pad + headerH * 0.5 + 1);
   if (!compact) {
     ctx.fillStyle = "#8c6d77";
     ctx.textAlign = "right";
-    ctx.fillText("LIVE EMG", pad + panelW - 8, pad + headerH * 0.5 + 1);
+    ctx.fillText(t.hudEmg, pad + panelW - 8, pad + headerH * 0.5 + 1);
   }
 
   const colW = (panelW - 16) / cols;
@@ -241,7 +244,7 @@ export function drawRealisticHud(
     ctx.font = '600 11px "Archivo", system-ui, sans-serif';
     ctx.fillStyle = "#cbb8ff";
     ctx.textAlign = "left";
-    ctx.fillText("NERVES", nx + 10, pad + headerH * 0.5 + 1);
+    ctx.fillText(t.hudNerves, nx + 10, pad + headerH * 0.5 + 1);
 
     if (tele && tele.t.outRms > 0.008) {
       ctx.fillStyle = "#ff5e78";
@@ -250,7 +253,7 @@ export function drawRealisticHud(
       ctx.fill();
       ctx.fillStyle = "#f5efe9";
       ctx.textAlign = "right";
-      ctx.fillText("LIVE", nx + nerveW - 8, pad + headerH * 0.5 + 1);
+      ctx.fillText(t.hudLive, nx + nerveW - 8, pad + headerH * 0.5 + 1);
     }
 
     for (let i = 0; i < bio.nerves.length; i++) {
@@ -325,15 +328,15 @@ export function drawRealisticHud(
     drawBrackets(pad + 0.5, fy + 0.5, fw - 1, footerH - 1, "rgba(255, 107, 129, 0.65)", 5);
 
     const items: { k: string; v: string; accent: string }[] = [
-      { k: "PHONE", v: footer.sound ?? "—", accent: "#ff7a90" },
-      { k: "F0", v: footer.f0 && footer.voicing > 0.25 ? `${footer.f0.toFixed(0)} Hz` : "—", accent: "#c084fc" },
-      { k: "LUNGS", v: `${footer.pLung.toFixed(1)} cmH₂O`, accent: "#ff9a76" },
-      { k: "JAW", v: `${footer.jaw.toFixed(1)} cm`, accent: "#f5efe9" },
-      { k: "VELUM", v: footer.velumOpen ? "OPEN" : "SHUT", accent: "#f5efe9" },
+      { k: t.hudPhone, v: footer.sound ?? "—", accent: "#ff7a90" },
+      { k: t.hudF0, v: footer.f0 && footer.voicing > 0.25 ? `${footer.f0.toFixed(0)} Hz` : "—", accent: "#c084fc" },
+      { k: t.hudLungs, v: `${footer.pLung.toFixed(1)} cmH₂O`, accent: "#ff9a76" },
+      { k: t.hudJaw, v: `${footer.jaw.toFixed(1)} cm`, accent: "#f5efe9" },
+      { k: t.hudVelum, v: footer.velumOpen ? t.hudOpen : t.hudShut, accent: "#f5efe9" },
     ];
     if (!compact && footer.formants.length >= 2) {
       items.splice(2, 0, {
-        k: "F1/F2",
+        k: t.hudFormants,
         v: `${Math.round(footer.formants[0])}/${Math.round(footer.formants[1])} Hz`,
         accent: "#e0bfc6",
       });

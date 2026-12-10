@@ -11,141 +11,187 @@
 import * as THREE from "three";
 import type { HumanArtic, HumanFrame } from "../../wasm/types.ts";
 import type { VoiceModel } from "../analysis.ts";
+import type { UiLang } from "../i18n.ts";
 
 export interface PartSpec {
   id: string;
-  /** Short anatomical role badge ("腔" cavity / "壁" wall / "源" source / "辐" radiation / "阀" valve) */
+  /** Short anatomical role badge (zh: 腔/壁/源/辐/阀, en: C/W/S/R/V) */
   badge: "腔" | "壁" | "源" | "辐" | "阀";
+  badgeEn: "C" | "W" | "S" | "R" | "V";
   zh: string;
   en: string;
   shortLabel: string;
+  shortLabelEn: string;
   /** Preferred label column so posterior structures stay left and anterior stay right */
   side: "left" | "right";
   /** Concise physical / acoustic mechanism shown on hover or click */
   detail: string;
+  detailEn: string;
   /** Optional female/child anatomical note shown when bodyParams.openPhase >= 0.02 */
   femaleDetail?: string;
+  femaleDetailEn?: string;
 }
 
 export const ANATOMY_PARTS: readonly PartSpec[] = [
   {
     id: "sphenoid",
     badge: "腔",
+    badgeEn: "C",
     zh: "蝶窦",
     en: "Sphenoid Sinus",
     shortLabel: "蝶窦 Sphenoid",
+    shortLabelEn: "Sphenoid Sinus",
     side: "left",
     detail: "7.0 cm³ 鼻顶后侧赫姆霍兹腔 · ~0.9–1.1 kHz 鼻腔反共振",
+    detailEn: "7.0 cm³ posterior nasal-roof Helmholtz cavity · ~0.9–1.1 kHz nasal antiresonance",
   },
   {
     id: "mucosa",
     badge: "壁",
+    badgeEn: "W",
     zh: "咽壁黏膜 & 热黏损",
     en: "Pharynx Mucosa + RC Loss",
     shortLabel: "咽壁黏膜/热损",
+    shortLabelEn: "Pharynx Mucosa/RC",
     side: "left",
     detail: "650 Hz 非辐射咽壁黏膜谐振器 (R=18000, Q=0.9) · >2.8 kHz 被动热黏壁损 · 3.20 软组织壁",
+    detailEn: "650 Hz pharyngeal mucosal resonator (R=18000, Q=0.9) · >2.8 kHz RC viscothermal loss · soft wall",
   },
   {
     id: "vallecula",
     badge: "腔",
+    badgeEn: "C",
     zh: "会厌谷",
     en: "Epiglottic Vallecula",
     shortLabel: "会厌谷 Vallecula",
+    shortLabelEn: "Vallecula",
     side: "left",
     detail: "0.50 cm³ 舌根-会厌侧腔 · ~5.0–5.5 kHz 反共振",
+    detailEn: "0.50 cm³ tongue-root / epiglottis pocket · ~5.0–5.5 kHz antiresonance",
   },
   {
     id: "piriform",
     badge: "腔",
+    badgeEn: "C",
     zh: "梨状窝 (双侧)",
     en: "Piriform Fossa L/R",
     shortLabel: "梨状窝 Fossa",
+    shortLabelEn: "Piriform Fossa",
     side: "left",
     detail: "喉上 ~2.6 cm 双侧旁支腔与左右非对称双反共振分支",
+    detailEn: "Bilateral side cavities ~2.6 cm above glottis with L/R asymmetric antiresonance branch",
     femaleDetail: "女声解剖浅腔 0.80×（~1.45 cm，反共振移至 ~4.8 kHz 避开女声 F4）",
+    femaleDetailEn: "Female 0.80x shallow fossa (~1.45 cm, ~4.8 kHz antiresonance above F4)",
   },
   {
     id: "zipper-glottis",
     badge: "源",
+    badgeEn: "S",
     zh: "拉链声门 & 声带腔",
     en: "Zipper Glottis + Duct",
     shortLabel: "拉链声门 Glottis",
+    shortLabelEn: "Zipper Glottis",
     side: "left",
     detail: "Birkholz-Titze ΔP 拉链声门 · 1.58× LF 加速闭合 · Holmberg OQ · 周期同步 Re² 喷流气声",
+    detailEn: "Birkholz-Titze ΔP zipper glottis · 1.58x LF closure · Holmberg OQ · pitch-sync Re² jet aspiration",
     femaleDetail: "女声短声带腔 0.20k/0.80× 狭缝 · CT 肌 >180 Hz 高音 OQ 变薄 (0.36)",
+    femaleDetailEn: "Female short glottal duct (0.20k / 0.80x slit) · CT-muscle high-F0 OQ thinning (>180 Hz)",
   },
   {
     id: "trachea-rad",
     badge: "辐",
+    badgeEn: "R",
     zh: "气管胸壁辐射",
     en: "Trachea / Chest Rad",
     shortLabel: "气管胸壁辐射",
+    shortLabelEn: "Trachea/Chest Rad",
     side: "left",
     detail: "气管与胸壁低频声辐射耦合 (trachea_rad = 0.18)，增强胸腔声学体量感",
+    detailEn: "Low-frequency trachea & chest-wall radiation coupling (trachea_rad = 0.18)",
   },
   {
     id: "nasal-cavity",
     badge: "腔",
+    badgeEn: "C",
     zh: "鼻腔与鼻甲",
     en: "Nasal Cavity",
     shortLabel: "鼻腔 Nasal",
+    shortLabelEn: "Nasal Cavity",
     side: "right",
     detail: "11.4 cm 鼻腔多段声管与三组鼻甲 · 3.8 kHz 开放鼻腔低通",
+    detailEn: "11.4 cm multi-section nasal tract with 3 conchae · 3.8 kHz open nasal lowpass",
   },
   {
     id: "maxillary",
     badge: "腔",
+    badgeEn: "C",
     zh: "上颌窦",
     en: "Maxillary Sinus",
     shortLabel: "上颌窦 Maxillary",
+    shortLabelEn: "Maxillary Sinus",
     side: "right",
     detail: "14.0 cm³ 鼻旁赫姆霍兹共振腔（接入鼻腔中段 45% 处）",
+    detailEn: "14.0 cm³ paranasal Helmholtz cavity coupled at 45% nasal tract length",
   },
   {
     id: "velum-palate",
     badge: "阀",
+    badgeEn: "V",
     zh: "硬腭与软腭",
     en: "Palate & Velum",
     shortLabel: "软腭 Velum",
+    shortLabelEn: "Palate & Velum",
     side: "right",
     detail: "硬腭隔板与腭咽耦合阀 (velum_port)，控制鼻音 /m n ŋ/ 开放与口音闭合",
+    detailEn: "Hard palate divider & velopharyngeal port controlling nasal /m n ŋ/ vs oral seal",
   },
   {
     id: "oral-tongue",
     badge: "腔",
+    badgeEn: "C",
     zh: "口腔与舌体",
     en: "Oral Cavity & Tongue",
     shortLabel: "口腔/舌 Oral",
+    shortLabelEn: "Oral & Tongue",
     side: "right",
     detail: "8.3 cm 口腔声管与舌体/舌尖构音几何（BodyParts3D CT 实模 + 实时面积函数）",
+    detailEn: "8.3 cm oral tract & tongue articulatory geometry (BodyParts3D CT + live area function)",
   },
   {
     id: "teeth-jet",
     badge: "源",
+    badgeEn: "S",
     zh: "切牙擦音区",
     en: "Incisors / Teeth Jet",
     shortLabel: "切牙擦音 Teeth",
+    shortLabelEn: "Incisors / Jet",
     side: "right",
     detail: "切牙射流湍流源 (/s ʃ f θ/) · 4 阶 Kolmogorov 耗散与 10.8 kHz 切牙上限",
+    detailEn: "Incisor jet turbulence source (/s ʃ f θ/) · 4th-order Kolmogorov rolloff & 10.8 kHz cap",
   },
   {
     id: "lip-baffle",
     badge: "辐",
+    badgeEn: "R",
     zh: "3D头障唇辐射",
     en: "3D Lip Baffle + Torso",
     shortLabel: "3D头障唇辐射",
+    shortLabelEn: "3D Lip Baffle",
     side: "right",
     detail: "Flanagan 远场 dU/dt=p/L_r 辐射 · 0.62 有限球头障板 · 3D 躯干衍射与 13.5 kHz 空气吸收",
+    detailEn: "Flanagan far-field dU/dt=p/L_r · 0.62 finite-head baffle · 3D torso/booth & 13.5 kHz air LP",
   },
   {
     id: "trachea-lungs",
     badge: "腔",
+    badgeEn: "C",
     zh: "气管与肺腔",
     en: "Trachea & Lungs",
     shortLabel: "气管/肺 Trachea",
+    shortLabelEn: "Trachea & Lungs",
     side: "right",
     detail: "17 cm 声门下气管-主支气管声管与肺部气压源 (lungs / lung_port)",
+    detailEn: "17 cm subglottal trachea + main bronchi acoustic tube & lung pressure source",
   },
 ];
 
@@ -504,6 +550,7 @@ export function drawPartsOverlay(
   project: (x: number, y: number, z: number) => [number, number],
   opts: {
     visible: boolean;
+    lang?: UiLang;
     isFemaleOrChild: boolean;
     hudVisible: boolean;
     hoveredId: string | null;
@@ -515,6 +562,7 @@ export function drawPartsOverlay(
   ctx.save();
   ctx.textBaseline = "middle";
 
+  const isEn = opts.lang === "en";
   const pad = 12;
   const compact = w < 520;
   const topSafe = opts.hudVisible ? (compact ? 116 : 138) : 44;
@@ -524,7 +572,7 @@ export function drawPartsOverlay(
 
   // ---- Top-center compact anatomical map title badge ----
   {
-    const titleText = `3D 声道解剖部位 (${ANATOMY_PARTS.length})`;
+    const titleText = isEn ? `3D VOCAL TRACT PARTS (${ANATOMY_PARTS.length})` : `3D 声道解剖部位 (${ANATOMY_PARTS.length})`;
     ctx.font = '600 11px "Archivo", system-ui, sans-serif';
     const legW = Math.ceil(ctx.measureText(titleText).width) + 28;
     const legH = 22;
@@ -570,7 +618,11 @@ export function drawPartsOverlay(
     const [ax, ay] = project(anchor.pos.x, anchor.pos.y, anchor.pos.z);
     if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
     if (ax < -40 || ax > w + 40 || ay < -40 || ay > h + 40) continue;
-    const labelText = compact ? anchor.spec.zh : anchor.spec.shortLabel;
+    const labelText = isEn
+      ? anchor.spec.shortLabelEn
+      : compact
+        ? anchor.spec.zh
+        : anchor.spec.shortLabel;
     const tw = ctx.measureText(labelText).width;
     const pillW = Math.ceil(tw + 32);
     const row: RawRow = {
@@ -657,13 +709,13 @@ export function drawPartsOverlay(
       ctx.fillRect(pillX, pillY, r.pillW, pillH);
       ctx.strokeRect(pillX + 0.5, pillY + 0.5, r.pillW - 1, pillH - 1);
 
-      // Role chip ("腔" / "壁" / "源" / "辐" / "阀")
+      // Role chip
       ctx.fillStyle = "rgba(46, 232, 165, 0.22)";
       ctx.fillRect(pillX + 1, pillY + 1, 18, pillH - 2);
       ctx.font = '700 11px "Archivo", system-ui, sans-serif';
       ctx.fillStyle = COL_PART_CSS;
       ctx.textAlign = "center";
-      ctx.fillText(r.anchor.spec.badge, pillX + 10, pillY + pillH * 0.5 + 0.5);
+      ctx.fillText(isEn ? r.anchor.spec.badgeEn : r.anchor.spec.badge, pillX + 10, pillY + pillH * 0.5 + 0.5);
 
       // Label text (>= 11px, high-contrast off-white)
       ctx.font = '600 11px "Archivo", system-ui, sans-serif';
@@ -693,8 +745,11 @@ export function drawPartsOverlay(
     const hit = hits.find((item) => item.spec.id === activeInspectId);
     if (hit) {
       const sp = hit.spec;
-      const titleLine = `[${sp.badge}] ${sp.zh} · ${sp.en}`;
-      const detailLine = opts.isFemaleOrChild && sp.femaleDetail ? `${sp.detail} ｜ ${sp.femaleDetail}` : sp.detail;
+      const badge = isEn ? sp.badgeEn : sp.badge;
+      const titleLine = isEn ? `[${badge}] ${sp.en}` : `[${badge}] ${sp.zh} · ${sp.en}`;
+      const baseDetail = isEn ? sp.detailEn : sp.detail;
+      const femDetail = isEn ? sp.femaleDetailEn : sp.femaleDetail;
+      const detailLine = opts.isFemaleOrChild && femDetail ? `${baseDetail} ${isEn ? "|" : "｜"} ${femDetail}` : baseDetail;
 
       const cardW = Math.min(w - pad * 2, 540);
       const cardH = 44;

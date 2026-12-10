@@ -12,6 +12,7 @@ import { Anatomy3D } from "../render/anatomy3d.ts";
 import { RealisticAnatomy3D } from "../render/realistic3d.ts";
 import { BiomechTracker, drawRealisticHud } from "../render/realisticHud.ts";
 import { drawPartsOverlay, hitTestPartsOverlay, type ProjectedPartHit } from "../render/partsOverlay3d.ts";
+import { getUiLang } from "../i18n.ts";
 import { Petting } from "../render/petting.ts";
 import { drawReadouts } from "../render/readouts.ts";
 import { recording } from "../../song/record.ts";
@@ -446,6 +447,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
           const [cx, cy] = vecRenderer.project(vecRenderer.caliper.x, vecRenderer.caliper.y, vecRenderer.caliper.z);
           label(ctx, vecRenderer.caliper.area <= 0.0005 ? "CLOSED" : `${vecRenderer.caliper.area.toFixed(2)} CM²`, cx + 10, cy - 6, { size: 11, color: V.white, ls: 0.12 });
         }
+        const uiLang = getUiLang();
         const hudVisible = Boolean(realRenderer && bio && readouts && view.calipers);
         if (hudVisible && realRenderer && bio) {
           const calls = !partsMap ? realRenderer.callouts(a, f, tele, bio.tipSpeed, nasalOn) : [];
@@ -459,13 +461,14 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
             pLung: tele ? tele.t.pLung : 0,
             jaw: a.jaw,
             velumOpen: nasalOn && f.velumPort > 0.02,
-          });
+          }, uiLang);
         }
         // 3D anatomical parts leader-line annotations + interactive detail card
         if (partsMap) {
           const anchors = active.partsAnchors();
           projParts = drawPartsOverlay(ctx, w, h, anchors, (x, y, z) => active.project(x, y, z), {
             visible: true,
+            lang: uiLang,
             isFemaleOrChild: m.bodyParams.openPhase >= 0.02,
             hudVisible,
             hoveredId: hoverPart,

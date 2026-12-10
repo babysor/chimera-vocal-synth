@@ -337,6 +337,38 @@
   width: 72px;
 }
 
+.st-lang-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line-mid);
+  background: rgba(12, 8, 16, 0.72);
+  padding: 1px;
+  gap: 1px;
+}
+
+.st-lang-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 3px 7px;
+  cursor: pointer;
+  transition: background 120ms, color 120ms;
+}
+
+.st-lang-btn:hover {
+  color: var(--ivory);
+}
+
+.st-lang-btn.on {
+  background: var(--coral-soft);
+  color: var(--ivory);
+}
+
 /* ---------- Buttons / Micro Pills */
 .st-pills {
   display: inline-flex;

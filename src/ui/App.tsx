@@ -12,6 +12,7 @@ import type { BodyName } from "../worklet/protocol.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { ResizeGrip } from "./components/ResizeGrip.tsx";
 import { presetOf, PRESETS } from "./body.ts";
+import { setUiLang, uiText, useUiLang } from "./i18n.ts";
 
 // Secondary modes and 3D renderer load lazily so Speak boots fast
 const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));
@@ -40,6 +41,8 @@ function TopBar() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   const light = useStore((s) => s.lightAudio);
+  const uiLang = useUiLang();
+  const t = uiText(uiLang);
   const [load, setLoad] = useState(0);
   const [stopped, setStopped] = useState<string | null>(null);
   useEffect(() => {
@@ -53,7 +56,7 @@ function TopBar() {
     <header className="topbar">
       <div className="brand">
         <span className="wordmark">Chimera</span>
-        <span className="tagline">Physical-modeling speech &amp; airway lab</span>
+        <span className="tagline">{t.tagline}</span>
       </div>
       <Segmented<Mode>
         label="Mode"
@@ -62,35 +65,44 @@ function TopBar() {
         options={
           inPlugin
             ? [
-                { value: "sing", label: "Sing" },
-                { value: "play", label: "Play" },
-                { value: "speak", label: "Speak" },
-                { value: "beatbox", label: "Beatbox" },
+                { value: "sing", label: t.modes.sing },
+                { value: "play", label: t.modes.play },
+                { value: "speak", label: t.modes.speak },
+                { value: "beatbox", label: t.modes.beatbox },
               ]
             : [
-                { value: "speak", label: "Speak" },
-                { value: "play", label: "Play" },
-                { value: "sing", label: "Sing" },
-                { value: "beatbox", label: "Beatbox" },
-                { value: "bestiary", label: "Bestiary" },
+                { value: "speak", label: t.modes.speak },
+                { value: "play", label: t.modes.play },
+                { value: "sing", label: t.modes.sing },
+                { value: "beatbox", label: t.modes.beatbox },
+                { value: "bestiary", label: t.modes.bestiary },
               ]
         }
       />
       <div className="topbar-right">
         <label className="volume">
-          <span>Volume</span>
+          <span>{t.volumeFull}</span>
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} style={{ "--pos": `${volume * 100}%` } as React.CSSProperties} />
         </label>
+        <Segmented<"zh" | "en">
+          label="Language"
+          value={uiLang}
+          onChange={setUiLang}
+          options={[
+            { value: "zh", label: "中" },
+            { value: "en", label: "EN" },
+          ]}
+        />
         {stopped ? (
           <span className="load error">{stopped}</span>
         ) : started ? (
           <span className="load" title={"Share of the audio thread's time budget used by the simulation" + (light ? ". This device couldn't keep up at 48 kHz, so the voice runs at 32 kHz: lighter, a little duller. Reload to try 48 kHz again." : "")}>
-            Engine load {Math.round(load * 100)} %{light && " · 32 kHz"}
+            {t.engineLoad} {Math.round(load * 100)} %{light && " · 32 kHz"}
           </span>
         ) : null}
         {!inPlugin && (
           <a className="plugin-link" href="/plugin/" title="CHIMERA as a CLAP, VST3 and AU plugin for your DAW">
-            Plugin
+            {t.pluginLink}
           </a>
         )}
         {!inPlugin && (
@@ -113,30 +125,31 @@ function ViewToggles() {
   const setView = useStore((s) => s.setView);
   const bestiary = useStore((s) => s.mode === "bestiary");
   const realistic = view.style === "realistic";
+  const t = uiText(useUiLang()).viewToggles;
   return (
     <div className="view-toggles">
       {!bestiary && (
         <Toggle
-          label="Realistic"
+          label={t.realistic}
           checked={realistic}
           onChange={(v) => setView(v ? { style: "realistic", threeD: true } : { style: "vector" })}
         />
       )}
       {!bestiary && realistic && view.threeD && (
-        <Toggle label="Throat" checked={view.throat} onChange={(v) => setView({ throat: v })} />
+        <Toggle label={t.throat} checked={view.throat} onChange={(v) => setView({ throat: v })} />
       )}
       {!bestiary && view.threeD && (
         <Toggle
-          label="Parts"
+          label={t.parts}
           checked={view.partsMap}
           onChange={(v) => setView({ partsMap: v })}
         />
       )}
       {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}
-      <Toggle label="Sound pressure" checked={view.pressure} onChange={(v) => setView({ pressure: v })} />
-      {!bestiary && <Toggle label="Airflow" checked={view.particles} onChange={(v) => setView({ particles: v })} />}
-      <Toggle label={bestiary ? "Labels" : "Measurements"} checked={view.calipers} onChange={(v) => setView({ calipers: v })} />
-      {!bestiary && <Toggle label="Grid" checked={view.grid} onChange={(v) => setView({ grid: v })} />}
+      <Toggle label={t.pressure} checked={view.pressure} onChange={(v) => setView({ pressure: v })} />
+      {!bestiary && <Toggle label={t.airflow} checked={view.particles} onChange={(v) => setView({ particles: v })} />}
+      <Toggle label={bestiary ? t.labels : t.measurements} checked={view.calipers} onChange={(v) => setView({ calipers: v })} />
+      {!bestiary && <Toggle label={t.grid} checked={view.grid} onChange={(v) => setView({ grid: v })} />}
     </div>
   );
 }
@@ -145,6 +158,7 @@ function ViewToggles() {
 function BodyControl() {
   const body = useStore((s) => s.body);
   const setBody = useStore((s) => s.setBody);
+  const tb = uiText(useUiLang()).body;
   return (
     <div className="body-control">
       <Segmented<BodyName>
@@ -152,9 +166,9 @@ function BodyControl() {
         value={presetOf(body)}
         onChange={(b) => setBody(PRESETS[b])}
         options={[
-          { value: "male", label: "Male" },
-          { value: "female", label: "Female" },
-          { value: "child", label: "Child" },
+          { value: "male", label: tb.male },
+          { value: "female", label: tb.female },
+          { value: "child", label: tb.child },
         ]}
       />
       <BodyPad />
