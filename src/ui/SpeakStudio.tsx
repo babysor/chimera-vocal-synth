@@ -581,7 +581,7 @@ export function SpeakStudio() {
                     />
                     <VarSlider
                       label="OQ offset"
-                      title="Holmberg modal open-quotient offset (0.00 male / +0.08 female)"
+                      title="Holmberg modal open-quotient offset (-0.10 male / -0.08 female)"
                       value={tuning.oqOffset}
                       defaultVal={baseTuning.oqOffset}
                       min={-0.15}

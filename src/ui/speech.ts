@@ -22,18 +22,18 @@ export const zh = new MandarinLexicon();
 /** Speak's language. `zh` is Han/toned pinyin, `ja` is kana; Sing keeps en/tr/fi for Latin script. */
 export type SpeakLang = Lang | "zh" | "ja";
 
-/** Spoken-English baseline tuning for a body (Exps 200–239+). Male keeps oqOffset 0; female/child +0.08. */
+/** Spoken-English baseline tuning for a body (Wave 3.2b: Holmberg modal OQ −0.10 male / −0.08 female, 3D lip rad 1.35). */
 export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
   const male = body.female < 0.15 && body.child < 0.15;
   return {
     chinkScale: 0.0,
-    oqOffset: male ? 0.0 : 0.08,
+    oqOffset: male ? -0.10 : -0.08,
     f0PerCm: 0.45,
     effortSharp: 0.4,
     sheenScale: 1.0,
     phraseRough: 0.15,
     articZeta: 1.15,
-    lipRad: 1.5,
+    lipRad: 1.35,
     wallDamping: 1.0,
     turbScale: 1.0,
     nasalOpen: 1,
@@ -74,7 +74,7 @@ interface SpeechState {
   voicePresetId: string;
   /** live engine tuning variables */
   tuning: SpeechTuning;
-  /** whether the user manually customized oqOffset (otherwise tracks Male 0.0 / Female +0.08) */
+  /** whether the user manually customized oqOffset (otherwise tracks Male -0.10 / Female -0.08) */
   customOq: boolean;
   /** planner prosody variables: pitch excursion, gesture overlap, phrase-final taper (cm²) */
   accent: number;
@@ -143,7 +143,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   setPlanner: (v) => set(v),
   syncBodyOq: (body) => {
     if (!get().spokenProfile || get().customOq) return;
-    const oqOffset = body.female < 0.15 && body.child < 0.15 ? 0.0 : 0.08;
+    const oqOffset = spokenDefaultsFor(body).oqOffset;
     if (get().tuning.oqOffset !== oqOffset) {
       set((s) => ({ tuning: { ...s.tuning, oqOffset } }));
     }

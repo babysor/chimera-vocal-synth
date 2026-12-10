@@ -195,15 +195,19 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
   test("initChimera reports progress phases and spokenDefaultsFor reflects body OQ", async () => {
     const phases: string[] = [];
     await initChimera(bytes, (p) => phases.push(p.phase));
-    const { spokenDefaultsFor, LEGACY_TUNING } = await import("../src/ui/speech.ts");
+    const { spokenDefaultsFor, LEGACY_TUNING, useSpeech } = await import("../src/ui/speech.ts");
     const male = spokenDefaultsFor({ female: 0, child: 0 });
     const female = spokenDefaultsFor({ female: 1, child: 0 });
     expect(male.chinkScale).toBe(0);
-    expect(male.oqOffset).toBe(0);
-    expect(female.oqOffset).toBe(0.08);
+    expect(male.oqOffset).toBe(-0.10);
+    expect(female.oqOffset).toBe(-0.08);
     expect(male.articZeta).toBe(1.15);
-    expect(male.lipRad).toBe(1.5);
+    expect(male.lipRad).toBe(1.35);
     expect(male.f0PerCm).toBe(0.45);
+    useSpeech.getState().syncBodyOq({ female: 1, child: 0 });
+    expect(useSpeech.getState().tuning.oqOffset).toBe(-0.08);
+    useSpeech.getState().syncBodyOq({ female: 0, child: 0 });
+    expect(useSpeech.getState().tuning.oqOffset).toBe(-0.10);
     expect(LEGACY_TUNING.chinkScale).toBe(1);
     expect(LEGACY_TUNING.articZeta).toBe(1);
     expect(phases.length).toBeGreaterThanOrEqual(0);
