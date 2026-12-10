@@ -40,6 +40,57 @@ export interface CloneDiagnostics {
   meas_utmos?: number;
   method?: string;
   channelNote?: string;
+  speakingRate?: number;
+  sylRate?: number;
+  clipCount?: number;
+  vowelSpace?: number;
+  vowelDurScale?: number;
+}
+
+export interface VoiceTweaks {
+  /** Multiplicative log vocal-tract length shift (-0.15 .. +0.15) */
+  vtl: number;
+  /** Spectral brightness / sheen / lip-baffle offset (-0.25 .. +0.25) */
+  brightness: number;
+  /** Glottal open-quotient / aspiration / tension offset (-0.25 .. +0.25) */
+  breathiness: number;
+}
+
+export const DEFAULT_VOICE_TWEAKS: VoiceTweaks = { vtl: 0, brightness: 0, breathiness: 0 };
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+const round5 = (v: number): number => Math.round(v * 1e5) / 1e5;
+
+/** Apply real-time physical timbre tweaks (VTL, Brightness, Breathiness) on top of a cloned base VoiceProfile. */
+export function applyVoiceTweaks(base: VoiceProfile, tweaks: VoiceTweaks): VoiceProfile {
+  const vtl = clamp(tweaks.vtl, -0.18, 0.18);
+  const bri = clamp(tweaks.brightness, -0.25, 0.25);
+  const br = clamp(tweaks.breathiness, -0.25, 0.25);
+  if (Math.abs(vtl) < 1e-4 && Math.abs(bri) < 1e-4 && Math.abs(br) < 1e-4) {
+    return { ...base };
+  }
+  const out: VoiceProfile = { ...base };
+  if (Math.abs(vtl) >= 1e-4) {
+    const scale = Math.exp(vtl);
+    out.pharynxScale = round5(clamp((base.pharynxScale ?? 1.0) * scale, 0.82, 1.20));
+    out.oralScale = round5(clamp((base.oralScale ?? 1.0) * scale, 0.84, 1.18));
+    out.larynxOffset = round5(clamp((base.larynxOffset ?? 0.0) + 0.38 * vtl, -0.30, 0.30));
+  }
+  if (Math.abs(bri) >= 1e-4) {
+    out.brightness = round5(clamp((base.brightness ?? 0.25) + 0.34 * bri, 0.14, 0.50));
+    out.sheenScale = round5(clamp((base.sheenScale ?? 0.40) * Math.exp(1.0 * bri), 0.12, 1.30));
+    out.lipBaffle = round5(clamp((base.lipBaffle ?? 0.62) * Math.exp(0.55 * bri), 0.45, 1.15));
+    out.openSkew = round5(clamp((base.openSkew ?? 1.50) * Math.exp(-0.35 * bri), 0.85, 1.85));
+  }
+  if (Math.abs(br) >= 1e-4) {
+    out.oqDelta = round5(clamp((base.oqDelta ?? 0.0) + 0.18 * br, -0.14, 0.12));
+    out.breathiness = round5(clamp((base.breathiness ?? 0.08) + 0.045 * br, 0.05, 0.12));
+    const asp0 = base.openAspiration ?? 0.0;
+    const aspNext = br >= 0 ? asp0 + 0.90 * br : asp0 + 0.55 * br;
+    out.openAspiration = round5(clamp(aspNext, 0.0, 1.15));
+    out.tension = round5(clamp((base.tension ?? 0.50) - 0.28 * br, 0.32, 0.74));
+  }
+  return out;
 }
 
 export interface VoicePresetItem {
@@ -48,7 +99,10 @@ export interface VoicePresetItem {
   body: BodyName;
   f0Hz: number;
   accent: number;
+  rate?: number;
   profile: VoiceProfile;
+  baseProfile?: VoiceProfile;
+  tweaks?: VoiceTweaks;
   custom?: boolean;
   diag?: CloneDiagnostics;
 }
@@ -317,6 +371,14 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
 const CUSTOM_STORAGE_KEY = "chimera:custom-voices:v1";
 const customListeners = new Set<() => void>();
 let customCache: VoicePresetItem[] | null = null;
+const builtinTweaksMap = new Map<string, VoiceTweaks>();
+
+export function setBuiltinVoiceTweaks(id: string, tweaks: VoiceTweaks): void {
+  const isZero = Math.abs(tweaks.vtl) < 1e-4 && Math.abs(tweaks.brightness) < 1e-4 && Math.abs(tweaks.breathiness) < 1e-4;
+  if (isZero) builtinTweaksMap.delete(id);
+  else builtinTweaksMap.set(id, { ...tweaks });
+  for (const fn of customListeners) fn();
+}
 
 function readStorage(): VoicePresetItem[] {
   if (customCache) return customCache;
@@ -358,10 +420,32 @@ export function getCustomVoicePresets(): readonly VoicePresetItem[] {
 }
 
 export function addCustomVoicePreset(item: VoicePresetItem): VoicePresetItem {
-  const clean: VoicePresetItem = { ...item, custom: true };
+  const clean: VoicePresetItem = {
+    ...item,
+    baseProfile: item.baseProfile ?? { ...item.profile },
+    tweaks: item.tweaks ?? { ...DEFAULT_VOICE_TWEAKS },
+    custom: true,
+  };
   const next = [clean, ...readStorage().filter((p) => p.id !== clean.id)].slice(0, 24);
   writeStorage(next);
   return clean;
+}
+
+export function updateCustomVoicePreset(id: string, patch: Partial<VoicePresetItem>): VoicePresetItem | undefined {
+  const cur = readStorage();
+  const idx = cur.findIndex((p) => p.id === id);
+  if (idx < 0) return undefined;
+  const updated: VoicePresetItem = {
+    ...cur[idx],
+    ...patch,
+    id: cur[idx].id,
+    baseProfile: cur[idx].baseProfile ?? { ...cur[idx].profile },
+    custom: true,
+  };
+  const next = cur.slice();
+  next[idx] = updated;
+  writeStorage(next);
+  return updated;
 }
 
 export function removeCustomVoicePreset(id: string): void {
@@ -376,7 +460,13 @@ export function subscribeCustomVoices(fn: () => void): () => void {
 }
 
 export function voicePresetById(id: string): VoicePresetItem | undefined {
-  return CLONED_VOICE_PRESETS.find((p) => p.id === id) ?? readStorage().find((p) => p.id === id);
+  const builtin = CLONED_VOICE_PRESETS.find((p) => p.id === id);
+  if (builtin) {
+    const tw = builtinTweaksMap.get(id);
+    if (!tw) return builtin;
+    return { ...builtin, baseProfile: builtin.profile, tweaks: tw, profile: applyVoiceTweaks(builtin.profile, tw) };
+  }
+  return readStorage().find((p) => p.id === id);
 }
 
 /** Parse a local `.voice.json` VoiceProfile file into a custom VoicePresetItem (works 100% offline). */
@@ -402,6 +492,11 @@ export function parseVoiceProfileJson(raw: string, fallbackName = "Imported"): V
   };
 }
 
+export interface CloneAudioClip {
+  blob: Blob;
+  filename: string;
+}
+
 export interface CloneAudioOptions {
   filename?: string;
   mode?: "fast" | "refine";
@@ -413,6 +508,7 @@ export interface CloneAudioResult {
   preset: VoicePresetItem;
   durationSec: number;
   elapsedSec: number;
+  clipCount: number;
   mode: string;
   diag?: CloneDiagnostics;
 }
@@ -453,6 +549,12 @@ export function formatCloneDiagnostics(
   if (typeof ec2 === "number" && Number.isFinite(ec2) && ec2 !== 0) parts.push(`EC2 ${ec2.toFixed(3)}`);
   if (typeof sv === "number" && Number.isFinite(sv) && sv !== 0) parts.push(`SV ${sv.toFixed(3)}`);
   if (typeof utm === "number" && Number.isFinite(utm) && utm > 0) parts.push(`UTMOS ${utm.toFixed(2)}`);
+  if (typeof d.speakingRate === "number" && Number.isFinite(d.speakingRate)) {
+    parts.push(`Rate ${d.speakingRate.toFixed(2)}×`);
+  }
+  if (typeof d.clipCount === "number" && d.clipCount > 1) {
+    parts.push(`${d.clipCount} clips`);
+  }
   if (typeof meta?.elapsedSec === "number" && meta.elapsedSec > 0) parts.push(`${meta.elapsedSec.toFixed(1)}s`);
   if (d.method) parts.push(d.method);
   if (d.channelNote && d.channelNote !== "clean") parts.push(`ch:${d.channelNote}`);
@@ -468,20 +570,38 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-/** Invert a reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
-export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions = {}): Promise<CloneAudioResult> {
-  const buf = new Uint8Array(await audio.arrayBuffer());
-  const audioBase64 = bytesToBase64(buf);
+/** Invert 1–6 reference audio clips into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
+export async function cloneVoiceFromClips(
+  clips: readonly CloneAudioClip[],
+  opts: CloneAudioOptions = {},
+): Promise<CloneAudioResult> {
+  if (!clips.length) throw new Error("No audio clips selected");
+  const encoded = await Promise.all(
+    clips.slice(0, 6).map(async (c) => ({
+      audioBase64: bytesToBase64(new Uint8Array(await c.blob.arrayBuffer())),
+      filename: c.filename || "voice.wav",
+    })),
+  );
+  const bodyPayload =
+    encoded.length === 1
+      ? {
+          audioBase64: encoded[0].audioBase64,
+          filename: opts.filename ?? encoded[0].filename,
+          mode: opts.mode ?? "fast",
+          sex: opts.sex ?? "auto",
+          name: opts.name ?? "",
+        }
+      : {
+          clips: encoded,
+          filename: opts.filename ?? encoded[0].filename,
+          mode: opts.mode ?? "fast",
+          sex: opts.sex ?? "auto",
+          name: opts.name ?? "",
+        };
   const res = await fetch("/api/voice-clone/clone", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      audioBase64,
-      filename: opts.filename ?? "voice.wav",
-      mode: opts.mode ?? "fast",
-      sex: opts.sex ?? "auto",
-      name: opts.name ?? "",
-    }),
+    body: JSON.stringify(bodyPayload),
   });
   let data: Record<string, unknown> = {};
   try {
@@ -499,13 +619,19 @@ export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions =
     data.diag && typeof data.diag === "object" && !Array.isArray(data.diag)
       ? (data.diag as CloneDiagnostics)
       : undefined;
+  const speakingRateRaw = Number(data.speakingRate ?? diag?.speakingRate);
+  const speakingRate = Number.isFinite(speakingRateRaw) && speakingRateRaw >= 0.65 && speakingRateRaw <= 1.35 ? speakingRateRaw : undefined;
+  const prof = data.profile as VoiceProfile;
   const preset: VoicePresetItem = {
     id: String(data.id ?? `custom_${Date.now()}`),
     label: String(data.label ?? "Custom Voice"),
     body,
     f0Hz: Number(data.f0Hz ?? (body === "male" ? 118 : 195)),
     accent: Number(data.accent ?? 0.22),
-    profile: data.profile as VoiceProfile,
+    rate: speakingRate,
+    profile: prof,
+    baseProfile: { ...prof },
+    tweaks: { ...DEFAULT_VOICE_TWEAKS },
     custom: true,
     diag,
   };
@@ -513,7 +639,13 @@ export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions =
     preset,
     durationSec: Number(data.durationSec ?? 0),
     elapsedSec: Number(data.elapsedSec ?? 0),
+    clipCount: Number(data.clipCount ?? encoded.length),
     mode: String(data.mode ?? opts.mode ?? "fast"),
     diag,
   };
+}
+
+/** Invert a single reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
+export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions = {}): Promise<CloneAudioResult> {
+  return cloneVoiceFromClips([{ blob: audio, filename: opts.filename ?? "voice.wav" }], opts);
 }

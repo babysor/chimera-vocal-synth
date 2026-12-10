@@ -226,7 +226,7 @@ class VoiceCloneServerEngine:
 
     def clone(
         self,
-        raw_bytes: bytes,
+        clips: list[tuple[bytes, str]] | bytes,
         filename: str = "voice.wav",
         mode: str = "fast",
         sex: str = "auto",
@@ -235,15 +235,25 @@ class VoiceCloneServerEngine:
         if not self.ready or self.loss_engine is None:
             raise RuntimeError("Voice clone checkpoints not loaded")
         t0 = time.time()
-        clean_stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff ]+", "", (name or Path(filename).stem)).strip()[:28] or "Custom"
+        clip_list: list[tuple[bytes, str]] = [(clips, filename)] if isinstance(clips, (bytes, bytearray)) else list(clips)
+        clip_list = [(b, fn or f"clip_{i}.wav") for i, (b, fn) in enumerate(clip_list) if b]
+        if not clip_list:
+            raise ValueError("Empty audio payload")
+        clip_list = clip_list[:6]
+        first_fn = clip_list[0][1]
+        clean_stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff ]+", "", (name or Path(first_fn).stem)).strip()[:28] or "Custom"
         sex_hint = sex if sex in ("male", "female") else None
         mode_norm = "refine" if mode == "refine" else "fast"
         conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
 
         with tempfile.TemporaryDirectory(prefix="chimera_gui_clone_") as td:
             td_p = Path(td)
-            wav_p = td_p / "ref_48k.wav"
-            dur_sec = decode_to_48k_mono_wav(raw_bytes, filename, wav_p)
+            wav_paths: list[Path] = []
+            dur_sec = 0.0
+            for ci, (raw_b, fn_i) in enumerate(clip_list):
+                wp = td_p / f"ref_{ci}_48k.wav"
+                dur_sec += decode_to_48k_mono_wav(raw_b, fn_i, wp)
+                wav_paths.append(wp)
 
             with self.lock:
                 # Re-pick wild encoder in case newly trained checkpoint landed after boot
@@ -251,7 +261,7 @@ class VoiceCloneServerEngine:
                     self.wild_enc_path = pick_existing("", DEFAULT_WILD_ENCODERS)
                 if CHIMERA_BIN.exists() and self.daemon is not None:
                     prof, diag = wild_clone_voice(
-                        wav_p,
+                        wav_paths if len(wav_paths) > 1 else wav_paths[0],
                         self.loss_engine,
                         CHIMERA_BIN,
                         mode=mode_norm,
@@ -266,15 +276,18 @@ class VoiceCloneServerEngine:
                     )
                     det_sex = str(diag.get("sex", sex_hint or "female"))
                 else:
-                    target = self.loss_engine.prepare_target(clean_stem, wav_p, "", sex_hint=sex_hint)
-                    praat = getattr(target, "praat", None) or {}
+                    targets = [
+                        self.loss_engine.prepare_target(f"{clean_stem}_{ci}", wp, "", sex_hint=sex_hint)
+                        for ci, wp in enumerate(wav_paths)
+                    ]
+                    praat = getattr(targets[0], "praat", None) or {}
                     f0_med = float(praat.get("f0_med", praat.get("f0_median", 0.0)) or 0.0)
                     det_sex = sex_hint or (str(praat["sex"]) if praat.get("sex") in ("male", "female") else ("male" if 0 < f0_med < 155.0 else "female"))
-                    diag = {}
+                    diag = {"clipCount": len(wav_paths)}
                     if self.surr_path is not None and self.surr_path.exists():
                         prof, diag = surrogate_optimize_profile(
                             self.surr_path,
-                            [target],
+                            targets,
                             enc_ckpt_path=self.enc_path,
                             sex_override=det_sex,
                             name=clean_stem,
@@ -283,7 +296,7 @@ class VoiceCloneServerEngine:
                         )
                     elif self.enc_path is not None and self.enc_path.exists():
                         prof = predict_profile_from_targets(
-                            self.enc_path, [target], sex_override=det_sex, name=clean_stem
+                            self.enc_path, targets, sex_override=det_sex, name=clean_stem
                         )
                     else:
                         raise RuntimeError("No encoder or surrogate checkpoint available")
@@ -291,11 +304,14 @@ class VoiceCloneServerEngine:
 
         f0_out = float(prof.get("f0Hz", diag.get("f0Hz", 118.0 if det_sex == "male" else 195.0)))
         accent_out = float(prof.get("accent", 0.22))
+        rate_out = float(diag.get("speakingRate", 0.86))
         elapsed = round(time.time() - t0, 2)
         diag["elapsedSec"] = elapsed
+        diag["clipCount"] = len(clip_list)
         slug = re.sub(r"[^a-z0-9]+", "_", clean_stem.lower()).strip("_") or "voice"
         cid = f"custom_{slug}_{int(time.time()) % 100000}"
-        label = f"{clean_stem} · {det_sex[0].upper()} ~{round(f0_out)} Hz"
+        clip_tag = f" · {len(clip_list)} clips" if len(clip_list) > 1 else ""
+        label = f"{clean_stem} · {det_sex[0].upper()} ~{round(f0_out)} Hz{clip_tag}"
         return {
             "ok": True,
             "id": cid,
@@ -303,6 +319,8 @@ class VoiceCloneServerEngine:
             "body": det_sex,
             "f0Hz": round(f0_out, 2),
             "accent": round(accent_out, 3),
+            "speakingRate": round(rate_out, 2),
+            "clipCount": len(clip_list),
             "durationSec": round(dur_sec, 2),
             "elapsedSec": elapsed,
             "mode": mode_norm,
@@ -349,8 +367,8 @@ def make_handler(engine: VoiceCloneServerEngine):
             path = parsed.path.rstrip("/")
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                if n > 40 * 1024 * 1024:
-                    self._send(413, {"ok": False, "error": "Audio payload too large (>40 MB)"})
+                if n > 64 * 1024 * 1024:
+                    self._send(413, {"ok": False, "error": "Audio payload too large (>64 MB)"})
                     return
                 raw = self.rfile.read(n) if n > 0 else b""
                 if path == "/reload":
@@ -364,27 +382,38 @@ def make_handler(engine: VoiceCloneServerEngine):
 
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 qs = urllib.parse.parse_qs(parsed.query)
+                clips_payload: list[tuple[bytes, str]] = []
                 if "application/json" in ctype:
                     req = json.loads(raw.decode("utf-8"))
-                    b64 = req.get("audioBase64", "")
-                    if "," in b64:
-                        b64 = b64.split(",", 1)[1]
-                    audio_bytes = base64.b64decode(b64)
-                    filename = str(req.get("filename", "voice.wav"))
+                    if isinstance(req.get("clips"), list) and req["clips"]:
+                        for idx_c, item in enumerate(req["clips"][:6]):
+                            if not isinstance(item, dict):
+                                continue
+                            b64 = str(item.get("audioBase64", ""))
+                            if "," in b64:
+                                b64 = b64.split(",", 1)[1]
+                            if b64:
+                                clips_payload.append((base64.b64decode(b64), str(item.get("filename", f"clip_{idx_c}.wav"))))
+                    else:
+                        b64 = str(req.get("audioBase64", ""))
+                        if "," in b64:
+                            b64 = b64.split(",", 1)[1]
+                        if b64:
+                            clips_payload.append((base64.b64decode(b64), str(req.get("filename", "voice.wav"))))
                     mode = str(req.get("mode", "fast"))
                     sex = str(req.get("sex", "auto"))
                     name = str(req.get("name", ""))
                 else:
-                    audio_bytes = raw
-                    filename = qs.get("filename", ["voice.wav"])[0]
+                    if raw:
+                        clips_payload.append((raw, qs.get("filename", ["voice.wav"])[0]))
                     mode = qs.get("mode", ["fast"])[0]
                     sex = qs.get("sex", ["auto"])[0]
                     name = qs.get("name", [""])[0]
 
-                if not audio_bytes:
+                if not clips_payload:
                     self._send(400, {"ok": False, "error": "Empty audio payload"})
                     return
-                res = engine.clone(audio_bytes, filename=filename, mode=mode, sex=sex, name=name)
+                res = engine.clone(clips_payload, mode=mode, sex=sex, name=name)
                 self._send(200, res)
             except ValueError as e:
                 self._send(400, {"ok": False, "error": str(e)})

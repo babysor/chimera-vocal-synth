@@ -145,16 +145,25 @@ export interface StudioStrings {
   copied: string;
   areaTube: string;
   vocalFolds: string;
-  // Clone status / errors
+  // Clone status / errors / A-B & live tweaks
   importedProfile: (label: string) => string;
   invalidProfileJson: string;
-  cloningFile: (filename: string, refine: boolean) => string;
-  clonedSummary: (label: string, dur: string, elapsed: string) => string;
+  cloningFile: (filename: string, refine: boolean, count?: number) => string;
+  clonedSummary: (label: string, dur: string, elapsed: string, count?: number) => string;
   cloneFailed: string;
   micUnsupported: string;
   micRecording: string;
   micDenied: string;
   removedCustom: string;
+  abOriginal: string;
+  abStopOriginal: string;
+  abCloned: string;
+  tweakTitle: string;
+  tweakReset: string;
+  tweakVtl: string;
+  tweakBright: string;
+  tweakBreath: string;
+  tweakRate: string;
   // TopBar (Wall / Plugin)
   tagline: string;
   modes: Record<"speak" | "play" | "sing" | "beatbox" | "bestiary", string>;
@@ -237,7 +246,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     sexMale: "男声",
     exportJson: "↓ 导出 JSON",
     deleteCustomTitle: "删除当前自定义音色",
-    cloneHint: "上传 / 拖入 2–15 秒干声音频（WAV/MP3/M4A/WebM）或 .voice.json — 100% 纯物理参数反演。",
+    cloneHint: "上传 / 拖入 1–6 条干声音频（共 3–30 秒，多条联合入库更稳）或 .voice.json — 100% 纯物理参数反演。",
     readyHint: "就绪 — 点击朗读或按 Ctrl+Enter",
     physicsTitle: "声道物理 · 参数调节",
     nasalOn: "鼻腔 开",
@@ -276,14 +285,25 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     vocalFolds: "声带频闪 (100×)",
     importedProfile: (label) => `已导入物理音色配置：${label}`,
     invalidProfileJson: "无效的 .voice.json 配置文件",
-    cloningFile: (filename, refine) => `正在克隆 ${filename}（${refine ? "精修 ~20s" : "快速 ~2s"}）…`,
-    clonedSummary: (label, dur, elapsed) => `已克隆 ${label} · ${dur}s 音频，耗时 ${elapsed}s`,
+    cloningFile: (filename, refine, count = 1) =>
+      `正在克隆 ${count > 1 ? `${count} 条音频 (${filename} 等)` : filename}（${refine ? "精修 ~20s" : "快速 ~3s"}）…`,
+    clonedSummary: (label, dur, elapsed, count = 1) =>
+      `已克隆 ${label} · ${count > 1 ? `${count} 条共 ` : ""}${dur}s 音频，耗时 ${elapsed}s`,
     cloneFailed: "音色克隆失败",
     micUnsupported: "当前浏览器不支持麦克风录音，请改用上传音频文件。",
-    micRecording: "正在录音… 请朗读 3–10 秒后点击停止",
+    micRecording: "正在录音… 请朗读 5–15 秒后点击停止",
     micDenied: "麦克风权限被拒绝",
     removedCustom: "已删除自定义音色",
     tagline: "纯物理建模语音与声道实验室",
+    abOriginal: "▶ 原声 (A)",
+    abStopOriginal: "■ 停原声",
+    abCloned: "▶ 克隆朗读 (B)",
+    tweakTitle: "实时物理微调",
+    tweakReset: "归零",
+    tweakVtl: "声道长度",
+    tweakBright: "音色明暗",
+    tweakBreath: "气声厚薄",
+    tweakRate: "语速",
     modes: { speak: "朗读", play: "演奏", sing: "歌唱", beatbox: "口技", bestiary: "生物声道" },
     volumeFull: "音量",
     engineLoad: "引擎负载",
@@ -361,7 +381,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     sexMale: "Male",
     exportJson: "↓ JSON",
     deleteCustomTitle: "Remove custom voice",
-    cloneHint: "Upload / drop 2–15 s speech audio (WAV/MP3/M4A/WebM) or .voice.json — 100% pure-physical parameter inversion.",
+    cloneHint: "Upload / drop 1–6 speech clips (3–30 s total; multi-clip pooling boosts similarity) or .voice.json — 100% pure-physical inversion.",
     readyHint: "Ready — press Speak or Ctrl+Enter",
     physicsTitle: "Airway Physics · Variables",
     nasalOn: "Nasal ON",
@@ -400,14 +420,25 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     vocalFolds: "Vocal Folds (100×)",
     importedProfile: (label) => `Imported physical profile: ${label}`,
     invalidProfileJson: "Invalid .voice.json file",
-    cloningFile: (filename, refine) => `Cloning ${filename} (${refine ? "refine ~20s" : "fast ~2s"})…`,
-    clonedSummary: (label, dur, elapsed) => `Cloned ${label} · ${dur}s audio in ${elapsed}s`,
+    cloningFile: (filename, refine, count = 1) =>
+      `Cloning ${count > 1 ? `${count} clips (${filename}…)` : filename} (${refine ? "refine ~20s" : "fast ~3s"})…`,
+    clonedSummary: (label, dur, elapsed, count = 1) =>
+      `Cloned ${label} · ${count > 1 ? `${count} clips, ` : ""}${dur}s audio in ${elapsed}s`,
     cloneFailed: "Voice cloning failed",
     micUnsupported: "Microphone recording is not supported in this browser; upload an audio file instead.",
-    micRecording: "Recording… speak 3–10 s then press Stop",
+    micRecording: "Recording… speak 5–15 s then press Stop",
     micDenied: "Microphone permission denied",
     removedCustom: "Removed custom voice",
     tagline: "Physical-modeling speech & airway lab",
+    abOriginal: "▶ Original (A)",
+    abStopOriginal: "■ Stop Ref",
+    abCloned: "▶ Cloned (B)",
+    tweakTitle: "Live Timbre Tweak",
+    tweakReset: "Reset",
+    tweakVtl: "Tract VTL",
+    tweakBright: "Bright",
+    tweakBreath: "Breathy",
+    tweakRate: "Rate",
     modes: { speak: "Speak", play: "Play", sing: "Sing", beatbox: "Beatbox", bestiary: "Bestiary" },
     volumeFull: "Volume",
     engineLoad: "Engine load",

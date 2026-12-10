@@ -12,15 +12,21 @@ import { presetOf, PRESETS, speakingF0 } from "./body.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 import {
   CLONED_VOICE_PRESETS,
+  DEFAULT_VOICE_TWEAKS,
   addCustomVoicePreset,
-  cloneVoiceFromAudio,
+  applyVoiceTweaks,
+  cloneVoiceFromClips,
   formatCloneDiagnostics,
   getCustomVoicePresets,
   parseVoiceProfileJson,
   removeCustomVoicePreset,
+  setBuiltinVoiceTweaks,
   subscribeCustomVoices,
+  updateCustomVoicePreset,
   voicePresetById,
+  type CloneAudioClip,
   type VoicePresetItem,
+  type VoiceTweaks,
 } from "./voicePresets.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { AnatomyView } from "./components/AnatomyView.tsx";
@@ -231,7 +237,11 @@ export function SpeakStudio() {
   const [cloneDrag, setCloneDrag] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
+  const [refAudio, setRefAudio] = useState<{ url: string; name: string } | null>(null);
+  const [refPlaying, setRefPlaying] = useState(false);
+  const [tweaks, setTweaks] = useState<VoiceTweaks>({ ...DEFAULT_VOICE_TWEAKS });
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const refAudioElRef = useRef<HTMLAudioElement | null>(null);
   const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; timer: number; t0: number } | null>(null);
 
   useEffect(() => subscribeCustomVoices(() => setCustomVoices(getCustomVoicePresets())), []);
@@ -242,8 +252,15 @@ export function SpeakStudio() {
       r.stream.getTracks().forEach((t) => t.stop());
       recRef.current = null;
     }
+    if (refAudioElRef.current) {
+      refAudioElRef.current.pause();
+      refAudioElRef.current = null;
+    }
   }, []);
-  // Default to `code` so "MYOCODE · 声音即代码" shines immediately right beside the 3D wet CT anatomy!
+  useEffect(() => () => {
+    if (refAudio?.url) URL.revokeObjectURL(refAudio.url);
+  }, [refAudio]);
+  // Default to `code` so the live vocal physics spec sits right beside the 3D wet CT anatomy!
   const [monitor, setMonitor] = useState<"code" | "score" | "airway" | "ipa">("code");
   const [padVowel, setPadVowel] = useState("ɑ");
   const [copied, setCopied] = useState(false);
@@ -311,6 +328,8 @@ export function SpeakStudio() {
       setVoicePreset("default");
       setSource({ f0: speakingF0(body) });
       setPlanner({ accent: baseAccent });
+      edit({ rate: READING_RATE });
+      setTweaks({ ...DEFAULT_VOICE_TWEAKS });
       return;
     }
     const preset = voicePresetById(id);
@@ -319,6 +338,10 @@ export function SpeakStudio() {
     setVoicePreset(preset.id);
     setSource({ f0: preset.f0Hz });
     setPlanner({ accent: preset.accent });
+    if (typeof preset.rate === "number" && Number.isFinite(preset.rate)) {
+      edit({ rate: preset.rate });
+    }
+    setTweaks(preset.tweaks ? { ...preset.tweaks } : { ...DEFAULT_VOICE_TWEAKS });
     if (started) engine.setVoiceProfile(preset.profile);
   };
 
@@ -336,12 +359,46 @@ export function SpeakStudio() {
     return formatCloneDiagnostics(activePresetItem, meta);
   }, [activePresetItem, cloneMeta]);
 
-  const handleCloneBlob = async (blob: Blob, filename: string) => {
+  const applyLiveTweaks = (next: VoiceTweaks) => {
+    setTweaks(next);
+    if (!activePresetItem) return;
+    const base = activePresetItem.baseProfile ?? activePresetItem.profile;
+    const prof = applyVoiceTweaks(base, next);
+    if (activeCustomPreset) {
+      updateCustomVoicePreset(activeCustomPreset.id, { profile: prof, tweaks: next });
+    } else {
+      setBuiltinVoiceTweaks(activePresetItem.id, next);
+    }
+    if (started) engine.setVoiceProfile(prof);
+  };
+
+  const toggleRefPlayback = () => {
+    if (!refAudio) return;
+    if (refPlaying && refAudioElRef.current) {
+      refAudioElRef.current.pause();
+      refAudioElRef.current.currentTime = 0;
+      setRefPlaying(false);
+      return;
+    }
+    if (live.speaking) stopSpeaking();
+    if (!refAudioElRef.current) {
+      refAudioElRef.current = new Audio();
+      refAudioElRef.current.onended = () => setRefPlaying(false);
+      refAudioElRef.current.onerror = () => setRefPlaying(false);
+    }
+    refAudioElRef.current.src = refAudio.url;
+    refAudioElRef.current.currentTime = 0;
+    setRefPlaying(true);
+    void refAudioElRef.current.play().catch(() => setRefPlaying(false));
+  };
+
+  const handleCloneClips = async (clips: readonly CloneAudioClip[]) => {
+    if (!clips.length) return;
     setCloneErr("");
-    if (filename.toLowerCase().endsWith(".json")) {
+    if (clips.length === 1 && clips[0].filename.toLowerCase().endsWith(".json")) {
       try {
-        const textJson = await blob.text();
-        const preset = addCustomVoicePreset(parseVoiceProfileJson(textJson, filename));
+        const textJson = await clips[0].blob.text();
+        const preset = addCustomVoicePreset(parseVoiceProfileJson(textJson, clips[0].filename));
         pickVoicePreset(preset.id);
         setCloneStatus(t.importedProfile(preset.label));
       } catch (e) {
@@ -349,14 +406,21 @@ export function SpeakStudio() {
       }
       return;
     }
+    const audioClips = clips.filter((c) => !c.filename.toLowerCase().endsWith(".json")).slice(0, 6);
+    if (!audioClips.length) return;
+    const previewUrl = URL.createObjectURL(audioClips[0].blob);
+    setRefPlaying(false);
+    if (refAudioElRef.current) refAudioElRef.current.pause();
+    setRefAudio({ url: previewUrl, name: audioClips[0].filename });
+
     setCloneBusy(true);
-    setCloneStatus(t.cloningFile(filename, cloneMode === "refine"));
+    setCloneStatus(t.cloningFile(audioClips[0].filename, cloneMode === "refine", audioClips.length));
     try {
-      const res = await cloneVoiceFromAudio(blob, { filename, mode: cloneMode, sex: cloneSex });
+      const res = await cloneVoiceFromClips(audioClips, { filename: audioClips[0].filename, mode: cloneMode, sex: cloneSex });
       const saved = addCustomVoicePreset(res.preset);
       pickVoicePreset(saved.id);
       setCloneMeta({ id: saved.id, durationSec: res.durationSec, elapsedSec: res.elapsedSec });
-      setCloneStatus(t.clonedSummary(saved.label, res.durationSec.toFixed(1), res.elapsedSec.toFixed(1)));
+      setCloneStatus(t.clonedSummary(saved.label, res.durationSec.toFixed(1), res.elapsedSec.toFixed(1), res.clipCount));
     } catch (e) {
       setCloneStatus("");
       setCloneErr(e instanceof Error ? e.message : t.cloneFailed);
@@ -364,6 +428,8 @@ export function SpeakStudio() {
       setCloneBusy(false);
     }
   };
+
+  const handleCloneBlob = (blob: Blob, filename: string) => handleCloneClips([{ blob, filename }]);
 
   const toggleMicRecord = async () => {
     if (recording && recRef.current) {
@@ -431,6 +497,10 @@ export function SpeakStudio() {
   };
 
   const speak = async () => {
+    if (refPlaying && refAudioElRef.current) {
+      refAudioElRef.current.pause();
+      setRefPlaying(false);
+    }
     setBusy(true);
     try {
       await start();
@@ -467,8 +537,7 @@ export function SpeakStudio() {
         <div className="st-brand">
           <div className="st-brand-top">
             <span className="st-title">
-              MYOCODE<span className="st-title-slash">//</span>
-              <span className="st-title-accent">CODE AUDIO</span>
+              UNIVERSAL <span className="st-title-accent">THROAT</span>
             </span>
           </div>
           <div className="st-brand-sub">
@@ -717,19 +786,24 @@ export function SpeakStudio() {
                   onDrop={(e) => {
                     e.preventDefault();
                     setCloneDrag(false);
-                    const f = e.dataTransfer.files?.[0];
-                    if (f && !cloneBusy) void handleCloneBlob(f, f.name);
+                    const fl = e.dataTransfer.files;
+                    if (fl && fl.length > 0 && !cloneBusy) {
+                      const list = Array.from(fl).map((f) => ({ blob: f, filename: f.name }));
+                      void handleCloneClips(list);
+                    }
                   }}
                 >
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.webm,.json"
                     style={{ display: "none" }}
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
+                      const fl = e.target.files;
+                      const list = fl ? Array.from(fl).map((f) => ({ blob: f, filename: f.name })) : [];
                       e.target.value = "";
-                      if (f) void handleCloneBlob(f, f.name);
+                      if (list.length > 0) void handleCloneClips(list);
                     }}
                   />
                   <div className="st-clone-row">
@@ -787,6 +861,105 @@ export function SpeakStudio() {
                   {activeCloneDiag && !cloneErr && (
                     <div className="st-clone-diag" aria-live="polite">
                       {activeCloneDiag}
+                    </div>
+                  )}
+                  {(refAudio || activePresetItem) && !cloneErr && (
+                    <div className="st-clone-ab-row">
+                      {refAudio && (
+                        <button
+                          type="button"
+                          className={`st-clone-btn${refPlaying ? " rec" : ""}`}
+                          onClick={toggleRefPlayback}
+                          title={refAudio.name}
+                        >
+                          {refPlaying ? t.abStopOriginal : t.abOriginal}
+                        </button>
+                      )}
+                      {activePresetItem && (
+                        <button
+                          type="button"
+                          className={`st-clone-btn primary${live.speaking ? " rec" : ""}`}
+                          disabled={busy}
+                          onClick={toggleSpeak}
+                        >
+                          {live.speaking ? t.stop : t.abCloned}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {activePresetItem && !cloneErr && (
+                    <div className="st-clone-tweaks">
+                      <div className="st-clone-tweaks-head">
+                        <span>{t.tweakTitle}</span>
+                        <button
+                          type="button"
+                          className="st-clone-tweak-reset"
+                          onClick={() => {
+                            applyLiveTweaks({ ...DEFAULT_VOICE_TWEAKS });
+                            edit({ rate: activePresetItem.rate ?? READING_RATE });
+                          }}
+                        >
+                          {t.tweakReset}
+                        </button>
+                      </div>
+                      <div className="st-clone-tweaks-grid">
+                        <label className="st-clone-tweak" onDoubleClick={() => applyLiveTweaks({ ...tweaks, vtl: 0 })}>
+                          <span>{t.tweakVtl}</span>
+                          <input
+                            className="st-slider"
+                            type="range"
+                            min={-0.15}
+                            max={0.15}
+                            step={0.005}
+                            value={tweaks.vtl}
+                            style={{ "--pct": `${((tweaks.vtl + 0.15) / 0.3) * 100}%` } as React.CSSProperties}
+                            onChange={(e) => applyLiveTweaks({ ...tweaks, vtl: Number(e.target.value) })}
+                          />
+                          <span className="st-clone-tweak-val">{tweaks.vtl >= 0 ? "+" : ""}{Math.round(tweaks.vtl * 100)}%</span>
+                        </label>
+                        <label className="st-clone-tweak" onDoubleClick={() => applyLiveTweaks({ ...tweaks, brightness: 0 })}>
+                          <span>{t.tweakBright}</span>
+                          <input
+                            className="st-slider"
+                            type="range"
+                            min={-0.25}
+                            max={0.25}
+                            step={0.01}
+                            value={tweaks.brightness}
+                            style={{ "--pct": `${((tweaks.brightness + 0.25) / 0.5) * 100}%` } as React.CSSProperties}
+                            onChange={(e) => applyLiveTweaks({ ...tweaks, brightness: Number(e.target.value) })}
+                          />
+                          <span className="st-clone-tweak-val">{tweaks.brightness >= 0 ? "+" : ""}{Math.round(tweaks.brightness * 100)}</span>
+                        </label>
+                        <label className="st-clone-tweak" onDoubleClick={() => applyLiveTweaks({ ...tweaks, breathiness: 0 })}>
+                          <span>{t.tweakBreath}</span>
+                          <input
+                            className="st-slider"
+                            type="range"
+                            min={-0.25}
+                            max={0.25}
+                            step={0.01}
+                            value={tweaks.breathiness}
+                            style={{ "--pct": `${((tweaks.breathiness + 0.25) / 0.5) * 100}%` } as React.CSSProperties}
+                            onChange={(e) => applyLiveTweaks({ ...tweaks, breathiness: Number(e.target.value) })}
+                          />
+                          <span className="st-clone-tweak-val">{tweaks.breathiness >= 0 ? "+" : ""}{Math.round(tweaks.breathiness * 100)}</span>
+                        </label>
+                        <label className="st-clone-tweak" onDoubleClick={() => edit({ rate: activePresetItem.rate ?? READING_RATE })}>
+                          <span>{t.tweakRate}</span>
+                          <input
+                            className="st-slider"
+                            type="range"
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            value={Math.min(1.35, Math.max(0.65, rate))}
+                            style={{ "--pct": `${((Math.min(1.35, Math.max(0.65, rate)) - 0.65) / 0.7) * 100}%` } as React.CSSProperties}
+                            onChange={(e) => edit({ rate: Number(e.target.value) })}
+                          />
+                          <span className="st-clone-tweak-val">{rate.toFixed(2)}×</span>
+                        </label>
+                      </div>
                     </div>
                   )}
                 </div>

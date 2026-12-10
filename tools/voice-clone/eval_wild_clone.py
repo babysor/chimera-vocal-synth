@@ -215,6 +215,7 @@ def main() -> None:
     ap.add_argument("--skip-v8", action="store_true")
     ap.add_argument("--eval-only", action="store_true", help="Reuse existing profiles/ and audio/ to recompute report.json and listen.html")
     ap.add_argument("--refine-only", action="store_true", help="Reuse existing default/v8/wild_fast and re-run only wild_refine")
+    ap.add_argument("--wild-only", action="store_true", help="Reuse existing default/v8 and re-run wild_fast + wild_refine")
     args = ap.parse_args()
 
     out_dir = args.out_dir
@@ -257,7 +258,7 @@ def main() -> None:
             cid = c["id"]
             in_wav = audio_dir / "input" / f"{cid}.wav"
             ref_wav = audio_dir / "input" / f"{cid}_cleanref.wav"
-            if not ((args.eval_only or args.refine_only) and in_wav.exists() and ref_wav.exists()):
+            if not ((args.eval_only or args.refine_only or args.wild_only) and in_wav.exists() and ref_wav.exists()):
                 x_enr, sr_enr = load_mono(c["enroll"])
                 if "distort" in c:
                     x_enr = c["distort"](x_enr, sr_enr)
@@ -277,7 +278,7 @@ def main() -> None:
 
             fast_json = prof_dir / f"{cid}_fast.voice.json"
             refine_json = prof_dir / f"{cid}_refine.voice.json"
-            if (args.eval_only or args.refine_only) and fast_json.exists() and refine_json.exists():
+            if (args.eval_only or args.refine_only or args.wild_only) and fast_json.exists() and refine_json.exists():
                 p_wf = json.loads(fast_json.read_text())
                 enr_tgt_naive = loss_eng.prepare_target(cid + "_enr", in_wav, "", sex_hint=None)
                 naive_sex = str(enr_tgt_naive.praat["sex"])
@@ -294,10 +295,23 @@ def main() -> None:
                     det_sexes["v8_baseline"][cid] = str(p_v8.get("base", naive_sex))
                     profiles["v8_baseline"][cid] = p_v8
                     timings["v8_baseline"][cid] = 0.0
-                profiles["wild_fast"][cid] = p_wf
-                det_sexes["wild_fast"][cid] = str(p_wf.get("base", c["sex"]))
-                timings["wild_fast"][cid] = 0.0
-                if args.refine_only:
+                if args.wild_only:
+                    p_wf, d_wf = wild_clone_voice(
+                        in_wav, loss_eng, args.chimera_bin, mode="fast", sex_hint=None, name=cid,
+                        enc_ckpt_path=v9_enc if v9_enc.exists() else v8_enc,
+                        surr_ckpt_path=v9_surr if v9_surr.exists() else v8_surr,
+                        wild_enc_path=wild_enc if wild_enc.exists() else None,
+                        daemon=daemon_32, utmos_scorer=utmos_d, conformer_path=conf_p,
+                    )
+                    profiles["wild_fast"][cid] = p_wf
+                    det_sexes["wild_fast"][cid] = str(d_wf["sex"])
+                    timings["wild_fast"][cid] = float(d_wf["elapsedSec"])
+                    fast_json.write_text(json.dumps(p_wf, indent=2) + "\n")
+                else:
+                    profiles["wild_fast"][cid] = p_wf
+                    det_sexes["wild_fast"][cid] = str(p_wf.get("base", c["sex"]))
+                    timings["wild_fast"][cid] = 0.0
+                if args.refine_only or args.wild_only:
                     p_wr, d_wr = wild_clone_voice(
                         in_wav, loss_eng, args.chimera_bin, mode="refine", sex_hint=None, name=cid,
                         enc_ckpt_path=v9_enc if v9_enc.exists() else v8_enc,
@@ -309,7 +323,7 @@ def main() -> None:
                     det_sexes["wild_refine"][cid] = str(d_wr["sex"])
                     timings["wild_refine"][cid] = float(d_wr["elapsedSec"])
                     refine_json.write_text(json.dumps(p_wr, indent=2) + "\n")
-                    print(f"  [{cid:15s}] true={c['sex'][0]} refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}", flush=True)
+                    print(f"  [{cid:15s}] true={c['sex'][0]} fast={det_sexes['wild_fast'][cid][0]}({timings['wild_fast'][cid]:.1f}s) refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}", flush=True)
                 else:
                     p_wr = json.loads(refine_json.read_text())
                     profiles["wild_refine"][cid] = p_wr
@@ -374,7 +388,11 @@ def main() -> None:
                 sex_u = det_sexes[m][cid]
                 for si in range(len(TEST_SENTENCES)):
                     out_w = audio_dir / m / f"{cid}_s{si}.wav"
-                    if (args.eval_only or (args.refine_only and m != "wild_refine")) and out_w.exists():
+                    if (
+                        args.eval_only
+                        or (args.refine_only and m != "wild_refine")
+                        or (args.wild_only and m not in ("wild_fast", "wild_refine"))
+                    ) and out_w.exists():
                         continue
                     jobs.append({"stem": f"{cid}_s{si}", "plan_id": f"eval_{sex_u}_s{si}", "profile": profiles[m][cid]})
             if jobs:

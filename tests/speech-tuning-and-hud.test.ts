@@ -440,11 +440,13 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
 
     setUiLang("zh");
     expect(getUiLang()).toBe("zh");
+    expect(uiText().brandLead).toBe("声道物理引擎");
     expect(uiText().parts).toBe("部位标注");
     expect(uiText().speak).toContain("朗读");
 
     toggleUiLang();
     expect(getUiLang()).toBe("en");
+    expect(uiText().brandLead).toBe("VOCAL PHYSICS ENGINE");
     expect(uiText().parts).toBe("Parts");
     expect(uiText().speak).toContain("Speak");
 
@@ -561,11 +563,13 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
 
       // 5. Diagnostics formatting helper
       const diagText = formatCloneDiagnostics(
-        { ...preset, diag: { sex: "female", f0Hz: 176.2, vtlScale: 1.02, f1ShiftPct: -3, f2ShiftPct: -2, f3ShiftPct: -1, hnrDb: 14.8, meas_ec2_cos: 0.48, meas_sv_cos: 0.85, meas_utmos: 3.92, method: "anchor+refine" } },
+        { ...preset, diag: { sex: "female", f0Hz: 176.2, vtlScale: 1.02, f1ShiftPct: -3, f2ShiftPct: -2, f3ShiftPct: -1, hnrDb: 14.8, speakingRate: 0.94, clipCount: 3, meas_ec2_cos: 0.48, meas_sv_cos: 0.85, meas_utmos: 3.92, method: "anchor+refine" } },
         { elapsedSec: 12.4 },
       );
       expect(diagText).toContain("Sex F");
       expect(diagText).toContain("F0 176 Hz");
+      expect(diagText).toContain("Rate 0.94×");
+      expect(diagText).toContain("3 clips");
       expect(diagText).toContain("EC2 0.480");
       expect(diagText).toContain("anchor+refine");
     } finally {
@@ -576,5 +580,35 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
       (engine as any).clearVoiceProfile = origClearProf;
       globalThis.fetch = origFetch;
     }
+  });
+
+  test("live physical timbre tweaks (VTL, brightness, breathiness) stay bounded and reset cleanly", async () => {
+    const {
+      CLONED_VOICE_PRESETS,
+      DEFAULT_VOICE_TWEAKS,
+      applyVoiceTweaks,
+      setBuiltinVoiceTweaks,
+      voicePresetById,
+    } = await import("../src/ui/voicePresets.ts");
+    const base = CLONED_VOICE_PRESETS[0].profile;
+    const identity = applyVoiceTweaks(base, DEFAULT_VOICE_TWEAKS);
+    expect(identity.pharynxScale).toBe(base.pharynxScale);
+    expect(identity.oqDelta).toBe(base.oqDelta);
+
+    const longerDarkBreathy = applyVoiceTweaks(base, { vtl: 0.12, brightness: -0.20, breathiness: 0.20 });
+    expect(longerDarkBreathy.pharynxScale!).toBeGreaterThan(base.pharynxScale!);
+    expect(longerDarkBreathy.oralScale!).toBeGreaterThan(base.oralScale!);
+    expect(longerDarkBreathy.brightness!).toBeLessThan(base.brightness!);
+    expect(longerDarkBreathy.oqDelta!).toBeGreaterThan(base.oqDelta!);
+    expect(longerDarkBreathy.tension!).toBeLessThan(base.tension!);
+
+    // Built-in preset live tweak override propagates through voicePresetById and clears on reset
+    const id = CLONED_VOICE_PRESETS[0].id;
+    setBuiltinVoiceTweaks(id, { vtl: -0.10, brightness: 0.15, breathiness: 0 });
+    const tweaked = voicePresetById(id)!;
+    expect(tweaked.profile.pharynxScale!).toBeLessThan(base.pharynxScale!);
+    expect(tweaked.profile.brightness!).toBeGreaterThan(base.brightness!);
+    setBuiltinVoiceTweaks(id, DEFAULT_VOICE_TWEAKS);
+    expect(voicePresetById(id)!.profile.pharynxScale).toBe(base.pharynxScale);
   });
 });

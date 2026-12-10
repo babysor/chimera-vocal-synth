@@ -26,6 +26,7 @@ import os
 import shutil
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,9 +90,11 @@ REFINE_PROBES = (
     "The birch canoe slid on the smooth planks.",
     "Glue the sheet to the dark blue background.",
 )
+# Strictly disjoint from eval_wild_clone.py TEST_SENTENCES so held-out evaluation has zero leakage
 FINAL_VERIFY_PROBES = (
-    "Every sound here is air moving through a throat, shaped by the tongue and lips.",
+    "It's easy to tell the depth of a well.",
     "These days a chicken leg is a rare dish.",
+    "Rice is often served in round bowls.",
 )
 
 # Anchor keys used for empirical Wave 3.2b physical sensitivity calibration
@@ -207,6 +210,14 @@ class WildAcousticStats:
     voiced_lpc_env: np.ndarray
     voiced_lpc_notilt: np.ndarray
     n_vocalic_frames: int
+    syl_rate: float = 4.2
+    f1_p15: float = 360.0
+    f1_p85: float = 680.0
+    f2_p15: float = 1080.0
+    f2_p85: float = 2020.0
+    energy_dyn_db: float = 11.5
+    tail_h1h2_delta: float = 0.0
+    tail_cpp_drop: float = 0.0
 
     def metric_vector(self) -> np.ndarray:
         return np.array(
@@ -514,6 +525,43 @@ def _octave_clean_f0(freqs: np.ndarray, strength: np.ndarray) -> tuple[float, np
     return med, voiced
 
 
+def _estimate_syllable_rate_24k(x_24: np.ndarray, sr: int = SR_SPEC) -> float:
+    """Language-agnostic articulation rate (syllable nuclei / active second) via de Jong-Wempe envelope peaks."""
+    if len(x_24) < int(0.45 * sr):
+        return 4.2
+    sos = scipy.signal.butter(3, [250.0, 2800.0], btype="bandpass", fs=sr, output="sos")
+    xb = scipy.signal.sosfiltfilt(sos, x_24)
+    win = int(0.025 * sr)
+    hop = int(0.010 * sr)
+    if len(xb) <= win + hop * 4:
+        return 4.2
+    fr = np.lib.stride_tricks.sliding_window_view(xb, win)[::hop]
+    rms = np.sqrt(np.mean(fr ** 2, axis=1) + 1e-12)
+    env_db = 20.0 * np.log10(np.maximum(rms, 1e-7))
+    env_sm = scipy.ndimage.gaussian_filter1d(env_db, sigma=2.2)
+    p90 = float(np.percentile(env_sm, 90))
+    act = env_sm >= (p90 - 22.0)
+    # Bridge intra-word stop closures <= 160 ms (16 frames)
+    act_b = act.copy()
+    i = 0
+    while i < len(act_b):
+        if not act_b[i]:
+            j = i
+            while j < len(act_b) and not act_b[j]:
+                j += 1
+            if i > 0 and j < len(act_b) and (j - i) <= 16:
+                act_b[i:j] = True
+            i = j
+        else:
+            i += 1
+    active_sec = float(np.sum(act_b)) * (hop / sr)
+    if active_sec < 0.35:
+        return 4.2
+    peaks, _ = scipy.signal.find_peaks(env_sm, distance=11, prominence=2.5, height=p90 - 16.0)
+    rate = float(len(peaks)) / active_sec
+    return float(np.clip(rate, 2.1, 7.8))
+
+
 def analyze_wild_acoustics(
     x_clean: np.ndarray,
     sr: int,
@@ -521,6 +569,7 @@ def analyze_wild_acoustics(
     sex_hint: str | None = None,
     *,
     fast_candidate_mode: bool = False,
+    skip_lpc_hnr: bool = False,
 ) -> WildAcousticStats:
     """Extract channel-robust physical invariants from preprocessed clean speech."""
     x_24 = resample_audio(x_clean, sr, SR_SPEC).astype(np.float64) if sr != SR_SPEC else np.asarray(x_clean, dtype=np.float64)
@@ -672,8 +721,12 @@ def analyze_wild_acoustics(
     f1s, f2s, f3s, f4s, b1s, b2s, b3s = [], [], [], [], [], [], []
     f12_pairs: list[tuple[float, float]] = []
     h1h2_star_l, h1a1_star_l, h1a2_star_l, h1a3_star_l, h1h2_raw_l = [], [], [], [], []
+    h1h2_pos_l: list[tuple[float, float]] = []  # (relative_time_0_1, h1h2_star)
     cpp_l: list[float] = []
+    cpp_pos_l: list[tuple[float, float]] = []
     lpc_frames: list[np.ndarray] = []
+    t_first_voc = float(times2[voc_idx[0]]) if len(voc_idx) > 0 else 0.0
+    t_span_voc = max(float(times2[voc_idx[-1]]) - t_first_voc, 0.25) if len(voc_idx) > 1 else 1.0
 
     # Prepare LPC-22 coefficients on vocalic frames
     q_lo = int(round(SR_SPEC / f_hi))
@@ -735,7 +788,9 @@ def analyze_wild_acoustics(
             q_search = np.arange(max(10, q_lo), min(len(cep), q_hi + 1))
             if len(q_search) > 2:
                 pk_q = q_search[int(np.argmax(cep[q_search]))]
-                cpp_l.append(float(cep[pk_q] - (slope_c * pk_q + int_c)))
+                cpp_val = float(cep[pk_q] - (slope_c * pk_q + int_c))
+                cpp_l.append(cpp_val)
+                cpp_pos_l.append(((tf - t_first_voc) / t_span_voc, cpp_val))
 
         # Iseli-Shue formant-corrected H1*-H2*, H1*-A1*, H1*-A3*
         bw_h = max(22.0, 0.20 * f0_fr)
@@ -750,7 +805,9 @@ def analyze_wild_acoustics(
             b3_u = float(b3) if (np.isfinite(b3) and 40.0 < b3 < 850.0) else 220.0
             h1_st = h1_raw - _iseli_formant_gain_db(f0_fr, float(f1), b1_u, SR_SPEC) - _iseli_formant_gain_db(f0_fr, float(f2), b2_u, SR_SPEC)
             h2_st = h2_raw - _iseli_formant_gain_db(2.0 * f0_fr, float(f1), b1_u, SR_SPEC) - _iseli_formant_gain_db(2.0 * f0_fr, float(f2), b2_u, SR_SPEC)
-            h1h2_star_l.append(h1_st - h2_st)
+            h12_val = h1_st - h2_st
+            h1h2_star_l.append(h12_val)
+            h1h2_pos_l.append(((tf - t_first_voc) / t_span_voc, h12_val))
 
             ma1 = (fft_freqs >= 0.78 * f1) & (fft_freqs <= 1.22 * f1)
             ma2 = (fft_freqs >= 0.82 * f2) & (fft_freqs <= 1.18 * f2)
@@ -774,33 +831,37 @@ def analyze_wild_acoustics(
                     )
                     h1a3_star_l.append(h1_st - a3_st)
 
-        # Levinson-Durbin LPC-22 envelope (257 bins 0..12 kHz)
-        seg_pe = np.empty_like(seg)
-        seg_pe[0] = seg[0]
-        seg_pe[1:] = seg[1:] - 0.95 * seg[:-1]
-        sp_pe = np.fft.rfft(seg_pe * hann, n=2048)
-        acf = np.fft.irfft(sp_pe.real ** 2 + sp_pe.imag ** 2, n=2048)[:23]
-        lags = np.arange(23, dtype=np.float64)
-        acf *= np.exp(-0.5 * (lags * 0.022) ** 2)
-        if acf[0] > 1e-10:
-            r = acf / acf[0]
-            r[0] = 1.0 + 1e-4
-            a = np.zeros(23, dtype=np.float64)
-            a[0] = 1.0
-            err = r[0]
-            for k in range(1, 23):
-                acc = r[1] if k == 1 else r[k] + float(np.dot(a[1:k], r[k - 1 : 0 : -1]))
-                refl = float(np.clip(-acc / max(err, 1e-7), -0.992, 0.992))
-                if k > 1:
-                    a_prev = a[1:k].copy()
-                    a[1:k] = a_prev + refl * a_prev[::-1]
-                a[k] = refl
-                err = max(err * (1.0 - refl * refl), 1e-7)
-            A_f = np.fft.rfft(a, n=512)
-            lpc_frames.append((-20.0 * np.log10(np.maximum(np.abs(A_f), 1e-4))).astype(np.float32))
+        # Levinson-Durbin LPC-22 envelope (skip during fast GPU candidate scoring where GPU computes LPC)
+        if not skip_lpc_hnr:
+            seg_pe = np.empty_like(seg)
+            seg_pe[0] = seg[0]
+            seg_pe[1:] = seg[1:] - 0.95 * seg[:-1]
+            sp_pe = np.fft.rfft(seg_pe * hann, n=2048)
+            acf = np.fft.irfft(sp_pe.real ** 2 + sp_pe.imag ** 2, n=2048)[:23]
+            lags = np.arange(23, dtype=np.float64)
+            acf *= np.exp(-0.5 * (lags * 0.022) ** 2)
+            if acf[0] > 1e-10:
+                r = acf / acf[0]
+                r[0] = 1.0 + 1e-4
+                a = np.zeros(23, dtype=np.float64)
+                a[0] = 1.0
+                err = r[0]
+                for k in range(1, 23):
+                    acc = r[1] if k == 1 else r[k] + float(np.dot(a[1:k], r[k - 1 : 0 : -1]))
+                    refl = float(np.clip(-acc / max(err, 1e-7), -0.992, 0.992))
+                    if k > 1:
+                        a_prev = a[1:k].copy()
+                        a[1:k] = a_prev + refl * a_prev[::-1]
+                    a[k] = refl
+                    err = max(err * (1.0 - refl * refl), 1e-7)
+                A_f = np.fft.rfft(a, n=512)
+                lpc_frames.append((-20.0 * np.log10(np.maximum(np.abs(A_f), 1e-4))).astype(np.float32))
 
     # 4-band HNR on 24 kHz using vectorized Boersma-style normalized ACF
-    hnr_mean, hnr_b0, hnr_b1, hnr_b2, hnr_b3 = _compute_subband_hnr_np(x_24, SR_SPEC, f_lo, f_hi)
+    if skip_lpc_hnr:
+        hnr_mean, hnr_b0, hnr_b1, hnr_b2, hnr_b3 = 12.0, 12.0, 3.0, -2.0, -5.0
+    else:
+        hnr_mean, hnr_b0, hnr_b1, hnr_b2, hnr_b3 = _compute_subband_hnr_np(x_24, SR_SPEC, f_lo, f_hi)
 
     f1_med = float(np.median(f1s)) if f1s else (500.0 if det_sex == "male" else 560.0)
     f2_med = float(np.median(f2s)) if f2s else (1450.0 if det_sex == "male" else 1680.0)
@@ -817,10 +878,33 @@ def analyze_wild_acoustics(
         arr12 = np.asarray(f12_pairs, dtype=np.float64)
         f1_std = float(np.std(arr12[:, 0]))
         f2_std = float(np.std(arr12[:, 1]))
+        f1_p15, f1_p85 = [float(v) for v in np.percentile(arr12[:, 0], [15, 85])]
+        f2_p15, f2_p85 = [float(v) for v in np.percentile(arr12[:, 1], [15, 85])]
         cov = np.cov(np.log2(arr12[:, 0]), np.log2(arr12[:, 1]))
         vsa_log2 = float(math.sqrt(max(0.0, float(np.linalg.det(cov)))))
     else:
         f1_std, f2_std, vsa_log2 = 95.0, 380.0, 0.14
+        f1_p15, f1_p85 = f1_med * 0.78, f1_med * 1.25
+        f2_p15, f2_p85 = f2_med * 0.74, f2_med * 1.28
+
+    # Speaker speaking rate, dynamic loudness contrast & phrase-tail voice quality contour
+    syl_rate = 4.2 if skip_lpc_hnr else _estimate_syllable_rate_24k(x_24, SR_SPEC)
+    voc_rms_db = 20.0 * np.log10(np.maximum(v_rms2_a, 1e-7))
+    energy_dyn_db = float(np.percentile(voc_rms_db, 90) - np.percentile(voc_rms_db, 25)) if len(voc_rms_db) >= 6 else 11.5
+
+    if len(h1h2_pos_l) >= 8:
+        mid_h = [v for p, v in h1h2_pos_l if 0.15 <= p <= 0.72]
+        tail_h = [v for p, v in h1h2_pos_l if p > 0.75]
+        tail_h1h2_delta = float(np.median(tail_h) - np.median(mid_h)) if (len(mid_h) >= 3 and len(tail_h) >= 2) else 0.0
+    else:
+        tail_h1h2_delta = 0.0
+
+    if len(cpp_pos_l) >= 8:
+        mid_c = [v for p, v in cpp_pos_l if 0.15 <= p <= 0.72]
+        tail_c = [v for p, v in cpp_pos_l if p > 0.75]
+        tail_cpp_drop = float(np.median(mid_c) - np.median(tail_c)) if (len(mid_c) >= 3 and len(tail_c) >= 2) else 0.0
+    else:
+        tail_cpp_drop = 0.0
 
     if lpc_frames:
         lpc_mean = np.mean(np.stack(lpc_frames, axis=0), axis=0).astype(np.float32)
@@ -832,7 +916,7 @@ def analyze_wild_acoustics(
     f_hi_lpc = min(6500.0, channel.high_cut_hz * 0.92) if channel is not None else 6500.0
     m_lpc = (f_lpc >= 240.0) & (f_lpc <= max(1800.0, f_hi_lpc))
     lpc_notilt = lpc_mean.copy()
-    if int(np.sum(m_lpc)) >= 8:
+    if int(np.sum(m_lpc)) >= 8 and not skip_lpc_hnr:
         lx = np.log(f_lpc[m_lpc])
         ly = lpc_mean[m_lpc].astype(np.float64)
         sl, ic = np.polyfit(lx, ly, 1)
@@ -870,6 +954,14 @@ def analyze_wild_acoustics(
         voiced_lpc_env=lpc_mean,
         voiced_lpc_notilt=lpc_notilt,
         n_vocalic_frames=len(voc_idx),
+        syl_rate=round(syl_rate, 3),
+        f1_p15=round(f1_p15, 1),
+        f1_p85=round(f1_p85, 1),
+        f2_p15=round(f2_p15, 1),
+        f2_p85=round(f2_p85, 1),
+        energy_dyn_db=round(energy_dyn_db, 2),
+        tail_h1h2_delta=round(tail_h1h2_delta, 3),
+        tail_cpp_drop=round(tail_cpp_drop, 3),
     )
 
 
@@ -926,7 +1018,11 @@ def measure_or_load_chimera_calibration(
     if not force and CALIB_CACHE_PATH.exists():
         try:
             cached = json.loads(CALIB_CACHE_PATH.read_text())
-            if abs(float(cached.get("bin_mtime", 0.0)) - bin_mtime) < 1.0 and cached.get("knobs") == list(ANCHOR_KNOB_KEYS):
+            if (
+                abs(float(cached.get("bin_mtime", 0.0)) - bin_mtime) < 1.0
+                and cached.get("knobs") == list(ANCHOR_KNOB_KEYS)
+                and int(cached.get("cal_ver", 1)) == 2
+            ):
                 return cached
         except Exception:
             pass
@@ -934,11 +1030,16 @@ def measure_or_load_chimera_calibration(
     if not chimera_bin.exists():
         raise FileNotFoundError(f"chimera binary not found: {chimera_bin}")
 
-    print("[wild_clone] Measuring Wave 3.2b physical anchor calibration...", flush=True)
+    print("[wild_clone] Measuring Wave 3.2b physical anchor calibration (v2)...", flush=True)
     conf_p = conformer_path if (conformer_path is not None and conformer_path.exists()) else None
     n_jobs = min(16, max(4, (os.cpu_count() or 8) // 2))
     daemon = PersistentRenderDaemon(chimera_bin, num_jobs=n_jobs, fs=32000, conformer_path=conf_p)
-    cal: dict[str, Any] = {"bin_mtime": bin_mtime, "knobs": list(ANCHOR_KNOB_KEYS), "metrics": list(ANCHOR_METRIC_KEYS)}
+    cal: dict[str, Any] = {
+        "cal_ver": 2,
+        "bin_mtime": bin_mtime,
+        "knobs": list(ANCHOR_KNOB_KEYS),
+        "metrics": list(ANCHOR_METRIC_KEYS),
+    }
     try:
         daemon.plan([{"id": f"{sex}_p0", "text": FAST_PROBE_TEXT, "body": sex, "tail": 0.12} for sex in ("male", "female")])
         with tempfile.TemporaryDirectory(prefix="chimera_cal_") as td:
@@ -1001,11 +1102,17 @@ def measure_or_load_chimera_calibration(
                         "f2_med": st0.f2_med,
                         "f3_med": st0.f3_med,
                         "f4_med": st0.f4_med,
+                        "f1_span": round(max(80.0, st0.f1_p85 - st0.f1_p15), 1),
+                        "f2_span": round(max(260.0, st0.f2_p85 - st0.f2_p15), 1),
                         "vtl_cm": st0.vtl_cm,
                         "h1h2_star": st0.h1h2_star,
                         "h1a3_star": st0.h1a3_star,
                         "cpp_db": st0.cpp_db,
                         "hnr_mean": st0.hnr_mean,
+                        "syl_rate": st0.syl_rate,
+                        "energy_dyn_db": st0.energy_dyn_db,
+                        "tail_h1h2_delta": st0.tail_h1h2_delta,
+                        "tail_cpp_drop": st0.tail_cpp_drop,
                     },
                     "jacobian": np.round(J, 5).tolist(),
                 }
@@ -1072,29 +1179,81 @@ def analytical_physical_anchor(
         idx = key_to_i[kname]
         u_out[idx] = float(np.clip(u_out[idx] + delta, 0.04, 0.96))
 
-    # Direct physical F0 & Prosody anchoring (avoid over-inflating F0 on high voices like FC)
+    # Direct physical F0, Speaking Rate, Vowel-Space Affine & Phrase-Tail Dynamics anchoring
+    bs = sex_cal["base_stats"]
     f0_cal = float(np.clip(stats.f0_med / 0.99, 62.0, 290.0))
     u_out[0] = specs[0].encode(f0_cal)
 
-    base_iqr = float(sex_cal["base_stats"].get("f0_iqr_st", 3.2))
-    iqr_ratio = float(np.clip(stats.f0_iqr_st / max(base_iqr, 1.5), 0.72, 1.48))
+    base_iqr = float(bs.get("f0_iqr_st", 3.2))
+    iqr_ratio = float(np.clip(stats.f0_iqr_st / max(base_iqr, 1.5), 0.74, 1.44))
     if "f0Gain" in key_to_i:
         ig = key_to_i["f0Gain"]
         u_out[ig] = specs[ig].encode(iqr_ratio)
     if "f0Decl" in key_to_i:
         idcl = key_to_i["f0Decl"]
-        decl_est = float(np.clip(0.195 + 0.018 * (stats.f0_drop_st - float(sex_cal["base_stats"].get("f0_drop_st", 2.5))), 0.10, 0.29))
+        decl_est = float(np.clip(0.195 + 0.018 * (stats.f0_drop_st - float(bs.get("f0_drop_st", 2.5))), 0.10, 0.29))
         u_out[idcl] = specs[idcl].encode(decl_est)
     accent_est = float(np.clip(0.22 * (0.4 + 0.6 * iqr_ratio), 0.13, 0.35))
 
+    # 1. Speaking rate -> GUI recommended speakingRate + VoiceProfile vowelDurScale & articSpeed
+    base_syl = float(bs.get("syl_rate", 4.2))
+    rate_ratio = float(np.clip(stats.syl_rate / max(base_syl, 2.2), 0.68, 1.48))
+    rec_rate = round(float(np.clip(0.86 * (1.0 + 0.45 * (rate_ratio - 1.0)), 0.72, 1.12)), 2)
+    if "vowelDurScale" in key_to_i:
+        ivd = key_to_i["vowelDurScale"]
+        u_out[ivd] = specs[ivd].encode(float(np.clip(1.0 - 0.24 * (rate_ratio - 1.0), 0.90, 1.12)))
+    if "articSpeed" in key_to_i:
+        ias = key_to_i["articSpeed"]
+        u_out[ias] = specs[ias].encode(float(np.clip(1.0 + 0.30 * (rate_ratio - 1.0), 0.88, 1.18)))
+
+    # 2. Direct 2D F1/F2 vowel-space affine residual (after VTL scaling) blended with Jacobian anchor
+    vtl_inv = float(bs.get("vtl_cm", 16.0)) / max(stats.vtl_cm, 9.5)
+    res_f1 = math.log(max(stats.f1_med, 180.0) / max(float(bs.get("f1_med", 520.0)) * vtl_inv, 180.0))
+    res_f2 = math.log(max(stats.f2_med, 600.0) / max(float(bs.get("f2_med", 1550.0)) * vtl_inv, 600.0))
+    f1_span_r = (stats.f1_p85 - stats.f1_p15) / max(float(bs.get("f1_span", 220.0)), 110.0)
+    f2_span_r = (stats.f2_p85 - stats.f2_p15) / max(float(bs.get("f2_span", 760.0)), 320.0)
+    if stats.n_vocalic_frames >= 16:
+        for k_aff, target_val, blend_w in (
+            ("vowelTbXShift", float(np.clip(0.45 * res_f2, -0.10, 0.10)), 0.55),
+            ("vowelTbYShift", float(np.clip(-0.42 * res_f1, -0.10, 0.10)), 0.55),
+            ("vowelTbXx", float(np.clip(1.0 + 0.35 * (f2_span_r - 1.0), 0.90, 1.18)), 0.50),
+            ("vowelTbYy", float(np.clip(1.0 + 0.35 * (f1_span_r - 1.0), 0.90, 1.18)), 0.50),
+            ("vowelSpace", float(np.clip(1.0 + 0.25 * (0.5 * (f1_span_r + f2_span_r) - 1.0), 0.90, 1.18)), 0.45),
+        ):
+            if k_aff in key_to_i:
+                ik = key_to_i[k_aff]
+                u_t = specs[ik].encode(target_val)
+                u_out[ik] = float(np.clip((1.0 - blend_w) * u_out[ik] + blend_w * u_t, 0.05, 0.95))
+
+    # 3. Phrase-end voice quality & loudness dynamics (gentle so short single-clip ending words don't over-bias)
+    rev_att = 0.25 if (channel is not None and channel.est_reverb > 0.35) else 0.55
+    tail_h12_rel = float(np.clip(stats.tail_h1h2_delta - float(bs.get("tail_h1h2_delta", 0.0)), -4.5, 4.5)) * rev_att
+    tail_cpp_rel = float(np.clip(stats.tail_cpp_drop - float(bs.get("tail_cpp_drop", 0.0)), -3.5, 4.0)) * rev_att
+    dyn_ratio = float(np.clip(stats.energy_dyn_db / max(float(bs.get("energy_dyn_db", 11.5)), 6.0), 0.72, 1.42))
+    if channel is not None and channel.est_reverb > 0.35:
+        dyn_ratio = 1.0 + 0.25 * (dyn_ratio - 1.0)
+    for k_dyn, val_dyn in (
+        ("endBreath", float(np.clip(0.84 - 0.010 * tail_h12_rel, 0.76, 0.93))),
+        ("tailOq", float(np.clip(0.010 * tail_h12_rel - 0.008 * max(0.0, tail_cpp_rel), -0.10, 0.07))),
+        ("tailCreak", float(np.clip(0.28 + 0.025 * tail_cpp_rel, 0.12, 0.40))),
+        ("phraseRough", float(np.clip(0.15 + 0.014 * tail_cpp_rel, 0.06, 0.22))),
+        ("breathDyn", float(np.clip(0.02 + 0.045 * (dyn_ratio - 1.0), 0.0, 0.11))),
+        ("breathSpan", float(np.clip(1.0 + 0.28 * (dyn_ratio - 1.0), 0.84, 1.32))),
+        ("oqDyn", float(np.clip(1.0 + 0.24 * (dyn_ratio - 1.0), 0.80, 1.36))),
+    ):
+        if k_dyn in key_to_i:
+            ik = key_to_i[k_dyn]
+            u_out[ik] = specs[ik].encode(val_dyn)
+
     prof = u_to_profile(u_out, sex, include_f0=True, accent=accent_est, name=name)
     # Diagnostic relative formant & VTL offsets
-    bs = sex_cal["base_stats"]
     info = {
         "sex": sex,
         "sexScore": stats.sex_score,
         "f0MedHz": stats.f0_med,
         "f0Hz": round(f0_cal, 2),
+        "speakingRate": rec_rate,
+        "sylRate": stats.syl_rate,
         "vtlCm": stats.vtl_cm,
         "vtlScale": round(stats.vtl_cm / max(bs["vtl_cm"], 10.0), 3),
         "pharynxScale": prof.get("pharynxScale"),
@@ -1345,10 +1504,12 @@ def score_wild_candidates(
     utmos_scorer: PersistentUTMOS | None = None,
     stock_sv_emb: np.ndarray | None = None,
     stock_ec2_emb: np.ndarray | None = None,
+    stock_utmos: float | None = None,
     utmos_floor_offset: float = 0.0,
-    ec2_w: float = 7.40,
-    sv_w: float = 3.50,
-    fmt_scale: float = 1.0,
+    ec2_w: float = 9.50,
+    sv_w: float = 4.20,
+    fmt_scale: float | None = None,
+    lpc_w: float = 0.16,
 ) -> list[dict[str, Any]]:
     """Score candidate profiles rendered on the REAL CHIMERA engine with channel-robust losses.
 
@@ -1452,9 +1613,9 @@ def score_wild_candidates(
         lpc_notilt = lpc_mean - (sl * lx_lpc + ic)
         lpc_notilt_err = float(np.mean(np.abs(lpc_notilt[m_lpc] - stats.voiced_lpc_notilt[m_lpc])))
 
-        # Measure formants & F0 on first probe WAV (fast & accurate)
+        # Measure formants & F0 on first probe WAV (fast & accurate; skip redundant CPU LPC/HNR since GPU computed both)
         y0, sr0 = load_mono(flat_paths[s0])
-        st_c = analyze_wild_acoustics(y0, sr0, sex_hint=stats.sex, fast_candidate_mode=True)
+        st_c = analyze_wild_acoustics(y0, sr0, sex_hint=stats.sex, fast_candidate_mode=True, skip_lpc_hnr=True)
         f1_err = abs(math.log(max(st_c.f1_med, 150.0) / max(stats.f1_med, 150.0)))
         f2_err = abs(math.log(max(st_c.f2_med, 400.0) / max(stats.f2_med, 400.0)))
         f3_err = abs(math.log(max(st_c.f3_med, 1000.0) / max(stats.f3_med, 1000.0)))
@@ -1472,20 +1633,32 @@ def score_wild_candidates(
             hnr_err *= 0.30
         src_loss = 1.15 * h12_err + 0.65 * h1a3_err + 0.70 * cpp_err + 0.85 * hnr_err
 
-        # UTMOS naturalness hinge calibrated to Harvard birch/glue baseline (~3.86-3.92)
+        # Adaptive UTMOS floor anchored to target speaker's own stock F0 baseline so extreme sopranos
+        # (>230 Hz) and deep baritones (<95 Hz) are never penalized for their natural pitch register!
         u_vals = [utmos_vals[i] for i in range(s0, s1) if i < len(utmos_vals)]
-        utm = float(np.mean(u_vals)) if u_vals else 3.85
-        u_floor = (3.78 if stats.hnr_mean < 9.0 else 3.84) + utmos_floor_offset
+        utm = float(np.mean(u_vals)) if u_vals else 3.80
+        if stock_utmos is not None and stock_utmos > 2.5:
+            base_floor = min(3.80, max(3.22, stock_utmos - 0.12))
+        else:
+            base_floor = 3.70 if (stats.hnr_mean < 9.0 or stats.f0_med > 220.0 or stats.f0_med < 95.0) else 3.78
+        u_floor = base_floor + utmos_floor_offset
         u_drop = max(0.0, u_floor - utm)
-        utm_pen = (8.5 * u_drop + 28.0 * (u_drop ** 2) - 0.16 * (utm - u_floor)) if u_vals else 0.0
+        utm_pen = (4.8 * u_drop + 20.0 * (u_drop ** 2)) if u_vals else 0.0
+
+        # Adaptive formant/source auxiliary weight: let ECAPA2 + WavLM-SV lead on clean & high-F0 voices
+        # (where Burg harmonics alias >210 Hz), while leaning more on channel-invariant formants on wild mics.
+        if fmt_scale is None:
+            eff_fmt = 0.42 if channel.has_channel_color else (0.18 if stats.f0_med >= 210.0 else 0.28)
+        else:
+            eff_fmt = fmt_scale
 
         # Monotonic cross-round total objective (strictly consistent between r0 and CMA-ES rounds)
         total = (
             ec2_w * (1.0 - ec2_eff)
             + sv_w * (1.0 - sv_eff)
-            + fmt_scale * fmt_loss
-            + 0.24 * lpc_notilt_err
-            + fmt_scale * src_loss
+            + eff_fmt * fmt_loss
+            + lpc_w * lpc_notilt_err
+            + eff_fmt * src_loss
             + utm_pen
         )
         out.append(
@@ -1508,8 +1681,16 @@ def score_wild_candidates(
     return out
 
 
-def _u_to_safe_profile(u: np.ndarray, sex: str, *, accent: float, name: str) -> dict[str, Any]:
-    """Decode u -> VoiceProfile while keeping only extreme muffle/noise artifacts safe."""
+def _u_to_safe_profile(
+    u: np.ndarray,
+    sex: str,
+    *,
+    accent: float,
+    name: str,
+    allow_high_asp: bool = False,
+) -> dict[str, Any]:
+    """Decode u -> VoiceProfile while preventing stale-surrogate noise on secondary knobs
+    and unlocking deep aspiration strictly for genuinely low-HNR / breathy speakers."""
     specs = all_specs(sex, include_f0=True)
     u_def = default_u(sex, include_f0=True)
     u_clean = np.clip(u.copy(), 0.02, 0.98)
@@ -1518,34 +1699,36 @@ def _u_to_safe_profile(u: np.ndarray, sex: str, *, accent: float, name: str) -> 
             continue
         if s.key not in LASER_ALL_KEYS:
             u_clean[i] = u_def[i]
-        elif s.key in {"vowelTbXx", "vowelTbYy", "vowelTbYx", "vowelTbXy", "vowelTbXShift", "vowelTbYShift", "vowelSpace", "f0TiltCouple", "voicePoleHz"}:
-            # Keep phonetic articulation & secondary coupling gentle so held-out speech stays crisp & natural
-            u_clean[i] = u_def[i] + 0.30 * (u_clean[i] - u_def[i])
+        elif s.key in {"vowelTbXx", "vowelTbYy", "vowelTbYx", "vowelTbXy", "vowelTbXShift", "vowelTbYShift", "vowelSpace"}:
+            # Moderate vowel-space expressiveness (50%) prevents noisy surrogate vowel distortion while preserving speaker setting
+            u_clean[i] = u_def[i] + 0.50 * (u_clean[i] - u_def[i])
+        elif s.key in {"f0TiltCouple", "voicePoleHz"}:
+            u_clean[i] = u_def[i] + 0.35 * (u_clean[i] - u_def[i])
         elif s.key in {"tractCos5", "tractCos6", "tractCos7", "tractCos8"}:
-            u_clean[i] = u_def[i] + 0.55 * (u_clean[i] - u_def[i])
+            u_clean[i] = u_def[i] + 0.62 * (u_clean[i] - u_def[i])
         elif s.key.startswith("tractCos"):
             idx_c = int(s.key[8:]) if s.key[8:].isdigit() else 10
             if idx_c >= 9:
-                u_clean[i] = u_def[i] + 0.25 * (u_clean[i] - u_def[i])
+                u_clean[i] = u_def[i] + 0.32 * (u_clean[i] - u_def[i])
     prof = u_to_profile(u_clean, sex, include_f0=True, accent=accent, name=name)
-    # Keep noise floors, excess hiss & extreme offsets bounded so speech stays >=3.75+ UTMOS on held-out text
+    # Guard noise floors & stale-surrogate aspiration spikes on clean modal voices, while unlocking deep baritones
     bounds = {
-        "jitterFloor": (None, 0.0010),
-        "shimmerFloor": (None, 0.005),
-        "returnJitter": (None, 0.040),
-        "oralMucosa": (None, 0.16),
+        "jitterFloor": (None, 0.0011),
+        "shimmerFloor": (None, 0.0055),
+        "returnJitter": (None, 0.045),
+        "oralMucosa": (None, 0.17),
         "zipperWedgeMs": (None, 0.30),
-        "returnFilletMs": (None, 0.13),
-        "openAspiration": (None, 0.22),
-        "openAspLow": (None, 0.07),
-        "chinkScale": (None, 0.07),
-        "sheenScale": (None, 0.85),
-        "larynxOffset": (-0.15, 0.16),
-        "rootOffset": (-0.15, 0.15),
-        "lipRadiation": (1.10, 1.56),
-        "oralWallR": (0.82, 1.32),
-        "pharynxWallR": (0.82, 1.32),
-        "wallMassScale": (0.85, 1.25),
+        "returnFilletMs": (None, 0.135),
+        "openAspiration": (None, 0.85 if allow_high_asp else 0.22),
+        "openAspLow": (None, 0.14 if allow_high_asp else 0.08),
+        "chinkScale": (None, 0.10 if allow_high_asp else 0.07),
+        "sheenScale": (None, 1.00),
+        "larynxOffset": (-0.22, 0.22),
+        "rootOffset": (-0.18, 0.18),
+        "lipRadiation": (1.05, 1.65),
+        "oralWallR": (0.76, 1.44),
+        "pharynxWallR": (0.76, 1.44),
+        "wallMassScale": (0.78, 1.28),
     }
     for k, (lo_b, hi_b) in bounds.items():
         if k in prof:
@@ -1558,8 +1741,75 @@ def _u_to_safe_profile(u: np.ndarray, sex: str, *, accent: float, name: str) -> 
     return prof
 
 
+def _pool_target_caches(targets: list[TargetCache]) -> TargetCache:
+    """Pool multiple TargetCache segments into a single unit-normalized speaker centroid TargetCache."""
+    if len(targets) == 1:
+        return targets[0]
+    base = targets[0]
+
+    def _mean_norm(vecs: list[np.ndarray | None]) -> np.ndarray | None:
+        valid = [v for v in vecs if v is not None]
+        if not valid:
+            return None
+        m = np.mean(np.stack(valid, axis=0), axis=0).astype(np.float32)
+        n = float(np.linalg.norm(m))
+        return (m / max(n, 1e-8)).astype(np.float32)
+
+    sv_raw = _mean_norm([t.sv_emb_raw for t in targets])
+    sv_cm = _mean_norm([t.sv_emb_cm for t in targets])
+    ec2_raw = _mean_norm([t.ecapa2_emb_raw for t in targets])
+    ec2_cm = _mean_norm([t.ecapa2_emb_cm for t in targets])
+    mel_m = np.mean(np.stack([t.mel_mean for t in targets], axis=0), axis=0).astype(np.float32)
+    mel_s = np.mean(np.stack([t.mel_std for t in targets], axis=0), axis=0).astype(np.float32)
+    bnd = np.mean(np.stack([t.band_db for t in targets], axis=0), axis=0).astype(np.float32)
+    return TargetCache(
+        utt_id=base.utt_id,
+        text=base.text,
+        sr=base.sr,
+        wav_norm_24k=base.wav_norm_24k,
+        wav_16k_raw=base.wav_16k_raw,
+        wav_16k_cm=base.wav_16k_cm,
+        sv_emb_raw=sv_raw if sv_raw is not None else base.sv_emb_raw,
+        sv_emb_cm=sv_cm if sv_cm is not None else base.sv_emb_cm,
+        mel_db=base.mel_db,
+        mel_mean=mel_m,
+        mel_std=mel_s,
+        stft_mags=base.stft_mags,
+        band_db=bnd,
+        praat=base.praat,
+        wavlm_l13=base.wavlm_l13,
+        wavlm_l57=base.wavlm_l57,
+        ecapa2_emb_raw=ec2_raw,
+        ecapa2_emb_cm=ec2_cm,
+        gpu_src_stats=base.gpu_src_stats,
+        lpc_env_db=base.lpc_env_db,
+    )
+
+
+def _split_long_audio_chunks(x_clean: np.ndarray, sr: int = 48000, chunk_sec: float = 5.0, max_chunks: int = 4) -> list[np.ndarray]:
+    """Split a long continuous clip (>8.5 s) into 2–4 clean segments for variance-reduced embedding pooling."""
+    dur = len(x_clean) / float(sr)
+    if dur < 8.5:
+        return [x_clean]
+    n_chunks = min(max_chunks, max(2, int(round(dur / chunk_sec))))
+    step = len(x_clean) // n_chunks
+    out: list[np.ndarray] = []
+    for i in range(n_chunks):
+        s0 = i * step
+        s1 = len(x_clean) if i == n_chunks - 1 else (i + 1) * step
+        seg = x_clean[s0:s1]
+        if len(seg) >= int(1.5 * sr):
+            out.append(active_rms_normalize(seg, sr))
+    return out or [x_clean]
+
+
+_PROSODY_DYN_KEYS = frozenset({
+    "vowelDurScale", "articSpeed", "breathSpan", "f0Gain", "f0Decl",
+})
+
+
 def wild_clone_voice(
-    raw_wav_path: Path,
+    raw_wav_path: Path | Sequence[Path],
     loss_engine: ModernTTSLossEngine,
     chimera_bin: Path,
     *,
@@ -1573,16 +1823,48 @@ def wild_clone_voice(
     utmos_scorer: PersistentUTMOS | None = None,
     conformer_path: Path | None = DEFAULT_CONFORMER,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Invert any real/wild audio clip into a pure-physical CHIMERA VoiceProfile.
+    """Invert one or multiple real/wild audio clips into a pure-physical CHIMERA VoiceProfile.
 
-    - `mode="fast"`: Wild preprocessing + analytical anchor + optional wild encoder/surrogate +
-      1 fast real-engine verification batch (8 parallel renders @ 32k) + exact F0 calibration (~2.5-3.5s).
-    - `mode="refine"`: Full multi-round closed-loop CMA-ES across Tract, Glottis/Walls, and Joint
-      Polish on the real CHIMERA engine (~14-24s).
+    - `mode="fast"`: Wild preprocessing + multi-clip/chunk pooling + analytical anchor (VTL, F1-F4,
+      speaking rate, 2D vowel space, phrase-end dynamics) + wild encoder/surrogate + 2-probe parallel
+      real-engine selection (~3-4s).
+    - `mode="refine"`: Full 3-stage closed-loop CMA-ES across 28 physical dims (Tract+Cosine,
+      Glottis/Aspiration/Walls/Baffle, 2D Vowel-Space) + 3-probe disjoint held-out monotonicity guard (~18-24s).
     """
     t0 = time.time()
-    x_raw, sr_raw = load_mono(raw_wav_path)
-    x_act, x_clean, channel = preprocess_wild_audio(x_raw, sr_raw)
+    in_paths: list[Path] = [raw_wav_path] if isinstance(raw_wav_path, (str, Path)) else [Path(p) for p in raw_wav_path]
+    if not in_paths:
+        raise ValueError("No audio clips provided")
+
+    clean_clips: list[np.ndarray] = []
+    channels: list[ChannelProfile] = []
+    per_clip_cap = 24.0 if len(in_paths) == 1 else max(8.0, 30.0 / len(in_paths))
+    for p_in in in_paths:
+        x_raw, sr_raw = load_mono(p_in)
+        _, x_cln, ch_i = preprocess_wild_audio(x_raw, sr_raw, max_sec=per_clip_cap)
+        clean_clips.append(x_cln)
+        channels.append(ch_i)
+
+    # Concatenate preprocessed clips with a 60 ms silence bridge for rich acoustic/vowel-space analysis
+    if len(clean_clips) == 1:
+        x_clean = clean_clips[0]
+        channel = channels[0]
+        embed_segments = _split_long_audio_chunks(x_clean, 48000)
+    else:
+        bridge = np.zeros(int(0.06 * 48000), dtype=np.float64)
+        joined: list[np.ndarray] = []
+        for idx, c in enumerate(clean_clips):
+            if idx > 0:
+                joined.append(bridge)
+            joined.append(c)
+        x_clean = active_rms_normalize(np.concatenate(joined, axis=0), 48000)
+        # Pick the highest-SNR / cleanest channel metadata, merging channel tags if all are colored
+        channel = max(channels, key=lambda c: c.est_snr_db)
+        embed_segments = []
+        for c in clean_clips:
+            embed_segments.extend(_split_long_audio_chunks(c, 48000, chunk_sec=6.0, max_chunks=2))
+        embed_segments = embed_segments[:6]
+
     stats = analyze_wild_acoustics(x_clean, 48000, channel=channel, sex_hint=sex_hint)
     sex = stats.sex
     specs = all_specs(sex, include_f0=True)
@@ -1593,46 +1875,58 @@ def wild_clone_voice(
 
     with tempfile.TemporaryDirectory(prefix="chimera_wild_") as td:
         td_p = Path(td)
-        clean_wav = td_p / "clean_48k.wav"
-        sf.write(str(clean_wav), x_clean.astype(np.float32), 48000)
+        seg_wavs: list[Path] = []
+        for si, seg in enumerate(embed_segments):
+            sw = td_p / f"clean_seg{si}_48k.wav"
+            sf.write(str(sw), seg.astype(np.float32), 48000)
+            seg_wavs.append(sw)
 
         w_enc = wild_enc_path if (wild_enc_path is not None and wild_enc_path.exists()) else DEFAULT_WILD_ENCODER
+
+        def _blend_prosody_from_anchor(u_vec: np.ndarray, u_anc: np.ndarray, sp_list: tuple[Any, ...], w_anc: float = 0.65) -> np.ndarray:
+            u_b = u_vec.copy()
+            u_b[0] = u_anc[0]
+            for idx_k, sp_k in enumerate(sp_list):
+                if sp_k.key in _PROSODY_DYN_KEYS:
+                    u_b[idx_k] = float(np.clip((1.0 - w_anc) * u_b[idx_k] + w_anc * u_anc[idx_k], 0.03, 0.97))
+            return u_b
 
         def _prepare_sex_bundle(cand_sex: str, *, fast_surr: bool = False) -> dict[str, Any]:
             st_s = stats if cand_sex == stats.sex and sex_hint == cand_sex else analyze_wild_acoustics(x_clean, 48000, channel=channel, sex_hint=cand_sex)
             sp_s = all_specs(cand_sex, include_f0=True)
-            u_a, _ = analytical_physical_anchor(st_s, cal, channel=channel, name=name)
-            tgt_s = loss_engine.prepare_target(name, clean_wav, "", sex_hint=cand_sex)
+            u_a, a_info = analytical_physical_anchor(st_s, cal, channel=channel, name=name)
+            tgts_s = [loss_engine.prepare_target(f"{name}_{si}", sw, "", sex_hint=cand_sex) for si, sw in enumerate(seg_wavs)]
+            tgt_pooled = _pool_target_caches(tgts_s)
             u_d = default_u(cand_sex, include_f0=True)
             u_d[0] = u_a[0]
             u_e: np.ndarray | None = None
             if enc_ckpt_path is not None and enc_ckpt_path.exists():
-                pe = predict_profile_from_targets(enc_ckpt_path, [tgt_s], sex_override=cand_sex, name=name)
-                u_e = profile_to_u(pe, cand_sex, include_f0=True)
-                u_e[0] = u_a[0]
+                pe = predict_profile_from_targets(enc_ckpt_path, tgts_s, sex_override=cand_sex, name=name)
+                u_e = _blend_prosody_from_anchor(profile_to_u(pe, cand_sex, include_f0=True), u_a, sp_s, w_anc=0.35)
             u_w: np.ndarray | None = None
             if w_enc.exists():
-                pw = predict_profile_from_targets(w_enc, [tgt_s], sex_override=cand_sex, name=name)
-                u_w = profile_to_u(pw, cand_sex, include_f0=True)
-                u_w[0] = u_a[0]
+                pw = predict_profile_from_targets(w_enc, tgts_s, sex_override=cand_sex, name=name)
+                u_w = _blend_prosody_from_anchor(profile_to_u(pw, cand_sex, include_f0=True), u_a, sp_s, w_anc=0.35)
             u_sr: np.ndarray | None = None
             s_dg: dict[str, float] = {}
             if surr_ckpt_path is not None and surr_ckpt_path.exists():
-                u_sr, s_dg = wild_surrogate_optimize(
+                # Keep surrogate steps moderate (95-110) so refine never starts from a surrogate-overfit seed!
+                u_sr_raw, s_dg = wild_surrogate_optimize(
                     surr_ckpt_path,
-                    [tgt_s],
+                    tgts_s,
                     u_a,
                     st_s,
                     channel,
                     enc_ckpt_path=enc_ckpt_path,
                     wild_enc_path=w_enc if w_enc.exists() else None,
-                    steps=90 if (fast_surr or mode == "fast") else 180,
-                    n_restarts=4 if (fast_surr or mode == "fast") else 7,
+                    steps=85 if fast_surr else 95,
+                    n_restarts=4 if fast_surr else 5,
                 )
+                u_sr = _blend_prosody_from_anchor(u_sr_raw, u_a, sp_s, w_anc=0.30)
             acc = float(np.clip(0.22 * (0.4 + 0.6 * (st_s.f0_iqr_st / max(float(cal[cand_sex]["base_stats"]["f0_iqr_st"]), 1.5))), 0.13, 0.35))
             return {
-                "sex": cand_sex, "stats": st_s, "specs": sp_s, "target": tgt_s,
-                "u_def": u_d, "u_anc": u_a, "u_enc": u_e, "u_wild": u_w,
+                "sex": cand_sex, "stats": st_s, "specs": sp_s, "target": tgt_pooled, "targets": tgts_s,
+                "u_def": u_d, "u_anc": u_a, "anc_info": a_info, "u_enc": u_e, "u_wild": u_w,
                 "u_surr": u_sr, "surr_diag": s_dg, "accent": acc,
             }
 
@@ -1658,7 +1952,7 @@ def wild_clone_voice(
                 sdir = td_p / "amb_sex"
                 sdir.mkdir(parents=True, exist_ok=True)
                 sjobs: list[dict[str, Any]] = []
-                b_map: dict[str, tuple[dict[str, Any], list[Path]]] = {}
+                b_map: dict[str, tuple[dict[str, Any], list[Path], list[np.ndarray]]] = {}
                 for bn in (bundle, other_bundle):
                     bsx = bn["sex"]
                     cands_b = [bn["u_anc"]]
@@ -1717,13 +2011,6 @@ def wild_clone_voice(
                 shutil.rmtree(sdir, ignore_errors=True)
                 winner_sex = max(sex_best_obj, key=lambda k: sex_best_obj[k])
                 bundle = other_bundle if winner_sex == other_sex else bundle
-                if mode == "refine" and surr_ckpt_path is not None and surr_ckpt_path.exists():
-                    # Refine surrogate on verified winning sex (fast keeps same 90-step budget as amb_sex for determinism & speed)
-                    bundle["u_surr"], bundle["surr_diag"] = wild_surrogate_optimize(
-                        surr_ckpt_path, [bundle["target"]], bundle["u_anc"], bundle["stats"], channel,
-                        enc_ckpt_path=enc_ckpt_path, wild_enc_path=w_enc if w_enc.exists() else None,
-                        steps=180, n_restarts=7,
-                    )
 
             sex = bundle["sex"]
             stats = bundle["stats"]
@@ -1732,17 +2019,19 @@ def wild_clone_voice(
             target = bundle["target"]
             u_def = bundle["u_def"]
             u_anchor = bundle["u_anc"]
+            anc_info = bundle["anc_info"]
             u_enc = bundle["u_enc"]
             u_wild_enc = bundle["u_wild"]
             u_surr = bundle["u_surr"]
             surr_diag = bundle["surr_diag"]
             accent_est = bundle["accent"]
 
-            probes = list(REFINE_PROBES) if mode == "refine" else [FAST_PROBE_TEXT]
+            # Use 2 phonetically balanced probes in BOTH fast & refine to cut single-sentence embedding noise in half
+            probes = list(REFINE_PROBES)
             plan_specs = [{"id": f"wild_{sex}_p{pi}", "text": txt, "body": sex, "tail": 0.12} for pi, txt in enumerate(probes)]
             daemon.plan(plan_specs)
 
-            # Seed bank (always include stock baseline as candidate 0 for contrastive reference!)
+            # Seed bank (candidate 0 = stock baseline at target F0 for adaptive UTMOS floor!)
             seed_bank: list[np.ndarray] = [u_def.copy(), u_anchor.copy()]
             if u_enc is not None:
                 seed_bank.append(u_enc.copy())
@@ -1753,7 +2042,6 @@ def wild_clone_voice(
                 seed_bank.append(u_surr.copy())
                 seed_bank.append(0.35 * u_def + 0.65 * u_surr)
                 seed_bank.append(0.50 * u_anchor + 0.50 * u_surr)
-                # Tract from analytical anchor + source from surrogate, and vice versa
                 u_a_s = u_anchor.copy()
                 u_s_a = u_surr.copy()
                 for i, s in enumerate(specs):
@@ -1763,7 +2051,40 @@ def wild_clone_voice(
                         u_a_s[i] = u_surr[i]
                 seed_bank.append(u_a_s)
                 seed_bank.append(u_s_a)
-            # Add two explicit VTL spread probes around u_anchor to avoid local minimum
+
+            # Targeted extreme-voice physical seeds (deep/pressed baritones & high/crisp sopranos)
+            if (sex == "male" and (stats.f0_med < 105.0 or stats.hnr_mean < 9.5 or stats.h1h2_star < -2.5)):
+                u_deep = (0.5 * u_anchor + 0.5 * (u_surr if u_surr is not None else u_anchor)).copy()
+                for k_set, val_set in (
+                    ("pharynxScale", min(1.15, float(specs[key_to_i["pharynxScale"]].decode(u_deep[key_to_i["pharynxScale"]])) * 1.05)),
+                    ("larynxOffset", 0.14),
+                    ("oqDelta", -0.055),
+                    ("tension", 0.62),
+                    ("skew2", 0.73),
+                    ("openSkew", 1.06),
+                    ("openAspiration", 0.72),
+                    ("lipBaffle", 0.92),
+                    ("pharynxWallR", 0.82),
+                    ("oralWallR", 0.85),
+                ):
+                    if k_set in key_to_i:
+                        u_deep[key_to_i[k_set]] = specs[key_to_i[k_set]].encode(val_set)
+                seed_bank.append(u_deep)
+            elif (sex == "female" and (stats.f0_med > 215.0 or stats.vtl_cm < 14.3)):
+                u_high = (0.5 * u_anchor + 0.5 * (u_surr if u_surr is not None else u_anchor)).copy()
+                for k_set, val_set in (
+                    ("oralScale", max(0.89, float(specs[key_to_i["oralScale"]].decode(u_high[key_to_i["oralScale"]])) * 0.96)),
+                    ("epilarynx", 0.54),
+                    ("oqDelta", -0.02),
+                    ("openSkew", 1.24),
+                    ("lipBaffle", 0.92),
+                    ("sheenScale", 0.88),
+                ):
+                    if k_set in key_to_i:
+                        u_high[key_to_i[k_set]] = specs[key_to_i[k_set]].encode(val_set)
+                seed_bank.append(u_high)
+
+            # Two explicit VTL spread probes around u_anchor to avoid local minimum
             for dv in (-0.12, +0.12):
                 uv = u_anchor.copy()
                 for tk in ("pharynxScale", "oralScale"):
@@ -1771,13 +2092,24 @@ def wild_clone_voice(
                     uv[ti] = float(np.clip(uv[ti] + dv, 0.03, 0.97))
                 seed_bank.append(uv)
 
-            def _eval_u_batch(u_list: list[np.ndarray], round_tag: str, stock_sv=None, stock_ec2=None) -> tuple[list[dict[str, Any]], np.ndarray | None, np.ndarray | None]:
+            # Unlock higher openAspiration strictly for genuinely low-HNR / breathy / deep-pressed voices
+            allow_high_asp = bool(stats.hnr_mean < 9.5 or (sex == "male" and stats.f0_med < 98.0 and stats.h1h2_star < -2.0))
+
+            stock_utmos_ref: float | None = None
+
+            def _eval_u_batch(
+                u_list: list[np.ndarray],
+                round_tag: str,
+                stock_sv=None,
+                stock_ec2=None,
+                s_utm: float | None = None,
+            ) -> tuple[list[dict[str, Any]], np.ndarray | None, np.ndarray | None]:
                 rdir = td_p / round_tag
                 rdir.mkdir(parents=True, exist_ok=True)
                 jobs = []
                 wav_lists: list[list[Path]] = []
                 for ci, u_v in enumerate(u_list):
-                    prof = _u_to_safe_profile(u_v, sex, accent=accent_est, name=name)
+                    prof = _u_to_safe_profile(u_v, sex, accent=accent_est, name=name, allow_high_asp=allow_high_asp)
                     c_wavs = []
                     for pi in range(len(probes)):
                         stem = f"c{ci:02d}_p{pi}"
@@ -1790,8 +2122,8 @@ def wild_clone_voice(
                     utmos_scorer=utmos_scorer,
                     stock_sv_emb=stock_sv,
                     stock_ec2_emb=stock_ec2,
+                    stock_utmos=s_utm,
                 )
-                # Extract stock baseline embeddings on round 0 (candidate 0 = u_def)
                 s_sv = s_ec2 = None
                 if round_tag == "r0" and wav_lists[0][0].exists():
                     _, w16_cm, l16, _, _ = loss_engine._prep_batch_gpu([p for p in wav_lists[0] if p.exists()])
@@ -1807,31 +2139,47 @@ def wild_clone_voice(
                 return scores, s_sv, s_ec2
 
             r0_scores, stock_sv, stock_ec2 = _eval_u_batch(seed_bank, "r0")
-            # Ignore candidate 0 (stock baseline) when picking winner unless everything else failed
+            stock_utmos_ref = float(r0_scores[0].get("utmos", 3.75)) if r0_scores and r0_scores[0].get("utmos", 0) > 2.5 else None
+            # Re-score r0 loss consistently with measured stock_utmos_ref when stock_utmos_ref is low (e.g. soprano >220 Hz)
+            if stock_utmos_ref is not None and stock_utmos_ref < 3.72:
+                base_fl = min(3.80, max(3.22, stock_utmos_ref - 0.12))
+                for sc_i in r0_scores:
+                    u_cur = float(sc_i.get("utmos", 3.8))
+                    old_fl = 3.70 if (stats.hnr_mean < 9.0 or stats.f0_med > 220.0 or stats.f0_med < 95.0) else 3.78
+                    old_drop = max(0.0, old_fl - u_cur)
+                    new_drop = max(0.0, base_fl - u_cur)
+                    sc_i["loss"] = float(sc_i["loss"] - (4.8 * old_drop + 20.0 * old_drop ** 2) + (4.8 * new_drop + 20.0 * new_drop ** 2))
+
             cand_indices = list(range(1, len(seed_bank)))
             best_i = min(cand_indices, key=lambda idx: r0_scores[idx]["loss"])
             best_u = seed_bank[best_i].copy()
             best_sc = r0_scores[best_i]
 
             if mode == "refine":
-                # Well-conditioned 8D Macro-Tract + 8D Clean-Source CMA-ES (pop=10 vs 8 dims so covariance adapts cleanly)
+                # 3 focused, fast CMA-ES stages across 26 high-impact physical dimensions (~18-24s):
                 tract_sub = [
                     "pharynxScale", "oralScale", "larynxOffset", "epilarynx",
-                    "pharynxAreaScale", "oralAreaScale", "lipAreaScale", "fossaScale",
+                    "pharynxAreaScale", "oralAreaScale", "tractCos1", "tractCos2", "tractCos3", "tractCos4",
                 ]
                 src_sub = [
-                    "oqDelta", "tension", "skew2", "openSkew",
-                    "brightness", "breathiness", "sheenScale", "lipBaffle",
+                    "oqDelta", "tension", "skew2", "openSkew", "openAspiration",
+                    "brightness", "sheenScale", "lipBaffle", "lipRadiation", "oralWallR",
+                ]
+                vowel_sub = [
+                    "vowelTbXx", "vowelTbYy", "vowelTbXShift", "vowelTbYShift",
+                    "vowelSpace", "pharynxWallR", "fossaScale", "tractCos5",
                 ]
 
                 r0_u = best_u.copy()
+                stage_snapshots: list[np.ndarray] = [r0_u.copy()]
                 z_cur = u_to_z(best_u)
                 for stage_tag, sub_keys, n_gens, pop, sig0 in [
-                    ("r_tract", tract_sub, 2, 10, 0.50),
-                    ("r_src", src_sub, 2, 10, 0.45),
+                    ("r_tract", tract_sub, 2, 10, 0.36),
+                    ("r_src", src_sub, 2, 10, 0.34),
+                    ("r_vowel", vowel_sub, 2, 10, 0.32),
                 ]:
                     sub_idx = [key_to_i[k] for k in sub_keys if k in key_to_i]
-                    es = CMAES(z_cur[sub_idx], sigma0=sig0, popsize=pop, seed=101 + len(sub_idx))
+                    es = CMAES(z_cur[sub_idx], sigma0=sig0, popsize=pop, seed=101 + len(sub_idx) + n_gens)
                     for gi in range(n_gens):
                         xs = es.ask()
                         u_cands: list[np.ndarray] = []
@@ -1839,7 +2187,10 @@ def wild_clone_voice(
                             z_try = z_cur.copy()
                             z_try[sub_idx] = np.clip(x_row, -3.4, 3.4)
                             u_cands.append(z_to_u(z_try))
-                        scs, _, _ = _eval_u_batch(u_cands, f"{stage_tag}_g{gi}", stock_sv=stock_sv, stock_ec2=stock_ec2)
+                        scs, _, _ = _eval_u_batch(
+                            u_cands, f"{stage_tag}_g{gi}",
+                            stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                        )
                         losses = np.array([s["loss"] for s in scs], dtype=np.float64)
                         es.tell(xs, losses)
                         g_best_i = int(np.argmin(losses))
@@ -1847,17 +2198,26 @@ def wild_clone_voice(
                             best_sc = scs[g_best_i]
                             best_u = u_cands[g_best_i].copy()
                             z_cur = u_to_z(best_u)
+                    stage_snapshots.append(best_u.copy())
 
-                # Held-out generalization guard across 2 fresh validation sentences: guarantees refine >= fast
+                # Disjoint 3-sentence held-out verification with STRICT similarity monotonicity guard:
                 val_plans = [{"id": f"val_{sex}_{vi}", "text": txt, "body": sex, "tail": 0.12} for vi, txt in enumerate(FINAL_VERIFY_PROBES)]
                 daemon.plan(val_plans)
-                val_cands = [r0_u, best_u, 0.70 * best_u + 0.30 * r0_u, 0.45 * best_u + 0.55 * r0_u]
+                val_cands = [
+                    u_def,
+                    r0_u,
+                    stage_snapshots[1],
+                    stage_snapshots[2],
+                    best_u,
+                    0.70 * best_u + 0.30 * r0_u,
+                    0.45 * best_u + 0.55 * r0_u,
+                ]
                 vdir = td_p / "r_val"
                 vdir.mkdir(parents=True, exist_ok=True)
                 vjobs = []
                 vwavs: list[list[Path]] = []
                 for vi, uv in enumerate(val_cands):
-                    prof_v = _u_to_safe_profile(uv, sex, accent=accent_est, name=name)
+                    prof_v = _u_to_safe_profile(uv, sex, accent=accent_est, name=name, allow_high_asp=allow_high_asp)
                     vp = []
                     for pi in range(len(FINAL_VERIFY_PROBES)):
                         st_v = f"v{vi}_p{pi}"
@@ -1872,13 +2232,30 @@ def wild_clone_voice(
                     channel,
                     loss_engine,
                     utmos_scorer=utmos_scorer,
-                    utmos_floor_offset=-0.24,
-                    ec2_w=9.2,
-                    sv_w=4.2,
-                    fmt_scale=0.55,
+                    stock_utmos=stock_utmos_ref,
+                    ec2_w=12.0,
+                    sv_w=4.8,
+                    fmt_scale=0.15,
+                    lpc_w=0.12,
                 )
                 shutil.rmtree(vdir, ignore_errors=True)
-                best_vi = min(range(len(val_cands)), key=lambda i: vscs[i]["loss"])
+                val_stock_utm = float(vscs[0].get("utmos", stock_utmos_ref or 3.70))
+                val_floor = min(3.78, max(3.18, val_stock_utm - 0.14))
+
+                def _val_rank(sc_v: dict[str, Any]) -> tuple[float, float]:
+                    sim = 0.72 * float(sc_v["ec2_eff"]) + 0.28 * float(sc_v["sv_eff"])
+                    u_d = max(0.0, val_floor - float(sc_v.get("utmos", val_floor)))
+                    obj = 12.0 * (1.0 - float(sc_v["ec2_eff"])) + 4.8 * (1.0 - float(sc_v["sv_eff"])) + 0.12 * float(sc_v.get("lpc_notilt_err", 0.0)) + 5.0 * u_d + 22.0 * (u_d ** 2)
+                    return obj, sim
+
+                r0_obj, r0_sim = _val_rank(vscs[1])
+                best_vi = 1
+                best_v_obj = r0_obj
+                for ci_v in range(2, len(val_cands)):
+                    c_obj, c_sim = _val_rank(vscs[ci_v])
+                    if c_obj < best_v_obj and c_sim >= r0_sim - 0.004:
+                        best_v_obj = c_obj
+                        best_vi = ci_v
                 best_u = val_cands[best_vi].copy()
                 best_sc = vscs[best_vi]
 
@@ -1891,10 +2268,10 @@ def wild_clone_voice(
                     corr = float(np.clip(ratio, 0.92, 1.08))
                     new_f0 = float(np.clip(cur_f0_hz * corr, specs[0].lo, specs[0].hi))
                     best_u[0] = specs[0].encode(new_f0)
-                    sc_fin, _, _ = _eval_u_batch([best_u], "r_f0cal", stock_sv=stock_sv, stock_ec2=stock_ec2)
+                    sc_fin, _, _ = _eval_u_batch([best_u], "r_f0cal", stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref)
                     best_sc = sc_fin[0]
 
-            prof_final = _u_to_safe_profile(best_u, sex, accent=accent_est, name=name)
+            prof_final = _u_to_safe_profile(best_u, sex, accent=accent_est, name=name, allow_high_asp=allow_high_asp)
             bs = cal[sex]["base_stats"]
             diag_out = {
                 "sex": sex,
@@ -1902,10 +2279,15 @@ def wild_clone_voice(
                 "f0MedHz": stats.f0_med,
                 "f0Hz": prof_final.get("f0Hz"),
                 "f0IqrSt": stats.f0_iqr_st,
+                "speakingRate": anc_info.get("speakingRate", 0.86),
+                "sylRate": stats.syl_rate,
+                "clipCount": len(in_paths),
                 "vtlCm": best_sc.get("vtl_cm", stats.vtl_cm),
                 "vtlScale": round(float(best_sc.get("vtl_cm", stats.vtl_cm)) / max(bs["vtl_cm"], 10.0), 3),
                 "pharynxScale": prof_final.get("pharynxScale"),
                 "oralScale": prof_final.get("oralScale"),
+                "vowelSpace": prof_final.get("vowelSpace"),
+                "vowelDurScale": prof_final.get("vowelDurScale"),
                 "f1Hz": best_sc.get("f1_med", stats.f1_med),
                 "f2Hz": best_sc.get("f2_med", stats.f2_med),
                 "f3Hz": best_sc.get("f3_med", stats.f3_med),
