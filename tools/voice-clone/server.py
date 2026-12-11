@@ -207,10 +207,10 @@ class VoiceCloneServerEngine:
                 self.loss_engine = ModernTTSLossEngine(load_wavlm_layers=False)
             conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
             if CHIMERA_BIN.exists() and self.daemon is None:
-                n_jobs = min(12, max(4, _effective_cpus()))
-                print(f"[VoiceClone Server] Warming Wave 3.2b anchor & PersistentRenderDaemon(jobs={n_jobs})...", flush=True)
+                n_jobs = min(14, max(4, _effective_cpus()))
+                print(f"[VoiceClone Server] Warming Wave 3.2b anchor & PersistentRenderDaemon(jobs={n_jobs}, fs=24000)...", flush=True)
                 measure_or_load_chimera_calibration(CHIMERA_BIN, conf_p)
-                self.daemon = PersistentRenderDaemon(CHIMERA_BIN, num_jobs=n_jobs, fs=32000, conformer_path=conf_p)
+                self.daemon = PersistentRenderDaemon(CHIMERA_BIN, num_jobs=n_jobs, fs=24000, conformer_path=conf_p)
             if self.utmos_scorer is None:
                 try:
                     self.utmos_scorer = PersistentUTMOS()
@@ -357,6 +357,7 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "encoder": engine.enc_path.name if engine.enc_path else None,
                     "wildEncoder": engine.wild_enc_path.name if engine.wild_enc_path else None,
                     "surrogate": engine.surr_path.name if engine.surr_path else None,
+                    "surrogateV10": "surrogate_v10_bm.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v10_bm.pt").exists() else None,
                     "hasRefine": CHIMERA_BIN.exists(),
                 })
             else:

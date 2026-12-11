@@ -236,7 +236,7 @@ def main() -> None:
     loss_eng = ModernTTSLossEngine(load_wavlm_layers=False)
     utmos_d = PersistentUTMOS()
     conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
-    daemon_32 = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=32000, conformer_path=conf_p)
+    daemon_32 = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=24000, conformer_path=conf_p)
     daemon_48 = PersistentRenderDaemon(args.chimera_bin, num_jobs=args.jobs, fs=48000, conformer_path=conf_p)
 
     v8_enc = REPO_ROOT / "out/hill/voice-clone-v8/encoder_v8.pt"
