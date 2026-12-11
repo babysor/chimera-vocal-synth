@@ -228,7 +228,7 @@ class VoiceCloneServerEngine:
         self,
         clips: list[tuple[bytes, str]] | bytes,
         filename: str = "voice.wav",
-        mode: str = "fast",
+        mode: str = "refine",
         sex: str = "auto",
         name: str = "",
     ) -> dict[str, Any]:
@@ -243,7 +243,7 @@ class VoiceCloneServerEngine:
         first_fn = clip_list[0][1]
         clean_stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff ]+", "", (name or Path(first_fn).stem)).strip()[:28] or "Custom"
         sex_hint = sex if sex in ("male", "female") else None
-        mode_norm = "refine" if mode == "refine" else "fast"
+        mode_norm = "fast" if mode == "fast" else "refine"
         conf_p = DEFAULT_CONFORMER if DEFAULT_CONFORMER.exists() else None
 
         with tempfile.TemporaryDirectory(prefix="chimera_gui_clone_") as td:
@@ -403,13 +403,13 @@ def make_handler(engine: VoiceCloneServerEngine):
                             b64 = b64.split(",", 1)[1]
                         if b64:
                             clips_payload.append((base64.b64decode(b64), str(req.get("filename", "voice.wav"))))
-                    mode = str(req.get("mode", "fast"))
+                    mode = str(req.get("mode", "refine"))
                     sex = str(req.get("sex", "auto"))
                     name = str(req.get("name", ""))
                 else:
                     if raw:
                         clips_payload.append((raw, qs.get("filename", ["voice.wav"])[0]))
-                    mode = qs.get("mode", ["fast"])[0]
+                    mode = qs.get("mode", ["refine"])[0]
                     sex = qs.get("sex", ["auto"])[0]
                     name = qs.get("name", [""])[0]
 

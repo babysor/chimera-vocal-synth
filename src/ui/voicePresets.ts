@@ -558,6 +558,17 @@ export function formatCloneDiagnostics(
   } else if (typeof d.f1Hz === "number" && typeof d.f2Hz === "number" && typeof d.f3Hz === "number") {
     parts.push(`F1-3 ${Math.round(d.f1Hz)}/${Math.round(d.f2Hz)}/${Math.round(d.f3Hz)} Hz`);
   }
+  if (typeof p.base === "object" && p.base !== null) {
+    const fw = typeof p.base.female === "number" ? p.base.female : 0;
+    const cw = typeof p.base.child === "number" ? p.base.child : 0;
+    const mParts = [`F=${fw.toFixed(2)}`];
+    if (cw > 0.01) mParts.push(`C=${cw.toFixed(2)}`);
+    parts.push(`Mix ${mParts.join("/")}`);
+  }
+  if (p.phoneShift && typeof p.phoneShift === "object") {
+    const nPs = Object.keys(p.phoneShift).length;
+    if (nPs > 0) parts.push(`PS ${nPs}`);
+  }
   if (typeof p.oqDelta === "number" && Number.isFinite(p.oqDelta)) {
     parts.push(`OQ ${p.oqDelta >= 0 ? "+" : ""}${p.oqDelta.toFixed(2)}`);
   }
@@ -608,14 +619,14 @@ export async function cloneVoiceFromClips(
       ? {
           audioBase64: encoded[0].audioBase64,
           filename: opts.filename ?? encoded[0].filename,
-          mode: opts.mode ?? "fast",
+          mode: opts.mode ?? "refine",
           sex: opts.sex ?? "auto",
           name: opts.name ?? "",
         }
       : {
           clips: encoded,
           filename: opts.filename ?? encoded[0].filename,
-          mode: opts.mode ?? "fast",
+          mode: opts.mode ?? "refine",
           sex: opts.sex ?? "auto",
           name: opts.name ?? "",
         };
@@ -661,7 +672,7 @@ export async function cloneVoiceFromClips(
     durationSec: Number(data.durationSec ?? 0),
     elapsedSec: Number(data.elapsedSec ?? 0),
     clipCount: Number(data.clipCount ?? encoded.length),
-    mode: String(data.mode ?? opts.mode ?? "fast"),
+    mode: String(data.mode ?? opts.mode ?? "refine"),
     diag,
   };
 }
