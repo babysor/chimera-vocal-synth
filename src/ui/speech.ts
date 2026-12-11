@@ -4,8 +4,8 @@
  */
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
-import type { BodyMix, Intonation, SpeechTuning } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
+import type { BodyMix, Intonation, SpeechTuning, VoiceProfile } from "../wasm/types.ts";
+import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planJapaneseWithProsodyJa, planMandarinWithProsodyZh, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
@@ -223,20 +223,28 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
 
 export function speakPhrases(
   phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
-  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning; preplanned?: Plan },
+  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; spokenVoice?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning; preplanned?: Plan; profilePatch?: Partial<VoiceProfile> },
 ): SpokenPlan {
   const st = useSpeech.getState();
   const useSpoken = o.englishSpeech === true && st.spokenProfile;
+  const useSpokenVoice = o.spokenVoice !== undefined ? (o.spokenVoice && st.spokenProfile) : useSpoken;
   const applyWordTuning = useSpoken && !o.ipaInput;
-  engine.setSpokenEnglish(useSpoken);
+  engine.setSpokenEnglish(useSpokenVoice);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let profileExtras = {};
   if (st.voicePresetId !== "default") {
     const preset = voicePresetById(st.voicePresetId);
     if (preset) {
-      engine.setVoiceProfile?.(preset.profile);
+      if (o.profilePatch) engine.clearVoiceProfile?.();
+      engine.setVoiceProfile?.(o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile);
       if (applyWordTuning) profileExtras = profilePlanExtras(preset.profile);
+    } else if (o.profilePatch) {
+      engine.clearVoiceProfile?.();
+      engine.setVoiceProfile?.(o.profilePatch);
     } else engine.clearVoiceProfile?.();
+  } else if (o.profilePatch) {
+    engine.clearVoiceProfile?.();
+    engine.setVoiceProfile?.(o.profilePatch);
   } else {
     engine.clearVoiceProfile?.();
   }
@@ -265,6 +273,14 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
   const chinese = !o.ipa && !japanese && (o.lang === "zh" || hasHan(text));
   if (o.ipa) phrases = ipaToPhrases(text);
   else if (japanese) {
+    const st = useSpeech.getState();
+    if (st.spokenProfile) {
+      const jaRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
+      const pja = await planJapaneseWithProsodyJa(text, { ...o, englishSpeech: false, rate: jaRate, t0: 0 });
+      if (pja) {
+        return speakPhrases(pja.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pja.plan });
+      }
+    }
     try {
       await jaSeg.load();
     } catch {
@@ -287,6 +303,14 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
         await g2p.load();
       } catch {
         // an English word in the line still falls through to letter-to-sound
+      }
+    }
+    const st = useSpeech.getState();
+    if (st.spokenProfile) {
+      const zhRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
+      const pzh = await planMandarinWithProsodyZh(text, { ...o, englishSpeech: false, rate: zhRate, t0: 0 });
+      if (pzh) {
+        return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pzh.plan, profilePatch: pzh.profilePatch });
       }
     }
     phrases = mandarinPhrases(text, o.f0);

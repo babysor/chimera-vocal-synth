@@ -91,7 +91,7 @@ function htmlRoutingPlugin(): Plugin {
               `main{max-width:520px;padding:28px 32px;border:1px solid #1e2836;background:#0c1118;border-radius:6px}` +
               `h1{margin:0 0 8px;font-size:16px;color:#ff6b72}code{color:#8be9fd}a{color:#7ee787;text-decoration:none}a:hover{text-decoration:underline}</style></head>` +
               `<body><main><h1>404 · HTML Not Found</h1><p>Requested page <code>${safePath}</code> does not exist on disk.</p>` +
-              `<p><a href="/">← Back to MYOCODE Studio</a></p></main></body></html>`,
+              `<p><a href="/">← Back to Universal Throat Studio</a></p></main></body></html>`,
           );
           return;
         }
@@ -138,10 +138,37 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
       },
+      "/api/prosody-zh": {
+        target: "http://127.0.0.1:8768",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-zh/, ""),
+      },
+      "/api/prosody-ja": {
+        target: "http://127.0.0.1:8769",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-ja/, ""),
+      },
       "/api/voice-clone": {
         target: "http://127.0.0.1:8767",
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/voice-clone/, ""),
+      },
+      "/v1": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+      },
+      "/api/health": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+        rewrite: () => "/health",
+      },
+      "/docs": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+      },
+      "/openapi.json": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
       },
     },
   },
@@ -156,10 +183,37 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/prosody-g384/, ""),
       },
+      "/api/prosody-zh": {
+        target: "http://127.0.0.1:8768",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-zh/, ""),
+      },
+      "/api/prosody-ja": {
+        target: "http://127.0.0.1:8769",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/api\/prosody-ja/, ""),
+      },
       "/api/voice-clone": {
         target: "http://127.0.0.1:8767",
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/api\/voice-clone/, ""),
+      },
+      "/v1": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+      },
+      "/api/health": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+        rewrite: () => "/health",
+      },
+      "/docs": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
+      },
+      "/openapi.json": {
+        target: "http://127.0.0.1:8780",
+        changeOrigin: true,
       },
     },
   },

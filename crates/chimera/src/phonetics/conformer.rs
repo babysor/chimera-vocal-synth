@@ -1208,10 +1208,10 @@ impl ConformerModel {
                             m0[j] = 0.5 * (v0[j] + v1[j]);
                             m1[j] = 0.5 * (v1[j] + v2[j]);
                         }
-                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1 });
-                        ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2 });
+                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1, ..Default::default() });
+                        ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2, ..Default::default() });
                     } else {
-                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2 });
+                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2, ..Default::default() });
                     }
                 }
                 si += if s.is_diph { 2 } else { 1 };
@@ -1675,14 +1675,24 @@ fn push_f0_spline_knots(gestures: &mut Vec<Gesture>, knots: &[[f64; 2]], strengt
     }
 }
 
-/// 3-point physically-clamped segment spline for external neural prosody (e.g. G384 7-ch vowels).
-#[derive(Clone, Debug, serde::Deserialize)]
+/// 3-point physically-clamped segment spline for external neural prosody (e.g. G384 7-ch vowels,
+/// Prosody-ZH 12-ch vowel+consonant splines). Optional `*_ext` (`[LipProt, TtX, TtY, TtCurl]`) and
+/// `allow_consonant` default to None/false so existing English G384 payloads stay bit-identical.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSegSpline {
     pub seg_idx: usize,
     pub d_on: [f64; 8],
     pub d_mid: [f64; 8],
     pub d_off: [f64; 8],
+    #[serde(default)]
+    pub d_on_ext: Option<[f64; 4]>,
+    #[serde(default)]
+    pub d_mid_ext: Option<[f64; 4]>,
+    #[serde(default)]
+    pub d_off_ext: Option<[f64; 4]>,
+    #[serde(default)]
+    pub allow_consonant: bool,
 }
 
 /// External neural prosody payload (e.g. from local GPU G384 server) applied directly to a [`Plan`].
@@ -1701,6 +1711,18 @@ pub struct ExternalProsodyOverride {
     pub end_br: Option<f64>,
     #[serde(default)]
     pub has_q: bool,
+    /// Optional scale for unaspirated stop/affricate glottal abduction gestures (e.g. Mandarin tenuis b/d/g).
+    /// Defaults to None so English stays bit-identical.
+    #[serde(default)]
+    pub unaspirated_abd_scale: Option<f64>,
+    /// Optional scale for voiceless fricative/affricate glottal abduction (e.g. calming Mandarin 3.5-8 kHz hiss).
+    /// Defaults to None so English stays bit-identical.
+    #[serde(default)]
+    pub fric_abd_scale: Option<f64>,
+    /// Optional per-syllable breath modulation spans `[t0, t1, target_breath]` replacing uniform `stress-breath`.
+    /// Defaults to None so English stays bit-identical.
+    #[serde(default)]
+    pub breath_spans: Option<Vec<[f64; 3]>>,
 }
 
 /// Monotonic continuous piecewise-linear time warp of a [`Plan`] from per-segment duration multipliers.
@@ -1813,6 +1835,12 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
             (ArticKey::Epilarynx, 0.0, 1.0),
             (ArticKey::Velum, 0.0, 0.45),
         ];
+        let ext_keys = [
+            (ArticKey::LipProt, 0.0, 1.4),
+            (ArticKey::TtX, 4.5, 7.2),
+            (ArticKey::TtY, 5.0, 10.2),
+            (ArticKey::TtCurl, 0.0, 1.0),
+        ];
         let mut used = vec![false; plan.gestures.len()];
         let mut new_gs: Vec<Gesture> = Vec::new();
         for sp in ssplines {
@@ -1825,7 +1853,7 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
             let sipa = seg.ipa.as_str();
             let gi = plan.gestures.iter().enumerate().position(|(k, g)| {
                 !used[k]
-                    && g.strength <= 3.0
+                    && (sp.allow_consonant || g.strength <= 3.0)
                     && g.label_str() == sipa
                     && (g.t1 - st1).abs() < 0.04
                     && (g.t0 - st0).abs() < 0.08
@@ -1840,15 +1868,23 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
             let a0 = g.t0;
             let t_end = g.t1.max(a0 + 0.012);
             let dur = t_end - a0;
-            let build_tgt = |ds: [f64; 8]| {
+            let build_tgt = |ds: [f64; 8], ext: Option<[f64; 4]>| {
                 let mut tg = g.targets;
                 for (j, &(ak, lo, hi)) in skeys.iter().enumerate() {
                     if ds[j].abs() > 1e-6 {
                         let base_v = tg.get(ak).unwrap_or_else(|| NEUTRAL.get(ak));
-                        if ak == ArticKey::Velum && base_v >= 0.25 {
+                        if !sp.allow_consonant && ak == ArticKey::Velum && base_v >= 0.25 {
                             continue;
                         }
                         tg.set(ak, (base_v + ds[j]).clamp(lo, hi));
+                    }
+                }
+                if let Some(ex) = ext {
+                    for (j, &(ak, lo, hi)) in ext_keys.iter().enumerate() {
+                        if ex[j].abs() > 1e-6 {
+                            let base_v = tg.get(ak).unwrap_or_else(|| NEUTRAL.get(ak));
+                            tg.set(ak, (base_v + ex[j]).clamp(lo, hi));
+                        }
                     }
                 }
                 tg
@@ -1857,9 +1893,9 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
             let t_mid = a0 + 0.50 * dur;
             let t_off0 = a0 + 0.90 * dur;
             let r_mid = 0.40 * dur;
-            let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on)).label(g.label_str());
-            let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid)).label(g.label_str());
-            let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off)).label(g.label_str());
+            let mut g1 = Gesture::new(a0, t_on1, g.ramp_in, r_mid, g.strength, build_tgt(sp.d_on, sp.d_on_ext)).label(g.label_str());
+            let mut g2 = Gesture::new(t_mid, t_mid, r_mid, r_mid, g.strength, build_tgt(sp.d_mid, sp.d_mid_ext)).label(g.label_str());
+            let mut g3 = Gesture::new(t_off0, t_end, r_mid, g.ramp_out, g.strength, build_tgt(sp.d_off, sp.d_off_ext)).label(g.label_str());
             if let Some(spd) = g.speed {
                 g1 = g1.speed(spd);
                 g2 = g2.speed(spd);
@@ -1878,6 +1914,60 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
             }
             kept.extend(new_gs);
             plan.gestures = kept;
+        }
+    }
+    if let Some(abd_sc) = ov.unaspirated_abd_scale {
+        let sc = abd_sc.clamp(0.15, 1.2);
+        // Only attenuate unaspirated STOPS (p/t/k), leaving affricates (ts/tʂ/tɕ) their full frication airflow!
+        let stop_spans: Vec<(f64, f64)> = plan
+            .segments
+            .iter()
+            .filter(|s| matches!(s.ipa.as_str(), "p" | "t" | "k"))
+            .map(|s| (s.t0, s.t1))
+            .collect();
+        for g in plan.gestures.iter_mut() {
+            if g.label_str() == "aspiration" {
+                let is_stop = stop_spans.iter().any(|&(s0, s1)| g.t0 >= s0 - 0.015 && g.t0 <= s1 + 0.015);
+                if is_stop {
+                    if let Some(v) = g.targets.get(ControlKey::ABDUCTION) {
+                        if v <= 0.23 {
+                            g.targets.set(ControlKey::ABDUCTION, v * sc);
+                            g.ramp_out = (g.ramp_out * (0.5 + 0.5 * sc)).max(0.008);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(f_sc) = ov.fric_abd_scale {
+        let sc = f_sc.clamp(0.55, 1.25);
+        let fric_spans: Vec<(f64, f64)> = plan
+            .segments
+            .iter()
+            .filter(|s| matches!(s.ipa.as_str(), "ʂ" | "ɕ" | "s" | "f" | "x" | "h" | "tʂ" | "tɕ" | "ts"))
+            .map(|s| (s.t0, s.t1))
+            .collect();
+        for g in plan.gestures.iter_mut() {
+            if let Some(v) = g.targets.get(ControlKey::ABDUCTION) {
+                let is_fric = fric_spans.iter().any(|&(s0, s1)| g.t0 >= s0 - 0.025 && g.t0 <= s1 + 0.015);
+                if is_fric && v >= 0.24 {
+                    g.targets.set(ControlKey::ABDUCTION, (v * sc).clamp(0.18, 0.50));
+                }
+            }
+        }
+    }
+    if let Some(ref bspans) = ov.breath_spans {
+        if !bspans.is_empty() {
+            plan.gestures.retain(|g| g.label_str() != "stress-breath");
+            for &[t0, t1, val] in bspans {
+                if t1 > t0 + 0.008 && val.is_finite() {
+                    let dur = t1 - t0;
+                    let r = (0.35 * dur).clamp(0.015, 0.040);
+                    let mut tg = Targets::default();
+                    tg.set(ControlKey::BREATH, val.clamp(0.58, 1.45));
+                    plan.gestures.push(Gesture::new(t0, t1, r, r, 1.6, tg).label("stress-breath"));
+                }
+            }
         }
     }
     if let Some(end_br) = ov.end_br {

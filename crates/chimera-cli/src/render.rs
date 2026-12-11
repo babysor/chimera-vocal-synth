@@ -376,6 +376,8 @@ pub struct AlignOverride {
     pub seg_durs: Option<Vec<f64>>,
     /// Optional external neural prosody override (e.g. G384 GPU server) replacing Conformer.
     pub external_override: Option<ExternalProsodyOverride>,
+    /// Optional spoken-voice acoustic profile override (separates `set_spoken_english` acoustics from English planner rules).
+    pub spoken_voice: Option<bool>,
 }
 
 /// Replace all `ControlKey::F0` targets in `gestures` with a smooth piecewise track from `(t, hz)`.
@@ -489,11 +491,12 @@ fn say_phrases_with_profile_and_conformer(
             }
         })
         .collect();
+    let spoken_voice = align.and_then(|a| a.spoken_voice).unwrap_or(english_speech);
     let mut voice = HumanVoice::new(FS, b, 2);
     // The profile (or the constructor, for Turkish and Finnish). A style still overrides
     // breathiness, epilarynx and the noise multipliers afterwards. Singing does not come through here.
-    voice.set_spoken_english(english_speech);
-    let f0 = voice_style(&mut voice, base_f0, english_speech)?;
+    voice.set_spoken_english(spoken_voice);
+    let f0 = voice_style(&mut voice, base_f0, spoken_voice)?;
     if let Some(prof) = profile {
         voice.apply_voice_profile(prof);
     }
@@ -549,20 +552,18 @@ fn say_phrases_with_profile_and_conformer(
             ..Default::default()
         })?,
     );
-    if english_speech {
-        if let Some(ov) = align.and_then(|a| a.external_override.as_ref()) {
-            apply_external_override(&mut plan, ov);
-        } else {
-            apply_conformer_opt(
-                conformer,
-                phrases,
-                &mut plan,
-                mix,
-                f0,
-                clamped_prof.as_ref().and_then(|p| p.end_breath),
-                clamped_prof.as_ref().and_then(|p| p.f0_gain),
-            );
-        }
+    if let Some(ov) = align.and_then(|a| a.external_override.as_ref()) {
+        apply_external_override(&mut plan, ov);
+    } else if english_speech {
+        apply_conformer_opt(
+            conformer,
+            phrases,
+            &mut plan,
+            mix,
+            f0,
+            clamped_prof.as_ref().and_then(|p| p.end_breath),
+            clamped_prof.as_ref().and_then(|p| p.f0_gain),
+        );
     }
     if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
         apply_f0_track(&mut plan.gestures, track);
@@ -668,6 +669,8 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         },
                         _ => None,
                     };
+                    let job_english_speech = job.get("english_speech").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let job_spoken_voice = job.get("spoken_voice").and_then(|v| v.as_bool());
                     let align = AlignOverride {
                         t0: job.get("t0").and_then(|v| v.as_f64()),
                         tail: job.get("tail").and_then(|v| v.as_f64()),
@@ -677,6 +680,7 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         f0_track,
                         seg_durs,
                         external_override: ext_override,
+                        spoken_voice: job_spoken_voice,
                     };
                     let has_align = align.t0.is_some()
                         || align.tail.is_some()
@@ -685,7 +689,8 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         || align.accent.is_some()
                         || align.f0_track.is_some()
                         || align.seg_durs.is_some()
-                        || align.external_override.is_some();
+                        || align.external_override.is_some()
+                        || align.spoken_voice.is_some();
                     let parsed_phrases;
                     let ph_slice = match custom_phrases.as_ref() {
                         Some(ps) => ps.as_slice(),
@@ -697,7 +702,7 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                     let res = say_phrases_with_profile_and_conformer(
                         ph_slice,
                         mix,
-                        true,
+                        job_english_speech,
                         job_profile.as_ref(),
                         has_align.then_some(&align),
                         conformer.as_ref().as_ref(),
@@ -738,6 +743,7 @@ struct CachedPlan {
     phrases: Vec<Phrase>,
     inputs: Vec<PhraseInput>,
     align: AlignOverride,
+    english_speech: bool,
     plan: Plan,
 }
 
@@ -763,6 +769,7 @@ fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
         f0_track,
         seg_durs,
         external_override,
+        spoken_voice: job.get("spoken_voice").and_then(|v| v.as_bool()),
     }
 }
 
@@ -814,6 +821,7 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
     }
     let rate_opt = align.rate.or(Some(READING_RATE));
     let t0 = align.t0.unwrap_or(0.05);
+    let english_speech = item.get("english_speech").and_then(|v| v.as_bool()).unwrap_or(true);
     let mut plan = plan_phrases(
         &inputs,
         &speech_style(PlanOptions {
@@ -822,13 +830,13 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
             f0: Some(f0),
             rate: rate_opt,
             accent: align.accent,
-            english_speech: true,
+            english_speech,
             ..Default::default()
         })?,
     );
     if let Some(ov) = align.external_override.as_ref() {
         apply_external_override(&mut plan, ov);
-    } else {
+    } else if english_speech {
         apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None);
     }
     if let Some(track) = align.f0_track.as_ref() {
@@ -845,6 +853,7 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
             phrases,
             inputs,
             align,
+            english_speech,
             plan,
         },
     ))
@@ -936,13 +945,15 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         intonation: Some(p.intonation),
                         pause: Some(p.pause),
                     }).collect();
+                    let rate_pi = item.get("rate").and_then(|v| v.as_f64()).unwrap_or(READING_RATE);
+                    let eng_pi = item.get("english_speech").and_then(|v| v.as_bool()).unwrap_or(true);
                     let opts = match speech_style(PlanOptions {
                         body: mix,
                         t0: 0.05,
                         f0: Some(f0),
-                        rate: Some(READING_RATE),
+                        rate: Some(rate_pi),
                         accent: item.get("accent").and_then(|v| v.as_f64()),
-                        english_speech: true,
+                        english_speech: eng_pi,
                         ..Default::default()
                     }) {
                         Ok(o) => o,
@@ -1060,24 +1071,25 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     voice.apply_voice_profile(prof);
                                 }
                                 let clamped = job_profile.as_ref().map(|p| p.clamped());
-                                let needs_replan = mix != cached.mix
-                                    || clamped.as_ref().is_some_and(|p| {
-                                        p.vowel_affine().is_some()
-                                            || p.phone_shift.as_ref().is_some_and(|m| !m.is_empty())
-                                            || p.f0_decl.is_some()
-                                            || p.vowel_dur_scale.is_some()
-                                            || p.artic_speed.is_some()
-                                            || p.overlap.is_some()
-                                            || p.velum_coart.is_some()
-                                            || p.vowel_space.is_some()
-                                            || p.breath_dyn.is_some()
-                                            || p.breath_span.is_some()
-                                            || p.end_breath.is_some()
-                                            || p.f0_gain.is_some()
-                                            || (cached.align.rate.is_none() && p.rate.is_some())
-                                            || (cached.align.accent.is_none() && p.accent.is_some())
-                                            || (cached.align.f0_hz.is_none() && p.f0_hz.is_some())
-                                    });
+                                let needs_replan = cached.english_speech
+                                    && (mix != cached.mix
+                                        || clamped.as_ref().is_some_and(|p| {
+                                            p.vowel_affine().is_some()
+                                                || p.phone_shift.as_ref().is_some_and(|m| !m.is_empty())
+                                                || p.f0_decl.is_some()
+                                                || p.vowel_dur_scale.is_some()
+                                                || p.artic_speed.is_some()
+                                                || p.overlap.is_some()
+                                                || p.velum_coart.is_some()
+                                                || p.vowel_space.is_some()
+                                                || p.breath_dyn.is_some()
+                                                || p.breath_span.is_some()
+                                                || p.end_breath.is_some()
+                                                || p.f0_gain.is_some()
+                                                || (cached.align.rate.is_none() && p.rate.is_some())
+                                                || (cached.align.accent.is_none() && p.accent.is_some())
+                                                || (cached.align.f0_hz.is_none() && p.f0_hz.is_some())
+                                        }));
                                 let dyn_plan = if needs_replan {
                                     let p = clamped.as_ref();
                                     let f0_eff = cached.align.f0_hz.or_else(|| p.and_then(|x| x.f0_hz)).unwrap_or(cached.f0) * cached.f0_scale;

@@ -8,7 +8,7 @@ import { call } from "./chimera.ts";
 import { CREATURE_VISUALS } from "../ui/creatureVisuals.ts";
 import type {
   ArticKey, ArticSpec, BeatPreset, BodyMix, BeatSound, BeatStep, CreatureDef, CreatureTelemetry, DemoSong, Gesture, HumanArtic, HumanBody,
-  HumanFrame, Intonation, Lang, Phrase, Plan, Segment, SkippedIpa, SungNote, Syllable, VoiceSource, VowelAffine, VowelRef,
+  HumanFrame, Intonation, Lang, Phrase, Plan, Segment, SkippedIpa, SungNote, Syllable, VoiceProfile, VoiceSource, VowelAffine, VowelRef,
 } from "./types.ts";
 
 export type * from "./types.ts";
@@ -379,6 +379,10 @@ export interface ExternalSegSpline {
   dOn: number[];
   dMid: number[];
   dOff: number[];
+  dOnExt?: number[];
+  dMidExt?: number[];
+  dOffExt?: number[];
+  allowConsonant?: boolean;
 }
 
 export interface ExternalProsodyOverride {
@@ -388,6 +392,9 @@ export interface ExternalProsodyOverride {
   segSplines?: ExternalSegSpline[];
   endBr?: number;
   hasQ?: boolean;
+  unaspiratedAbdScale?: number;
+  fricAbdScale?: number;
+  breathSpans?: [number, number, number][];
 }
 
 export function planPhrasesBase(
@@ -514,6 +521,120 @@ export async function planEnglishWithG384(
   }
   const plan = ov ? planPhrasesWithOverride(phrases, options, ov) : base1.plan;
   return { phrases, plan, model: pros.model ?? "g384" };
+}
+
+/**
+ * Dedicated Mandarin neural prosody & 8-ch vowel articulation controller (`tools/prosody-server/zh_server.py`)
+ * via `/api/prosody-zh`. Completely independent of English G384 (`prosody-g384`) and `prosody-en.chcf.gz`.
+ * Returns `null` cleanly when the local ZH prosody server is unavailable so callers fall back to `mandarinPhrases`.
+ */
+export async function planMandarinWithProsodyZh(
+  text: string,
+  options: PlanOptions,
+  endpoint = "/api/prosody-zh",
+): Promise<{ phrases: Phrase[]; plan: Plan; model: string; profilePatch?: Partial<VoiceProfile> } | null> {
+  if (typeof fetch !== "function") return null;
+  const female = options.body.female >= 0.5 || (options.f0 !== undefined && options.f0 > 145);
+  const f0 = options.f0 ?? (female ? 168.0 : 84.5);
+  const post = async <T>(path: string, body: unknown, timeoutMs = 6000): Promise<T | null> => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${endpoint}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctl.signal,
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const reph = await post<{ phrases: Phrase[]; f0Hz?: number; sylMeta?: unknown[]; hasQ?: boolean }>("/rephrase", {
+    text,
+    female,
+    f0,
+  });
+  if (!reph || !Array.isArray(reph.phrases) || reph.phrases.length === 0) return null;
+
+  const phrases = reph.phrases;
+  const zhOpts: PlanOptions = { ...options, englishSpeech: false, f0: reph.f0Hz ?? f0 };
+  const base = planPhrasesBase(phrases, zhOpts);
+  const pros = await post<{ applied: boolean; model?: string; override?: ExternalProsodyOverride; profilePatch?: Partial<VoiceProfile> }>("/prosody", {
+    text,
+    phrases,
+    planSegments: base.plan.segments,
+    sylMeta: reph.sylMeta,
+    f0Hz: reph.f0Hz ?? f0,
+    hasQ: reph.hasQ ?? false,
+    female,
+  });
+  if (!pros) return null;
+  const ov = pros.applied && pros.override ? pros.override : null;
+  const plan = ov ? planPhrasesWithOverride(phrases, zhOpts, ov) : base.plan;
+  return { phrases, plan, model: pros.model ?? "prosody-zh", profilePatch: pros.profilePatch };
+}
+
+/**
+ * Dedicated Japanese neural prosody & 12-ch articulation controller (`tools/prosody-server/ja_server.py`)
+ * via `/api/prosody-ja`. Completely independent of English G384 (`prosody-g384`) and Mandarin (`prosody-zh`).
+ * Returns `null` cleanly when the local JA prosody server is unavailable so callers fall back to `japanesePhrases`.
+ */
+export async function planJapaneseWithProsodyJa(
+  text: string,
+  options: PlanOptions,
+  endpoint = "/api/prosody-ja",
+): Promise<{ phrases: Phrase[]; plan: Plan; model: string } | null> {
+  if (typeof fetch !== "function") return null;
+  const female = options.body.female >= 0.5 || (options.f0 !== undefined && options.f0 > 145);
+  const f0 = options.f0 ?? (female ? 168.0 : 84.5);
+  const post = async <T>(path: string, body: unknown, timeoutMs = 6000): Promise<T | null> => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${endpoint}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctl.signal,
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const reph = await post<{ phrases: Phrase[]; f0Hz?: number; segMeta?: unknown[]; hasQ?: boolean }>("/rephrase", {
+    text,
+    female,
+    f0,
+  });
+  if (!reph || !Array.isArray(reph.phrases) || reph.phrases.length === 0) return null;
+
+  const phrases = reph.phrases;
+  const jaOpts: PlanOptions = { ...options, englishSpeech: false, f0: reph.f0Hz ?? f0 };
+  const base = planPhrasesBase(phrases, jaOpts);
+  const pros = await post<{ applied: boolean; model?: string; override?: ExternalProsodyOverride }>("/prosody", {
+    text,
+    phrases,
+    planSegments: base.plan.segments,
+    segMeta: reph.segMeta,
+    f0Hz: reph.f0Hz ?? f0,
+    hasQ: reph.hasQ ?? false,
+    female,
+  });
+  if (!pros) return null;
+  const ov = pros.applied && pros.override ? pros.override : null;
+  const plan = ov ? planPhrasesWithOverride(phrases, jaOpts, ov) : base.plan;
+  return { phrases, plan, model: pros.model ?? "prosody-ja" };
 }
 
 export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {

@@ -249,3 +249,86 @@ fn chcf0002_zero_mean_vowel_duration_preserves_total_length_and_consonants() {
         assert!(g.t1 >= g.t0 && g.t0.is_finite() && g.t1.is_finite(), "invalid warped gesture {:?}", g.label_str());
     }
 }
+
+#[test]
+fn external_override_12ch_splines_and_stop_only_abduction_scale() {
+    use chimera::anatomy::human::ArticKey;
+    use chimera::phonetics::conformer::{ExternalProsodyOverride, ExternalSegSpline, apply_external_override};
+    use chimera::phonetics::Segment;
+
+    let mut s_stop_u = Segment::new("t");
+    s_stop_u.aspirated = Some(false);
+    s_stop_u.dur = Some(0.05);
+    let mut s_v1 = Segment::new("ɤ");
+    s_v1.dur = Some(0.14);
+    let mut s_aff = Segment::new("tʂ");
+    s_aff.dur = Some(0.095);
+    let mut s_v2 = Segment::new("a");
+    s_v2.dur = Some(0.14);
+    let mut s_stop_a = Segment::new("t");
+    s_stop_a.aspirated = Some(true);
+    s_stop_a.dur = Some(0.06);
+    let mut s_v3 = Segment::new("a");
+    s_v3.dur = Some(0.14);
+
+    let inputs = vec![PhraseInput {
+        segments: vec![s_stop_u, s_v1, s_aff, s_v2, s_stop_a, s_v3],
+        intonation: None,
+        pause: Some(0.2),
+    }];
+    let opts = PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(91.0), rate: Some(1.0), english_speech: false, ..Default::default() };
+    let base = plan_phrases(&inputs, &opts);
+
+    // Default None/empty override is a no-op
+    let mut noop = base.clone();
+    apply_external_override(&mut noop, &ExternalProsodyOverride::default());
+    assert_eq!(noop.gestures.len(), base.gestures.len());
+
+    // 12-ch vowel spline (LipProt on ɤ at idx 1) + onset spline (TtX on t at idx 0) + stop-only abd scale
+    let mut ov_plan = base.clone();
+    let ov = ExternalProsodyOverride {
+        seg_splines: Some(vec![
+            ExternalSegSpline {
+                seg_idx: 0,
+                d_on: [0.0; 8], d_mid: [0.0; 8], d_off: [0.0; 8],
+                d_on_ext: Some([-0.35, 0.25, 0.0, -0.25]),
+                d_mid_ext: Some([-0.35, 0.25, 0.0, -0.25]),
+                d_off_ext: Some([-0.35, 0.25, 0.0, -0.25]),
+                allow_consonant: true,
+            },
+            ExternalSegSpline {
+                seg_idx: 1,
+                d_on: [0.0; 8], d_mid: [0.0; 8], d_off: [0.0; 8],
+                d_on_ext: Some([-0.36, 0.0, 0.0, 0.0]),
+                d_mid_ext: Some([-0.36, 0.0, 0.0, 0.0]),
+                d_off_ext: Some([-0.36, 0.0, 0.0, 0.0]),
+                allow_consonant: false,
+            },
+        ]),
+        unaspirated_abd_scale: Some(0.46),
+        breath_spans: Some(vec![[0.10, 0.24, 1.22], [0.35, 0.50, 0.84]]),
+        ..Default::default()
+    };
+    apply_external_override(&mut ov_plan, &ov);
+
+    let brs: Vec<f64> = ov_plan.gestures.iter()
+        .filter(|g| g.label_str() == "stress-breath")
+        .filter_map(|g| g.targets.get(ControlKey::BREATH))
+        .collect();
+    assert_eq!(brs.len(), 2, "expected 2 custom breath_spans replacing stress-breath: {:?}", brs);
+    assert!((brs[0] - 1.22).abs() < 1e-6 && (brs[1] - 0.84).abs() < 1e-6);
+
+    let base_e_lp = base.gestures.iter().find(|g| g.label_str() == "ɤ").unwrap().targets.get(ArticKey::LipProt).unwrap();
+    let ov_e_lp = ov_plan.gestures.iter().find(|g| g.label_str() == "ɤ").unwrap().targets.get(ArticKey::LipProt).unwrap();
+    assert!(ov_e_lp < base_e_lp - 0.20, "expected LipProt unrounding on ɤ: base={base_e_lp} ov={ov_e_lp}");
+
+    // Unaspirated stop (seg 0) abduction scaled (~0.22 * 0.46 ≈ 0.101), while affricate (seg 2) & aspirated stop (seg 4) stay intact
+    let asps: Vec<f64> = ov_plan.gestures.iter()
+        .filter(|g| g.label_str() == "aspiration")
+        .filter_map(|g| g.targets.get(ControlKey::ABDUCTION))
+        .collect();
+    assert_eq!(asps.len(), 3);
+    assert!((asps[0] - 0.22 * 0.46).abs() < 1e-3, "unaspirated stop abd should scale: {:?}", asps);
+    assert!(asps[1] >= 0.35, "affricate_folds abduction must remain >= 0.35: {:?}", asps);
+    assert!((asps[2] - 0.28).abs() < 1e-3, "aspirated stop abduction must remain untouched at 0.28: {:?}", asps);
+}
