@@ -541,6 +541,7 @@ export async function planMandarinWithProsodyZh(
   text: string,
   options: PlanOptions,
   endpoint = "/api/prosody-zh",
+  useDefaultBody = true,
 ): Promise<{ phrases: Phrase[]; plan: Plan; model: string; profilePatch?: Partial<VoiceProfile>; bodyMix?: BodyMix } | null> {
   if (typeof fetch !== "function") return null;
   const female = options.body.female >= 0.5 || (options.f0 !== undefined && options.f0 > 145);
@@ -572,7 +573,7 @@ export async function planMandarinWithProsodyZh(
   if (!reph || !Array.isArray(reph.phrases) || reph.phrases.length === 0) return null;
 
   const phrases = reph.phrases;
-  const effBody = reph.bodyMix && options.body.child === 0 ? reph.bodyMix : options.body;
+  const effBody = useDefaultBody && reph.bodyMix && options.body.child === 0 ? reph.bodyMix : options.body;
   const zhOpts: PlanOptions = { ...options, body: effBody, englishSpeech: false, f0: reph.f0Hz ?? f0 };
   const base = planPhrasesBase(phrases, zhOpts);
   const pros = await post<{ applied: boolean; model?: string; override?: ExternalProsodyOverride; profilePatch?: Partial<VoiceProfile> }>("/prosody", {

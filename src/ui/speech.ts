@@ -354,7 +354,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
     const st = useSpeech.getState();
     if (st.spokenProfile) {
       const zhRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
-      const pzh = await planMandarinWithProsodyZh(text, { ...o, englishSpeech: false, rate: zhRate, t0: 0 });
+      const pzh = await planMandarinWithProsodyZh(text, { ...o, englishSpeech: false, rate: zhRate, t0: 0 }, "/api/prosody-zh", st.voicePresetId === "default");
       if (pzh) {
         return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pzh.plan, profilePatch: pzh.profilePatch, bodyOverride: pzh.bodyMix });
       }

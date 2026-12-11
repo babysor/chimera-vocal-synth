@@ -13,11 +13,15 @@ import type { BodyName } from "../worklet/protocol.ts";
 import {
   CLONED_VOICE_PRESETS,
   DEFAULT_VOICE_TWEAKS,
+  MANDARIN_VOICE_PRESETS,
   addCustomVoicePreset,
   applyVoiceTweaks,
   cloneVoiceFromClips,
+  defaultMandarinPresetId,
   formatCloneDiagnostics,
   getCustomVoicePresets,
+  isEnglishClonePreset,
+  isMandarinVoicePreset,
   parseVoiceProfileJson,
   presetBodyMix,
   removeCustomVoicePreset,
@@ -51,7 +55,7 @@ import {
   type SpeakLang,
 } from "./speech.ts";
 import { skippedLines } from "./skipped.ts";
-import { tokenizeIpa } from "../wasm/engine.ts";
+import { tokenizeIpa, type Emotion } from "../wasm/engine.ts";
 import { setUiLang, uiText, useUiLang } from "./i18n.ts";
 
 const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));
@@ -221,7 +225,7 @@ export function SpeakStudio() {
   const uiLang = useUiLang();
   const t = uiText(uiLang);
 
-  const { text, ipa, lang, rate, spokenProfile, voicePresetId, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setTuning, setPlanner, resetTuning } = useSpeech();
+  const { text, ipa, lang, rate, spokenProfile, voicePresetId, emotion, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setEmotion, setTuning, setPlanner, resetTuning } = useSpeech();
 
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0 });
@@ -505,7 +509,7 @@ export function SpeakStudio() {
     try {
       await start();
       if (!useStore.getState().started) return;
-      await speakText(text, { ipa, lang, body, rate, f0 });
+      await speakText(text, { ipa, lang, body, rate, f0, emotion });
     } finally {
       setBusy(false);
     }
@@ -517,6 +521,24 @@ export function SpeakStudio() {
     if (l === lang && !ipa) return;
     if (l !== lang && EXAMPLES[lang].includes(text)) edit({ text: EXAMPLES[l][0], lang: l, ipa: false });
     else edit({ lang: l, ipa: false });
+    if (l === "zh") {
+      if (voicePresetId === "default" || isEnglishClonePreset(voicePresetId)) {
+        pickVoicePreset(defaultMandarinPresetId(body));
+      }
+    } else if (isMandarinVoicePreset(voicePresetId)) {
+      pickVoicePreset("default");
+    }
+  };
+
+  const pickBody = (b: BodyName) => {
+    if (lang === "zh" && (b === "male" || b === "female") && (voicePresetId === "default" || isMandarinVoicePreset(voicePresetId))) {
+      pickVoicePreset(b === "female" ? "zh_qinghe" : "zh_chenye");
+      return;
+    }
+    if (b === "child" && isMandarinVoicePreset(voicePresetId)) {
+      setVoicePreset("default");
+    }
+    setBody(PRESETS[b]);
   };
 
   const sayPad = async (c: string) => {
@@ -560,7 +582,7 @@ export function SpeakStudio() {
           </div>
           <div className="st-body-group" role="group" aria-label="Voice body">
             {(["male", "female", "child"] as BodyName[]).map((b) => (
-              <button key={b} className={`st-pill${bodyKey === b ? " on" : ""}`} onClick={() => setBody(PRESETS[b])}>
+              <button key={b} className={`st-pill${bodyKey === b ? " on" : ""}`} onClick={() => pickBody(b)}>
                 {t.body[b]}
               </button>
             ))}
@@ -726,6 +748,15 @@ export function SpeakStudio() {
                       ))}
                     </optgroup>
                   )}
+                  {lang === "zh" && (
+                    <optgroup label={t.mandarinVoicesGroup}>
+                      {MANDARIN_VOICE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {uiLang === "zh" ? p.label : (p.labelEn ?? p.label)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   <optgroup label={t.builtinClonesGroup}>
                     {CLONED_VOICE_PRESETS.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -733,6 +764,15 @@ export function SpeakStudio() {
                       </option>
                     ))}
                   </optgroup>
+                  {lang !== "zh" && (
+                    <optgroup label={t.mandarinVoicesGroup}>
+                      {MANDARIN_VOICE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {uiLang === "zh" ? p.label : (p.labelEn ?? p.label)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 <button
                   type="button"
@@ -742,6 +782,20 @@ export function SpeakStudio() {
                 >
                   {cloneBusy ? t.cloningBtn : t.cloneBtn}
                 </button>
+                {!ipa && lang === "en" && (
+                  <select
+                    className="st-select"
+                    aria-label={t.emotionLabel}
+                    value={emotion}
+                    onChange={(e) => setEmotion(e.target.value as Emotion)}
+                  >
+                    {(["neutral", "happy", "angry", "sad", "surprise"] as const).map((emo) => (
+                      <option key={emo} value={emo}>
+                        {t.emotions[emo]}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <select
                   className="st-select"
                   aria-label="Examples"

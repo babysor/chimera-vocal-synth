@@ -103,36 +103,40 @@ MIME_BY_FORMAT = {
 
 
 def load_studio_presets_from_ts(ts_path: Path) -> dict[str, dict[str, Any]]:
-    """Extract the 6 built-in studio cloned profiles from src/ui/voicePresets.ts with zero Node deps."""
+    """Extract built-in studio cloned profiles + curated Mandarin profiles from src/ui/voicePresets.ts with zero Node deps."""
     if not ts_path.exists():
         return {}
     text = ts_path.read_text(encoding="utf-8")
-    m = re.search(r"export const CLONED_VOICE_PRESETS[^=]*=\s*(\[[\s\S]*?\n\]);", text)
-    if not m:
-        return {}
-    raw = m.group(1)
-    # Strip line comments, quote unquoted JS object keys, and remove trailing commas
-    raw = re.sub(r"//[^\n]*", "", raw)
-    raw = re.sub(r'([{\[,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', raw)
-    raw = re.sub(r",\s*([}\]])", r"\1", raw)
-    try:
-        items = json.loads(raw)
-    except Exception:
-        return {}
     out: dict[str, dict[str, Any]] = {}
-    for it in items:
-        vid = str(it.get("id", "")).strip().lower()
-        if not vid or not isinstance(it.get("profile"), dict):
+    for const_name, source_tag in (
+        ("CLONED_VOICE_PRESETS", "builtin_clone"),
+        ("MANDARIN_VOICE_PRESETS", "builtin_zh"),
+    ):
+        m = re.search(rf"export const {const_name}[^=]*=\s*(\[[\s\S]*?\n\]);", text)
+        if not m:
             continue
-        out[vid] = {
-            "id": vid,
-            "label": str(it.get("label", vid)),
-            "body": str(it.get("body", "male")),
-            "f0Hz": it.get("f0Hz"),
-            "accent": it.get("accent"),
-            "profile": it["profile"],
-            "source": "builtin_clone",
-        }
+        raw = m.group(1)
+        # Strip line comments, quote unquoted JS object keys, and remove trailing commas
+        raw = re.sub(r"//[^\n]*", "", raw)
+        raw = re.sub(r'([{\[,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', raw)
+        raw = re.sub(r",\s*([}\]])", r"\1", raw)
+        try:
+            items = json.loads(raw)
+        except Exception:
+            continue
+        for it in items:
+            vid = str(it.get("id", "")).strip().lower()
+            if not vid or not isinstance(it.get("profile"), dict):
+                continue
+            out[vid] = {
+                "id": vid,
+                "label": str(it.get("label", vid)),
+                "body": str(it.get("body", "male")),
+                "f0Hz": it.get("f0Hz"),
+                "accent": it.get("accent"),
+                "profile": it["profile"],
+                "source": source_tag,
+            }
     return out
 
 

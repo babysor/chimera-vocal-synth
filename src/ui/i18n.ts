@@ -92,11 +92,14 @@ export interface StudioStrings {
   speak: string;
   voiceDefault: string;
   customClonedGroup: string;
+  mandarinVoicesGroup: string;
   builtinClonesGroup: string;
   cloneBtn: string;
   cloningBtn: string;
   cloneBtnTitle: string;
   examplesPlaceholder: string;
+  emotionLabel: string;
+  emotions: Record<"neutral" | "happy" | "angry" | "sad" | "surprise", string>;
   rate: string;
   uploadAudio: string;
   micStart: string;
@@ -230,11 +233,20 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     speak: "▶ 朗读",
     voiceDefault: "音色：默认",
     customClonedGroup: "自定义克隆音色",
+    mandarinVoicesGroup: "中文精选音色",
     builtinClonesGroup: "内置克隆音色",
     cloneBtn: "+ 克隆音色",
     cloningBtn: "克隆中…",
     cloneBtnTitle: "从参考音频文件或麦克风录音反演纯物理声道音色",
     examplesPlaceholder: "示例句子…",
+    emotionLabel: "情绪",
+    emotions: {
+      neutral: "情绪：自然",
+      happy: "情绪：开心",
+      angry: "情绪：愤怒",
+      sad: "情绪：悲伤",
+      surprise: "情绪：惊讶",
+    },
     rate: "语速",
     uploadAudio: "上传音频",
     micStart: "● 录音",
@@ -365,11 +377,20 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     speak: "▶ Speak",
     voiceDefault: "Voice: Default",
     customClonedGroup: "Custom Cloned",
+    mandarinVoicesGroup: "Mandarin Voices",
     builtinClonesGroup: "Built-in Clones",
     cloneBtn: "+ Clone",
     cloningBtn: "Cloning…",
     cloneBtnTitle: "Clone a speaker timbre from a reference audio file or microphone",
     examplesPlaceholder: "Examples…",
+    emotionLabel: "Emotion",
+    emotions: {
+      neutral: "Emotion: Neutral",
+      happy: "Emotion: Happy",
+      angry: "Emotion: Angry",
+      sad: "Emotion: Sad",
+      surprise: "Emotion: Surprise",
+    },
     rate: "Rate",
     uploadAudio: "Upload Audio",
     micStart: "● Mic",

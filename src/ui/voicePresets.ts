@@ -97,6 +97,8 @@ export function applyVoiceTweaks(base: VoiceProfile, tweaks: VoiceTweaks): Voice
 export interface VoicePresetItem {
   id: string;
   label: string;
+  labelEn?: string;
+  lang?: "en" | "zh";
   body: BodyName;
   f0Hz: number;
   accent: number;
@@ -384,6 +386,120 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
 ];
 
+/**
+ * Curated Mandarin Chinese pure-physical voice presets (calibrated on Prosody-ZH v3.5).
+ * Automatically surfaced first and selected by default when the GUI language switches to `zh`.
+ */
+export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
+  {
+    id: "zh_qinghe",
+    label: "清禾 · 温润女声 ~168 Hz",
+    labelEn: "Qinghe · Warm Female ~168 Hz",
+    lang: "zh",
+    body: "female",
+    f0Hz: 168,
+    accent: 1.0,
+    profile: {
+      base: { female: 1.0, child: 0.06 },
+      f0Hz: 168.0,
+      oralScale: 0.938, pharynxScale: 0.9845, larynxOffset: -0.3656, epilarynx: 0.5842,
+      oqDelta: -0.1581, sheenScale: 0.0208, constrictionNoiseScale: 0.4993, brightness: 0.1753,
+      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
+      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.2388, returnFilletMs: 0.093,
+      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
+      thermalLossScale: 1.236, nasalCoupling: 1.0217,
+    },
+  },
+  {
+    id: "zh_suyin",
+    label: "素音 · 知性御姐 ~154 Hz",
+    labelEn: "Suyin · Calm Alto ~154 Hz",
+    lang: "zh",
+    body: "female",
+    f0Hz: 154,
+    accent: 1.0,
+    profile: {
+      base: { female: 1.0, child: 0.0 },
+      f0Hz: 154.0,
+      oralScale: 0.95, pharynxScale: 1.01, larynxOffset: -0.42, epilarynx: 0.58,
+      oqDelta: -0.13, sheenScale: 0.0208, constrictionNoiseScale: 0.4993, brightness: 0.17,
+      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
+      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.26, returnFilletMs: 0.10,
+      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
+      thermalLossScale: 1.236, nasalCoupling: 1.0217, tracheaRad: 0.20,
+    },
+  },
+  {
+    id: "zh_xinglan",
+    label: "星岚 · 清亮少女 ~184 Hz",
+    labelEn: "Xinglan · Bright Youth ~184 Hz",
+    lang: "zh",
+    body: "female",
+    f0Hz: 184,
+    accent: 1.0,
+    profile: {
+      base: { female: 1.0, child: 0.12 },
+      f0Hz: 184.0,
+      oralScale: 0.91, pharynxScale: 0.94, larynxOffset: -0.22, epilarynx: 0.60,
+      oqDelta: -0.15, sheenScale: 0.02, constrictionNoiseScale: 0.48, brightness: 0.20,
+      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
+      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.2388, returnFilletMs: 0.093,
+      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
+      thermalLossScale: 1.05, nasalCoupling: 1.0217,
+    },
+  },
+  {
+    id: "zh_chenye",
+    label: "沉野 · 醇厚播音 ~85 Hz",
+    labelEn: "Chenye · Broadcast Baritone ~85 Hz",
+    lang: "zh",
+    body: "male",
+    f0Hz: 85,
+    accent: 1.0,
+    profile: {
+      base: { female: 0.0, child: 0.0 },
+      f0Hz: 85.0,
+      oralScale: 0.9494, pharynxScale: 0.9814, larynxOffset: 0.0387, epilarynx: 0.8228,
+      oqDelta: -0.0913, sheenScale: 0.5877, constrictionNoiseScale: 0.7145, brightness: 0.3124,
+      wallMassScale: 0.7928, tracheaAreaScale: 1.411, sibilantBandScale: 1.1543, oralMucosa: 0.599,
+      pharynxWallR: 0.7692, lipRadiation: 1.5202, zipperWedgeMs: 0.357, returnFilletMs: 0.1386,
+      skew2: 0.6262, openSkew: 1.4372, tailOq: -0.0256, oqDyn: 1.3401,
+      thermalLossScale: 0.7981, nasalCoupling: 0.8895,
+    },
+  },
+  {
+    id: "zh_yunzhou",
+    label: "云舟 · 朗润青年 ~108 Hz",
+    labelEn: "Yunzhou · Clear Tenor ~108 Hz",
+    lang: "zh",
+    body: "male",
+    f0Hz: 108,
+    accent: 1.0,
+    profile: {
+      base: { female: 0.06, child: 0.0 },
+      f0Hz: 108.0,
+      oralScale: 0.92, pharynxScale: 0.94, larynxOffset: 0.14, epilarynx: 0.78,
+      oqDelta: -0.09, sheenScale: 0.38, constrictionNoiseScale: 0.62, brightness: 0.29,
+      wallMassScale: 0.7928, tracheaAreaScale: 1.411, sibilantBandScale: 1.1543, oralMucosa: 0.599,
+      pharynxWallR: 0.7692, lipRadiation: 1.5202, zipperWedgeMs: 0.29, returnFilletMs: 0.11,
+      skew2: 0.6262, openSkew: 1.4372, tailOq: -0.0256, oqDyn: 1.3401,
+      thermalLossScale: 0.7981, nasalCoupling: 0.8895,
+    },
+  },
+];
+
+export function isMandarinVoicePreset(id: string): boolean {
+  return MANDARIN_VOICE_PRESETS.some((p) => p.id === id);
+}
+
+export function isEnglishClonePreset(id: string): boolean {
+  return CLONED_VOICE_PRESETS.some((p) => p.id === id);
+}
+
+export function defaultMandarinPresetId(body: BodyMix): string {
+  return body.female >= 0.5 ? "zh_qinghe" : "zh_chenye";
+}
+
 const CUSTOM_STORAGE_KEY = "chimera:custom-voices:v1";
 const customListeners = new Set<() => void>();
 let customCache: VoicePresetItem[] | null = null;
@@ -476,7 +592,7 @@ export function subscribeCustomVoices(fn: () => void): () => void {
 }
 
 export function voicePresetById(id: string): VoicePresetItem | undefined {
-  const builtin = CLONED_VOICE_PRESETS.find((p) => p.id === id);
+  const builtin = CLONED_VOICE_PRESETS.find((p) => p.id === id) ?? MANDARIN_VOICE_PRESETS.find((p) => p.id === id);
   if (builtin) {
     const tw = builtinTweaksMap.get(id);
     if (!tw) return builtin;
