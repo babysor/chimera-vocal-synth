@@ -43,7 +43,7 @@ use chimera::voice::profile::{VOICE_PROFILE_WASM_LEN, VoiceProfile};
 
 pub const GESTURE_RECORD: usize = 272;
 pub const STEP_RECORD: usize = 48;
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 /// Largest `engine_render` request (frames).
 pub const MAX_RENDER: usize = 4096;
 

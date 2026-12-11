@@ -127,6 +127,7 @@ export interface ProfilePlanExtras {
   phoneShift?: Record<string, Record<string, number>>;
   f0Decl?: number;
   vowelDurScale?: number;
+  stressedDurScale?: number;
   endBreath?: number;
   f0Gain?: number;
   articSpeed?: number;
@@ -164,8 +165,9 @@ export function profilePlanExtras(p: VoiceProfile): ProfilePlanExtras {
   if (p.phoneShift && Object.keys(p.phoneShift).length > 0) out.phoneShift = p.phoneShift;
   const f0Decl = finite(p.f0Decl, 0.04, 0.36);
   const vowelDurScale = finite(p.vowelDurScale, 0.75, 1.35);
+  const stressedDurScale = finite(p.stressedDurScale, 0.75, 1.35);
   const endBreath = finite(p.endBreath, 0.62, 1.05);
-  const f0Gain = finite(p.f0Gain, 0.6, 1.75);
+  const f0Gain = finite(p.f0Gain, 0.55, 2.2);
   const articSpeed = finite(p.articSpeed, 0.72, 1.42);
   const overlap = finite(p.overlap, 0.75, 1.3);
   const velumCoart = finite(p.velumCoart, 0.0, 2.2);
@@ -174,6 +176,7 @@ export function profilePlanExtras(p: VoiceProfile): ProfilePlanExtras {
   const breathSpan = finite(p.breathSpan, 0.55, 2.2);
   if (f0Decl !== undefined) out.f0Decl = f0Decl;
   if (vowelDurScale !== undefined) out.vowelDurScale = vowelDurScale;
+  if (stressedDurScale !== undefined) out.stressedDurScale = stressedDurScale;
   if (endBreath !== undefined) out.endBreath = endBreath;
   if (f0Gain !== undefined) out.f0Gain = f0Gain;
   if (articSpeed !== undefined) out.articSpeed = articSpeed;

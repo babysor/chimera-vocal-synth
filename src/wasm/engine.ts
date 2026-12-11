@@ -349,9 +349,11 @@ export interface PlanOptions {
   f0Decl?: number;
   /** Speaker vowel-to-consonant duration multiplier (0.75..1.35; default 1.0). */
   vowelDurScale?: number;
+  /** Speaker stressed-to-unstressed vowel duration contrast (0.75..1.35; default 1.0). */
+  stressedDurScale?: number;
   /** Speaker statement-final carrier breath taper (0.62..1.05; default 0.84, neural prosody). */
   endBreath?: number;
-  /** Speaker local F0 excursion gain around phrase declination (0.60..1.75; default 1.0, neural prosody). */
+  /** Speaker local F0 excursion gain around phrase declination (0.55..2.20; default 1.0, neural prosody). */
   f0Gain?: number;
   /** Speaker articulator speed multiplier (0.72..1.42; default 1.0). */
   articSpeed?: number;
@@ -487,7 +489,7 @@ export async function planEnglishWithG384(
     ? (options.endBreath !== undefined ? { ...pros.override, endBr: options.endBreath } : pros.override)
     : null;
   if (ov?.f0Knots && ov.f0Knots.length >= 4 && options.f0Gain !== undefined && Math.abs(options.f0Gain - 1) > 1e-4) {
-    const fg = Math.min(1.75, Math.max(0.6, options.f0Gain));
+    const fg = Math.min(2.2, Math.max(0.55, options.f0Gain));
     const ks = ov.f0Knots;
     const m = ks.length;
     let tMu = 0;
@@ -635,6 +637,12 @@ export async function planJapaneseWithProsodyJa(
   const ov = pros.applied && pros.override ? pros.override : null;
   const plan = ov ? planPhrasesWithOverride(phrases, jaOpts, ov) : base.plan;
   return { phrases, plan, model: pros.model ?? "prosody-ja" };
+}
+
+export type Emotion = "neutral" | "happy" | "angry" | "sad" | "surprise";
+
+export function applyEmotion(profile: VoiceProfile | undefined, emotion: Emotion, isFemale: boolean): VoiceProfile {
+  return call("applyEmotion", { profile, emotion, isFemale });
 }
 
 export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {

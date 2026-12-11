@@ -888,7 +888,7 @@ impl ConformerModel {
         plan: &mut Plan,
         is_female: bool,
         base_f0: f64,
-        text_has_q: bool,
+        _text_has_q: bool,
         cfg: &ProsodyConfig,
     ) -> bool {
         let (cat, cont, mut flat) = encode_english_phrases(phrases, plan, is_female);
@@ -896,14 +896,14 @@ impl ConformerModel {
             return false;
         }
         let n_words = flat.iter().filter(|s| s.word_end).count();
-        let has_q = text_has_q
-            || phrases.iter().any(|p| {
-                matches!(
-                    p.intonation,
-                    Intonation::Question | Intonation::Alternative | Intonation::Exclamation
-                )
-            });
-        if n_words <= 3 || (cfg.q_guard && has_q) {
+        let has_q = if cfg.q_guard {
+            phrases
+                .iter()
+                .any(|p| matches!(p.intonation, Intonation::Question | Intonation::Alternative))
+        } else {
+            false
+        };
+        if n_words <= 3 || has_q {
             return false;
         }
 
@@ -1036,7 +1036,7 @@ impl ConformerModel {
             if cfg.q_guard
                 && (matches!(
                     s.intonation,
-                    Intonation::Question | Intonation::Alternative | Intonation::Exclamation
+                    Intonation::Question | Intonation::Alternative
                 ) || matches!(s.pitch_role, 1 | 5 | 6 | 7 | 8))
             {
                 eff_a = 0.0;
@@ -1331,22 +1331,22 @@ pub struct ProsodyConfig {
 impl Default for ProsodyConfig {
     fn default() -> Self {
         Self {
-            a_f0: 0.54,
+            a_f0: 0.80,
             a_f0_str: Some(0.34),
-            a_macro: Some(0.78),
+            a_macro: Some(0.95),
             macro_sigma_s: 0.26,
             slope_gain: 0.66,
-            f0_gain: 1.12,
-            post_ac_gain: 1.06,
+            f0_gain: 1.24,
+            post_ac_gain: 1.08,
             f0_strength: 4.0,
             f0_dt: 0.010,
             q_guard: true,
-            end_br: 0.84,
-            a_art: 0.22,
+            end_br: 0.85,
+            a_art: 0.45,
             dc_keep: 0.15,
             g_ex: 0.14,
             dc_ex: 0.12,
-            a_dur_zm: 0.35,
+            a_dur_zm: 0.50,
         }
     }
 }

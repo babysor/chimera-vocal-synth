@@ -178,7 +178,8 @@ const SPOKEN_FEMALE_GLOTTAL_SLIT: f64 = 0.80;
 const SPOKEN_TRACHEA_RAD: f64 = 0.18;
 /// Real 3D finite spherical-head lip radiation inertance factor (Levine & Schwinger 1948 /
 /// Caussé et al. 1984: unflanged/finite-head mouth end-correction is ~0.62× infinite rigid wall).
-const SPOKEN_LIP_BAFFLE: f64 = 0.62;
+const SPOKEN_LIP_BAFFLE: f64 = 0.50;
+const SPOKEN_LIP_AREA_SCALE: f64 = 1.20;
 /// Non-radiated pharyngeal mucosal resonator (~650 Hz, Q = 0.9, R = 18000 dyn·s/cm³):
 /// gently damps 500–1000 Hz F1 boom while keeping 2–4 kHz clarity and leaving singing bit-identical.
 const SPOKEN_MUCOSA_HZ: f64 = 650.0;
@@ -281,6 +282,9 @@ pub struct HumanAirway {
     profile_dyn_open_damp: f64,
     spoken_bio: bool,
     profile_fold_scale: f64,
+    profile_glottal_slit_scale: f64,
+    profile_aspiration_hz: Option<f64>,
+    profile_voiced_noise_scale: f64,
     /// True once any `set_profile_*` override has touched this airway (so `reset_profile_scales` is a fast no-op otherwise).
     profile_active: bool,
     profile_thermal_scale: f64,
@@ -520,6 +524,9 @@ impl HumanAirway {
             profile_dyn_open_damp: 0.0,
             spoken_bio: false,
             profile_fold_scale: 1.0,
+            profile_glottal_slit_scale: 1.0,
+            profile_aspiration_hz: None,
+            profile_voiced_noise_scale: 1.0,
             profile_active: false,
             profile_thermal_scale: 1.0,
             profile_thermal_hz: SPOKEN_THERMAL_HZ,
@@ -626,6 +633,7 @@ impl HumanAirway {
             self.net.set_tube_wall_radiation(self.trachea, SPOKEN_TRACHEA_RAD);
             self.net.set_flanagan_rad_out(true);
             self.net.set_lip_radiation_baffle(SPOKEN_LIP_BAFFLE);
+            self.profile_lip_area_scale = SPOKEN_LIP_AREA_SCALE;
             let w = 2.0 * PI * SPOKEN_MUCOSA_HZ;
             let m = SPOKEN_MUCOSA_Q * SPOKEN_MUCOSA_R / w;
             let k = m * w * w;
@@ -642,6 +650,7 @@ impl HumanAirway {
             }
         } else {
             self.spoken_fossa_scale = 1.0;
+            self.profile_lip_area_scale = 1.0;
             self.net.set_branch_active(self.vallecula_port, false);
             self.net.set_branch_active(self.sphenoid_port, false);
             self.net.set_thermal_loss(0.0, 0.0, &[]);
@@ -666,6 +675,9 @@ impl HumanAirway {
             len *= self.profile_fold_scale;
             slit *= self.profile_fold_scale;
         }
+        if self.profile_glottal_slit_scale != 1.0 {
+            slit *= self.profile_glottal_slit_scale;
+        }
         self.net.set_port_length(self.glottis_port, len);
         self.net.set_port_slit(self.glottis_port, slit);
     }
@@ -676,6 +688,31 @@ impl HumanAirway {
             self.profile_active = true;
             self.profile_fold_scale = s.clamp(0.50, 1.65);
             self.apply_glottis_port_geometry();
+        }
+    }
+
+    /// Zero-allocation speaker-profile glottal slit width multiplier (`0.50..1.80`), independent of fold length.
+    pub fn set_profile_glottal_slit_scale(&mut self, scale: Option<f64>) {
+        if let Some(s) = scale {
+            self.profile_active = true;
+            self.profile_glottal_slit_scale = s.clamp(0.50, 1.80);
+            self.apply_glottis_port_geometry();
+        }
+    }
+
+    /// Zero-allocation speaker-profile glottal aspiration bandpass center override (`900..4800` Hz).
+    pub fn set_profile_aspiration_hz(&mut self, hz: Option<f64>) {
+        if let Some(f) = hz {
+            self.profile_active = true;
+            self.profile_aspiration_hz = Some(f.clamp(900.0, 4800.0));
+        }
+    }
+
+    /// Zero-allocation speaker-profile voiced fricative/constriction turbulence multiplier (`0.25..2.20`).
+    pub fn set_profile_voiced_noise_scale(&mut self, scale: Option<f64>) {
+        if let Some(s) = scale {
+            self.profile_active = true;
+            self.profile_voiced_noise_scale = s.clamp(0.25, 2.20);
         }
     }
 
@@ -997,7 +1034,7 @@ impl HumanAirway {
         self.profile_pharynx_area_scale = 1.0;
         self.profile_oral_area_scale = 1.0;
         self.profile_oral_area_taper = 0.0;
-        self.profile_lip_area_scale = 1.0;
+        self.profile_lip_area_scale = if self.spoken_bio { SPOKEN_LIP_AREA_SCALE } else { 1.0 };
         self.profile_mucosa_r = 1.0;
         self.profile_mucosa_hz = SPOKEN_MUCOSA_HZ;
         self.profile_oral_mucosa = 0.0;
@@ -1017,6 +1054,9 @@ impl HumanAirway {
         self.net.set_tube_viscous(self.pharynx, 1.0);
         self.net.set_tube_viscous(self.oral, 1.0);
         self.profile_fold_scale = 1.0;
+        self.profile_glottal_slit_scale = 1.0;
+        self.profile_aspiration_hz = None;
+        self.profile_voiced_noise_scale = 1.0;
         self.apply_glottis_port_geometry();
         self.profile_thermal_scale = 1.0;
         self.profile_thermal_hz = SPOKEN_THERMAL_HZ;
@@ -1344,7 +1384,8 @@ impl HumanAirway {
         // 2500 Hz × 2 gain passes the click test, UTMOS and phone recognition (experiment 108).
         // The male body's /h/ falls to 1700 Hz (experiment 115), leaving female/child at 2500 Hz.
         let male = ((self.body.scale - 0.9) / 0.1).clamp(0.0, 1.0);
-        let aspiration_hz = ASPIRATION_HZ + (MALE_ASPIRATION_HZ - ASPIRATION_HZ) * male;
+        let default_aspiration_hz = ASPIRATION_HZ + (MALE_ASPIRATION_HZ - ASPIRATION_HZ) * male;
+        let aspiration_hz = self.profile_aspiration_hz.unwrap_or(default_aspiration_hz);
         list.push(NoiseSpec::new(self.glottis_port, self.branch_of(self.pharynx, 1), self.branch_of(self.trachea, self.trachea.n as isize - 2), g.glottis).band(aspiration_hz, 300.0));
         // narrowest open point in pharynx+oral (global position index p over concatenated tubes)
         let (n_ph, n_or) = (self.n_ph, self.n_or);
@@ -1375,7 +1416,12 @@ impl HumanAirway {
             let vibrating = smooth(0.28, 0.58, self.glottal_voicing);
             let adducted = 1.0 - smooth(0.12 * k2, 0.22 * k2, self.glottal_abduction);
             let narrow = if oral_min.is_finite() { smooth(0.02 * k2, 0.07 * k2, oral_min) * (1.0 - smooth(0.85 * k2, 1.5 * k2, oral_min)) } else { 0.0 };
-            1.0 - SPOKEN_VOICED_NOISE_CUT * vibrating * adducted * narrow
+            let vf = vibrating * adducted * narrow;
+            if self.profile_voiced_noise_scale == 1.0 {
+                1.0 - SPOKEN_VOICED_NOISE_CUT * vf
+            } else {
+                clamp((1.0 - SPOKEN_VOICED_NOISE_CUT * vf) * (1.0 + (self.profile_voiced_noise_scale - 1.0) * vf), 0.10, 1.25)
+            }
         } else {
             1.0
         };

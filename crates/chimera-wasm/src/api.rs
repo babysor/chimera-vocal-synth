@@ -20,6 +20,7 @@ use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::syllables::{Lang, lyrics_in};
 use chimera::phonetics::{Segment, Syllable, finnish, ipa, songs, turkish, vowel_data};
 use chimera::voice::human_airway::HumanAirway;
+use chimera::voice::profile::{Emotion, VoiceProfile};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -318,13 +319,22 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                     }
                     if let Some(fg) = arg::<Option<f64>>(req, "f0Gain")? {
                         if fg.is_finite() {
-                            cfg.post_ac_gain *= fg.clamp(0.60, 1.75);
+                            cfg.post_ac_gain *= fg.clamp(0.55, 2.20);
                         }
                     }
                     model.apply_english_prosody(&full_phrases, &mut plan, is_female, base_f0, false, &cfg);
                 }
             }
             to_json(&plan)
+        }
+        "applyEmotion" => {
+            let prof = arg::<Option<VoiceProfile>>(req, "profile")?.unwrap_or_default();
+            let emo_str = arg::<String>(req, "emotion")?;
+            let emo = Emotion::parse(&emo_str).ok_or_else(|| {
+                format!("unknown emotion {emo_str:?}; available: {}", Emotion::NAMES.join(", "))
+            })?;
+            let is_female = arg::<Option<bool>>(req, "isFemale")?.unwrap_or(false);
+            to_json(&prof.apply_emotion(emo, is_female))
         }
         "planSong" => to_json(&sing::plan_song(&arg::<Vec<SungNote>>(req, "notes")?, &arg::<SongOptions>(req, "options")?)),
         "planNoteOn" => to_json(&sing::plan_note_on(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, &arg::<NoteOnOptions>(req, "options")?)),

@@ -116,8 +116,8 @@ const SPOKEN_PHARYNX_SCALE: f64 = 0.99;
 /// Physiological CT-muscle open-quotient slope above 180 Hz (Titze 1989).
 const SPOKEN_HIGH_F0_OQ: f64 = 0.36;
 /// Spoken-English constriction & teeth turbulence multipliers balanced for 3D finite-head lip baffle (0.62).
-const SPOKEN_CONSTRICTION_GAIN: f64 = 2.10;
-const SPOKEN_TEETH_GAIN: f64 = 1.38;
+const SPOKEN_CONSTRICTION_GAIN: f64 = 2.352;
+const SPOKEN_TEETH_GAIN: f64 = 1.4904;
 
 #[derive(Clone, Copy, Debug)]
 struct Biquad {
@@ -235,6 +235,9 @@ struct SpokenPropagation {
     directivity: Biquad,
     hf_air: Biquad,
     air_lp: Biquad,
+    chest_tilt: f64,
+    chest_freq_hz: f64,
+    directivity_db: f64,
     ring: Vec<f64>,
     pos: usize,
     taps: [(usize, f64); 12],
@@ -267,10 +270,13 @@ impl SpokenPropagation {
         Self {
             fs_out,
             torso: Biquad::low_shelf(fs_out, 200.0, 2.5, 0.707),
-            mid: Biquad::peaking(fs_out, 750.0, 1.0, -1.5),
+            mid: Biquad::peaking(fs_out, 950.0, 1.0, -2.5),
             directivity: Biquad::high_shelf(fs_out, 4800.0, -1.8, 0.707),
-            hf_air: if fs_out > 30000.0 { Biquad::lowpass2(fs_out, 13500.0) } else { Biquad::bypass() },
+            hf_air: if fs_out > 29700.0 { Biquad::lowpass2(fs_out, 13500.0) } else { Biquad::bypass() },
             air_lp: if fs_out > 10500.0 { Biquad::lowpass2(fs_out, 4500.0) } else { Biquad::bypass() },
+            chest_tilt: 0.0,
+            chest_freq_hz: 200.0,
+            directivity_db: 0.0,
             ring: vec![0.0; ring_len],
             pos: 0,
             taps,
@@ -300,22 +306,36 @@ impl SpokenPropagation {
         self.ring.fill(0.0);
         self.pos = 0;
     }
-    fn set_chest_tilt(&mut self, tilt: f64) {
-        if tilt == 0.0 {
+    fn update_torso(&mut self) {
+        if self.chest_tilt == 0.0 && self.chest_freq_hz == 200.0 {
             self.torso.copy_coeffs(Biquad::low_shelf(self.fs_out, 200.0, 2.5, 0.707));
-            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 750.0, 1.0, -1.5));
+            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 950.0, 1.0, -2.5));
         } else {
-            let t = clamp(tilt, -0.60, 0.80);
-            self.torso.copy_coeffs(Biquad::low_shelf(self.fs_out, 200.0, 2.5 + 4.5 * t, 0.707));
-            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 750.0, 1.0, -1.5 - 1.5 * t));
+            let t = clamp(self.chest_tilt, -0.60, 0.80);
+            let fc = clamp(self.chest_freq_hz, 110.0, 340.0);
+            self.torso.copy_coeffs(Biquad::low_shelf(self.fs_out, fc, 2.5 + 4.5 * t, 0.707));
+            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 950.0, 1.0, -2.5 - 1.5 * t));
         }
+    }
+    fn set_chest_tilt(&mut self, tilt: f64) {
+        self.chest_tilt = clamp(tilt, -0.60, 0.80);
+        self.update_torso();
+    }
+    fn set_chest_freq_hz(&mut self, hz: f64) {
+        self.chest_freq_hz = clamp(hz, 110.0, 340.0);
+        self.update_torso();
+    }
+    fn set_directivity_db(&mut self, db: f64) {
+        self.directivity_db = clamp(db, -6.0, 6.0);
+        let gain_db = if self.directivity_db == 0.0 { -1.8 } else { clamp(-1.8 + self.directivity_db, -7.8, 4.2) };
+        self.directivity.copy_coeffs(Biquad::high_shelf(self.fs_out, 4800.0, gain_db, 0.707));
     }
 }
 /// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
 fn male_anatomy(open_phase: f64) -> bool {
     open_phase < 0.02
 }
-const SPOKEN_F0_PER_CM: f64 = 0.45;
+const SPOKEN_F0_PER_CM: f64 = 0.65;
 /// Glide while a pitch gesture is active. Singing and other languages keep 30 ms.
 const SCORED_F0_GLIDE: f64 = 0.03;
 /// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
@@ -351,21 +371,21 @@ impl ZipperConfig {
         Self {
             enabled: true,
             mucosal_lag: if male { 0.02 } else { 0.01 },
-            zipper_wedge: 0.24,
+            zipper_wedge: 0.28,
             adduction_bias: if male { 0.035 } else { 0.015 },
             return_fillet_ms: 0.095,
             posterior_gap: 0.00,
             skew2: if male { 0.649 } else { 0.66 },
             source_drift: 0.0,
-            dp_couple: 0.65,
-            onset_couple: 0.60,
+            dp_couple: 0.84,
+            onset_couple: 0.90,
             tail_creak: 0.28,
             f0_tilt_couple: 0.0,
             return_jitter: 0.0,
             open_skew: 1.50,
             tail_oq: 0.0,
-            oq_dyn: 1.0,
-            glottal_return_asym: 0.0,
+            oq_dyn: 1.64,
+            glottal_return_asym: -0.08,
             subglottal_couple: 0.0,
             chest_subharm: 0.0,
         }
@@ -724,6 +744,8 @@ pub struct HumanVoice {
     fold_length_scale: f64,
     /// Decoupled vocal-fold modal open-phase bias (0.0 = exact BodyMix baseline).
     fold_open_phase_bias: f64,
+    /// Speaker multiplier on spoken sonorant glottal shading (1.0 = exact SPOKEN default).
+    sonorant_shade_scale: f64,
     /// Pure-physical 3D torso/booth propagation stage (bypassed when `!spoken`).
     propagation: SpokenPropagation,
 }
@@ -817,6 +839,7 @@ impl HumanVoice {
             setting_bias: ArticSettingBias::default(),
             fold_length_scale: 1.0,
             fold_open_phase_bias: 0.0,
+            sonorant_shade_scale: 1.0,
             propagation: SpokenPropagation::new(fs_out),
         };
         let x = v.artic.x;
@@ -1021,7 +1044,10 @@ impl HumanVoice {
             self.setting_bias = ArticSettingBias::default();
             self.fold_length_scale = 1.0;
             self.fold_open_phase_bias = 0.0;
+            self.sonorant_shade_scale = 1.0;
             self.propagation.set_chest_tilt(0.0);
+            self.propagation.set_chest_freq_hz(200.0);
+            self.propagation.set_directivity_db(0.0);
             self.airway.reset_profile_scales();
         }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
@@ -1065,15 +1091,21 @@ impl HumanVoice {
         // scale 0.20 and 1.60) raised Praat harmonicity, and 2.4× glottal-jet gain barely moved
         // HNR, so spoken English stays sealed. Open-quotient offset stays +0.08
         // (Holmberg, Hillman & Perkell 1988, exp 223).
+        self.fold_open_phase_bias = if on { 0.07 } else { 0.0 };
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         // Holmberg, Hillman & Perkell (1988) conversational modal open quotient with the zipper
         // glottis: Male ~0.58 (-0.10 offset), Female ~0.66 (-0.08 offset on top of BODY_FEMALE's
         // +0.13 open_phase), eliminating +5–7 dB excess H1 boom while preserving crisp closed phase.
         self.set_open_quotient_offset(if on { if self.male_presence { -0.10 } else { -0.08 } } else { 0.0 });
-        self.set_source(&SourcePatch { breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }), ..Default::default() });
+        self.set_source(&SourcePatch {
+            breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }),
+            tension: Some(if on { if self.male_presence { 0.43 } else { 0.45 } } else { DEFAULT_SOURCE.tension }),
+            brightness: Some(if on { if self.male_presence { 0.24 } else { 0.21 } } else { DEFAULT_SOURCE.brightness }),
+            ..Default::default()
+        });
         if on {
             let mut rest = ArticPatch::default();
-            rest.set(ArticKey::Epilarynx, if self.male_presence { 0.76 } else { 0.60 });
+            rest.set(ArticKey::Epilarynx, if self.male_presence { 0.86 } else { 0.72 });
             self.set_articulation(&rest, None);
             self.artic.snap(&rest);
             let x = self.artic.x;
@@ -1403,6 +1435,18 @@ impl HumanVoice {
         if let Some(v) = p.chest_tilt {
             self.propagation.set_chest_tilt(v);
         }
+        if let Some(v) = p.chest_freq_hz {
+            self.propagation.set_chest_freq_hz(v);
+        }
+        if let Some(v) = p.directivity_db {
+            self.propagation.set_directivity_db(v);
+        }
+        if let Some(v) = p.sonorant_shade_scale {
+            self.sonorant_shade_scale = clamp(v, 0.0, 1.80);
+        }
+        self.airway.set_profile_glottal_slit_scale(p.glottal_slit_scale);
+        self.airway.set_profile_aspiration_hz(p.aspiration_hz);
+        self.airway.set_profile_voiced_noise_scale(p.voiced_noise_scale);
         self.airway.set_profile_dyn_tract(
             p.dyn_jaw_cos1,
             p.dyn_jaw_cos2,
@@ -1425,7 +1469,10 @@ impl HumanVoice {
         self.setting_bias = ArticSettingBias::default();
         self.fold_length_scale = 1.0;
         self.fold_open_phase_bias = 0.0;
+        self.sonorant_shade_scale = 1.0;
         self.propagation.set_chest_tilt(0.0);
+        self.propagation.set_chest_freq_hz(200.0);
+        self.propagation.set_directivity_db(0.0);
         self.airway.reset_profile_scales();
         let spoken = self.spoken;
         self.set_spoken_english(spoken);
@@ -1783,7 +1830,7 @@ impl HumanVoice {
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
-        let son = if self.spoken { SONORANT_SHADE_SCALE * self.sonorant_shade() } else { 0.0 };
+        let son = if self.spoken { SONORANT_SHADE_SCALE * self.sonorant_shade_scale * self.sonorant_shade() } else { 0.0 };
         if son > 0.0 {
             self.glottis.params.closure_sharpness *= 1.0 - SONORANT_SHARP_CUT * son;
         }

@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix, Intonation, SpeechTuning, VoiceProfile } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planJapaneseWithProsodyJa, planMandarinWithProsodyZh, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
+import { EnglishG2P, MandarinLexicon, applyEmotion, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planJapaneseWithProsodyJa, planMandarinWithProsodyZh, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Emotion, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
@@ -13,7 +13,7 @@ import { wordSpans, type WordSpan } from "./words.ts";
 import { profilePlanExtras, voicePresetById } from "./voicePresets.ts";
 
 /** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
-export const READING_RATE = 0.86;
+export const READING_RATE = 0.91;
 
 export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
@@ -28,7 +28,7 @@ export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
   return {
     chinkScale: 0.0,
     oqOffset: male ? -0.10 : -0.08,
-    f0PerCm: 0.45,
+    f0PerCm: 0.65,
     effortSharp: 0.4,
     sheenScale: 1.0,
     phraseRough: 0.15,
@@ -56,8 +56,8 @@ export const LEGACY_TUNING: SpeechTuning = {
 };
 
 export const DEFAULT_PLANNER_TUNING = {
-  accent: 0.22,
-  overlap: 1.25,
+  accent: 0.26,
+  overlap: 0.75,
   phraseTaper: 0.025,
 };
 
@@ -223,7 +223,21 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
 
 export function speakPhrases(
   phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
-  o: { body: BodyMix; rate: number; f0: number; englishSpeech?: boolean; spokenVoice?: boolean; ipaInput?: boolean; accent?: number; overlap?: number; phraseTaper?: number; tuning?: SpeechTuning; preplanned?: Plan; profilePatch?: Partial<VoiceProfile> },
+  o: {
+    body: BodyMix;
+    rate: number;
+    f0: number;
+    englishSpeech?: boolean;
+    spokenVoice?: boolean;
+    ipaInput?: boolean;
+    accent?: number;
+    overlap?: number;
+    phraseTaper?: number;
+    tuning?: SpeechTuning;
+    preplanned?: Plan;
+    profilePatch?: Partial<VoiceProfile>;
+    emotion?: Emotion;
+  },
 ): SpokenPlan {
   const st = useSpeech.getState();
   const useSpoken = o.englishSpeech === true && st.spokenProfile;
@@ -231,29 +245,40 @@ export function speakPhrases(
   const applyWordTuning = useSpoken && !o.ipaInput;
   engine.setSpokenEnglish(useSpokenVoice);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
-  let profileExtras = {};
-  if (st.voicePresetId !== "default") {
-    const preset = voicePresetById(st.voicePresetId);
-    if (preset) {
-      if (o.profilePatch) engine.clearVoiceProfile?.();
-      engine.setVoiceProfile?.(o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile);
-      if (applyWordTuning) profileExtras = profilePlanExtras(preset.profile);
-    } else if (o.profilePatch) {
-      engine.clearVoiceProfile?.();
-      engine.setVoiceProfile?.(o.profilePatch);
-    } else engine.clearVoiceProfile?.();
-  } else if (o.profilePatch) {
-    engine.clearVoiceProfile?.();
-    engine.setVoiceProfile?.(o.profilePatch);
+  let baseProfile: Partial<VoiceProfile> | undefined;
+  const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
+  if (preset) baseProfile = o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile;
+  else if (o.profilePatch) baseProfile = o.profilePatch;
+  const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
+  const activeProfile =
+    applyWordTuning && o.emotion && o.emotion !== "neutral"
+      ? applyEmotion(baseProfile as VoiceProfile | undefined, o.emotion, female)
+      : baseProfile;
+  if (activeProfile) {
+    if (o.profilePatch || (o.emotion && o.emotion !== "neutral")) engine.clearVoiceProfile?.();
+    engine.setVoiceProfile?.(activeProfile);
   } else {
     engine.clearVoiceProfile?.();
   }
+  const readingDefaults = applyWordTuning
+    ? { f0Decl: 0.195, vowelDurScale: 0.99, breathDyn: 0.06, breathSpan: 1.02 }
+    : {};
+  const profileExtras = applyWordTuning && activeProfile ? profilePlanExtras(activeProfile) : {};
+  const effRate = applyWordTuning && o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined
+    ? o.rate * activeProfile.rate
+    : o.rate;
+  const effF0 = applyWordTuning && o.emotion && o.emotion !== "neutral" && activeProfile?.f0Hz !== undefined
+    ? activeProfile.f0Hz
+    : o.f0;
   const plan = o.preplanned ?? planPhrases(phrases, {
     ...o,
+    rate: effRate,
+    f0: effF0,
     englishSpeech: o.ipaInput ? o.englishSpeech : useSpoken,
     accent: o.accent ?? (applyWordTuning ? st.accent : undefined),
     overlap: o.overlap ?? (applyWordTuning ? st.overlap : undefined),
     phraseTaper: o.phraseTaper ?? (applyWordTuning ? st.phraseTaper : undefined),
+    ...readingDefaults,
     ...profileExtras,
     t0: 0,
   });
@@ -266,7 +291,7 @@ export function speakPhrases(
 }
 
 /** Say text: IPA, Chinese (Han or the ZH chip), Japanese (kana or JA chip), or words read as `lang`. */
-export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number }): Promise<SpokenPlan | null> {
+export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number; emotion?: Emotion }): Promise<SpokenPlan | null> {
   if (!text.trim()) return null;
   let phrases: Phrase[];
   const japanese = !o.ipa && (o.lang === "ja" || (hasKana(text) && !/[A-Za-z]/.test(text)));
@@ -327,13 +352,26 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
       const rawPhrases = g2p.toPhrasesRaw(text);
       if (rawPhrases.length) {
         const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
-        const profileExtras = preset ? profilePlanExtras(preset.profile) : {};
+        const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
+        const activeProfile =
+          o.emotion && o.emotion !== "neutral"
+            ? applyEmotion(preset?.profile, o.emotion, female)
+            : preset?.profile;
+        const profileExtras = activeProfile ? profilePlanExtras(activeProfile) : {};
+        const effRate = o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined ? o.rate * activeProfile.rate : o.rate;
+        const effF0 = o.emotion && o.emotion !== "neutral" && activeProfile?.f0Hz !== undefined ? activeProfile.f0Hz : o.f0;
         const g384 = await planEnglishWithG384(text, rawPhrases, {
           ...o,
+          rate: effRate,
+          f0: effF0,
           englishSpeech: true,
           accent: st.accent,
           overlap: st.overlap,
           phraseTaper: st.phraseTaper,
+          f0Decl: 0.195,
+          vowelDurScale: 0.99,
+          breathDyn: 0.06,
+          breathSpan: 1.02,
           ...profileExtras,
           t0: 0,
         });
@@ -341,7 +379,6 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           return speakPhrases(g384.phrases, { ...o, ipaInput: false, englishSpeech: true, preplanned: g384.plan });
         }
         // Offline fallback: Pure-Rust CHCF0002 zero-auto-cut HeadPause + 7-ch vowel prosody!
-        const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
         const rustNeural = rephraseEnglishRaw(rawPhrases, female);
         if (rustNeural && rustNeural.length) {
           return speakPhrases(rustNeural, { ...o, ipaInput: false, englishSpeech: true });

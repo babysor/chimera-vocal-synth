@@ -257,19 +257,26 @@ class PersistentEngineDaemon:
         f0_hz: float | None,
         out_dir: Path,
         stem: str,
+        emotion: str | None = None,
     ) -> Path:
-        # Base READING_RATE in engine is 0.86; scale cleanly with user speed
+        # Base READING_RATE in engine is 0.91; scale cleanly with user speed.
+        # Omit explicit plan-level `rate` when an emotion runs at default speed=1.0 so the
+        # emotion's physiological speaking rate applies cleanly.
+        emo_active = emotion is not None and emotion != "neutral"
         plan_item: dict[str, Any] = {
             "id": "req",
             "text": text,
             "body": body_mix,
-            "rate": round(0.86 * max(0.5, min(1.8, speed)), 4),
         }
+        if abs(speed - 1.0) > 1e-3 or not emo_active:
+            plan_item["rate"] = round(0.91 * max(0.5, min(1.8, speed)), 4)
         if f0_hz is not None and f0_hz > 40.0:
             plan_item["f0_hz"] = float(f0_hz)
         job: dict[str, Any] = {"stem": stem, "plan_id": "req"}
         if profile is not None:
             job["profile"] = profile
+        if emo_active:
+            job["emotion"] = emotion
         with self.lock:
             r1 = self._rpc({"cmd": "plan", "plans": [plan_item]})
             if not r1.get("ok"):
@@ -496,7 +503,11 @@ class SpeechRequest(BaseModel):
     )
     profile: dict[str, Any] | None = Field(
         default=None,
-        description="Optional inline 87-dim pure-physical VoiceProfile JSON overriding `voice`.",
+        description="Optional inline 105-dim pure-physical VoiceProfile JSON overriding `voice`.",
+    )
+    emotion: Literal["neutral", "happy", "angry", "sad", "surprise"] | None = Field(
+        default=None,
+        description="Optional pure-physical spoken English emotion overlay (`neutral`, `happy`, `angry`, `sad`, `surprise`).",
     )
 
 
@@ -859,6 +870,7 @@ def create_app(
                         f0_hz=req.f0_hz,
                         out_dir=tmp_dir,
                         stem="speech",
+                        emotion=req.emotion,
                     )
                 except Exception as e:
                     raise HTTPException(status_code=500, detail=str(e))
