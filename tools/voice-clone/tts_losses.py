@@ -790,7 +790,7 @@ class ModernTTSLossEngine:
 
     @torch.inference_mode()
     def _ecapa2_forward_gpu(
-        self, w16_t: torch.Tensor, lengths_16k: list[int], batch_size: int = 32
+        self, w16_t: torch.Tensor, lengths_16k: list[int], batch_size: int = 6
     ) -> np.ndarray | None:
         """Length-bucketed GPU ECAPA2 forward (fp32 STFT pre_processing + fp16 2D/1D backbone)."""
         if self.ecapa2_model is None or w16_t.shape[0] == 0:
@@ -815,7 +815,7 @@ class ModernTTSLossEngine:
         return out_np
 
     @torch.inference_mode()
-    def sim_o_embeddings(self, wavs_16k: list[np.ndarray], batch_size: int = 16) -> np.ndarray | None:
+    def sim_o_embeddings(self, wavs_16k: list[np.ndarray], batch_size: int = 8) -> np.ndarray | None:
         """Compute L2-normalized [N, 256] Seed-TTS-Eval WavLM-Large + ECAPA-TDNN speaker embeddings (SIM-o)."""
         if self.sim_o_model is None or not wavs_16k:
             return None
@@ -828,7 +828,7 @@ class ModernTTSLossEngine:
 
     @torch.inference_mode()
     def _sim_o_forward_gpu(
-        self, w16_t: torch.Tensor, lengths_16k: list[int], batch_size: int = 16
+        self, w16_t: torch.Tensor, lengths_16k: list[int], batch_size: int = 8
     ) -> np.ndarray | None:
         """Length-sorted GPU Seed-TTS-Eval WavLM-Large-SV forward (bf16 autocast on CUDA, zero padding drift)."""
         if self.sim_o_model is None or w16_t.shape[0] == 0:

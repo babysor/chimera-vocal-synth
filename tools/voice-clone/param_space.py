@@ -1023,3 +1023,67 @@ def apply_f1_ext_to_profile(prof: dict[str, Any], f1_delta: np.ndarray | list[fl
             out[key] = round(float(np.clip(cur + dv, c_lo, c_hi)), 5)
     return out
 
+
+# ---- Chassis v10 (SIM-o) physical & prosodic extensions (8D zero-neutral delta overlay) ----
+# All 8 targets map directly to Chassis v10 optional VoiceProfile fields (profile.rs slots 99..104 + planner).
+# Keeping them zero-neutral maintains bit-identity and backward compatibility with v9/v12/v13 checkpoints.
+V10_EXT_SPECS: tuple[tuple[str, float, float, float, float, float], ...] = (
+    # (profile_key, lo_delta, hi_delta, clamp_lo, clamp_hi, default_base; for aspirationHz base is sex-dependent)
+    ("aspirationHz",       -700.0, 1200.0, 950.0, 4400.0, 2100.0),  # 0: glottal aspiration bandpass center delta (M:1700, F:2500)
+    ("voicedNoiseScale",     -0.65,   0.95,  0.30,   2.00,    1.0),  # 1: voiced fricative turbulence multiplier
+    ("directivityDb",        -4.50,   4.50, -5.50,   5.50,    0.0),  # 2: off-axis 4.8 kHz high-shelf delta (dB)
+    ("chestFreqHz",         -80.0,  110.0, 115.0,  320.0,  200.0),  # 3: torso chest shelf corner Hz (120..310)
+    ("sonorantShadeScale",   -0.80,   0.60,  0.15,   1.70,    1.0),  # 4: sonorant closure sharpness / sheen shading multiplier
+    ("glottalSlitScale",     -0.40,   0.65,  0.55,   1.75,    1.0),  # 5: independent glottic slit width multiplier
+    ("stressedDurScale",     -0.22,   0.25,  0.76,   1.32,    1.0),  # 6: stressed-vs-unstressed vowel duration rhythm ratio
+    ("rate",                 -0.22,   0.26,  0.74,   1.35,    1.0),  # 7: global speaking rate multiplier (around READING_RATE=0.86)
+)
+V10_EXT_DIM: int = len(V10_EXT_SPECS)
+V10_EXT_KEYS: tuple[str, ...] = tuple(k for k, _, _, _, _, _ in V10_EXT_SPECS)
+V10_EXT_BOUNDS: tuple[tuple[float, float], ...] = tuple((lo, hi) for _, lo, hi, _, _, _ in V10_EXT_SPECS)
+V10_EXT_SCALES: np.ndarray = np.array([max(abs(lo), abs(hi)) for _, lo, hi, _, _, _ in V10_EXT_SPECS], dtype=np.float32)
+
+
+def _v10_base_val(key: str, default_base: float, sex: str) -> float:
+    if key == "aspirationHz":
+        return 1700.0 if str(sex).lower().startswith("m") else 2500.0
+    return default_base
+
+
+def encode_v10_ext_norm(v10_delta: np.ndarray | list[float]) -> np.ndarray:
+    """Normalize 8D raw Chassis v10 delta vector roughly into [-1, 1] with 0.0 = exact neutral."""
+    v = np.asarray(v10_delta, dtype=np.float32)
+    return v / np.maximum(V10_EXT_SCALES, 1e-6)
+
+
+def apply_v10_ext_to_profile(
+    prof: dict[str, Any],
+    v10_delta: np.ndarray | list[float] | None,
+    sex: str = "female",
+) -> dict[str, Any]:
+    """Apply 8D Chassis v10 physical & prosodic deltas cleanly on top of a VoiceProfile dict."""
+    if v10_delta is None:
+        return prof
+    v = np.asarray(v10_delta, dtype=np.float64)
+    if len(v) != V10_EXT_DIM or float(np.max(np.abs(v))) < 1e-4:
+        return prof
+    out = dict(prof)
+    for i, (key, lo_d, hi_d, c_lo, c_hi, base_v) in enumerate(V10_EXT_SPECS):
+        dv = float(np.clip(v[i], lo_d, hi_d))
+        if abs(dv) > 1e-4:
+            b0 = _v10_base_val(key, base_v, sex)
+            cur = float(out.get(key, b0))
+            out[key] = round(float(np.clip(cur + dv, c_lo, c_hi)), 5)
+    return out
+
+
+def extract_v10_ext_from_profile(prof: dict[str, Any], sex: str = "female") -> np.ndarray:
+    """Extract 8D Chassis v10 delta vector from a profile (0.0 for absent neutral fields)."""
+    out = np.zeros(V10_EXT_DIM, dtype=np.float64)
+    for i, (key, lo_d, hi_d, _c_lo, _c_hi, base_v) in enumerate(V10_EXT_SPECS):
+        if key in prof:
+            b0 = _v10_base_val(key, base_v, sex)
+            out[i] = float(np.clip(float(prof[key]) - b0, lo_d, hi_d))
+    return out
+
+

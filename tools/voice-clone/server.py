@@ -42,6 +42,7 @@ from param_space import all_specs, profile_to_u, u_to_profile
 from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
 from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus
 from wild_clone import (
+    DEFAULT_ENCODER_V14,
     DEFAULT_WILD_ENCODER,
     measure_or_load_chimera_calibration,
     wild_clone_voice,
@@ -256,9 +257,9 @@ class VoiceCloneServerEngine:
                 wav_paths.append(wp)
 
             with self.lock:
-                # Re-pick wild encoder in case newly trained checkpoint landed after boot
-                if self.wild_enc_path is None or not self.wild_enc_path.exists():
-                    self.wild_enc_path = pick_existing("", DEFAULT_WILD_ENCODERS)
+                # Re-pick legacy fallback checkpoints (v14 surrogate & encoder are auto-loaded by wild_clone_voice)
+                self.wild_enc_path = pick_existing("", DEFAULT_WILD_ENCODERS)
+                self.surr_path = pick_existing("", DEFAULT_SURROGATES)
                 if CHIMERA_BIN.exists() and self.daemon is not None:
                     prof, diag = wild_clone_voice(
                         wav_paths if len(wav_paths) > 1 else wav_paths[0],
@@ -361,6 +362,8 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "surrogateV11": "surrogate_v11_wide.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v11_wide.pt").exists() else None,
                     "surrogateV12": "surrogate_v12.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v12.pt").exists() else None,
                     "surrogateV13": "surrogate_v13.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v13.pt").exists() else None,
+                    "surrogateV14": "surrogate_v14_simo.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v14_simo.pt").exists() else None,
+                    "encoderV14": "encoder_v14_simo.pt" if DEFAULT_ENCODER_V14.exists() else None,
                     "speakerSimModel": "WavLM-Large-ECAPA-SV (Seed-TTS-Eval SIM-o)" if (engine.loss_engine is not None and engine.loss_engine.sim_o_model is not None) else "ECAPA2",
                     "vowelPhoneShift": (REPO / "tools/voice-clone/vowel_jacobian_cal_v2.json").exists() or (REPO / "tools/voice-clone/vowel_jacobian_cal.json").exists(),
                     "hasRefine": CHIMERA_BIN.exists(),

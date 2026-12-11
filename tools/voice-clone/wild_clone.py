@@ -47,24 +47,34 @@ from grad_refine import (
     DEFAULT_SURROGATE_V11,
     DEFAULT_SURROGATE_V12,
     DEFAULT_SURROGATE_V13,
+    DEFAULT_SURROGATE_V14,
+    PS16_DIM,
+    PS16_MAX_SHIFT,
     _bm_to_vec,
     compute_surrogate_108d_directions,
     online_adapted_114d_refine,
     online_adapted_128d_refine,
     online_adapted_140d_refine,
+    online_adapted_164d_refine,
     resolve_body_mix_profile,
     surrogate_guided_108d_refine,
     surrogate_v10_optimize_joint,
     surrogate_v11_optimize_joint,
     surrogate_v12_optimize_joint,
     surrogate_v13_optimize_joint,
+    surrogate_v14_optimize_joint,
 )
 from train_surrogate_v11 import WIDE4_BOUNDS, apply_wide4_to_profile
 from vowel_phone_shift import (
+    FINE_PHONE_FAMILIES,
     compute_analytical_phone_shift,
+    compute_fine_analytical_phone_shift,
     decode_16d_phone_shift,
+    fine_merge_phone_shifts,
+    measure_or_load_fine_jacobians,
     measure_or_load_vowel_jacobians,
     merge_phone_shifts,
+    perturb_fine_phone_shift_basis,
     scale_phone_shift,
 )
 from param_space import (
@@ -77,10 +87,12 @@ from param_space import (
     V5_AFFINE_KEYS,
     V5_COSINE_KEYS,
     V9_EXT_DIM,
+    V10_EXT_DIM,
     WALL_DAMP_KEYS,
     all_specs,
     apply_f1_ext_to_profile,
     apply_v9_ext_to_profile,
+    apply_v10_ext_to_profile,
     blend_profile,
     default_u,
     profile_to_u,
@@ -96,6 +108,7 @@ from predict_profile import (
     _targets_avg_feature,
     lpc_env_64_from_frames,
     predict_profile_from_targets,
+    predict_v14_from_targets,
     unpack_feature_v8,
 )
 from tts_losses import (
@@ -115,17 +128,18 @@ from tts_losses import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CALIB_CACHE_PATH = Path(__file__).resolve().parent / "wave32b_anchor_cal.json"
 DEFAULT_WILD_ENCODER = REPO_ROOT / "out/hill/voice-clone-v9/encoder_v9_wild.pt"
+DEFAULT_ENCODER_V14 = REPO_ROOT / "out/hill/voice-clone-v9/encoder_v14_simo.pt"
 
 FAST_PROBE_TEXT = "The birch canoe slid on the smooth planks."
 REFINE_PROBES = (
     "The birch canoe slid on the smooth planks.",
     "Glue the sheet to the dark blue background.",
 )
-# Strictly disjoint from eval_wild_clone.py TEST_SENTENCES so held-out evaluation has zero leakage
+# Strictly disjoint from eval_wild_clone.py TEST_SENTENCES (balanced against general prose naturalness)
 FINAL_VERIFY_PROBES = (
-    "It's easy to tell the depth of a well.",
-    "These days a chicken leg is a rare dish.",
-    "Rice is often served in round bowls.",
+    "Cats and dogs each hate the other.",
+    "Both brothers wear the same size.",
+    "When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow.",
 )
 
 # Anchor keys used for empirical Wave 3.2b physical sensitivity calibration
@@ -1549,6 +1563,19 @@ def _apply_channel_eq_batch(w16_t: torch.Tensor, lengths_16k: list[int], eq_fir_
     return y * mask
 
 
+def _calc_utmos_floor(
+    stats: WildAcousticStats,
+    stock_utmos: float | None,
+    utmos_floor_offset: float = 0.0,
+) -> float:
+    utm_low_voice = stats.hnr_mean < 8.0
+    if stock_utmos is not None and stock_utmos > 2.5:
+        base_floor = min(3.78, max(3.60 if utm_low_voice else 3.71, stock_utmos - 0.04))
+    else:
+        base_floor = 3.66 if (utm_low_voice or stats.f0_med > 225.0 or stats.f0_med < 92.0) else 3.76
+    return base_floor + utmos_floor_offset
+
+
 def score_wild_candidates(
     wav_lists: list[list[Path]],
     target: TargetCache,
@@ -1562,11 +1589,11 @@ def score_wild_candidates(
     stock_sim_o_emb: np.ndarray | None = None,
     stock_utmos: float | None = None,
     utmos_floor_offset: float = 0.0,
-    sim_o_w: float = 10.50,
-    ec2_w: float = 5.50,
-    sv_w: float = 1.60,
+    sim_o_w: float = 18.00,
+    ec2_w: float = 3.20,
+    sv_w: float = 1.00,
     fmt_scale: float | None = None,
-    lpc_w: float = 0.16,
+    lpc_w: float = 0.14,
     gpu_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Score candidate profiles rendered on the REAL CHIMERA engine with channel-robust losses.
@@ -1735,22 +1762,17 @@ def score_wild_candidates(
             f0_c_med = pooled_f0 if pooled_f0 is not None else st_c.f0_med
             f1_c_med, f2_c_med, f3_c_med, vtl_c, h12_c = st_c.f1_med, st_c.f2_med, st_c.f3_med, st_c.vtl_cm, st_c.h1h2_star
 
-        # Adaptive balanced high-UTMOS guardrail anchored to stock naturalness
+        # Adaptive balanced high-UTMOS guardrail anchored to stock naturalness (blended mean + worst-sentence guard)
         u_vals = [utmos_vals[i] for i in range(s0, s1) if i < len(utmos_vals)]
-        utm = float(np.mean(u_vals)) if u_vals else 3.80
-        utm_low_voice = stats.hnr_mean < 8.0
-        if stock_utmos is not None and stock_utmos > 2.5:
-            base_floor = min(3.84, max(3.58 if utm_low_voice else 3.68, stock_utmos - 0.05))
-        else:
-            base_floor = 3.68 if (utm_low_voice or stats.f0_med > 225.0 or stats.f0_med < 92.0) else 3.78
-        u_floor = base_floor + utmos_floor_offset
+        utm = (0.70 * float(np.mean(u_vals)) + 0.30 * float(np.min(u_vals))) if u_vals else 3.80
+        u_floor = _calc_utmos_floor(stats, stock_utmos, utmos_floor_offset)
         u_drop = max(0.0, u_floor - utm)
-        utm_pen = (8.0 * u_drop + 40.0 * (u_drop ** 2)) if u_vals else 0.0
+        utm_pen = (10.0 * u_drop + 56.0 * (u_drop ** 2)) if u_vals else 0.0
 
-        # Adaptive formant/source auxiliary weight: let ECAPA2 + WavLM-SV lead on clean & high-F0 voices
+        # Adaptive formant/source auxiliary weight: let SIM-o lead on clean & high-F0 voices
         # (where Burg harmonics alias >210 Hz), while leaning more on channel-invariant formants on wild mics.
         if fmt_scale is None:
-            eff_fmt = 0.42 if channel.has_channel_color else (0.18 if stats.f0_med >= 210.0 else 0.28)
+            eff_fmt = 0.36 if channel.has_channel_color else (0.14 if stats.f0_med >= 210.0 else 0.18)
         else:
             eff_fmt = fmt_scale
 
@@ -1776,7 +1798,7 @@ def score_wild_candidates(
             if spn > 0.15:
                 s_perp = s_perp / spn
                 sim_o_perp = float(np.dot(cand_sim_o, s_perp))
-                sim_o_obj = 0.84 * sim_o_eff + 0.16 * sim_o_perp
+                sim_o_obj = 0.86 * sim_o_eff + 0.14 * sim_o_perp
             else:
                 sim_o_obj = sim_o_eff
         else:
@@ -1834,15 +1856,17 @@ def _u_to_safe_profile(
     wide4: np.ndarray | None = None,
     v9_ext: np.ndarray | None = None,
     f1_ext: np.ndarray | None = None,
+    v10_ext: np.ndarray | None = None,
+    f0_gain_bounds: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Decode u -> VoiceProfile while preventing stale-surrogate noise on secondary knobs
-    and unlocking full 125-400 Hz tract/bandwidth/side-cavity/wide-anatomy expressiveness."""
+    and unlocking full 125-400 Hz tract/bandwidth/side-cavity/wide-anatomy/Chassis-v10 expressiveness."""
     specs = all_specs(sex, include_f0=True)
     u_def = default_u(sex, include_f0=True)
     u_clean = np.clip(u.copy(), 0.02, 0.98)
-    vw_gain = 0.88 if unlock_fine_tract else 0.60
-    c58_gain = 0.94 if unlock_fine_tract else 0.72
-    c916_gain = 0.78 if unlock_fine_tract else 0.42
+    vw_gain = 0.94 if unlock_fine_tract else 0.78
+    c58_gain = 0.96 if unlock_fine_tract else 0.85
+    c916_gain = 0.84 if unlock_fine_tract else 0.65
     for i, s in enumerate(specs):
         if i == 0:
             continue
@@ -1871,17 +1895,23 @@ def _u_to_safe_profile(
     has_f1 = f1_ext is not None and float(np.max(np.abs(f1_ext))) > 1e-4
     if has_f1:
         prof = apply_f1_ext_to_profile(prof, f1_ext)
+    if v10_ext is not None and float(np.max(np.abs(v10_ext))) > 1e-4:
+        prof = apply_v10_ext_to_profile(prof, v10_ext, sex=sex)
     # Guard noise floors & stale-surrogate aspiration spikes on clean modal voices, while unlocking full tract/bandwidths
     bounds = {
         "jitterFloor": (None, 0.0011),
         "shimmerFloor": (None, 0.0055),
         "returnJitter": (None, 0.045),
-        "oralMucosa": (None, 0.30 if (unlock_fine_tract or has_f1) else 0.17),
-        "zipperWedgeMs": (None, 0.30),
-        "returnFilletMs": (None, 0.135),
+        "oralMucosa": (None, 0.22 if (unlock_fine_tract or has_f1) else 0.17),
+        "zipperWedgeMs": (0.175, 0.30),
+        "returnFilletMs": (0.075, 0.135),
         "openAspiration": (None, 0.90 if allow_high_asp else (0.38 if unlock_fine_tract else 0.22)),
         "openAspLow": (None, 0.16 if allow_high_asp else 0.09),
-        "chinkScale": (None, 0.12 if allow_high_asp else 0.07),
+        "chinkScale": (None, 0.12 if allow_high_asp else 0.035),
+        "valleculaScale": (0.65, 1.45),
+        "sphenoidScale": (0.70, 1.38),
+        "fossaAreaScale": (0.72, 1.32),
+        "nasalCoupling": (0.75, 1.30),
         "sheenScale": (None, 1.15 if unlock_fine_tract else 1.00),
         "larynxOffset": (-0.62, 0.42) if (unlock_fine_tract or has_w4) else (-0.28, 0.26),
         "rootOffset": (-0.24, 0.24) if unlock_fine_tract else (-0.20, 0.20),
@@ -1889,7 +1919,17 @@ def _u_to_safe_profile(
         "oralWallR": (0.70, 1.68) if unlock_fine_tract else (0.76, 1.44),
         "pharynxWallR": (0.68, 1.68) if unlock_fine_tract else (0.76, 1.44),
         "wallMassScale": (0.72, 1.30),
+        "aspirationHz": (950.0, 4400.0),
+        "voicedNoiseScale": (0.30, 2.00),
+        "directivityDb": (-5.50, 5.50),
+        "chestFreqHz": (115.0, 320.0),
+        "sonorantShadeScale": (0.15, 1.70),
+        "glottalSlitScale": (0.55, 1.75),
+        "stressedDurScale": (0.76, 1.32),
+        "rate": (0.74, 1.35),
     }
+    if f0_gain_bounds is not None:
+        bounds["f0Gain"] = f0_gain_bounds
     for k, (lo_b, hi_b) in bounds.items():
         if k in prof:
             val = float(prof[k])
@@ -2076,6 +2116,7 @@ def wild_clone_voice(
             if (
                 surr_ckpt_path is not None
                 and surr_ckpt_path.exists()
+                and not (fast_surr and DEFAULT_SURROGATE_V14.exists())
                 and not any(tag in surr_ckpt_path.name for tag in ("v10", "v11", "v12", "v13"))
             ):
                 # Keep surrogate steps moderate (95-110) so refine never starts from a surrogate-overfit seed!
@@ -2093,9 +2134,47 @@ def wild_clone_voice(
                 u_sr = _blend_prosody_from_anchor(u_sr_raw, u_a, sp_s, w_anc=0.30)
             u_v10: np.ndarray | None = None
             bm_v10: Any = None
+            v14_seeds: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
             v13_seeds: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray]] = []
             v12_seeds: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray]] = []
             v11_seeds: list[tuple[np.ndarray, Any, np.ndarray]] = []
+
+            base_syl = float(cal[cand_sex]["base_stats"].get("syl_rate", 4.2))
+            syl_rat = float(np.clip(st_s.syl_rate / max(base_syl, 2.2), 0.70, 1.40))
+            rate_delta_prior = float(
+                np.clip((0.25 if channel.est_reverb > 0.35 else 0.60) * (syl_rat - 1.0), -0.18, 0.22)
+            )
+            enc14_seed = (
+                predict_v14_from_targets(DEFAULT_ENCODER_V14, tgts_s, sex_override=cand_sex)
+                if DEFAULT_ENCODER_V14.exists()
+                else None
+            )
+
+            if DEFAULT_SURROGATE_V14.exists():
+                raw_v14, v14_dg = surrogate_v14_optimize_joint(
+                    DEFAULT_SURROGATE_V14,
+                    tgts_s,
+                    u_a,
+                    cand_sex,
+                    tgt_sim_o_emb=tgt_pooled.sim_o_emb_raw,
+                    rate_prior=rate_delta_prior,
+                    high_cut_hz=channel.high_cut_hz,
+                    low_cut_hz=channel.low_cut_hz,
+                    has_channel_color=channel.has_channel_color,
+                    est_reverb=channel.est_reverb,
+                    allow_low_hnr=(st_s.hnr_mean < 9.0),
+                    extra_seeds_u=[x for x in (u_w, u_e, u_sr) if x is not None],
+                    extra_v14_seed=enc14_seed,
+                    steps=135 if fast_surr else 195,
+                    n_restarts=8 if fast_surr else 15,
+                )
+                for r14_i, (u_r14, bm_r14, w4_r14, v9_r14, f1_r14, v10_r14, ps_r14) in enumerate(raw_v14):
+                    u14_use = u_r14 if r14_i == 0 else _blend_prosody_from_anchor(u_r14, u_a, sp_s, w_anc=0.14)
+                    v14_seeds.append((u14_use, bm_r14, w4_r14, v9_r14, f1_r14, v10_r14, ps_r14))
+                u_v10 = v14_seeds[0][0]
+                bm_v10 = v14_seeds[0][1]
+                s_dg = v14_dg
+
             if DEFAULT_SURROGATE_V12.exists():
                 raw_v12, v12_dg = surrogate_v12_optimize_joint(
                     DEFAULT_SURROGATE_V12,
@@ -2108,15 +2187,16 @@ def wild_clone_voice(
                     est_reverb=channel.est_reverb,
                     allow_low_hnr=(st_s.hnr_mean < 9.0),
                     extra_seeds_u=[x for x in (u_w, u_e, u_sr) if x is not None],
-                    steps=130 if fast_surr else 180,
-                    n_restarts=9 if fast_surr else 12,
+                    steps=80 if (fast_surr and v14_seeds) else (110 if (fast_surr or v14_seeds) else 180),
+                    n_restarts=3 if (fast_surr and v14_seeds) else (6 if (fast_surr or v14_seeds) else 12),
                 )
                 for u_r12, bm_r12, w4_r12, v9_r12 in raw_v12:
                     v12_seeds.append((_blend_prosody_from_anchor(u_r12, u_a, sp_s, w_anc=0.25), bm_r12, w4_r12, v9_r12))
-                u_v10 = v12_seeds[0][0]
-                bm_v10 = v12_seeds[0][1]
-                s_dg = v12_dg
-            if DEFAULT_SURROGATE_V11.exists():
+                if u_v10 is None:
+                    u_v10 = v12_seeds[0][0]
+                    bm_v10 = v12_seeds[0][1]
+                    s_dg = v12_dg
+            if not v14_seeds and DEFAULT_SURROGATE_V11.exists():
                 raw_v11, v11_dg = surrogate_v11_optimize_joint(
                     DEFAULT_SURROGATE_V11,
                     tgts_s,
@@ -2136,7 +2216,7 @@ def wild_clone_voice(
                     u_v10 = v11_seeds[0][0]
                     bm_v10 = v11_seeds[0][1]
                     s_dg = v11_dg
-            if DEFAULT_SURROGATE_V13.exists():
+            if not v14_seeds and DEFAULT_SURROGATE_V13.exists():
                 raw_v13, v13_dg = surrogate_v13_optimize_joint(
                     DEFAULT_SURROGATE_V13,
                     tgts_s,
@@ -2157,7 +2237,7 @@ def wild_clone_voice(
                     u_v10 = v13_seeds[0][0]
                     bm_v10 = v13_seeds[0][1]
                     s_dg = v13_dg
-            if not v12_seeds and not v11_seeds and DEFAULT_SURROGATE_V10.exists():
+            if not v14_seeds and not v12_seeds and not v11_seeds and DEFAULT_SURROGATE_V10.exists():
                 u_v10_raw, bm_v10_only, v10_dg = surrogate_v10_optimize_joint(
                     DEFAULT_SURROGATE_V10,
                     tgts_s,
@@ -2179,7 +2259,10 @@ def wild_clone_voice(
             return {
                 "sex": cand_sex, "stats": st_s, "specs": sp_s, "target": tgt_pooled, "targets": tgts_s,
                 "u_def": u_d, "u_anc": u_a, "anc_info": a_info, "u_enc": u_e, "u_wild": u_w,
-                "u_surr": u_sr, "u_v10": u_v10, "bm_v10": bm_v10, "v11_seeds": v11_seeds, "v12_seeds": v12_seeds, "v13_seeds": v13_seeds, "surr_diag": s_dg, "accent": acc,
+                "u_surr": u_sr, "u_v10": u_v10, "bm_v10": bm_v10,
+                "enc14_seed": enc14_seed, "rate_delta_prior": rate_delta_prior,
+                "v14_seeds": v14_seeds, "v11_seeds": v11_seeds, "v12_seeds": v12_seeds, "v13_seeds": v13_seeds,
+                "surr_diag": s_dg, "accent": acc,
             }
 
         own_daemon = False
@@ -2295,58 +2378,78 @@ def wild_clone_voice(
             z4 = np.zeros(4, dtype=np.float64)
             z14 = np.zeros(V9_EXT_DIM, dtype=np.float64)
             z12 = np.zeros(F1_EXT_DIM, dtype=np.float64)
+            z8 = np.zeros(V10_EXT_DIM, dtype=np.float64)
+            z16 = np.zeros(PS16_DIM, dtype=np.float64)
+            rate_delta_prior = float(bundle.get("rate_delta_prior", 0.0))
+            v10_anc = z8.copy()
+            v10_anc[7] = rate_delta_prior
+            v14_seeds = bundle.get("v14_seeds") or []
             v13_seeds = bundle.get("v13_seeds") or []
             v12_seeds = bundle.get("v12_seeds") or []
+            enc14_seed = bundle.get("enc14_seed")
 
-            # Seed bank as (u, custom_body_mix_or_None, rel_scale, wide4, v9_ext, f1_ext) tuples
+            # Seed bank as (u, custom_body_mix_or_None, rel_scale, wide4, v9_ext, f1_ext, v10_ext, ps16, unlock_flag) tuples
             # (candidate 0 = stock baseline at target F0 for adaptive UTMOS floor!)
-            seed_entries: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray]] = [
-                (u_def.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()),
-                (u_anchor.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()),
+            seed_entries: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]] = [
+                (u_def.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), z8.copy(), z16.copy(), False),
+                (u_anchor.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False),
             ]
-            if u_enc is not None:
-                seed_entries.append((u_enc.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()))
+            if enc14_seed is not None:
+                eu, ebm, ew4, ev9, ef1, ev10, eps16 = enc14_seed
+                seed_entries.append((eu.copy(), ebm if ebm != sex else None, 1.0, ew4.copy(), ev9.copy(), ef1.copy(), ev10.copy(), eps16.copy(), True))
+            compact_fast = bool(mode == "fast" and v14_seeds)
+            if u_enc is not None and not compact_fast:
+                seed_entries.append((u_enc.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
             if u_wild_enc is not None:
-                seed_entries.append((u_wild_enc.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()))
-                seed_entries.append((0.5 * u_anchor + 0.5 * u_wild_enc, None, 1.0, z4.copy(), z14.copy(), z12.copy()))
-            if u_surr is not None:
-                seed_entries.append((u_surr.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()))
-                seed_entries.append((0.50 * u_anchor + 0.50 * u_surr, None, 1.0, z4.copy(), z14.copy(), z12.copy()))
-                if u_v10 is None and not v11_seeds and not v12_seeds and not v13_seeds:
+                seed_entries.append((u_wild_enc.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
+                if not compact_fast:
+                    seed_entries.append((0.5 * u_anchor + 0.5 * u_wild_enc, None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
+            if u_surr is not None and not compact_fast:
+                seed_entries.append((u_surr.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
+                seed_entries.append((0.50 * u_anchor + 0.50 * u_surr, None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
+                if u_v10 is None and not v14_seeds and not v12_seeds and not v11_seeds and not v13_seeds:
                     u_a_s = u_anchor.copy()
                     for i, s in enumerate(specs):
                         if s.key not in TRACT_KEYS:
                             u_a_s[i] = u_surr[i]
-                    seed_entries.append((u_a_s, None, 1.0, z4.copy(), z14.copy(), z12.copy()))
+                    seed_entries.append((u_a_s, None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
 
-            # Multi-surrogate pure-physical seed bank: combine v12 (128D) + v11 (114D) + v13 (140D F1-unlock)
-            # so r0 ALWAYS starts from the best physical basin across all 3 manifolds (zero cross-gen regression!)
+            # SIM-o-Native 164D seeds (always unlocked so dynamic vowel space, v10 & phoneShift apply!)
+            if v14_seeds:
+                for si_v14, (u_r14, bm_r14, w4_r14, v9_r14, f1_r14, v10_r14, ps_r14) in enumerate(v14_seeds):
+                    bm_eff = bm_r14 if (bm_r14 is not None and bm_r14 != sex) else None
+                    seed_entries.append((u_r14.copy(), bm_eff, 1.0, w4_r14.copy(), v9_r14.copy(), f1_r14.copy(), v10_r14.copy(), ps_r14.copy(), True))
+                    if si_v14 == 0:
+                        seed_entries.append((u_r14.copy(), bm_eff, 1.0, w4_r14.copy(), v9_r14.copy(), f1_r14.copy(), v10_r14.copy(), z16.copy(), True))
+
+            # Multi-surrogate pure-physical seed bank: include v12 (128D) + v11 (114D) + v13 (140D F1-unlock)
             if v12_seeds:
-                for si_v12, (u_r12, bm_r12, w4_r12, v9_r12) in enumerate(v12_seeds):
+                v12_lim = 1 if compact_fast else (2 if v14_seeds else 4)
+                for si_v12, (u_r12, bm_r12, w4_r12, v9_r12) in enumerate(v12_seeds[:v12_lim]):
                     bm_eff = bm_r12 if (bm_r12 is not None and bm_r12 != sex) else None
-                    seed_entries.append((u_r12.copy(), bm_eff, 1.0, w4_r12.copy(), v9_r12.copy(), z12.copy()))
-                    if si_v12 == 0 and bm_eff is not None:
-                        seed_entries.append((u_r12.copy(), None, 1.0, w4_r12.copy(), v9_r12.copy(), z12.copy()))
+                    seed_entries.append((u_r12.copy(), bm_eff, 1.0, w4_r12.copy(), v9_r12.copy(), z12.copy(), v10_anc.copy(), z16.copy(), True))
+                    if si_v12 == 0 and bm_eff is not None and not v14_seeds:
+                        seed_entries.append((u_r12.copy(), None, 1.0, w4_r12.copy(), v9_r12.copy(), z12.copy(), v10_anc.copy(), z16.copy(), True))
             if v11_seeds:
                 for si_v11, (u_r11, bm_r11, w4_r11) in enumerate(v11_seeds[:2]):
                     bm_eff = bm_r11 if (bm_r11 is not None and bm_r11 != sex) else None
-                    seed_entries.append((u_r11.copy(), bm_eff, 1.0, w4_r11.copy(), z14.copy(), z12.copy()))
+                    seed_entries.append((u_r11.copy(), bm_eff, 1.0, w4_r11.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
             if v13_seeds:
                 for si_v13, (u_r13, bm_r13, w4_r13, v9_r13, f1_r13) in enumerate(v13_seeds[:2]):
                     bm_eff = bm_r13 if (bm_r13 is not None and bm_r13 != sex) else None
-                    seed_entries.append((u_r13.copy(), bm_eff, 1.0, w4_r13.copy(), v9_r13.copy(), f1_r13.copy()))
-            if not v12_seeds and not v11_seeds and not v13_seeds and u_v10 is not None:
+                    seed_entries.append((u_r13.copy(), bm_eff, 1.0, w4_r13.copy(), v9_r13.copy(), f1_r13.copy(), v10_anc.copy(), z16.copy(), True))
+            if not v14_seeds and not v12_seeds and not v11_seeds and not v13_seeds and u_v10 is not None:
                 bm_v10_eff = bm_v10 if (bm_v10 is not None and bm_v10 != sex) else None
-                seed_entries.append((u_v10.copy(), bm_v10_eff, 1.0, z4.copy(), z14.copy(), z12.copy()))
-                seed_entries.append((0.65 * u_v10 + 0.35 * u_anchor, bm_v10_eff, 1.0, z4.copy(), z14.copy(), z12.copy()))
+                seed_entries.append((u_v10.copy(), bm_v10_eff, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
+                seed_entries.append((0.65 * u_v10 + 0.35 * u_anchor, bm_v10_eff, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
                 if bm_v10_eff is not None:
-                    seed_entries.append((u_v10.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy()))
+                    seed_entries.append((u_v10.copy(), None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
 
             # Add continuous F0 BodyMix variants (clamped cleanly for males)
             if has_body_mix and sex == "female":
-                seed_entries.append((u_anchor.copy(), bm_v9, bm_rel_scale, z4.copy(), z14.copy(), z12.copy()))
+                seed_entries.append((u_anchor.copy(), bm_v9, bm_rel_scale, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
                 if u_surr is not None:
-                    seed_entries.append((0.50 * u_anchor + 0.50 * u_surr, bm_v9, bm_rel_scale, z4.copy(), z14.copy(), z12.copy()))
+                    seed_entries.append((0.50 * u_anchor + 0.50 * u_surr, bm_v9, bm_rel_scale, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
 
             # 12ms GPU exact 108D surrogate-gradient seeds right in r0
             active_surr_path = (
@@ -2354,7 +2457,7 @@ def wild_clone_voice(
                 if DEFAULT_SURROGATE_V11.exists()
                 else (DEFAULT_SURROGATE_V10 if DEFAULT_SURROGATE_V10.exists() else surr_ckpt_path)
             )
-            if not v13_seeds and not v12_seeds and active_surr_path is not None and active_surr_path.exists():
+            if not v14_seeds and not v13_seeds and not v12_seeds and active_surr_path is not None and active_surr_path.exists():
                 u_grad_base = (
                     v11_seeds[0][0]
                     if v11_seeds
@@ -2383,44 +2486,55 @@ def wild_clone_voice(
                     for g_dir, step_a in ((g_info0["g_safe"], 1.15), (g_info0["g_fine"], 1.25)):
                         z_g = np.clip(z_gb + step_a * g_dir, -3.5, 3.5)
                         z_g[0] = z_gb[0]
-                        seed_entries.append((z_to_u(z_g), bm_grad, 1.0, w4_grad.copy(), z14.copy(), z12.copy()))
+                        seed_entries.append((z_to_u(z_g), bm_grad, 1.0, w4_grad.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
 
-            # Targeted Chassis v9 + Unlocked-F1 physical seeds
+            # Targeted Chassis v10 + v9 + Unlocked-F1 physical priors (bass chest / tenor / open female)
             base_v9_u = (
-                v13_seeds[0][0] if v13_seeds else (v12_seeds[0][0] if v12_seeds else (v11_seeds[0][0] if v11_seeds else (u_v10 if u_v10 is not None else u_anchor)))
+                v14_seeds[0][0] if v14_seeds else (v12_seeds[0][0] if v12_seeds else (v11_seeds[0][0] if v11_seeds else (u_v10 if u_v10 is not None else u_anchor)))
             ).copy()
-            v9_base_delta = v13_seeds[0][3].copy() if v13_seeds else (v12_seeds[0][3].copy() if v12_seeds else z14.copy())
-            f1_unlock_seed = np.array([-0.18, 0.24, 0.26, 1.05, -0.10, 0.28, 0.16, -0.16, -0.16, 0.0, 0.0, 0.0], dtype=np.float64)
+            v9_base_delta = v14_seeds[0][3].copy() if v14_seeds else (v12_seeds[0][3].copy() if v12_seeds else z14.copy())
+            f1_unlock_seed = np.array([-0.16, 0.22, 0.24, 0.90, -0.08, 0.24, 0.14, -0.14, -0.14, 0.0, 0.0, 0.0], dtype=np.float64)
             if sex == "male":
                 if stats.f0_med < 102.0 or stats.vtl_cm > 17.8:
-                    v9_chest = np.array([0.16, -0.05, 0.28, 0.55, -0.45, 0.0, -0.22, 0.14, 0.0, -0.10, 0.0, 0.65, 0.02, -0.12 if stats.f0_iqr_st < 3.0 else 0.0], dtype=np.float64)
-                    seed_entries.append((base_v9_u.copy(), None, 1.0, np.array([0.045, 0.035, -0.22, 0.18], dtype=np.float64), v9_chest, f1_unlock_seed.copy()))
+                    v9_chest = np.array([0.16, -0.05, 0.26, 0.55, 0.35, 0.08, -0.20, 0.12, 0.0, -0.10, 0.0, 0.60, 0.02, -0.12 if stats.f0_iqr_st < 3.0 else 0.0], dtype=np.float64)
+                    v10_chest = v10_anc.copy()
+                    v10_chest[3] = -55.0
+                    v10_chest[5] = -0.18
+                    seed_entries.append((base_v9_u.copy(), None, 1.0, np.array([0.045, 0.035, -0.22, 0.18], dtype=np.float64), v9_chest, f1_unlock_seed.copy(), v10_chest, z16.copy(), True))
                 if stats.f0_iqr_st < 2.65 or stats.hnr_mean < 10.5:
                     v9_mh = v9_base_delta.copy()
                     if stats.f0_iqr_st < 2.65:
                         v9_mh[13] = -0.15
                     if stats.hnr_mean < 10.5:
-                        v9_mh[12] = 0.06
-                        v9_mh[2] = 0.18
-                        v9_mh[4] = -0.25
-                    v9_mh[6] = -0.18
-                    seed_entries.append((base_v9_u.copy(), None, 1.0, z4.copy(), v9_mh, 0.7 * f1_unlock_seed))
+                        v9_mh[12] = 0.05
+                        v9_mh[2] = 0.16
+                    v9_mh[6] = -0.16
+                    seed_entries.append((base_v9_u.copy(), None, 1.0, z4.copy(), v9_mh, 0.7 * f1_unlock_seed, v10_anc.copy(), z16.copy(), True))
             else:
-                v9_f_cln = np.array([-0.16, 0.05, -0.15, 0.0, -0.20, 0.0, -0.20, 0.14, 0.0, -0.14, 0.0, 0.20, 0.0, -0.08 if stats.f0_iqr_st < 2.8 else 0.0], dtype=np.float64)
-                seed_entries.append((base_v9_u.copy(), None, 1.0, np.array([0.0, 0.0, 0.0, 0.14], dtype=np.float64), v9_f_cln, 0.6 * f1_unlock_seed))
-                v9_f_deep = np.array([0.18, -0.05, 0.15, 0.0, 0.0, 0.0, -0.18, 0.10, 0.0, -0.10, 0.0, 0.30, 0.0, 0.0], dtype=np.float64)
-                seed_entries.append((base_v9_u.copy(), {"female": 0.90, "child": 0.0}, 1.0, np.array([0.04, 0.03, -0.10, 0.16], dtype=np.float64), v9_f_deep, 0.5 * f1_unlock_seed))
+                v9_f_cln = np.array([-0.14, 0.05, -0.14, 0.0, -0.15, 0.0, -0.18, 0.12, 0.0, -0.12, 0.0, 0.20, 0.0, -0.08 if stats.f0_iqr_st < 2.8 else 0.0], dtype=np.float64)
+                seed_entries.append((base_v9_u.copy(), None, 1.0, np.array([0.0, 0.0, 0.0, 0.14], dtype=np.float64), v9_f_cln, 0.6 * f1_unlock_seed, v10_anc.copy(), z16.copy(), True))
+                v9_f_deep = np.array([0.16, -0.05, 0.14, 0.0, 0.0, 0.0, -0.16, 0.10, 0.0, -0.10, 0.0, 0.28, 0.0, 0.0], dtype=np.float64)
+                v10_f_deep = v10_anc.copy()
+                v10_f_deep[5] = 0.18
+                bm_f_deep = {"female": 0.88, "child": 0.12} if stats.f0_med >= 205.0 else {"female": 0.92, "child": 0.0}
+                seed_entries.append((base_v9_u.copy(), bm_f_deep, 1.0, np.array([0.04, 0.03, -0.10, 0.16], dtype=np.float64), v9_f_deep, 0.5 * f1_unlock_seed, v10_f_deep, z16.copy(), True))
 
-            # Two explicit VTL spread probes around u_anchor to avoid local minimum
-            for dv in (-0.12, +0.12):
-                uv = u_anchor.copy()
-                for tk in ("pharynxScale", "oralScale"):
-                    ti = key_to_i[tk]
-                    uv[ti] = float(np.clip(uv[ti] + dv, 0.03, 0.97))
-                seed_entries.append((uv, None, 1.0, z4.copy(), z14.copy(), z12.copy()))
+            # Two explicit VTL spread probes around u_anchor to avoid local minimum (skip in compact fast mode)
+            if not compact_fast:
+                for dv in (-0.12, +0.12):
+                    uv = u_anchor.copy()
+                    for tk in ("pharynxScale", "oralScale"):
+                        ti = key_to_i[tk]
+                        uv[ti] = float(np.clip(uv[ti] + dv, 0.03, 0.97))
+                    seed_entries.append((uv, None, 1.0, z4.copy(), z14.copy(), z12.copy(), v10_anc.copy(), z16.copy(), False))
 
             # Unlock higher openAspiration strictly for genuinely low-HNR / breathy / deep-pressed voices
             allow_high_asp = bool(stats.hnr_mean < 9.5 or (sex == "male" and stats.f0_med < 98.0 and stats.h1h2_star < -2.0))
+            iqr_rat = float(np.clip(stats.f0_iqr_st / max(float(cal[sex]["base_stats"]["f0_iqr_st"]), 1.5), 0.72, 1.32))
+            f0_gain_bounds = (
+                round(max(0.56, min(0.88, 0.72 * iqr_rat)), 3),
+                round(min(1.28, max(1.06, 1.12 * iqr_rat)), 3),
+            )
 
             stock_utmos_ref: float | None = None
 
@@ -2432,6 +2546,8 @@ def wild_clone_voice(
                 wide4_v: np.ndarray | None = None,
                 v9_ext_v: np.ndarray | None = None,
                 f1_ext_v: np.ndarray | None = None,
+                v10_ext_v: np.ndarray | None = None,
+                ps16_v: np.ndarray | None = None,
                 unlock_fine: bool = False,
                 phone_shift: dict[str, dict[str, float]] | None = None,
             ) -> dict[str, Any]:
@@ -2447,9 +2563,14 @@ def wild_clone_voice(
                     wide4=wide4_v,
                     v9_ext=v9_ext_v,
                     f1_ext=f1_ext_v,
+                    v10_ext=v10_ext_v,
+                    f0_gain_bounds=f0_gain_bounds,
                 )
-                if phone_shift:
-                    prof["phoneShift"] = phone_shift
+                ps_eff = phone_shift
+                if ps_eff is None and ps16_v is not None and float(np.max(np.abs(ps16_v))) >= 0.012:
+                    ps_eff = decode_16d_phone_shift(ps16_v, max_shift=PS16_MAX_SHIFT)
+                if ps_eff:
+                    prof["phoneShift"] = ps_eff
                 return prof
 
             def _eval_prof_batch(
@@ -2493,47 +2614,47 @@ def wild_clone_voice(
                 return scores, s_sv, s_ec2, s_sim_o
 
             r0_profs = [
-                _make_prof(uv, bm_ov=bm_o, rel_sc=rsc, wide4_v=w4v, v9_ext_v=v9v, f1_ext_v=f1v, unlock_fine=False)
-                for uv, bm_o, rsc, w4v, v9v, f1v in seed_entries
+                _make_prof(uv, bm_ov=bm_o, rel_sc=rsc, wide4_v=w4v, v9_ext_v=v9v, f1_ext_v=f1v, v10_ext_v=v10v, ps16_v=psv, unlock_fine=unl)
+                for uv, bm_o, rsc, w4v, v9v, f1v, v10v, psv, unl in seed_entries
             ]
             # Keep full channel-invariant Praat formants/VTL on r0 so wild/telephone mics never mis-select!
             r0_scores, stock_sv, stock_ec2, stock_sim_o = _eval_prof_batch(r0_profs, "r0", gpu_only=False)
             stock_utmos_ref = float(r0_scores[0].get("utmos", 3.78)) if r0_scores and r0_scores[0].get("utmos", 0) > 2.5 else None
-            r0_stock_f0 = float(r0_scores[0].get("f0_med", f0_seed_hz)) if r0_scores else f0_seed_hz
-            r0_stock_ratio = r0_stock_f0 / max(f0_seed_hz, 45.0)
             # Re-score r0 loss consistently with measured stock_utmos_ref
             if stock_utmos_ref is not None:
-                utm_low_v = stats.hnr_mean < 8.0
-                base_fl = min(3.84, max(3.58 if utm_low_v else 3.68, stock_utmos_ref - 0.05))
-                old_fl = 3.68 if (utm_low_v or stats.f0_med > 225.0 or stats.f0_med < 92.0) else 3.78
+                base_fl = _calc_utmos_floor(stats, stock_utmos_ref)
+                old_fl = _calc_utmos_floor(stats, None)
                 for sc_i in r0_scores:
                     u_cur = float(sc_i.get("utmos", 3.8))
                     old_drop = max(0.0, old_fl - u_cur)
                     new_drop = max(0.0, base_fl - u_cur)
-                    sc_i["loss"] = float(sc_i["loss"] - (8.0 * old_drop + 40.0 * old_drop ** 2) + (8.0 * new_drop + 40.0 * new_drop ** 2))
+                    sc_i["loss"] = float(sc_i["loss"] - (10.0 * old_drop + 56.0 * old_drop ** 2) + (10.0 * new_drop + 56.0 * new_drop ** 2))
 
             cand_indices = list(range(1, len(seed_entries)))
             best_i = min(cand_indices, key=lambda idx: r0_scores[idx]["loss"])
-            best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1 = (
+            best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1, best_v10, best_ps16, best_unlock = (
                 seed_entries[best_i][0].copy(),
                 seed_entries[best_i][1],
                 seed_entries[best_i][2],
                 seed_entries[best_i][3].copy(),
                 seed_entries[best_i][4].copy(),
                 seed_entries[best_i][5].copy(),
+                seed_entries[best_i][6].copy(),
+                seed_entries[best_i][7].copy(),
+                bool(seed_entries[best_i][8]),
             )
             best_sc = r0_scores[best_i]
-            best_unlock = False
-            best_phone_shift: dict[str, dict[str, float]] | None = None
+            best_phone_shift: dict[str, dict[str, float]] | None = decode_16d_phone_shift(best_ps16, max_shift=PS16_MAX_SHIFT) if float(np.max(np.abs(best_ps16))) >= 0.012 else None
 
-            # Realized-F0 pre-calibration directly from multi-probe r0 F0
+            # Calibrate f0_center_hz ONLY for search centering without leaving stale r0 best_sc F0!
             r0_f0_meas = float(best_sc.get("f0_med", stats.f0_med))
             f0_center_hz = float(specs[0].decode(float(best_u[0])))
             if r0_f0_meas > 45.0:
                 r0_f0_ratio = stats.f0_med / r0_f0_meas
-                if abs(r0_f0_ratio - 1.0) > 0.018:
+                if abs(r0_f0_ratio - 1.0) > 0.014:
                     f0_center_hz = float(np.clip(f0_center_hz * float(np.clip(r0_f0_ratio, 0.88, 1.10)), specs[0].lo, specs[0].hi))
-                    best_u[0] = specs[0].encode(f0_center_hz)
+                    if mode == "refine":
+                        best_u[0] = specs[0].encode(f0_center_hz)
 
             if mode == "refine":
                 r0_u = best_u.copy()
@@ -2542,15 +2663,65 @@ def wild_clone_voice(
                 r0_wide4 = best_wide4.copy()
                 r0_v9 = best_v9.copy()
                 r0_f1 = best_f1.copy()
+                r0_v10 = best_v10.copy()
+                r0_ps16 = best_ps16.copy()
+                r0_unl = best_unlock
 
-                # (u, bm_ov, rel_sc, wide4, v9_ext, f1_ext)
-                stage_snapshots: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray]] = [
-                    (r0_u.copy(), r0_bm_ov, r0_rel_sc, r0_wide4.copy(), r0_v9.copy(), r0_f1.copy()),
+                # (u, bm_ov, rel_sc, wide4, v9_ext, f1_ext, v10_ext, ps16)
+                stage_snapshots: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = [
+                    (r0_u.copy(), r0_bm_ov, r0_rel_sc, r0_wide4.copy(), r0_v9.copy(), r0_f1.copy(), r0_v10.copy(), r0_ps16.copy()),
                 ]
 
-                if os.environ.get("CHIMERA_USE_V13") == "1" and DEFAULT_SURROGATE_V13.exists():
+                if DEFAULT_SURROGATE_V14.exists():
+                    init_hist_164: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]] = []
+                    for si_h, (uh, bmh, _, w4h, v9h, f1h, v10h, psh, _) in enumerate(seed_entries):
+                        if si_h < len(r0_scores):
+                            init_hist_164.append((uh.copy(), bmh, w4h.copy(), v9h.copy(), f1h.copy(), v10h.copy(), psh.copy(), r0_scores[si_h]))
+
+                    def _eval_164_batch(
+                        cand_list: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]], tag: str
+                    ) -> list[dict[str, Any]]:
+                        plist = [
+                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=f1_c, v10_ext_v=v10_c, ps16_v=ps_c, unlock_fine=True)
+                            for uv, bm_c, w4_c, v9_c, f1_c, v10_c, ps_c in cand_list
+                        ]
+                        scs_b, _, _, _ = _eval_prof_batch(
+                            plist, tag,
+                            stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
+                            gpu_only=True,
+                        )
+                        return scs_b
+
+                    best_u, best_bm_ov, best_wide4, best_v9, best_f1, best_v10, best_ps16, best_sc, adapt_snaps14 = online_adapted_164d_refine(
+                        DEFAULT_SURROGATE_V14,
+                        bundle["targets"],
+                        sex,
+                        f0_center_hz,
+                        init_hist_164,
+                        (best_u, best_bm_ov, best_wide4, best_v9, best_f1, best_v10, best_ps16, best_sc),
+                        eval_batch_fn=_eval_164_batch,
+                        stock_ec2_emb=stock_ec2,
+                        stock_sim_o_emb=stock_sim_o,
+                        tgt_sim_o_emb=target.sim_o_emb_raw,
+                        stock_utmos_ref=stock_utmos_ref,
+                        rate_prior=rate_delta_prior,
+                        high_cut_hz=channel.high_cut_hz,
+                        low_cut_hz=channel.low_cut_hz,
+                        has_channel_color=(channel.has_channel_color or channel.est_reverb > 0.35),
+                        est_reverb=channel.est_reverb,
+                        allow_low_hnr=(stats.hnr_mean < 8.5),
+                        n_rounds=4,
+                        pop_per_round=12,
+                        adam_steps=90,
+                    )
+                    best_rel_sc = 1.0
+                    best_unlock = True
+                    best_phone_shift = decode_16d_phone_shift(best_ps16, max_shift=PS16_MAX_SHIFT) if float(np.max(np.abs(best_ps16))) >= 0.012 else None
+                    for (su, sbm, sw4, sv9, sf1, sv10, sps16) in adapt_snaps14[1:]:
+                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), sv9.copy(), sf1.copy(), sv10.copy(), sps16.copy()))
+                elif os.environ.get("CHIMERA_USE_V13") == "1" and DEFAULT_SURROGATE_V13.exists():
                     init_hist_140: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]] = []
-                    for si_h, (uh, bmh, _, w4h, v9h, f1h) in enumerate(seed_entries):
+                    for si_h, (uh, bmh, _, w4h, v9h, f1h, _, _, _) in enumerate(seed_entries):
                         if si_h < len(r0_scores):
                             init_hist_140.append((uh.copy(), bmh, w4h.copy(), v9h.copy(), f1h.copy(), r0_scores[si_h]))
 
@@ -2558,7 +2729,7 @@ def wild_clone_voice(
                         cand_list: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray]], tag: str
                     ) -> list[dict[str, Any]]:
                         plist = [
-                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=f1_c, unlock_fine=True)
+                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=f1_c, v10_ext_v=best_v10, unlock_fine=True)
                             for uv, bm_c, w4_c, v9_c, f1_c in cand_list
                         ]
                         scs_b, _, _, _ = _eval_prof_batch(
@@ -2590,10 +2761,10 @@ def wild_clone_voice(
                     )
                     best_rel_sc = 1.0
                     for (su, sbm, sw4, sv9, sf1) in adapt_snaps13[1:]:
-                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), sv9.copy(), sf1.copy()))
+                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), sv9.copy(), sf1.copy(), best_v10.copy(), best_ps16.copy()))
                 elif DEFAULT_SURROGATE_V12.exists():
                     init_hist_128: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, dict[str, Any]]] = []
-                    for si_h, (uh, bmh, _, w4h, v9h, _) in enumerate(seed_entries):
+                    for si_h, (uh, bmh, _, w4h, v9h, _, _, _, _) in enumerate(seed_entries):
                         if si_h < len(r0_scores):
                             init_hist_128.append((uh.copy(), bmh, w4h.copy(), v9h.copy(), r0_scores[si_h]))
 
@@ -2601,7 +2772,7 @@ def wild_clone_voice(
                         cand_list: list[tuple[np.ndarray, Any, np.ndarray, np.ndarray]], tag: str
                     ) -> list[dict[str, Any]]:
                         plist = [
-                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=best_f1, unlock_fine=True)
+                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=best_f1, v10_ext_v=best_v10, unlock_fine=True)
                             for uv, bm_c, w4_c, v9_c in cand_list
                         ]
                         scs_b, _, _, _ = _eval_prof_batch(
@@ -2633,10 +2804,10 @@ def wild_clone_voice(
                     )
                     best_rel_sc = 1.0
                     for (su, sbm, sw4, sv9) in adapt_snaps12[1:]:
-                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), sv9.copy(), best_f1.copy()))
+                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), sv9.copy(), best_f1.copy(), best_v10.copy(), best_ps16.copy()))
                 elif DEFAULT_SURROGATE_V11.exists():
                     init_hist_114: list[tuple[np.ndarray, Any, np.ndarray, dict[str, Any]]] = []
-                    for si_h, (uh, bmh, _, w4h, _, _) in enumerate(seed_entries):
+                    for si_h, (uh, bmh, _, w4h, _, _, _, _, _) in enumerate(seed_entries):
                         if si_h < len(r0_scores):
                             init_hist_114.append((uh.copy(), bmh, w4h.copy(), r0_scores[si_h]))
 
@@ -2644,7 +2815,7 @@ def wild_clone_voice(
                         cand_list: list[tuple[np.ndarray, Any, np.ndarray]], tag: str
                     ) -> list[dict[str, Any]]:
                         plist = [
-                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=True)
+                            _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=best_v9, f1_ext_v=best_f1, v10_ext_v=best_v10, unlock_fine=True)
                             for uv, bm_c, w4_c in cand_list
                         ]
                         scs_b, _, _, _ = _eval_prof_batch(
@@ -2673,10 +2844,10 @@ def wild_clone_voice(
                     )
                     best_rel_sc = 1.0
                     for (su, sbm, sw4) in adapt_snaps[1:]:
-                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), best_v9.copy(), best_f1.copy()))
+                        stage_snapshots.append((su.copy(), sbm, 1.0, sw4.copy(), best_v9.copy(), best_f1.copy(), best_v10.copy(), best_ps16.copy()))
                 else:
                     def _eval_u_warm(u_list: list[np.ndarray], tag: str) -> list[dict[str, Any]]:
-                        plist = [_make_prof(uv, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=True) for uv in u_list]
+                        plist = [_make_prof(uv, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, v10_ext_v=best_v10, unlock_fine=True) for uv in u_list]
                         scs, _, _, _ = _eval_prof_batch(
                             plist, tag, stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                             gpu_only=True,
@@ -2700,100 +2871,233 @@ def wild_clone_voice(
                     )
                     best_u = warm_u.copy()
                     best_sc = warm_sc
-                    stage_snapshots.append((best_u.copy(), best_bm_ov, best_rel_sc, best_wide4.copy(), best_v9.copy(), best_f1.copy()))
+                    stage_snapshots.append((best_u.copy(), best_bm_ov, best_rel_sc, best_wide4.copy(), best_v9.copy(), best_f1.copy(), best_v10.copy(), best_ps16.copy()))
 
-                # Step 2: Joint 8-Family `phoneShift` Inversion (clean audio only; never fit phone EQ!)
+                # Step 2: Fine 14-Family Analytical + Closed-Loop `SIM-o` Ridge PhoneShift (vowels + nasals + rhotics + sibilants)
                 best_ps_ana: dict[str, dict[str, float]] | None = None
                 best_ps_cma: dict[str, dict[str, float]] | None = None
                 soup_t = stage_snapshots[-1]
+                soup_ps_dict = decode_16d_phone_shift(soup_t[7], max_shift=PS16_MAX_SHIFT) if float(np.max(np.abs(soup_t[7]))) >= 0.012 else None
                 if not channel.has_channel_color:
                     try:
-                        vjac = measure_or_load_vowel_jacobians(chimera_bin, conformer_path)
+                        vjac3 = measure_or_load_fine_jacobians(chimera_bin, conformer_path)
                         ps_dir = td_p / "ps_base"
                         ps_dir.mkdir(parents=True, exist_ok=True)
-                        base_prof_ps = _make_prof(soup_t[0], bm_ov=soup_t[1], rel_sc=soup_t[2], wide4_v=soup_t[3], v9_ext_v=soup_t[4], f1_ext_v=soup_t[5], unlock_fine=True)
+                        base_prof_ps = _make_prof(soup_t[0], bm_ov=soup_t[1], rel_sc=soup_t[2], wide4_v=soup_t[3], v9_ext_v=soup_t[4], f1_ext_v=soup_t[5], v10_ext_v=soup_t[6], phone_shift=soup_ps_dict, unlock_fine=True)
                         daemon.render(
                             ps_dir,
                             [{"stem": f"p{pi}", "plan_id": f"wild_{sex}_p{pi}", "profile": base_prof_ps} for pi in range(len(probes))],
                         )
                         cln_parts = [load_mono(ps_dir / f"p{pi}.wav")[0] for pi in range(len(probes)) if (ps_dir / f"p{pi}.wav").exists()]
                         shutil.rmtree(ps_dir, ignore_errors=True)
+                        win_bt = soup_t
+                        win_ps = soup_ps_dict
+                        win_loss_ps = 1e9
+                        ps_diag_v3: dict[str, Any] = {}
                         if cln_parts:
                             x_cln_ps = np.concatenate(cln_parts, axis=0)
-                            ps_raw, _ = compute_analytical_phone_shift(
-                                x_clean, 48000, x_cln_ps, 24000, sex, vjac,
+                            ps_raw, ps_diag_v3 = compute_fine_analytical_phone_shift(
+                                x_clean, 48000, x_cln_ps, 24000, sex, vjac3,
                                 scale=1.0,
-                                max_step=0.12,
-                                low_cut_hz=max(260.0, channel.low_cut_hz),
-                                high_cut_hz=min(4200.0, channel.high_cut_hz),
+                                max_step=0.20,
+                                low_cut_hz=max(220.0, channel.low_cut_hz),
+                                high_cut_hz=min(7200.0, channel.high_cut_hz),
                             )
+                            ps_alphas = [None, soup_ps_dict]
                             if ps_raw:
-                                ps_alphas = [None, scale_phone_shift(ps_raw, 0.35), scale_phone_shift(ps_raw, 0.70)]
-                                cand_ps_pairs: list[tuple[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray], dict[str, dict[str, float]] | None]] = []
-                                best_tup = (best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1)
-                                for base_t_cand in (best_tup, soup_t):
-                                    for ps_a in ps_alphas:
-                                        cand_ps_pairs.append((base_t_cand, ps_a))
-                                rng_ps = np.random.default_rng(7319)
-                                ps_mid = scale_phone_shift(ps_raw, 0.55)
-                                for jp in range(4):
-                                    dw = decode_16d_phone_shift(rng_ps.normal(0.0, 0.04, size=16), max_shift=0.12)
-                                    ps_j = merge_phone_shifts(ps_mid, dw) if dw else ps_mid
-                                    cand_ps_pairs.append((soup_t, ps_j))
+                                ps_alphas.extend([
+                                    fine_merge_phone_shifts(soup_ps_dict, scale_phone_shift(ps_raw, 0.45)),
+                                    fine_merge_phone_shifts(soup_ps_dict, scale_phone_shift(ps_raw, 0.85)),
+                                ])
+                            cand_ps_pairs = []
+                            best_tup = (best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1, best_v10, best_ps16)
+                            for base_t_cand in (best_tup, soup_t):
+                                for ps_a in ps_alphas:
+                                    cand_ps_pairs.append((base_t_cand, ps_a))
+                            ps_profs = [
+                                _make_prof(bt[0], bm_ov=bt[1], rel_sc=bt[2], wide4_v=bt[3], v9_ext_v=bt[4], f1_ext_v=bt[5], v10_ext_v=bt[6], unlock_fine=True, phone_shift=ps_a)
+                                for bt, ps_a in cand_ps_pairs
+                            ]
+                            ps_scs, _, _, _ = _eval_prof_batch(
+                                ps_profs, "s2_ps_joint",
+                                stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
+                                gpu_only=True,
+                            )
+                            bi_pa = int(np.argmin([float(s["loss"]) for s in ps_scs]))
+                            win_bt, win_ps = cand_ps_pairs[bi_pa]
+                            win_loss_ps = float(ps_scs[bi_pa]["loss"])
+                            best_ps_ana = win_ps
 
-                                ps_profs = [
-                                    _make_prof(bt[0], bm_ov=bt[1], rel_sc=bt[2], wide4_v=bt[3], v9_ext_v=bt[4], f1_ext_v=bt[5], unlock_fine=True, phone_shift=ps_a)
-                                    for bt, ps_a in cand_ps_pairs
+                        # Stage 2b: Fast 2-round Closed-Loop SIM-o Ridge Polish over physical phoneme basis (14 families incl. sibilants & rhotics!)
+                        if target.sim_o_emb_raw is not None:
+                            fam_dirs: list[tuple[tuple[str, ...], dict[str, float]]] = []
+                            default_dirs = {
+                                "sibilant_s": {"ttY": 0.05, "ttX": 0.05},
+                                "sibilant_sh": {"ttY": 0.08, "lipProt": 0.08},
+                                "rhotic": {"tbX": 0.12, "ttCurl": 0.14},
+                                "nasal_glide": {"ttY": 0.10, "tbX": 0.12, "lipAp": 0.08},
+                                "lateral": {"ttY": 0.12, "lateral": 0.12},
+                            }
+                            for fn, _, ch_ph, _, is_sib in FINE_PHONE_FAMILIES:
+                                if fn in ps_diag_v3 and ps_diag_v3[fn].get("patch"):
+                                    pt = dict(ps_diag_v3[fn]["patch"])
+                                    mx = max(abs(v) for v in pt.values())
+                                    cap_dir = 0.06 if fn == "sibilant_s" else (0.10 if is_sib else 0.16)
+                                    sc_n = cap_dir / max(mx, 1e-4)
+                                    fam_dirs.append((ch_ph, {k: round(float(v * sc_n), 4) for k, v in pt.items()}))
+                                elif fn in default_dirs:
+                                    fam_dirs.append((ch_ph, default_dirs[fn]))
+                                elif fn in {"tense_i", "front_e", "low_ae", "low_aa", "round_oo", "high_uu"}:
+                                    fam_dirs.append((ch_ph, {"tbX": 0.12, "tbY": 0.10}))
+                            D_ps = len(fam_dirs)
+                            if D_ps >= 4:
+                                rng_ps = np.random.default_rng(7714)
+                                w_cands_0 = [np.zeros(D_ps, dtype=np.float64)] + [
+                                    np.clip(rng_ps.normal(0.0, 0.55, size=D_ps), -1.1, 1.1) for _ in range(9)
                                 ]
-                                ps_scs, _, _, _ = _eval_prof_batch(
-                                    ps_profs, "s2_ps_joint",
+                                p_cands_0 = [
+                                    _make_prof(win_bt[0], bm_ov=win_bt[1], rel_sc=win_bt[2], wide4_v=win_bt[3], v9_ext_v=win_bt[4], f1_ext_v=win_bt[5], v10_ext_v=win_bt[6], unlock_fine=True, phone_shift=perturb_fine_phone_shift_basis(win_ps, wv, fam_dirs))
+                                    for wv in w_cands_0
+                                ]
+                                scs_0, _, _, _ = _eval_prof_batch(
+                                    p_cands_0, "s2_ps_cl0",
                                     stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                                     gpu_only=True,
                                 )
-                                bi_pa = int(np.argmin([float(s["loss"]) for s in ps_scs]))
-                                win_bt, win_ps = cand_ps_pairs[bi_pa]
-                                best_ps_ana = win_ps
-                                if win_ps is not None and float(ps_scs[bi_pa]["loss"]) < float(ps_scs[0]["loss"]) - 0.04:
-                                    best_ps_cma = win_ps
+                                W_obs = np.stack(w_cands_0, axis=0)
+                                so_obs = np.stack([np.asarray(s["sim_o_emb"], dtype=np.float64) for s in scs_0 if s.get("sim_o_emb") is not None], axis=0)
+                                if len(so_obs) == len(w_cands_0):
+                                    W_sys = W_obs.T @ W_obs + 2.2 * np.eye(D_ps, dtype=np.float64)
+                                    J_so = np.linalg.solve(W_sys, W_obs.T @ (so_obs - so_obs[0:1]))  # [D_ps, 256]
+                                    grad_w = J_so @ np.asarray(target.sim_o_emb_raw, dtype=np.float64)
+                                    gn = float(np.linalg.norm(grad_w))
+                                    if gn > 1e-6:
+                                        grad_u = grad_w / gn
+                                        bi_cl0 = int(np.argmin([float(s["loss"]) for s in scs_0]))
+                                        w_b0 = w_cands_0[bi_cl0]
+                                        w_cands_1 = [
+                                            np.clip(w_b0 + st_a * grad_u, -1.25, 1.25) for st_a in (0.45, 0.90, 1.35)
+                                        ] + [
+                                            np.clip(w_b0 + 0.65 * grad_u + rng_ps.normal(0.0, 0.35, size=D_ps), -1.25, 1.25)
+                                            for _ in range(7)
+                                        ]
+                                        ps_list_1 = [perturb_fine_phone_shift_basis(win_ps, wv, fam_dirs) for wv in w_cands_1]
+                                        p_cands_1 = [
+                                            _make_prof(win_bt[0], bm_ov=win_bt[1], rel_sc=win_bt[2], wide4_v=win_bt[3], v9_ext_v=win_bt[4], f1_ext_v=win_bt[5], v10_ext_v=win_bt[6], unlock_fine=True, phone_shift=psv)
+                                            for psv in ps_list_1
+                                        ]
+                                        scs_1, _, _, _ = _eval_prof_batch(
+                                            p_cands_1, "s2_ps_cl1",
+                                            stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
+                                            gpu_only=True,
+                                        )
+                                        bi_cl1 = int(np.argmin([float(s["loss"]) for s in scs_1]))
+                                        if float(scs_1[bi_cl1]["loss"]) < float(scs_0[0]["loss"]) - 0.015:
+                                            best_ps_cma = ps_list_1[bi_cl1]
+                                            soup_t = win_bt
+                                        elif float(scs_0[bi_cl0]["loss"]) < float(scs_0[0]["loss"]) - 0.015:
+                                            best_ps_cma = perturb_fine_phone_shift_basis(win_ps, w_b0, fam_dirs)
+                                            soup_t = win_bt
+                                        elif win_ps is not None and win_loss_ps < float(ps_scs[0]["loss"]) - 0.015:
+                                            best_ps_cma = win_ps
+                                            soup_t = win_bt
                     except Exception:
-                        best_ps_ana = None
-                        best_ps_cma = None
+                        best_ps_ana = soup_ps_dict
+                        best_ps_cma = soup_ps_dict
 
                 # Disjoint 3-sentence held-out verification with F1-F4 formant consistency, F0 calibration & UTMOS guard
                 val_plans = [{"id": f"val_{sex}_{vi}", "text": txt, "body": sex, "tail": 0.12} for vi, txt in enumerate(FINAL_VERIFY_PROBES)]
                 daemon.plan(val_plans)
-                ps_use = best_ps_cma or best_ps_ana
-                # (u, bm_ov, rel_sc, wide4, v9_ext, f1_ext, unlock, phone_shift)
-                val_specs: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray, bool, dict[str, dict[str, float]] | None]] = [
-                    (u_def, None, 1.0, z4, z14, z12, False, None),
-                    (r0_u, r0_bm_ov, r0_rel_sc, r0_wide4, r0_v9, r0_f1, False, None),
+                ps_use = best_ps_cma or best_ps_ana or soup_ps_dict
+                # (u, bm_ov, rel_sc, wide4, v9_ext, f1_ext, v10_ext, ps16, unlock, phone_shift)
+                u_def_f0 = u_def.copy()
+                u_def_f0[0] = r0_u[0]
+                bm_stock_ref = {"female": 0.90, "child": 0.10} if (sex == "female" and stats.f0_med >= 205.0) else None
+                val_specs: list[tuple[np.ndarray, Any, float, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool, dict[str, dict[str, float]] | None]] = [
+                    (u_def_f0, bm_stock_ref, 1.0, z4, z14, z12, z8, z16, False, None),
+                    (r0_u, r0_bm_ov, r0_rel_sc, r0_wide4, r0_v9, r0_f1, r0_v10, r0_ps16, r0_unl, None),
                 ]
                 for snap_t in stage_snapshots[1:]:
                     val_specs.append((*snap_t, True, None))
+                if v14_seeds:
+                    u14_0, bm14_0, w414_0, v914_0, f114_0, v1014_0, ps14_0 = v14_seeds[0]
+                    bm14_eff = bm14_0 if (bm14_0 is not None and bm14_0 != sex) else None
+                    val_specs.append((u14_0, bm14_eff, 1.0, w414_0, v914_0, f114_0, v1014_0, ps14_0, True, None))
                 if ps_use is not None:
                     val_specs.append((*soup_t, True, ps_use))
-                val_specs.append((0.76 * soup_t[0] + 0.24 * r0_u, soup_t[1], soup_t[2], 0.76 * soup_t[3] + 0.24 * r0_wide4, 0.76 * soup_t[4] + 0.24 * r0_v9, 0.76 * soup_t[5] + 0.24 * r0_f1, True, None))
+                    if soup_ps_dict is not None and ps_use is not soup_ps_dict:
+                        val_specs.append((*soup_t, True, soup_ps_dict))
+                val_specs.append((
+                    0.78 * soup_t[0] + 0.22 * r0_u,
+                    soup_t[1], soup_t[2],
+                    0.78 * soup_t[3] + 0.22 * r0_wide4,
+                    0.78 * soup_t[4] + 0.22 * r0_v9,
+                    0.78 * soup_t[5] + 0.22 * r0_f1,
+                    0.78 * soup_t[6] + 0.22 * r0_v10,
+                    0.78 * soup_t[7] + 0.22 * r0_ps16,
+                    True,
+                    None,
+                ))
 
-                # High-UTMOS clean Pareto recovery candidate (keeps 100% tract + glottis, soothes only hi-cos/wall/aspiration)
+                # High-UTMOS clean Pareto recovery candidates (preserve high-leverage tractCos while easing wall/glottis/sidecav & sopranos)
                 u_rec = soup_t[0].copy()
+                u_rec_tr = soup_t[0].copy()
                 hi_cos_set = {f"tractCos{k}" for k in range(9, 17)}
+                rec_damp_keys = hi_cos_set | WALL_DAMP_KEYS | {
+                    "fossaAreaScale", "oqDelta", "openAspiration", "openAspLow",
+                    "chinkScale", "sheenScale", "roughness", "oralMucosa",
+                    "valleculaScale", "sphenoidScale", "nasalCoupling",
+                    "zipperWedgeMs", "returnFilletMs",
+                }
+                tract_prop_rec_keys = {"pharynxAreaScale", "oralAreaScale", "lipAreaScale", "jawOffset", "lipProtOffset"}
                 for idx_r, sp_r in enumerate(specs):
                     if idx_r == 0:
                         continue
-                    if sp_r.key in hi_cos_set or sp_r.key in WALL_DAMP_KEYS or sp_r.key in {"fossaAreaScale", "oqDelta", "openAspiration", "openAspLow", "chinkScale", "sheenScale"}:
-                        u_rec[idx_r] = 0.50 * u_rec[idx_r] + 0.50 * u_def[idx_r]
-                bm_rec = soup_t[1]
-                v9_rec = soup_t[4].copy()
-                v9_rec[6] = min(float(v9_rec[6]), -0.14)  # dynJawCos1 clear vowel boost
-                v9_rec[12] = min(float(v9_rec[12]), 0.025)
-                val_specs.append((u_rec, bm_rec, soup_t[2], soup_t[3], v9_rec, soup_t[5].copy(), True, None))
+                    if sp_r.key in rec_damp_keys:
+                        u_rec[idx_r] = 0.48 * u_rec[idx_r] + 0.52 * u_def[idx_r]
+                        u_rec_tr[idx_r] = 0.40 * u_rec_tr[idx_r] + 0.60 * u_def[idx_r]
+                    elif sp_r.key in tract_prop_rec_keys or sp_r.key.startswith("vowel"):
+                        u_rec_tr[idx_r] = 0.55 * u_rec_tr[idx_r] + 0.45 * u_def[idx_r]
+                bm_rec = (
+                    {"female": 0.90, "child": 0.10}
+                    if (sex == "female" and stats.f0_med >= 205.0)
+                    else (None if sex == "female" else soup_t[1])
+                )
+                v9_rec = 0.48 * soup_t[4].copy()
+                v9_rec[5] = 0.0
+                v9_rec[6] = min(float(v9_rec[6]), -0.14)
+                v9_rec[12] = min(float(v9_rec[12]), 0.020)
+                f1_rec = soup_t[5].copy()
+                f1_rec[[0, 1, 7, 8, 9, 10, 11]] *= 0.65
+                f1_rec[[2, 3, 4, 5, 6]] *= 0.20
+                v10_rec = soup_t[6].copy()
+                v10_rec[1] *= 0.40
+                v10_rec[5] = 0.50 * float(v10_rec[5]) + 0.50 * 1.0
+                val_specs.append((u_rec, bm_rec, soup_t[2], soup_t[3], v9_rec, f1_rec, v10_rec, soup_t[7].copy(), True, None))
+                val_specs.append((u_rec_tr, bm_rec, soup_t[2], soup_t[3], 0.55 * v9_rec, 0.45 * f1_rec, v10_rec.copy(), soup_t[7].copy(), True, None))
+                if ps_use is not None:
+                    val_specs.append((u_rec.copy(), bm_rec, soup_t[2], soup_t[3], v9_rec.copy(), f1_rec.copy(), v10_rec.copy(), soup_t[7].copy(), True, ps_use))
+                    val_specs.append((u_rec_tr.copy(), bm_rec, soup_t[2], soup_t[3], 0.55 * v9_rec, 0.45 * f1_rec, v10_rec.copy(), soup_t[7].copy(), True, ps_use))
+                if len(v14_seeds) >= 3:
+                    u14_c, bm14_c, w414_c, v914_c, f114_c, v1014_c, ps14_c = v14_seeds[2]
+                    val_specs.append((
+                        0.50 * soup_t[0] + 0.50 * u14_c,
+                        bm_rec, soup_t[2],
+                        0.50 * soup_t[3] + 0.50 * w414_c,
+                        0.50 * soup_t[4] + 0.50 * v914_c,
+                        0.50 * f114_c + 0.50 * f1_rec,
+                        0.50 * soup_t[6] + 0.50 * v1014_c,
+                        0.50 * soup_t[7] + 0.50 * ps14_c,
+                        True,
+                        ps_use,
+                    ))
 
                 vdir = td_p / "r_val"
                 vdir.mkdir(parents=True, exist_ok=True)
                 vjobs = []
                 vwavs: list[list[Path]] = []
-                for vi, (uv, ubm_o, rsc_v, w4_v, v9_v, f1_v, unl, ps_v) in enumerate(val_specs):
-                    prof_v = _make_prof(uv, bm_ov=ubm_o, rel_sc=rsc_v, wide4_v=w4_v, v9_ext_v=v9_v, f1_ext_v=f1_v, unlock_fine=unl, phone_shift=ps_v)
+                for vi, (uv, ubm_o, rsc_v, w4_v, v9_v, f1_v, v10_v, ps16_v, unl, ps_v) in enumerate(val_specs):
+                    prof_v = _make_prof(uv, bm_ov=ubm_o, rel_sc=rsc_v, wide4_v=w4_v, v9_ext_v=v9_v, f1_ext_v=f1_v, v10_ext_v=v10_v, ps16_v=ps16_v, unlock_fine=unl, phone_shift=ps_v)
                     vp = []
                     for pi in range(len(FINAL_VERIFY_PROBES)):
                         st_v = f"v{vi}_p{pi}"
@@ -2811,77 +3115,87 @@ def wild_clone_voice(
                     stock_sim_o_emb=stock_sim_o,
                     stock_ec2_emb=stock_ec2,
                     stock_utmos=stock_utmos_ref,
-                    sim_o_w=11.0,
-                    ec2_w=5.5,
-                    sv_w=1.5,
-                    fmt_scale=0.18,
+                    sim_o_w=18.0,
+                    ec2_w=3.2,
+                    sv_w=1.0,
+                    fmt_scale=0.14,
                     lpc_w=0.12,
                     gpu_only=False,
                 )
                 shutil.rmtree(vdir, ignore_errors=True)
                 val_stock_utm = float(vscs[0].get("utmos", stock_utmos_ref or 3.74))
-                val_stock_f0 = float(vscs[0].get("f0_med", f0_seed_hz))
-                val_stock_ratio = val_stock_f0 / max(f0_seed_hz, 45.0)
-                val_floor = min(3.82, max(3.56 if (stats.hnr_mean < 8.0) else 3.66, val_stock_utm - 0.05))
+                val_floor = _calc_utmos_floor(stats, val_stock_utm)
 
                 def _val_rank(sc_v: dict[str, Any], has_ps: bool = False) -> tuple[float, float]:
                     has_so = target.sim_o_emb_raw is not None and sc_v.get("sim_o_emb") is not None
                     if has_so:
-                        sim = 0.58 * float(sc_v["sim_o_eff"]) + 0.30 * float(sc_v["ec2_eff"]) + 0.12 * float(sc_v["sv_eff"])
+                        sim = 0.72 * float(sc_v["sim_o_eff"]) + 0.20 * float(sc_v["ec2_eff"]) + 0.08 * float(sc_v["sv_eff"])
                     else:
                         sim = 0.72 * float(sc_v["ec2_eff"]) + 0.28 * float(sc_v["sv_eff"])
                     u_d = max(0.0, val_floor - float(sc_v.get("utmos", val_floor)))
-                    ps_margin = 0.06 if has_ps else 0.0
-                    # Burg LPC formants alias heavily on female F0 >= 180 Hz; only apply fmt_loss on colored channels
-                    fmt_w = 0.22 if channel.has_channel_color else 0.0
+                    ps_margin = 0.004 if has_ps else 0.0
+                    fmt_w = 0.20 if channel.has_channel_color else 0.08
                     if has_so:
                         sim_loss = (
-                            11.0 * (1.0 - float(sc_v["sim_o_eff"]))
-                            + 5.5 * (1.0 - float(sc_v["ec2_eff"]))
-                            + 1.5 * (1.0 - float(sc_v["sv_eff"]))
+                            18.0 * (1.0 - float(sc_v["sim_o_eff"]))
+                            + 3.2 * (1.0 - float(sc_v["ec2_eff"]))
+                            + 1.0 * (1.0 - float(sc_v["sv_eff"]))
                         )
                     else:
                         sim_loss = 12.5 * (1.0 - float(sc_v["ec2_eff"])) + 4.8 * (1.0 - float(sc_v["sv_eff"]))
                     obj = (
                         sim_loss
-                        + 0.12 * float(sc_v.get("lpc_notilt_err", 0.0))
+                        + 0.10 * float(sc_v.get("lpc_notilt_err", 0.0))
                         + fmt_w * float(sc_v.get("fmt_loss", 0.0))
-                        + 8.5 * u_d + 38.0 * (u_d ** 2)
+                        + 10.0 * u_d + 56.0 * (u_d ** 2)
                         + ps_margin
                     )
                     return obj, sim
 
-                r0_obj, r0_sim = _val_rank(vscs[1], has_ps=False)
+                r0_obj, r0_sim = _val_rank(vscs[1], has_ps=(float(np.max(np.abs(r0_ps16))) >= 0.012))
+                r0_utm = float(vscs[1].get("utmos", val_floor))
+                r0_sim_o = float(vscs[1].get("sim_o_eff", 0.0))
+                has_so_v = target.sim_o_emb_raw is not None
+                if r0_utm < val_floor - 0.12:
+                    min_sim_ok = r0_sim - 0.020
+                    min_so_ok = r0_sim_o - 0.016
+                elif r0_utm < val_floor - 0.02:
+                    min_sim_ok = r0_sim - 0.012
+                    min_so_ok = r0_sim_o - 0.009
+                else:
+                    min_sim_ok = r0_sim - 0.004
+                    min_so_ok = r0_sim_o - 0.003
                 best_vi = 1
                 best_v_obj = r0_obj
                 for ci_v in range(2, len(val_specs)):
-                    c_obj, c_sim = _val_rank(vscs[ci_v], has_ps=(val_specs[ci_v][7] is not None))
-                    if c_obj < best_v_obj and c_sim >= r0_sim - 0.004:
+                    has_ps_v = (val_specs[ci_v][9] is not None) or (float(np.max(np.abs(val_specs[ci_v][7]))) >= 0.012)
+                    c_obj, c_sim = _val_rank(vscs[ci_v], has_ps=has_ps_v)
+                    c_so = float(vscs[ci_v].get("sim_o_eff", 0.0))
+                    if c_obj < best_v_obj and c_sim >= min_sim_ok and ((not has_so_v) or c_so >= min_so_ok):
                         best_v_obj = c_obj
                         best_vi = ci_v
-                best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1, best_unlock, best_phone_shift = val_specs[best_vi]
+                best_u, best_bm_ov, best_rel_sc, best_wide4, best_v9, best_f1, best_v10, best_ps16, best_unlock, best_phone_shift = val_specs[best_vi]
                 best_u = best_u.copy()
                 best_wide4 = best_wide4.copy()
                 best_v9 = best_v9.copy()
                 best_f1 = best_f1.copy()
+                best_v10 = best_v10.copy()
+                best_ps16 = best_ps16.copy()
+                if best_phone_shift is None and float(np.max(np.abs(best_ps16))) >= 0.012:
+                    best_phone_shift = decode_16d_phone_shift(best_ps16, max_shift=PS16_MAX_SHIFT)
                 best_sc = vscs[best_vi]
 
-                # Normalize multi-probe F0 ratio cleanly against stock probe declination offset
-                probe_f0_bias = float(np.clip(val_stock_ratio / max(r0_stock_ratio, 0.90), 0.94, 1.03))
-            else:
-                probe_f0_bias = 1.0
-
-            # Razor-tight pooled realized-F0 calibration without single-sentence bias
+            # Razor-tight pooled realized-F0 calibration without double correction or upward bias
             f0_meas = float(best_sc.get("f0_med", stats.f0_med))
             if f0_meas > 45.0:
-                ratio = (stats.f0_med * probe_f0_bias) / f0_meas
-                if abs(ratio - 1.0) > 0.022:
+                ratio = stats.f0_med / f0_meas
+                if abs(ratio - 1.0) > 0.008:
                     cur_f0_hz = specs[0].decode(float(best_u[0]))
-                    corr = float(np.clip(ratio, 0.88, 1.10))
+                    corr = float(np.clip(ratio, 0.82, 1.18))
                     new_f0 = float(np.clip(cur_f0_hz * corr, specs[0].lo, specs[0].hi))
                     best_u[0] = specs[0].encode(new_f0)
                     sc_fin, _, _, _ = _eval_prof_batch(
-                        [_make_prof(best_u, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=best_unlock, phone_shift=best_phone_shift)],
+                        [_make_prof(best_u, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, v10_ext_v=best_v10, ps16_v=best_ps16, unlock_fine=best_unlock, phone_shift=best_phone_shift)],
                         "r_f0cal",
                         stock_sv=stock_sv,
                         stock_ec2=stock_ec2,
@@ -2890,15 +3204,16 @@ def wild_clone_voice(
                     )
                     best_sc = sc_fin[0]
 
-            prof_final = _make_prof(best_u, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=best_unlock, phone_shift=best_phone_shift)
+            prof_final = _make_prof(best_u, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, v10_ext_v=best_v10, ps16_v=best_ps16, unlock_fine=best_unlock, phone_shift=best_phone_shift)
             bs = cal[sex]["base_stats"]
+            rec_speak_rate = round(0.86 * float(prof_final.get("rate", 1.0)), 3)
             diag_out = {
                 "sex": sex,
                 "sexScore": stats.sex_score,
                 "f0MedHz": stats.f0_med,
                 "f0Hz": prof_final.get("f0Hz"),
                 "f0IqrSt": stats.f0_iqr_st,
-                "speakingRate": anc_info.get("speakingRate", 0.86),
+                "speakingRate": rec_speak_rate,
                 "sylRate": stats.syl_rate,
                 "clipCount": len(in_paths),
                 "vtlCm": best_sc.get("vtl_cm", stats.vtl_cm),
@@ -2925,11 +3240,12 @@ def wild_clone_voice(
                 "meas_ec2_cos": best_sc.get("ec2_cos", 0.0),
                 "meas_sv_cos": best_sc.get("sv_cos", 0.0),
                 "meas_utmos": best_sc.get("utmos", 0.0),
+                "pred_sim_o": surr_diag.get("pred_sim_o", 0.0),
                 "pred_ec2_cos": surr_diag.get("pred_ec2_cos", 0.0),
                 "pred_sv_cos": surr_diag.get("pred_sv_cos", 0.0),
                 "pred_utmos": surr_diag.get("pred_utmos", 0.0),
                 "channelNote": channel.note,
-                "method": "anchor+grad108-refine" if mode == "refine" else "anchor+wild-fast",
+                "method": "anchor+simo164-refine" if mode == "refine" else "anchor+simo164-fast",
                 "elapsedSec": round(time.time() - t0, 2),
             }
             return prof_final, diag_out
