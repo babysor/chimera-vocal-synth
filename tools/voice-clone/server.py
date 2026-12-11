@@ -361,6 +361,7 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "surrogateV11": "surrogate_v11_wide.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v11_wide.pt").exists() else None,
                     "surrogateV12": "surrogate_v12.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v12.pt").exists() else None,
                     "surrogateV13": "surrogate_v13.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v13.pt").exists() else None,
+                    "speakerSimModel": "WavLM-Large-ECAPA-SV (Seed-TTS-Eval SIM-o)" if (engine.loss_engine is not None and engine.loss_engine.sim_o_model is not None) else "ECAPA2",
                     "vowelPhoneShift": (REPO / "tools/voice-clone/vowel_jacobian_cal_v2.json").exists() or (REPO / "tools/voice-clone/vowel_jacobian_cal.json").exists(),
                     "hasRefine": CHIMERA_BIN.exists(),
                 })

@@ -1559,10 +1559,12 @@ def score_wild_candidates(
     utmos_scorer: PersistentUTMOS | None = None,
     stock_sv_emb: np.ndarray | None = None,
     stock_ec2_emb: np.ndarray | None = None,
+    stock_sim_o_emb: np.ndarray | None = None,
     stock_utmos: float | None = None,
     utmos_floor_offset: float = 0.0,
-    ec2_w: float = 9.50,
-    sv_w: float = 4.20,
+    sim_o_w: float = 10.50,
+    ec2_w: float = 5.50,
+    sv_w: float = 1.60,
     fmt_scale: float | None = None,
     lpc_w: float = 0.16,
     gpu_only: bool = False,
@@ -1570,8 +1572,9 @@ def score_wild_candidates(
     """Score candidate profiles rendered on the REAL CHIMERA engine with channel-robust losses.
 
     Combines:
-      - ECAPA2 cosine (channel-matched + channel-FIR-matched when mic is colored)
-      - WavLM-SV cosine
+      - Official Seed-TTS-Eval WavLM-Large-ECAPA-SV (`SIM-o`, primary speaker identity)
+      - ECAPA2 cosine (secondary fine acoustic anchor, channel-matched + channel-FIR-matched)
+      - WavLM-Base-Plus-SV cosine (legacy auxiliary anchor)
       - Formant F1-F4 & Fitch VTL alignment (invariant to smooth EQ)
       - Tilt-removed 24 kHz LPC-22 vocalic shape
       - Iseli-Shue glottal source alignment (H1*-H2*, H1*-A3*, CPP, sub-band HNR)
@@ -1587,21 +1590,25 @@ def score_wild_candidates(
         spans.append((s0, len(flat_paths)))
 
     if not flat_paths:
-        return [{"loss": 1e6, "ec2_cos": 0.0, "sv_cos": 0.0, "utmos": 0.0, "f0_med": stats.f0_med} for _ in range(n_cands)]
+        return [{"loss": 1e6, "sim_o_cos": 0.0, "ec2_cos": 0.0, "sv_cos": 0.0, "utmos": 0.0, "f0_med": stats.f0_med} for _ in range(n_cands)]
 
     utmos_ok = bool(utmos_scorer is not None and utmos_scorer.submit_wavs(flat_paths))
     trimmed_24k_t, w16_cm_t, lens_16, w16_raw_t, lens_16_raw = loss_engine._prep_batch_gpu(flat_paths)
 
     sv_cm, _, _ = loss_engine._wavlm_forward_gpu(w16_cm_t, lens_16, need_sv=True, need_l13=False)
     ec2_cm = loss_engine._ecapa2_forward_gpu(w16_cm_t, lens_16)
+    w16_so_t = w16_raw_t if w16_raw_t is not None else w16_cm_t
+    l16_so = lens_16_raw if lens_16_raw is not None else lens_16
+    sim_o_raw = loss_engine._sim_o_forward_gpu(w16_so_t, l16_so)
     if channel.eq_fir_24k is not None:
         w16_src_t = w16_raw_t if w16_raw_t is not None else w16_cm_t
         l16_src = lens_16_raw if lens_16_raw is not None else lens_16
         w16_eq_t = _apply_channel_eq_batch(w16_src_t, l16_src, channel.eq_fir_24k)
         sv_eq, _, _ = loss_engine._wavlm_forward_gpu(w16_eq_t, l16_src, need_sv=True, need_l13=False)
         ec2_eq = loss_engine._ecapa2_forward_gpu(w16_eq_t, l16_src)
+        sim_o_eq = loss_engine._sim_o_forward_gpu(w16_eq_t, l16_src)
     else:
-        sv_eq, ec2_eq = None, None
+        sv_eq, ec2_eq, sim_o_eq = None, None, None
 
     lpc_batch = loss_engine._gpu_lpc_env_batch(trimmed_24k_t)
     spec_batch = loss_engine.spectral_features_24k_batch(trimmed_24k_t, n_scales=2)
@@ -1618,11 +1625,13 @@ def score_wild_candidates(
     tgt_ec2_raw = target.ecapa2_emb_raw
     tgt_sv_cm = target.sv_emb_cm
     tgt_sv_raw = target.sv_emb_raw
+    tgt_sim_o_raw = target.sim_o_emb_raw
+    has_sim_o = sim_o_raw is not None and tgt_sim_o_raw is not None
 
     out: list[dict[str, Any]] = []
     for ci, (s0, s1) in enumerate(spans):
         if s1 <= s0:
-            out.append({"loss": 1e6, "ec2_cos": 0.0, "sv_cos": 0.0, "utmos": 0.0, "f0_med": stats.f0_med})
+            out.append({"loss": 1e6, "sim_o_cos": 0.0, "ec2_cos": 0.0, "sv_cos": 0.0, "utmos": 0.0, "f0_med": stats.f0_med})
             continue
 
         # Candidate centroid embeddings across probes
@@ -1636,7 +1645,17 @@ def score_wild_candidates(
             cand_ec2 /= max(float(np.linalg.norm(cand_ec2)), 1e-8)
             ec2_cos = float(np.dot(cand_ec2, tgt_ec2_cm))
         else:
+            cand_ec2 = None
             ec2_cos = 0.0
+
+        if has_sim_o:
+            assert sim_o_raw is not None and tgt_sim_o_raw is not None
+            cand_sim_o = np.mean(sim_o_raw[s0:s1], axis=0)
+            cand_sim_o /= max(float(np.linalg.norm(cand_sim_o)), 1e-8)
+            sim_o_cos = float(np.dot(cand_sim_o, tgt_sim_o_raw))
+        else:
+            cand_sim_o = None
+            sim_o_cos = 0.0
 
         if sv_eq is not None and ec2_eq is not None and tgt_ec2_raw is not None:
             cand_sv_eq = np.mean(sv_eq[s0:s1], axis=0)
@@ -1650,6 +1669,14 @@ def score_wild_candidates(
         else:
             ec2_eff = ec2_cos
             sv_eff = sv_cos
+
+        if has_sim_o and sim_o_eq is not None and tgt_sim_o_raw is not None:
+            cand_sim_o_eq = np.mean(sim_o_eq[s0:s1], axis=0)
+            cand_sim_o_eq /= max(float(np.linalg.norm(cand_sim_o_eq)), 1e-8)
+            sim_o_eq_cos = float(np.dot(cand_sim_o_eq, tgt_sim_o_raw))
+            sim_o_eff = 0.25 * sim_o_cos + 0.75 * sim_o_eq_cos
+        else:
+            sim_o_eff = sim_o_cos
 
         # Aggregate tilt-removed LPC shape on voiced frames
         lpc_cand_l = []
@@ -1685,7 +1712,7 @@ def score_wild_candidates(
             # Measure formants & F0 across ALL existing probe WAVs (pooled F0 cancels single-sentence bias!)
             p_meas = c_existing[0] if c_existing else None
             if p_meas is None:
-                out.append({"loss": 1e3, "ec2_cos": 0.0, "ec2_eff": 0.0, "sv_cos": 0.0, "sv_eff": 0.0, "utmos": 1.0, "f0_med": stats.f0_med, "f1_med": stats.f1_med, "f2_med": stats.f2_med, "f3_med": stats.f3_med, "vtl_cm": stats.vtl_cm, "h1h2_star": stats.h1h2_star, "lpc_notilt_err": 10.0, "ec2_emb": None, "sv_emb": None})
+                out.append({"loss": 1e3, "sim_o_cos": 0.0, "sim_o_eff": 0.0, "ec2_cos": 0.0, "ec2_eff": 0.0, "sv_cos": 0.0, "sv_eff": 0.0, "utmos": 1.0, "f0_med": stats.f0_med, "f1_med": stats.f1_med, "f2_med": stats.f2_med, "f3_med": stats.f3_med, "vtl_cm": stats.vtl_cm, "h1h2_star": stats.h1h2_star, "lpc_notilt_err": 10.0, "sim_o_emb": None, "ec2_emb": None, "sv_emb": None})
                 continue
             y0, sr0 = load_mono(p_meas)
             st_c = analyze_wild_acoustics(y0, sr0, sex_hint=stats.sex, fast_candidate_mode=True, skip_lpc_hnr=True)
@@ -1727,7 +1754,7 @@ def score_wild_candidates(
         else:
             eff_fmt = fmt_scale
 
-        if stock_ec2_emb is not None and ec2_cm is not None and tgt_ec2_cm is not None:
+        if stock_ec2_emb is not None and cand_ec2 is not None and tgt_ec2_cm is not None:
             # Contrastive orthogonal speaker-identity pull: pushes candidate OUT of stock CHIMERA basin
             # strictly along the component of target identity orthogonal to stock!
             proj = float(np.dot(tgt_ec2_cm, stock_ec2_emb))
@@ -1742,10 +1769,27 @@ def score_wild_candidates(
         else:
             ec2_obj = ec2_eff
 
-        # Monotonic cross-round total objective (strictly consistent between r0 and CMA-ES rounds)
+        if has_sim_o and stock_sim_o_emb is not None and cand_sim_o is not None and tgt_sim_o_raw is not None:
+            s_proj = float(np.dot(tgt_sim_o_raw, stock_sim_o_emb))
+            s_perp = tgt_sim_o_raw - s_proj * stock_sim_o_emb
+            spn = float(np.linalg.norm(s_perp))
+            if spn > 0.15:
+                s_perp = s_perp / spn
+                sim_o_perp = float(np.dot(cand_sim_o, s_perp))
+                sim_o_obj = 0.84 * sim_o_eff + 0.16 * sim_o_perp
+            else:
+                sim_o_obj = sim_o_eff
+        else:
+            sim_o_obj = sim_o_eff
+
+        # Monotonic cross-round total objective (strictly consistent between r0 and online adaptation)
+        eff_so_w = sim_o_w if has_sim_o else 0.0
+        eff_ec2_w = ec2_w if has_sim_o else max(ec2_w, 9.50)
+        eff_sv_w = sv_w if has_sim_o else max(sv_w, 4.20)
         total = (
-            ec2_w * (1.0 - ec2_obj)
-            + sv_w * (1.0 - sv_eff)
+            eff_so_w * (1.0 - sim_o_obj)
+            + eff_ec2_w * (1.0 - ec2_obj)
+            + eff_sv_w * (1.0 - sv_eff)
             + eff_fmt * fmt_loss
             + lpc_w * lpc_notilt_err
             + eff_fmt * src_loss
@@ -1754,6 +1798,8 @@ def score_wild_candidates(
         out.append(
             {
                 "loss": float(total),
+                "sim_o_cos": round(sim_o_cos, 4),
+                "sim_o_eff": round(sim_o_eff, 4),
                 "ec2_cos": round(ec2_cos, 4),
                 "ec2_eff": round(ec2_eff, 4),
                 "sv_cos": round(sv_cos, 4),
@@ -1767,7 +1813,8 @@ def score_wild_candidates(
                 "h1h2_star": h12_c,
                 "fmt_loss": round(float(fmt_loss), 4),
                 "lpc_notilt_err": round(lpc_notilt_err, 3),
-                "ec2_emb": cand_ec2 if (ec2_cm is not None and tgt_ec2_cm is not None) else None,
+                "sim_o_emb": cand_sim_o,
+                "ec2_emb": cand_ec2,
                 "sv_emb": cand_sv,
             }
         )
@@ -1872,6 +1919,8 @@ def _pool_target_caches(targets: list[TargetCache]) -> TargetCache:
     sv_cm = _mean_norm([t.sv_emb_cm for t in targets])
     ec2_raw = _mean_norm([t.ecapa2_emb_raw for t in targets])
     ec2_cm = _mean_norm([t.ecapa2_emb_cm for t in targets])
+    sim_o_raw = _mean_norm([t.sim_o_emb_raw for t in targets])
+    sim_o_cm = _mean_norm([t.sim_o_emb_cm for t in targets])
     mel_m = np.mean(np.stack([t.mel_mean for t in targets], axis=0), axis=0).astype(np.float32)
     mel_s = np.mean(np.stack([t.mel_std for t in targets], axis=0), axis=0).astype(np.float32)
     bnd = np.mean(np.stack([t.band_db for t in targets], axis=0), axis=0).astype(np.float32)
@@ -1894,6 +1943,8 @@ def _pool_target_caches(targets: list[TargetCache]) -> TargetCache:
         wavlm_l57=base.wavlm_l57,
         ecapa2_emb_raw=ec2_raw,
         ecapa2_emb_cm=ec2_cm,
+        sim_o_emb_raw=sim_o_raw,
+        sim_o_emb_cm=sim_o_cm,
         gpu_src_stats=base.gpu_src_stats,
         lpc_env_db=base.lpc_env_db,
     )
@@ -2185,6 +2236,7 @@ def wild_clone_voice(
                     tr24, w16_c, l16_c, w16_r, l16_r = loss_engine._prep_batch_gpu(valid)
                     sv_c, _, _ = loss_engine._wavlm_forward_gpu(w16_c, l16_c, need_sv=True, need_l13=False)
                     ec2_c = loss_engine._ecapa2_forward_gpu(w16_c, l16_c)
+                    sim_o_c = loss_engine._sim_o_forward_gpu(w16_r if w16_r is not None else w16_c, l16_r if l16_r is not None else l16_c)
                     utm_s = [3.8] * len(valid)
                     if utmos_scorer is not None and utmos_scorer.submit_wavs(valid):
                         utm_s = utmos_scorer.collect_scores()
@@ -2205,9 +2257,10 @@ def wild_clone_voice(
                         uv = b_u_list[orig_vi]
                         sv_sc = float(np.dot(sv_c[loc_i], tgt_b.sv_emb_cm)) if sv_c is not None else 0.0
                         ec_sc = float(np.dot(ec2_c[loc_i], tgt_b.ecapa2_emb_cm)) if (ec2_c is not None and tgt_b.ecapa2_emb_cm is not None) else 0.0
+                        so_sc = float(np.dot(sim_o_c[loc_i], tgt_b.sim_o_emb_raw)) if (sim_o_c is not None and tgt_b.sim_o_emb_raw is not None) else 0.0
                         u_drop = max(0.0, 3.74 - float(utm_s[loc_i]))
                         stretch_pen = 1.6 * (float(uv[idx_ph_b] - 0.5) ** 2 + float(uv[idx_or_b] - 0.5) ** 2)
-                        objs.append(2.2 * ec_sc + 1.0 * sv_sc - 1.5 * (u_drop ** 2) - stretch_pen + anat_prior)
+                        objs.append(2.0 * so_sc + 1.2 * ec_sc + 0.6 * sv_sc - 1.5 * (u_drop ** 2) - stretch_pen + anat_prior)
                     sex_best_obj[bsx] = max(objs)
                 shutil.rmtree(sdir, ignore_errors=True)
                 winner_sex = max(sex_best_obj, key=lambda k: sex_best_obj[k])
@@ -2404,10 +2457,11 @@ def wild_clone_voice(
                 round_tag: str,
                 stock_sv=None,
                 stock_ec2=None,
+                stock_sim_o=None,
                 s_utm: float | None = None,
                 probe_indices: list[int] | None = None,
                 gpu_only: bool = False,
-            ) -> tuple[list[dict[str, Any]], np.ndarray | None, np.ndarray | None]:
+            ) -> tuple[list[dict[str, Any]], np.ndarray | None, np.ndarray | None, np.ndarray | None]:
                 rdir = td_p / round_tag
                 rdir.mkdir(parents=True, exist_ok=True)
                 p_use = probe_indices if probe_indices is not None else list(range(len(probes)))
@@ -2426,29 +2480,24 @@ def wild_clone_voice(
                     utmos_scorer=utmos_scorer,
                     stock_sv_emb=stock_sv,
                     stock_ec2_emb=stock_ec2,
+                    stock_sim_o_emb=stock_sim_o,
                     stock_utmos=s_utm,
                     gpu_only=gpu_only,
                 )
-                s_sv = s_ec2 = None
-                if round_tag == "r0" and wav_lists[0][0].exists():
-                    _, w16_cm, l16, _, _ = loss_engine._prep_batch_gpu([p for p in wav_lists[0] if p.exists()])
-                    sv_s, _, _ = loss_engine._wavlm_forward_gpu(w16_cm, l16, need_sv=True, need_l13=False)
-                    ec2_s = loss_engine._ecapa2_forward_gpu(w16_cm, l16)
-                    if sv_s is not None:
-                        s_sv = np.mean(sv_s, axis=0)
-                        s_sv /= max(float(np.linalg.norm(s_sv)), 1e-8)
-                    if ec2_s is not None:
-                        s_ec2 = np.mean(ec2_s, axis=0)
-                        s_ec2 /= max(float(np.linalg.norm(s_ec2)), 1e-8)
+                s_sv = s_ec2 = s_sim_o = None
+                if round_tag == "r0" and scores:
+                    s_sv = scores[0].get("sv_emb")
+                    s_ec2 = scores[0].get("ec2_emb")
+                    s_sim_o = scores[0].get("sim_o_emb")
                 shutil.rmtree(rdir, ignore_errors=True)
-                return scores, s_sv, s_ec2
+                return scores, s_sv, s_ec2, s_sim_o
 
             r0_profs = [
                 _make_prof(uv, bm_ov=bm_o, rel_sc=rsc, wide4_v=w4v, v9_ext_v=v9v, f1_ext_v=f1v, unlock_fine=False)
                 for uv, bm_o, rsc, w4v, v9v, f1v in seed_entries
             ]
             # Keep full channel-invariant Praat formants/VTL on r0 so wild/telephone mics never mis-select!
-            r0_scores, stock_sv, stock_ec2 = _eval_prof_batch(r0_profs, "r0", gpu_only=False)
+            r0_scores, stock_sv, stock_ec2, stock_sim_o = _eval_prof_batch(r0_profs, "r0", gpu_only=False)
             stock_utmos_ref = float(r0_scores[0].get("utmos", 3.78)) if r0_scores and r0_scores[0].get("utmos", 0) > 2.5 else None
             r0_stock_f0 = float(r0_scores[0].get("f0_med", f0_seed_hz)) if r0_scores else f0_seed_hz
             r0_stock_ratio = r0_stock_f0 / max(f0_seed_hz, 45.0)
@@ -2512,9 +2561,9 @@ def wild_clone_voice(
                             _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=f1_c, unlock_fine=True)
                             for uv, bm_c, w4_c, v9_c, f1_c in cand_list
                         ]
-                        scs_b, _, _ = _eval_prof_batch(
+                        scs_b, _, _, _ = _eval_prof_batch(
                             plist, tag,
-                            stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                            stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                             gpu_only=True,
                         )
                         return scs_b
@@ -2528,6 +2577,8 @@ def wild_clone_voice(
                         (best_u, best_bm_ov, best_wide4, best_v9, best_f1, best_sc),
                         eval_batch_fn=_eval_140_batch,
                         stock_ec2_emb=stock_ec2,
+                        stock_sim_o_emb=stock_sim_o,
+                        tgt_sim_o_emb=target.sim_o_emb_raw,
                         stock_utmos_ref=stock_utmos_ref,
                         high_cut_hz=channel.high_cut_hz,
                         low_cut_hz=channel.low_cut_hz,
@@ -2553,9 +2604,9 @@ def wild_clone_voice(
                             _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=v9_c, f1_ext_v=best_f1, unlock_fine=True)
                             for uv, bm_c, w4_c, v9_c in cand_list
                         ]
-                        scs_b, _, _ = _eval_prof_batch(
+                        scs_b, _, _, _ = _eval_prof_batch(
                             plist, tag,
-                            stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                            stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                             gpu_only=True,
                         )
                         return scs_b
@@ -2569,6 +2620,8 @@ def wild_clone_voice(
                         (best_u, best_bm_ov, best_wide4, best_v9, best_sc),
                         eval_batch_fn=_eval_128_batch,
                         stock_ec2_emb=stock_ec2,
+                        stock_sim_o_emb=stock_sim_o,
+                        tgt_sim_o_emb=target.sim_o_emb_raw,
                         stock_utmos_ref=stock_utmos_ref,
                         high_cut_hz=channel.high_cut_hz,
                         low_cut_hz=channel.low_cut_hz,
@@ -2594,9 +2647,9 @@ def wild_clone_voice(
                             _make_prof(uv, bm_ov=bm_c, rel_sc=1.0, wide4_v=w4_c, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=True)
                             for uv, bm_c, w4_c in cand_list
                         ]
-                        scs_b, _, _ = _eval_prof_batch(
+                        scs_b, _, _, _ = _eval_prof_batch(
                             plist, tag,
-                            stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                            stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                             gpu_only=True,
                         )
                         return scs_b
@@ -2624,8 +2677,8 @@ def wild_clone_voice(
                 else:
                     def _eval_u_warm(u_list: list[np.ndarray], tag: str) -> list[dict[str, Any]]:
                         plist = [_make_prof(uv, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=True) for uv in u_list]
-                        scs, _, _ = _eval_prof_batch(
-                            plist, tag, stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                        scs, _, _, _ = _eval_prof_batch(
+                            plist, tag, stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                             gpu_only=True,
                         )
                         return scs
@@ -2692,9 +2745,9 @@ def wild_clone_voice(
                                     _make_prof(bt[0], bm_ov=bt[1], rel_sc=bt[2], wide4_v=bt[3], v9_ext_v=bt[4], f1_ext_v=bt[5], unlock_fine=True, phone_shift=ps_a)
                                     for bt, ps_a in cand_ps_pairs
                                 ]
-                                ps_scs, _, _ = _eval_prof_batch(
+                                ps_scs, _, _, _ = _eval_prof_batch(
                                     ps_profs, "s2_ps_joint",
-                                    stock_sv=stock_sv, stock_ec2=stock_ec2, s_utm=stock_utmos_ref,
+                                    stock_sv=stock_sv, stock_ec2=stock_ec2, stock_sim_o=stock_sim_o, s_utm=stock_utmos_ref,
                                     gpu_only=True,
                                 )
                                 bi_pa = int(np.argmin([float(s["loss"]) for s in ps_scs]))
@@ -2755,9 +2808,12 @@ def wild_clone_voice(
                     channel,
                     loss_engine,
                     utmos_scorer=utmos_scorer,
+                    stock_sim_o_emb=stock_sim_o,
+                    stock_ec2_emb=stock_ec2,
                     stock_utmos=stock_utmos_ref,
-                    ec2_w=12.5,
-                    sv_w=4.8,
+                    sim_o_w=11.0,
+                    ec2_w=5.5,
+                    sv_w=1.5,
                     fmt_scale=0.18,
                     lpc_w=0.12,
                     gpu_only=False,
@@ -2769,14 +2825,25 @@ def wild_clone_voice(
                 val_floor = min(3.82, max(3.56 if (stats.hnr_mean < 8.0) else 3.66, val_stock_utm - 0.05))
 
                 def _val_rank(sc_v: dict[str, Any], has_ps: bool = False) -> tuple[float, float]:
-                    sim = 0.72 * float(sc_v["ec2_eff"]) + 0.28 * float(sc_v["sv_eff"])
+                    has_so = target.sim_o_emb_raw is not None and sc_v.get("sim_o_emb") is not None
+                    if has_so:
+                        sim = 0.58 * float(sc_v["sim_o_eff"]) + 0.30 * float(sc_v["ec2_eff"]) + 0.12 * float(sc_v["sv_eff"])
+                    else:
+                        sim = 0.72 * float(sc_v["ec2_eff"]) + 0.28 * float(sc_v["sv_eff"])
                     u_d = max(0.0, val_floor - float(sc_v.get("utmos", val_floor)))
                     ps_margin = 0.06 if has_ps else 0.0
                     # Burg LPC formants alias heavily on female F0 >= 180 Hz; only apply fmt_loss on colored channels
                     fmt_w = 0.22 if channel.has_channel_color else 0.0
+                    if has_so:
+                        sim_loss = (
+                            11.0 * (1.0 - float(sc_v["sim_o_eff"]))
+                            + 5.5 * (1.0 - float(sc_v["ec2_eff"]))
+                            + 1.5 * (1.0 - float(sc_v["sv_eff"]))
+                        )
+                    else:
+                        sim_loss = 12.5 * (1.0 - float(sc_v["ec2_eff"])) + 4.8 * (1.0 - float(sc_v["sv_eff"]))
                     obj = (
-                        12.5 * (1.0 - float(sc_v["ec2_eff"]))
-                        + 4.8 * (1.0 - float(sc_v["sv_eff"]))
+                        sim_loss
                         + 0.12 * float(sc_v.get("lpc_notilt_err", 0.0))
                         + fmt_w * float(sc_v.get("fmt_loss", 0.0))
                         + 8.5 * u_d + 38.0 * (u_d ** 2)
@@ -2813,11 +2880,12 @@ def wild_clone_voice(
                     corr = float(np.clip(ratio, 0.88, 1.10))
                     new_f0 = float(np.clip(cur_f0_hz * corr, specs[0].lo, specs[0].hi))
                     best_u[0] = specs[0].encode(new_f0)
-                    sc_fin, _, _ = _eval_prof_batch(
+                    sc_fin, _, _, _ = _eval_prof_batch(
                         [_make_prof(best_u, bm_ov=best_bm_ov, rel_sc=best_rel_sc, wide4_v=best_wide4, v9_ext_v=best_v9, f1_ext_v=best_f1, unlock_fine=best_unlock, phone_shift=best_phone_shift)],
                         "r_f0cal",
                         stock_sv=stock_sv,
                         stock_ec2=stock_ec2,
+                        stock_sim_o=stock_sim_o,
                         s_utm=stock_utmos_ref,
                     )
                     best_sc = sc_fin[0]
@@ -2853,6 +2921,7 @@ def wild_clone_voice(
                 "oqDelta": prof_final.get("oqDelta"),
                 "tension": prof_final.get("tension"),
                 "breathiness": prof_final.get("breathiness"),
+                "meas_sim_o": best_sc.get("sim_o_cos", 0.0),
                 "meas_ec2_cos": best_sc.get("ec2_cos", 0.0),
                 "meas_sv_cos": best_sc.get("sv_cos", 0.0),
                 "meas_utmos": best_sc.get("utmos", 0.0),

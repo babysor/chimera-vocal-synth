@@ -37,11 +37,13 @@ from benchmark_clone import score_utmos_batch, score_whisper_wer
 from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon
 from predict_profile import surrogate_optimize_profile
 from tts_losses import (
+    SR_WAVLM,
     ModernTTSLossEngine,
     PersistentUTMOS,
     active_rms_normalize,
     channel_match_16k,
     load_mono,
+    resample_audio,
 )
 from wild_clone import analyze_wild_acoustics, preprocess_wild_audio, wild_clone_voice
 
@@ -138,9 +140,10 @@ def build_listen_html(
         trows.append(
             f"<tr><td><b>{html.escape(gtitle)}</b></td>"
             f"<td>{s['sex_acc_pct']:.0f}%</td>"
-            f"<td><b>{s['ec2_cos']:.4f}</b></td>"
-            f"<td>{s['sv_cos']:.4f}</td>"
-            f"<td>{s.get('id_ec2_pct', 0.0):.1f}%</td>"
+            f"<td><b>{s.get('sim_o', 0.0):.4f}</b></td>"
+            f"<td>{s.get('id_sim_o_pct', 0.0):.1f}%</td>"
+            f"<td>{s.get('margin_sim_o', 0.0):+.4f}</td>"
+            f"<td>{s['ec2_cos']:.4f}</td>"
             f"<td>{s['f0_abs_st']:.2f} st</td>"
             f"<td>{s['f123_err_pct']:.1f}%</td>"
             f"<td>{s['utmos']:.3f}</td>"
@@ -152,7 +155,8 @@ def build_listen_html(
         cid = c["id"]
         cm = per_case[cid][best_mode]
         mline = (
-            f"ECAPA2=<b>{cm['ec2_cos']:.3f}</b> · SV={cm['sv_cos']:.3f} · "
+            f"SIM-o=<b>{cm.get('sim_o', 0.0):.3f}</b> (margin {cm.get('margin_sim_o', 0.0):+.3f}) · "
+            f"ECAPA2={cm['ec2_cos']:.3f} · "
             f"F0 err={cm['f0_err_st']:+.2f} st · F1–3 err={cm['f123_err_pct']:.1f}% · "
             f"Ph/Or={cm.get('ph',1):.2f}/{cm.get('or',1):.2f} · UTMOS=<b>{cm['utmos']:.2f}</b>"
         )
@@ -185,9 +189,9 @@ def build_listen_html(
   audio {{ width: 100%; height: 32px; }}
 </style></head><body>
 <h1>CHIMERA Pure-Physical Voice Cloning — Original vs Cloned</h1>
-<p class="sub">100% pure-physical FDTD synthesis (zero audio samples, zero neural vocoders). Enrolled from a single 1.6–6.5s clip per speaker.</p>
+<p class="sub">100% pure-physical FDTD synthesis (zero audio samples, zero neural vocoders). Primary similarity: official Seed-TTS-Eval WavLM-Large-ECAPA-SV (<code>SIM-o</code>). Enrolled from a single 1.6–6.5s clip per speaker.</p>
 <table>
-<thead><tr><th>Benchmark</th><th>Sex Acc</th><th>ECAPA2</th><th>WavLM-SV</th><th>Top-1 ID</th><th>F0 Err</th><th>F1–3 Err</th><th>UTMOS</th><th>WER</th></tr></thead>
+<thead><tr><th>Benchmark</th><th>Sex Acc</th><th>SIM-o (WavLM-L)</th><th>Top-1 ID</th><th>Margin</th><th>ECAPA2</th><th>F0 Err</th><th>F1–3 Err</th><th>UTMOS</th><th>WER</th></tr></thead>
 <tbody>{"".join(trows)}</tbody></table>
 {"".join(sec_html)}
 </body></html>"""
@@ -310,7 +314,7 @@ def main() -> None:
                     det_sexes["wild_refine"][cid] = str(d_wr["sex"])
                     timings["wild_refine"][cid] = float(d_wr["elapsedSec"])
                     refine_json.write_text(json.dumps(p_wr, indent=2) + "\n")
-                    print(f"  [{cid:15s}] true={c['sex'][0]} fast={det_sexes['wild_fast'][cid][0]}({timings['wild_fast'][cid]:.1f}s) refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}", flush=True)
+                    print(f"  [{cid:15s}] true={c['sex'][0]} fast={det_sexes['wild_fast'][cid][0]}({timings['wild_fast'][cid]:.1f}s) refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, sim_o={d_wr.get('meas_sim_o', 0.0):.3f}, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}", flush=True)
                 else:
                     p_wr = json.loads(refine_json.read_text())
                     profiles["wild_refine"][cid] = p_wr
@@ -362,8 +366,8 @@ def main() -> None:
             (prof_dir / f"{cid}_refine.voice.json").write_text(json.dumps(p_wr, indent=2) + "\n")
 
             print(
-                f"  [{cid:15s}] true={c['sex'][0]} fast={d_wf['sex'][0]}({timings['wild_fast'][cid]:.1f}s, ec2={d_wf['meas_ec2_cos']:.3f}) "
-                f"refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}",
+                f"  [{cid:15s}] true={c['sex'][0]} fast={d_wf['sex'][0]}({timings['wild_fast'][cid]:.1f}s, sim_o={d_wf.get('meas_sim_o', 0.0):.3f}, ec2={d_wf['meas_ec2_cos']:.3f}) "
+                f"refine={d_wr['sex'][0]}({timings['wild_refine'][cid]:.1f}s, sim_o={d_wr.get('meas_sim_o', 0.0):.3f}, ec2={d_wr['meas_ec2_cos']:.3f}) ch={d_wr['channelNote']}",
                 flush=True,
             )
 
@@ -388,6 +392,7 @@ def main() -> None:
         # Evaluate all metrics cleanly
         clean_cases = [c for c in cases if c["group"] == "clean"]
         clean_ids = [c["id"] for c in clean_cases]
+        gallery_sim_o = {cid: clean_targets[cid].sim_o_emb_raw for cid in clean_ids if clean_targets[cid].sim_o_emb_raw is not None}
         gallery_ec2 = {cid: clean_targets[cid].ecapa2_emb_cm for cid in clean_ids}
         gallery_sv = {cid: clean_targets[cid].sv_emb_cm for cid in clean_ids}
 
@@ -411,15 +416,20 @@ def main() -> None:
                 tgt = clean_targets[cid]
                 st_ref = clean_stats[cid]
                 w0, w1 = audio_dir / m / f"{cid}_s0.wav", audio_dir / m / f"{cid}_s1.wav"
+                raw_16 = [resample_audio(active_rms_normalize(*load_mono(wp)), load_mono(wp)[1], SR_WAVLM) for wp in (w0, w1)]
                 embs_16 = [channel_match_16k(active_rms_normalize(*load_mono(wp)), load_mono(wp)[1]) for wp in (w0, w1)]
                 sv_e = np.mean(loss_eng.sv_embeddings(embs_16), axis=0)
                 sv_e /= max(float(np.linalg.norm(sv_e)), 1e-8)
                 ec2_m = loss_eng.ecapa2_embeddings(embs_16)
                 ec2_e = np.mean(ec2_m, axis=0) if ec2_m is not None else np.zeros(192)
                 ec2_e /= max(float(np.linalg.norm(ec2_e)), 1e-8)
+                sim_o_m = loss_eng.sim_o_embeddings(raw_16)
+                sim_o_e = np.mean(sim_o_m, axis=0) if sim_o_m is not None else np.zeros(256)
+                sim_o_e /= max(float(np.linalg.norm(sim_o_e)), 1e-8)
 
                 sv_cos = float(np.dot(sv_e, tgt.sv_emb_cm))
                 ec2_cos = float(np.dot(ec2_e, tgt.ecapa2_emb_cm)) if tgt.ecapa2_emb_cm is not None else 0.0
+                sim_o_cos = float(np.dot(sim_o_e, tgt.sim_o_emb_raw)) if (sim_o_m is not None and tgt.sim_o_emb_raw is not None) else 0.0
                 st_s0 = analyze_wild_acoustics(*load_mono(w0), sex_hint=det_sexes[m][cid], fast_candidate_mode=True)
                 f0_err_st = float(12.0 * math.log2(max(st_s0.f0_med, 40.0) / max(st_ref.f0_med, 40.0)))
                 f123_err = 100.0 * np.mean([
@@ -430,20 +440,31 @@ def main() -> None:
                 h12_abs = abs(st_s0.h1h2_star - st_ref.h1h2_star)
                 utm_c = float(np.mean([utm_map.get(str(wp), utm_map.get(wp.name, 0.0)) for wp in (w0, w1)]))
 
+                true_clean_id = cid if cid in clean_ids else (
+                    "tsp_ML" if "ML" in cid else "tsp_FB" if "FB" in cid else "tsp_FC" if "FC" in cid else "libri_02m" if "02m" in cid else "libri_30f"
+                )
+                if gallery_sim_o and sim_o_m is not None:
+                    sim_o_scores = {k: float(np.dot(sim_o_e, gallery_sim_o[k])) for k in gallery_sim_o}
+                    sim_o_top1 = max(sim_o_scores, key=lambda k: sim_o_scores[k])
+                    imp_sim_o = max(v for k, v in sim_o_scores.items() if k != true_clean_id)
+                    margin_sim_o = sim_o_cos - imp_sim_o
+                else:
+                    sim_o_top1 = ""
+                    margin_sim_o = 0.0
                 ec2_top1 = max(clean_ids, key=lambda k: float(np.dot(ec2_e, gallery_ec2[k])))
                 sv_top1 = max(clean_ids, key=lambda k: float(np.dot(sv_e, gallery_sv[k])))
                 prof_c = profiles[m][cid]
                 per_case[cid][m] = {
                     "sex_ok": int(det_sexes[m][cid] == c["sex"]),
+                    "sim_o": round(sim_o_cos, 4),
+                    "sim_o_hit": int(sim_o_top1 == true_clean_id),
+                    "sim_o_top1": sim_o_top1,
+                    "margin_sim_o": round(margin_sim_o, 4),
                     "ec2_cos": round(ec2_cos, 4),
                     "sv_cos": round(sv_cos, 4),
-                    "ec2_hit": int(ec2_top1 == cid) if cid in clean_ids else int(ec2_top1 == (
-                        "tsp_ML" if "ML" in cid else "tsp_FB" if "FB" in cid else "tsp_FC" if "FC" in cid else "libri_02m" if "02m" in cid else "libri_30f"
-                    )),
+                    "ec2_hit": int(ec2_top1 == true_clean_id),
                     "ec2_top1": ec2_top1,
-                    "sv_hit": int(sv_top1 == cid) if cid in clean_ids else int(sv_top1 == (
-                        "tsp_ML" if "ML" in cid else "tsp_FB" if "FB" in cid else "tsp_FC" if "FC" in cid else "libri_02m" if "02m" in cid else "libri_30f"
-                    )),
+                    "sv_hit": int(sv_top1 == true_clean_id),
                     "sv_top1": sv_top1,
                     "f0_err_st": round(f0_err_st, 2),
                     "f123_err_pct": round(float(f123_err), 2),
@@ -462,21 +483,14 @@ def main() -> None:
                 ph_std = float(np.std([r["ph"] for r in rows]))
                 oq_std = float(np.std([r["oq"] for r in rows]))
                 # Clean speaker ID also evaluated for wild cases against their true clean speaker!
-                id_ec2_hits = 0
-                id_sv_hits = 0
-                for c in cases:
-                    if c["group"] != grp:
-                        continue
-                    cid = c["id"]
-                    true_clean_id = cid if grp == "clean" else (
-                        "tsp_ML" if "ML" in cid else "tsp_FB" if "FB" in cid else "tsp_FC" if "FC" in cid else "libri_02m" if "02m" in cid else "libri_30f"
-                    )
-                    if per_case[cid][m]["ec2_top1"] == true_clean_id:
-                        id_ec2_hits += 1
-                    if per_case[cid][m]["sv_top1"] == true_clean_id:
-                        id_sv_hits += 1
+                id_sim_o_hits = sum(r["sim_o_hit"] for r in rows)
+                id_ec2_hits = sum(r["ec2_hit"] for r in rows)
+                id_sv_hits = sum(r["sv_hit"] for r in rows)
                 summary[grp][m] = {
                     "sex_acc_pct": round(100.0 * float(np.mean([r["sex_ok"] for r in rows])), 1),
+                    "sim_o": round(float(np.mean([r["sim_o"] for r in rows])), 4),
+                    "id_sim_o_pct": round(100.0 * id_sim_o_hits / len(gids), 1),
+                    "margin_sim_o": round(float(np.mean([r["margin_sim_o"] for r in rows])), 4),
                     "ec2_cos": round(float(np.mean([r["ec2_cos"] for r in rows])), 4),
                     "sv_cos": round(float(np.mean([r["sv_cos"] for r in rows])), 4),
                     "id_ec2_pct": round(100.0 * id_ec2_hits / len(gids), 1),

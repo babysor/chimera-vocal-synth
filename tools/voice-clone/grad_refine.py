@@ -1791,6 +1791,8 @@ def online_adapted_128d_refine(
     *,
     eval_batch_fn: Callable[[list[tuple[np.ndarray, Any, np.ndarray, np.ndarray]], str], list[dict[str, Any]]],
     stock_ec2_emb: np.ndarray | None = None,
+    stock_sim_o_emb: np.ndarray | None = None,
+    tgt_sim_o_emb: np.ndarray | None = None,
     stock_utmos_ref: float | None = None,
     high_cut_hz: float = 10800.0,
     low_cut_hz: float = 70.0,
@@ -1829,7 +1831,7 @@ def online_adapted_128d_refine(
     reg_w_t = torch.from_numpy(_v9_reg_weights_for_specs(specs, allow_low_hnr=allow_low_hnr)).to(dev)
 
     fw_hi_m = 0.05 if f0_center_hz < 105.0 else 0.16
-    fw_lo_f = 0.56
+    fw_lo_f = 0.72
     w4_lo = torch.tensor([b[0] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
     w4_hi = torch.tensor([b[1] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
     v9_lo = torch.tensor([b[0] for b in V9_EXT_BOUNDS], device=dev, dtype=torch.float32)[None, :]
@@ -1850,6 +1852,19 @@ def online_adapted_128d_refine(
         pn = float(np.linalg.norm(perp))
         if pn > 0.15:
             tgt_ec2_perp = torch.from_numpy((perp / pn).astype(np.float32)).to(dev)[None, :]
+
+    tgt_sim_o_t: torch.Tensor | None = None
+    tgt_sim_o_perp: torch.Tensor | None = None
+    if tgt_sim_o_emb is not None and float(np.linalg.norm(tgt_sim_o_emb)) > 1e-3:
+        so_np = np.asarray(tgt_sim_o_emb, dtype=np.float64)
+        so_np = so_np / max(float(np.linalg.norm(so_np)), 1e-8)
+        tgt_sim_o_t = torch.from_numpy(so_np.astype(np.float32)).to(dev)[None, :]
+        if stock_sim_o_emb is not None:
+            ss_np = np.asarray(stock_sim_o_emb, dtype=np.float64)
+            s_perp = so_np - float(np.dot(so_np, ss_np)) * ss_np
+            spn = float(np.linalg.norm(s_perp))
+            if spn > 0.15:
+                tgt_sim_o_perp = torch.from_numpy((s_perp / spn).astype(np.float32)).to(dev)[None, :]
 
     lpc_hz = np.linspace(234.0, 8015.0, 64)
     w_lpc = torch.from_numpy(((lpc_hz >= max(240.0, low_cut_hz)) & (lpc_hz <= high_cut_hz * 0.92)).astype(np.float32)).to(dev)
@@ -1966,6 +1981,22 @@ def online_adapted_128d_refine(
             b_sv, W_sv = sol_S[0:1, :], sol_S[1:, :]
             b_utm, w_utm = sol_U[0], sol_U[1:]
 
+            # Online local linear model directly for Seed-TTS-Eval WavLM-Large-SV (SIM-o, 256D)
+            # Strong ridge prevents 128D linear extrapolation noise without a global SIM-o prior.
+            has_simo_h = tgt_sim_o_t is not None and all(h[4].get("sim_o_emb") is not None for h in valid_h)
+            if has_simo_h:
+                SimO_real_t = torch.from_numpy(
+                    np.stack([np.asarray(h[4]["sim_o_emb"], dtype=np.float32) for h in valid_h], axis=0)
+                ).to(dev)
+                lam_so = max(24.0, 38.0 - 0.15 * len(valid_h))
+                reg_so = torch.full((dim_x + 1,), lam_so, device=dev, dtype=torch.float32)
+                reg_so[0] = 0.06
+                A_so = Xw.T @ Xa + torch.diag(reg_so)
+                sol_SO = torch.linalg.solve(A_so, Xw.T @ SimO_real_t)
+                b_simo, W_simo = sol_SO[0:1, :], sol_SO[1:, :]
+            else:
+                b_simo = W_simo = None
+
         top_inc_idx = list(np.argsort(losses_h)[: min(4, len(valid_h))])
         z_best_np = u_to_z(best_u)
         z0_list, bm0_list, w40_list, v90_list = [], [], [], []
@@ -2080,8 +2111,17 @@ def online_adapted_128d_refine(
             cos_ec2 = (ec2_hat * tgt_ec2).sum(-1) if has_ec2 else torch.zeros_like(cos_sv)
             ec2_obj = (0.84 * cos_ec2 + 0.16 * (ec2_hat * tgt_ec2_perp).sum(-1)) if tgt_ec2_perp is not None else cos_ec2
 
-            l_ec2 = (ec2_w_t * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
-            l_sv = 4.6 * (1.0 - cos_sv)
+            if b_simo is not None and W_simo is not None and tgt_sim_o_t is not None:
+                simo_hat = F.normalize(b_simo + dx_cap @ W_simo, dim=-1)
+                cos_simo = (simo_hat * tgt_sim_o_t).sum(-1)
+                simo_obj = (0.84 * cos_simo + 0.16 * (simo_hat * tgt_sim_o_perp).sum(-1)) if tgt_sim_o_perp is not None else cos_simo
+                l_simo = ec2_w_t * 0.55 * (1.0 - simo_obj)
+                l_ec2 = (ec2_w_t * 0.75 * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
+                l_sv = 2.6 * (1.0 - cos_sv)
+            else:
+                l_simo = torch.zeros_like(cos_sv)
+                l_ec2 = (ec2_w_t * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
+                l_sv = 4.6 * (1.0 - cos_sv)
             l_lpc = (0.35 if has_channel_color else 0.75) * ((_detilt(lpc_m) - tgt_lpc_dt).abs().sum(-1) / w_lpc.sum().clamp_min(1.0))
             l_unc = 7.5 * ec2_unc
             u_drop = F.relu(utm_fl_t - utm_hat)
@@ -2090,7 +2130,7 @@ def online_adapted_128d_refine(
             l_def = 0.011 * (((z_eff - z_def_t[None, :]) ** 2) * (mask_t * reg_w_t)[None, :]).mean(-1)
             l_v9 = 0.08 * (v9_prior_w * (v9n_eff ** 2)).mean(-1)
 
-            per_loss = l_ec2 + l_sv + l_lpc + l_unc + l_utm + l_tr + l_def + l_v9
+            per_loss = l_simo + l_ec2 + l_sv + l_lpc + l_unc + l_utm + l_tr + l_def + l_v9
             with torch.no_grad():
                 imp = per_loss < best_p_loss
                 best_p_loss = torch.where(imp, per_loss, best_p_loss)
@@ -2455,6 +2495,8 @@ def online_adapted_140d_refine(
     *,
     eval_batch_fn: Callable[[list[tuple[np.ndarray, Any, np.ndarray, np.ndarray, np.ndarray]], str], list[dict[str, Any]]],
     stock_ec2_emb: np.ndarray | None = None,
+    stock_sim_o_emb: np.ndarray | None = None,
+    tgt_sim_o_emb: np.ndarray | None = None,
     stock_utmos_ref: float | None = None,
     high_cut_hz: float = 10800.0,
     low_cut_hz: float = 70.0,
@@ -2488,7 +2530,7 @@ def online_adapted_140d_refine(
     reg_w_t = torch.from_numpy(_v9_reg_weights_for_specs(specs, allow_low_hnr=allow_low_hnr)).to(dev)
 
     fw_hi_m = 0.05 if f0_center_hz < 105.0 else 0.16
-    fw_lo_f = 0.56
+    fw_lo_f = 0.72
     w4_lo = torch.tensor([b[0] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
     w4_hi = torch.tensor([b[1] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
     v9_lo = torch.tensor([b[0] for b in V9_EXT_BOUNDS], device=dev, dtype=torch.float32)[None, :]
@@ -2512,6 +2554,19 @@ def online_adapted_140d_refine(
         pn = float(np.linalg.norm(perp))
         if pn > 0.15:
             tgt_ec2_perp = torch.from_numpy((perp / pn).astype(np.float32)).to(dev)[None, :]
+
+    tgt_sim_o_t: torch.Tensor | None = None
+    tgt_sim_o_perp: torch.Tensor | None = None
+    if tgt_sim_o_emb is not None and float(np.linalg.norm(tgt_sim_o_emb)) > 1e-3:
+        so_np = np.asarray(tgt_sim_o_emb, dtype=np.float64)
+        so_np = so_np / max(float(np.linalg.norm(so_np)), 1e-8)
+        tgt_sim_o_t = torch.from_numpy(so_np.astype(np.float32)).to(dev)[None, :]
+        if stock_sim_o_emb is not None:
+            ss_np = np.asarray(stock_sim_o_emb, dtype=np.float64)
+            s_perp = so_np - float(np.dot(so_np, ss_np)) * ss_np
+            spn = float(np.linalg.norm(s_perp))
+            if spn > 0.15:
+                tgt_sim_o_perp = torch.from_numpy((s_perp / spn).astype(np.float32)).to(dev)[None, :]
 
     lpc_hz = np.linspace(234.0, 8015.0, 64)
     w_lpc = torch.from_numpy(((lpc_hz >= max(240.0, low_cut_hz)) & (lpc_hz <= high_cut_hz * 0.92)).astype(np.float32)).to(dev)
@@ -2625,6 +2680,21 @@ def online_adapted_140d_refine(
             b_ec2, W_ec2 = sol_E[0:1, :], sol_E[1:, :]
             b_sv, W_sv = sol_S[0:1, :], sol_S[1:, :]
             b_utm, w_utm = sol_U[0], sol_U[1:]
+
+            # Online local linear model directly for Seed-TTS-Eval WavLM-Large-SV (SIM-o, 256D)
+            has_simo_h = tgt_sim_o_t is not None and all(h[5].get("sim_o_emb") is not None for h in valid_h)
+            if has_simo_h:
+                SimO_real_t = torch.from_numpy(
+                    np.stack([np.asarray(h[5]["sim_o_emb"], dtype=np.float32) for h in valid_h], axis=0)
+                ).to(dev)
+                lam_so = max(24.0, 38.0 - 0.15 * len(valid_h))
+                reg_so = torch.full((dim_x + 1,), lam_so, device=dev, dtype=torch.float32)
+                reg_so[0] = 0.06
+                A_so = Xw.T @ Xa + torch.diag(reg_so)
+                sol_SO = torch.linalg.solve(A_so, Xw.T @ SimO_real_t)
+                b_simo, W_simo = sol_SO[0:1, :], sol_SO[1:, :]
+            else:
+                b_simo = W_simo = None
 
         top_inc_idx = list(np.argsort(losses_h)[: min(4, len(valid_h))])
         z_best_np = u_to_z(best_u)
@@ -2749,8 +2819,17 @@ def online_adapted_140d_refine(
             cos_ec2 = (ec2_hat * tgt_ec2).sum(-1) if has_ec2 else torch.zeros_like(cos_sv)
             ec2_obj = (0.84 * cos_ec2 + 0.16 * (ec2_hat * tgt_ec2_perp).sum(-1)) if tgt_ec2_perp is not None else cos_ec2
 
-            l_ec2 = (ec2_w_t * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
-            l_sv = 4.6 * (1.0 - cos_sv)
+            if b_simo is not None and W_simo is not None and tgt_sim_o_t is not None:
+                simo_hat = F.normalize(b_simo + dx_cap @ W_simo, dim=-1)
+                cos_simo = (simo_hat * tgt_sim_o_t).sum(-1)
+                simo_obj = (0.84 * cos_simo + 0.16 * (simo_hat * tgt_sim_o_perp).sum(-1)) if tgt_sim_o_perp is not None else cos_simo
+                l_simo = ec2_w_t * 0.55 * (1.0 - simo_obj)
+                l_ec2 = (ec2_w_t * 0.75 * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
+                l_sv = 2.6 * (1.0 - cos_sv)
+            else:
+                l_simo = torch.zeros_like(cos_sv)
+                l_ec2 = (ec2_w_t * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
+                l_sv = 4.6 * (1.0 - cos_sv)
             l_lpc = (0.35 if has_channel_color else 0.85) * ((_detilt(lpc_m) - tgt_lpc_dt).abs().sum(-1) / w_lpc.sum().clamp_min(1.0))
             l_unc = 7.5 * ec2_unc
             u_drop = F.relu(utm_fl_t - utm_hat)
@@ -2760,7 +2839,7 @@ def online_adapted_140d_refine(
             l_v9 = 0.07 * (v9_prior_w * (v9n_eff ** 2)).mean(-1)
             l_f1 = 0.04 * (f1n_eff ** 2).mean(-1)
 
-            per_loss = l_ec2 + l_sv + l_lpc + l_unc + l_utm + l_tr + l_def + l_v9 + l_f1
+            per_loss = l_simo + l_ec2 + l_sv + l_lpc + l_unc + l_utm + l_tr + l_def + l_v9 + l_f1
             with torch.no_grad():
                 imp = per_loss < best_p_loss
                 best_p_loss = torch.where(imp, per_loss, best_p_loss)
