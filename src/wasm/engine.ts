@@ -413,11 +413,13 @@ export function planPhrasesWithOverride(
   phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
   options: PlanOptions,
   override: ExternalProsodyOverride,
+  emotion?: Emotion,
 ): Plan {
   return call("planPhrasesWithOverride", {
     phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
     options,
     override,
+    ...(emotion && emotion !== "neutral" ? { emotion } : {}),
   });
 }
 
@@ -435,7 +437,7 @@ export function rephraseEnglishRaw(phrases: Phrase[], female: boolean): Phrase[]
 export async function planEnglishWithG384(
   text: string,
   phrasesRaw: Phrase[],
-  options: PlanOptions,
+  options: PlanOptions & { emotion?: Emotion },
   endpoint = "/api/prosody-g384",
 ): Promise<{ phrases: Phrase[]; plan: Plan; model: string } | null> {
   if (typeof fetch !== "function") return null;
@@ -521,7 +523,12 @@ export async function planEnglishWithG384(
       }),
     };
   }
-  const plan = ov ? planPhrasesWithOverride(phrases, options, ov) : base1.plan;
+  const { emotion, ...planOpts } = options;
+  const plan = ov
+    ? planPhrasesWithOverride(phrases, planOpts, ov, emotion)
+    : emotion && emotion !== "neutral"
+      ? planPhrasesWithOverride(phrases, planOpts, {}, emotion)
+      : base1.plan;
   return { phrases, plan, model: pros.model ?? "g384" };
 }
 
@@ -534,7 +541,7 @@ export async function planMandarinWithProsodyZh(
   text: string,
   options: PlanOptions,
   endpoint = "/api/prosody-zh",
-): Promise<{ phrases: Phrase[]; plan: Plan; model: string; profilePatch?: Partial<VoiceProfile> } | null> {
+): Promise<{ phrases: Phrase[]; plan: Plan; model: string; profilePatch?: Partial<VoiceProfile>; bodyMix?: BodyMix } | null> {
   if (typeof fetch !== "function") return null;
   const female = options.body.female >= 0.5 || (options.f0 !== undefined && options.f0 > 145);
   const f0 = options.f0 ?? (female ? 168.0 : 84.5);
@@ -557,7 +564,7 @@ export async function planMandarinWithProsodyZh(
     }
   };
 
-  const reph = await post<{ phrases: Phrase[]; f0Hz?: number; sylMeta?: unknown[]; hasQ?: boolean }>("/rephrase", {
+  const reph = await post<{ phrases: Phrase[]; f0Hz?: number; sylMeta?: unknown[]; hasQ?: boolean; bodyMix?: BodyMix }>("/rephrase", {
     text,
     female,
     f0,
@@ -565,7 +572,8 @@ export async function planMandarinWithProsodyZh(
   if (!reph || !Array.isArray(reph.phrases) || reph.phrases.length === 0) return null;
 
   const phrases = reph.phrases;
-  const zhOpts: PlanOptions = { ...options, englishSpeech: false, f0: reph.f0Hz ?? f0 };
+  const effBody = reph.bodyMix && options.body.child === 0 ? reph.bodyMix : options.body;
+  const zhOpts: PlanOptions = { ...options, body: effBody, englishSpeech: false, f0: reph.f0Hz ?? f0 };
   const base = planPhrasesBase(phrases, zhOpts);
   const pros = await post<{ applied: boolean; model?: string; override?: ExternalProsodyOverride; profilePatch?: Partial<VoiceProfile> }>("/prosody", {
     text,
@@ -579,7 +587,7 @@ export async function planMandarinWithProsodyZh(
   if (!pros) return null;
   const ov = pros.applied && pros.override ? pros.override : null;
   const plan = ov ? planPhrasesWithOverride(phrases, zhOpts, ov) : base.plan;
-  return { phrases, plan, model: pros.model ?? "prosody-zh", profilePatch: pros.profilePatch };
+  return { phrases, plan, model: pros.model ?? "prosody-zh", profilePatch: pros.profilePatch, bodyMix: reph.bodyMix };
 }
 
 /**
@@ -645,12 +653,14 @@ export function applyEmotion(profile: VoiceProfile | undefined, emotion: Emotion
   return call("applyEmotion", { profile, emotion, isFemale });
 }
 
-export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions): Plan {
+export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions & { emotion?: Emotion }): Plan {
+  const { emotion, ...planOpts } = options;
   return call("planPhrases", {
     phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
-    options,
-    ...(options.endBreath !== undefined ? { endBreath: options.endBreath } : {}),
-    ...(options.f0Gain !== undefined ? { f0Gain: options.f0Gain } : {}),
+    options: planOpts,
+    ...(planOpts.endBreath !== undefined ? { endBreath: planOpts.endBreath } : {}),
+    ...(planOpts.f0Gain !== undefined ? { f0Gain: planOpts.f0Gain } : {}),
+    ...(emotion && emotion !== "neutral" ? { emotion } : {}),
   });
 }
 

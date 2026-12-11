@@ -72,6 +72,8 @@ interface SpeechState {
   spokenProfile: boolean;
   /** Optional cloned physical speaker preset id ("default" = baseline stock voice) */
   voicePresetId: string;
+  /** Pure-physical English spoken emotion overlay */
+  emotion: Emotion;
   /** live engine tuning variables */
   tuning: SpeechTuning;
   /** whether the user manually customized oqOffset (otherwise tracks Male -0.10 / Female -0.08) */
@@ -86,6 +88,7 @@ interface SpeechState {
   edit: (e: { text?: string; ipa?: boolean; lang?: SpeakLang; rate?: number }) => void;
   setSpokenProfile: (on: boolean, body?: BodyMix) => void;
   setVoicePreset: (id: string) => void;
+  setEmotion: (e: Emotion) => void;
   setTuning: (v: Partial<SpeechTuning>) => void;
   setPlanner: (v: { accent?: number; overlap?: number; phraseTaper?: number }) => void;
   syncBodyOq: (body: BodyMix) => void;
@@ -100,6 +103,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   rate: READING_RATE,
   spokenProfile: true,
   voicePresetId: "default",
+  emotion: "neutral",
   tuning: spokenDefaultsFor({ female: 0, child: 0 }),
   customOq: false,
   accent: DEFAULT_PLANNER_TUNING.accent,
@@ -116,6 +120,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     set({
       spokenProfile: on,
       voicePresetId: "default",
+  emotion: "neutral",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
@@ -135,6 +140,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
       if (preset) engine.setVoiceProfile?.(preset.profile);
     }
   },
+  setEmotion: (emotion) => set({ emotion }),
   setTuning: (v) => {
     const next = { ...get().tuning, ...v };
     set({ tuning: next, customOq: get().customOq || v.oqOffset !== undefined });
@@ -153,6 +159,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
     set({
       voicePresetId: "default",
+  emotion: "neutral",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
@@ -221,6 +228,8 @@ export function transcribe(phrases: { segments: Segment[]; intonation?: string }
   return phrases.map((p) => p.segments.map((s) => (s.stress === 1 ? "ˈ" : s.stress === 2 ? "ˌ" : "") + s.ipa + (s.wordEnd ? " " : "")).join("").trim() + (p.intonation === "question" || p.intonation === "alternative" ? "?" : "")).join(" | ");
 }
 
+let activeBodyOverride: BodyMix | null = null;
+
 export function speakPhrases(
   phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
   o: {
@@ -236,6 +245,7 @@ export function speakPhrases(
     tuning?: SpeechTuning;
     preplanned?: Plan;
     profilePatch?: Partial<VoiceProfile>;
+    bodyOverride?: BodyMix;
     emotion?: Emotion;
   },
 ): SpokenPlan {
@@ -243,6 +253,16 @@ export function speakPhrases(
   const useSpoken = o.englishSpeech === true && st.spokenProfile;
   const useSpokenVoice = o.spokenVoice !== undefined ? (o.spokenVoice && st.spokenProfile) : useSpoken;
   const applyWordTuning = useSpoken && !o.ipaInput;
+  const wantBodyOverride = st.voicePresetId === "default" && o.bodyOverride && o.body.child === 0 ? o.bodyOverride : null;
+  if (wantBodyOverride) {
+    if (!activeBodyOverride || activeBodyOverride.female !== wantBodyOverride.female || activeBodyOverride.child !== wantBodyOverride.child) {
+      engine.setBody(wantBodyOverride);
+      activeBodyOverride = wantBodyOverride;
+    }
+  } else if (activeBodyOverride) {
+    engine.setBody(o.body);
+    activeBodyOverride = null;
+  }
   engine.setSpokenEnglish(useSpokenVoice);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let baseProfile: Partial<VoiceProfile> | undefined;
@@ -280,6 +300,7 @@ export function speakPhrases(
     phraseTaper: o.phraseTaper ?? (applyWordTuning ? st.phraseTaper : undefined),
     ...readingDefaults,
     ...profileExtras,
+    ...(applyWordTuning && o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
     t0: 0,
   });
   const id = engine.schedule({ gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })), segments: plan.segments, end: plan.end });
@@ -335,7 +356,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
       const zhRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
       const pzh = await planMandarinWithProsodyZh(text, { ...o, englishSpeech: false, rate: zhRate, t0: 0 });
       if (pzh) {
-        return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pzh.plan, profilePatch: pzh.profilePatch });
+        return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pzh.plan, profilePatch: pzh.profilePatch, bodyOverride: pzh.bodyMix });
       }
     }
     phrases = mandarinPhrases(text, o.f0);
@@ -373,6 +394,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           breathDyn: 0.06,
           breathSpan: 1.02,
           ...profileExtras,
+          ...(o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
           t0: 0,
         });
         if (g384) {

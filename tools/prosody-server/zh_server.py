@@ -696,7 +696,11 @@ class MandarinProsodyEngine:
                 "words": words,
             })
 
-        return {"phrases": phrases, "f0Hz": round(f0_base, 2), "sylMeta": syl_meta, "hasQ": is_q}
+        res = {"phrases": phrases, "f0Hz": round(f0_base, 2), "sylMeta": syl_meta, "hasQ": is_q}
+        ch_f = float(cfg.get("child_f", 0.0)) if female else 0.0
+        if ch_f > 0.0:
+            res["bodyMix"] = {"female": 1.0, "child": round(ch_f, 4)}
+        return res
 
     def build_override(self, req: dict) -> dict:
         t0 = time.time()
@@ -841,6 +845,8 @@ class MandarinProsodyEngine:
             ov["breathSpans"] = bspans
         if "abd_scale" in self.cfg:
             ov["unaspiratedAbdScale"] = self.cfg["abd_scale"]
+        if "fric_abd_scale" in self.cfg and abs(float(self.cfg["fric_abd_scale"]) - 1.0) > 1e-4:
+            ov["fricAbdScale"] = float(self.cfg["fric_abd_scale"])
 
         resp = {
             "applied": True,

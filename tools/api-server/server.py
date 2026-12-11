@@ -322,13 +322,19 @@ class PersistentEngineDaemon:
             raise RuntimeError("Prosody-ZH returned empty phrases")
         zh_f0 = float(reph.get("f0Hz") or f0_req)
         zh_rate = round(max(0.65, min(1.5, speed)), 4)
+        eff_body = body_mix
+        if profile is None and isinstance(reph.get("bodyMix"), dict):
+            eff_body = {
+                "female": float(reph["bodyMix"].get("female", body_mix.get("female", 0.0))),
+                "child": float(reph["bodyMix"].get("child", body_mix.get("child", 0.0))),
+            }
 
         with self.lock:
             pinfo = self._rpc({
                 "cmd": "plan_info",
                 "plans": [{
                     "text": text,
-                    "body": body_mix,
+                    "body": eff_body,
                     "f0_hz": zh_f0,
                     "rate": zh_rate,
                     "english_speech": False,
@@ -351,7 +357,7 @@ class PersistentEngineDaemon:
         plan_item: dict[str, Any] = {
             "id": "req_zh",
             "text": text,
-            "body": body_mix,
+            "body": eff_body,
             "f0_hz": zh_f0,
             "rate": zh_rate,
             "english_speech": False,
