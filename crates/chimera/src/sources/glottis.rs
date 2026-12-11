@@ -91,6 +91,12 @@ pub struct GlottisParams {
     pub oq_dyn: f64,
     /// Physiological CT-muscle vocal-fold thinning above 180 Hz: d(OQ)/d(log2(f0/180)) (`0.0` = bit-identical off).
     pub high_f0_oq: f64,
+    /// Mucosal-wave closing-edge acceleration asymmetry relative to baseline 0.58 (`-0.58..0.40`; 0 = bit-identical).
+    pub glottal_return_asym: f64,
+    /// Instantaneous transglottal pressure fold-edge compliance coupling (`-0.40..1.00`; 0 = bit-identical).
+    pub subglottal_couple: f64,
+    /// Low-F0 alternating mucosal period-2 / return-phase chest texture (`0.0..0.45`; 0 = bit-identical).
+    pub chest_subharm: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -128,6 +134,9 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     open_skew: 1.0,
     oq_dyn: 1.0,
     high_f0_oq: 0.0,
+    glottal_return_asym: 0.0,
+    subglottal_couple: 0.0,
+    chest_subharm: 0.0,
 };
 
 #[derive(Clone, Debug)]
@@ -177,6 +186,10 @@ pub struct ParametricGlottis {
     zip_slope_end: f64,
     zip_post: f64,
     zip_open_skew: f64,
+    zip_close_a1: f64,
+    zip_close_a2: f64,
+    zip_alt_oq: f64,
+    zip_alt_fil: f64,
     dp_acc: f64,
     dp_cnt: u32,
     dp_cycle: f64,
@@ -226,6 +239,10 @@ impl ParametricGlottis {
             zip_slope_end: 0.5 * PI * 0.78,
             zip_post: 0.0,
             zip_open_skew: 1.0,
+            zip_close_a1: 0.42,
+            zip_close_a2: 0.58,
+            zip_alt_oq: 0.0,
+            zip_alt_fil: 1.0,
             dp_acc: 0.0,
             dp_cnt: 0,
             dp_cycle: 6.4 * CM_H2O,
@@ -242,6 +259,8 @@ impl ParametricGlottis {
         self.dp_cnt = 0;
         self.dp_cycle = 6.4 * CM_H2O;
         self.zip_ready = false;
+        self.zip_alt_oq = 0.0;
+        self.zip_alt_fil = 1.0;
     }
 
     /// One-pole rate of the voicing gate (Hz). The constructor uses [`DEFAULT_VOICE_POLE_HZ`].
@@ -292,6 +311,11 @@ impl ParametricGlottis {
             self.phase -= 1.0;
             self.cycle_index += 1;
             let alt = if self.cycle_index & 1 == 1 { 1.0 } else { -1.0 };
+            let chest_sub = if p.chest_subharm > 0.0 {
+                p.chest_subharm * smoothstep(210.0, 105.0, self.f0_now)
+            } else {
+                0.0
+            };
             let mut chaos_p = 0.0;
             let mut chaos_a = 0.0;
             if p.chaos > 0.0 {
@@ -304,9 +328,16 @@ impl ParametricGlottis {
                 chaos_p = 0.45 * p.chaos * dev;
                 chaos_a = 1.1 * p.chaos * dev;
             }
-            self.cycle_period_scale = 1.0 + p.jitter * self.rng.gauss() + p.diplophonia * 0.08 * alt + chaos_p;
+            self.cycle_period_scale = 1.0 + p.jitter * self.rng.gauss() + (p.diplophonia * 0.08 + chest_sub * 0.028) * alt + chaos_p;
             self.cycle_period_scale = clamp(self.cycle_period_scale, 0.55, 1.8);
-            self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - p.diplophonia * 0.35 * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
+            self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - (p.diplophonia * 0.35 + chest_sub * 0.18) * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
+            if p.chest_subharm > 0.0 {
+                self.zip_alt_oq = -0.045 * chest_sub * alt;
+                self.zip_alt_fil = 1.0 + 0.25 * chest_sub * alt;
+            } else {
+                self.zip_alt_oq = 0.0;
+                self.zip_alt_fil = 1.0;
+            }
             if p.kinematic_zipper {
                 if self.dp_cnt > 16 {
                     self.dp_cycle = self.dp_acc / self.dp_cnt as f64;
@@ -355,7 +386,10 @@ impl ParametricGlottis {
             }
             pl
         };
-        let _ = &mut pulse;
+        if p.subglottal_couple != 0.0 && pulse > 0.0 {
+            let dp_ac = clamp((dp - self.dp_sm) * (1.0 / (6.4 * CM_H2O)), -1.2, 1.2);
+            pulse = clamp(pulse * (1.0 + p.subglottal_couple * 0.25 * dp_ac), 0.0, 1.35);
+        }
         let effort_scale = 0.45 + 0.75 * p.effort;
         let sc = self.sm_coef;
         self.amp_sm += sc * (p.amplitude * effort_scale - self.amp_sm);
@@ -434,6 +468,9 @@ impl ParametricGlottis {
             (oqm, sdyn, dz, df)
         };
         oq_mean = js_min(0.94, oq_mean + p.open_with_abduction * js_max(0.0, self.static_sm - p.chink));
+        if self.zip_alt_oq != 0.0 {
+            oq_mean = clamp(oq_mean + self.zip_alt_oq, 0.22, 0.94);
+        }
         if p.high_f0_oq > 0.0 && f0_ref > 180.0 {
             oq_mean = clamp(oq_mean + p.high_f0_oq * log2(f0_ref / 180.0), 0.22, 0.93);
         }
@@ -458,12 +495,24 @@ impl ParametricGlottis {
         // early in closing (preserving warm H1-H2) then accelerates 1.58x into vocal-fold collision
         // for a crisp physiological GCI excitation impulse.
         const CLOSE_ACCEL: f64 = 0.58;
-        let slope_end = 0.5 * PI * sharp * (1.0 + CLOSE_ACCEL);
+        let slope_end = if p.glottal_return_asym == 0.0 {
+            self.zip_close_a1 = 0.42;
+            self.zip_close_a2 = 0.58;
+            0.5 * PI * sharp * (1.0 + CLOSE_ACCEL)
+        } else {
+            let accel = clamp(CLOSE_ACCEL + p.glottal_return_asym, 0.0, 0.98);
+            self.zip_close_a1 = 1.0 - accel;
+            self.zip_close_a2 = accel;
+            0.5 * PI * sharp * (1.0 + accel)
+        };
 
         // Convert physical zipper closure duration (ms) & contact fillet (ms) into phase units via f0
         // so the spectral rolloff knee f_c ≈ 0.44 / zip_ms stays invariant across Male 85–130 Hz & Female 165–220 Hz!
         let mut zip_ms = clamp(p.zipper_wedge * (1.0 - 0.30 * eff_delta + 0.8 * sd) * js_max(0.50, dyn_zip), 0.04, 1.30);
         let mut fil_ms = clamp(p.return_fillet_ms * (1.0 - 0.25 * eff_delta) * js_max(0.50, dyn_fil), 0.02, 0.85);
+        if self.zip_alt_fil != 1.0 {
+            fil_ms = clamp(fil_ms * self.zip_alt_fil, 0.02, 0.85);
+        }
         if tc != 0.0 {
             zip_ms = clamp(zip_ms * clamp(1.0 - 0.40 * tc, 0.50, 1.75), 0.04, 1.30);
             fil_ms = clamp(fil_ms * clamp(1.0 - 0.50 * tc, 0.45, 1.85), 0.02, 0.85);
@@ -528,7 +577,7 @@ impl ParametricGlottis {
             } else {
                 let u = (ph - tp) * self.zip_inv_tc[i];
                 let raw = if u <= 1.0 {
-                    let ua = u * (0.42 + 0.58 * u);
+                    let ua = u * (self.zip_close_a1 + self.zip_close_a2 * u);
                     one_m_sharp * (0.5 + 0.5 * cos(PI * ua)) + sharp * cos(0.5 * PI * ua)
                 } else {
                     js_max(-2.0, -slope_end * (u - 1.0))

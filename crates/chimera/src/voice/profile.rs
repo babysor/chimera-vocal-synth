@@ -114,7 +114,7 @@ macro_rules! define_voice_profile {
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 87;
+pub const VOICE_PROFILE_WASM_LEN: usize = 99;
 
 define_voice_profile! {
     engine: [
@@ -217,6 +217,19 @@ define_voice_profile! {
         // ---- Chassis v8: female & expressive dynamic range unlocks (slots 85..86) ----
         (85, tail_oq,           -0.32,    0.20),
         (86, oq_dyn,             0.40,    2.40),
+        // ---- Chassis v9: decoupled fold geometry, deep chest excitation & dynamic vowel tract (slots 87..98) ----
+        (87, fold_length_scale,  0.50,    1.65),
+        (88, fold_open_phase_bias, -0.18, 0.18),
+        (89, glottal_return_asym, -0.58,  0.40),
+        (90, subglottal_couple, -0.40,    1.00),
+        (91, chest_tilt,        -0.60,    0.80),
+        (92, chest_subharm,      0.0,     0.45),
+        (93, dyn_jaw_cos1,      -0.35,    0.35),
+        (94, dyn_jaw_cos2,      -0.35,    0.35),
+        (95, dyn_jaw_cos3,      -0.35,    0.35),
+        (96, dyn_tbx_cos1,      -0.35,    0.35),
+        (97, dyn_tbx_cos2,      -0.35,    0.35),
+        (98, dyn_open_damp,     -0.65,    1.50),
     ],
     planner: [
         (f0_hz,            60.0,  340.0),

@@ -136,14 +136,16 @@ describe("engine_set_speech_tuning (WASM)", () => {
     expect(maxDiff).toBeGreaterThan(1e-3);
   });
 
-  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (87 slots + Chassis v8 planner) and render finite non-silent audio", async () => {
+  test("all 6 CLONED_VOICE_PRESETS apply cleanly via WASM (99 slots + Chassis v9 planner) and render finite non-silent audio", async () => {
     await initChimera(bytes);
     const { CLONED_VOICE_PRESETS, presetBodyMix, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
     const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
     const { planPhrases, tokenizeIpa } = await import("../src/wasm/engine.ts");
-    expect(VOICE_PROFILE_KEYS.length).toBe(87);
+    expect(VOICE_PROFILE_KEYS.length).toBe(99);
     expect(VOICE_PROFILE_KEYS[85]).toBe("tailOq");
     expect(VOICE_PROFILE_KEYS[86]).toBe("oqDyn");
+    expect(VOICE_PROFILE_KEYS[87]).toBe("foldLengthScale");
+    expect(VOICE_PROFILE_KEYS[98]).toBe("dynOpenDamp");
     const v8Extras = profilePlanExtras({ vowelSpace: 1.2, breathDyn: 0.14, breathSpan: 1.5 });
     expect(v8Extras.vowelSpace).toBe(1.2);
     expect(v8Extras.breathDyn).toBe(0.14);

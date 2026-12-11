@@ -216,12 +216,20 @@ impl Biquad {
         self.z1 = 0.0;
         self.z2 = 0.0;
     }
+    fn copy_coeffs(&mut self, c: Self) {
+        self.b0 = c.b0;
+        self.b1 = c.b1;
+        self.b2 = c.b2;
+        self.a1 = c.a1;
+        self.a2 = c.a2;
+    }
 }
 
 /// Pure-physical 3D mouth-to-listener propagation: torso/chest diffraction baffle, off-axis mouth
 /// directivity, and image-source shoulder + treated vocal-booth early reflections (zero allocation).
 #[derive(Clone, Debug)]
 struct SpokenPropagation {
+    fs_out: f64,
     torso: Biquad,
     mid: Biquad,
     directivity: Biquad,
@@ -257,6 +265,7 @@ impl SpokenPropagation {
             taps[i] = (d, WET * amp);
         }
         Self {
+            fs_out,
             torso: Biquad::low_shelf(fs_out, 200.0, 2.5, 0.707),
             mid: Biquad::peaking(fs_out, 750.0, 1.0, -1.5),
             directivity: Biquad::high_shelf(fs_out, 4800.0, -1.8, 0.707),
@@ -291,6 +300,16 @@ impl SpokenPropagation {
         self.ring.fill(0.0);
         self.pos = 0;
     }
+    fn set_chest_tilt(&mut self, tilt: f64) {
+        if tilt == 0.0 {
+            self.torso.copy_coeffs(Biquad::low_shelf(self.fs_out, 200.0, 2.5, 0.707));
+            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 750.0, 1.0, -1.5));
+        } else {
+            let t = clamp(tilt, -0.60, 0.80);
+            self.torso.copy_coeffs(Biquad::low_shelf(self.fs_out, 200.0, 2.5 + 4.5 * t, 0.707));
+            self.mid.copy_coeffs(Biquad::peaking(self.fs_out, 750.0, 1.0, -1.5 - 1.5 * t));
+        }
+    }
 }
 /// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
 fn male_anatomy(open_phase: f64) -> bool {
@@ -321,6 +340,9 @@ pub struct ZipperConfig {
     pub open_skew: f64,
     pub tail_oq: f64,
     pub oq_dyn: f64,
+    pub glottal_return_asym: f64,
+    pub subglottal_couple: f64,
+    pub chest_subharm: f64,
 }
 
 impl ZipperConfig {
@@ -343,6 +365,9 @@ impl ZipperConfig {
             open_skew: 1.50,
             tail_oq: 0.0,
             oq_dyn: 1.0,
+            glottal_return_asym: 0.0,
+            subglottal_couple: 0.0,
+            chest_subharm: 0.0,
         }
     }
 
@@ -365,6 +390,9 @@ impl ZipperConfig {
             open_skew: 1.0,
             tail_oq: 0.0,
             oq_dyn: 1.0,
+            glottal_return_asym: 0.0,
+            subglottal_couple: 0.0,
+            chest_subharm: 0.0,
         }
     }
 
@@ -387,6 +415,9 @@ impl ZipperConfig {
             open_skew: 1.0,
             tail_oq: 0.0,
             oq_dyn: 1.0,
+            glottal_return_asym: 0.0,
+            subglottal_couple: 0.0,
+            chest_subharm: 0.0,
         }
     }
 }
@@ -689,6 +720,10 @@ pub struct HumanVoice {
     zipper: ZipperConfig,
     /// Habitual speaker articulatory setting offsets (zero by default, bit-identical when zero).
     setting_bias: ArticSettingBias,
+    /// Decoupled vocal-fold amplitude & glottic duct multiplier (1.0 = exact BodyMix baseline).
+    fold_length_scale: f64,
+    /// Decoupled vocal-fold modal open-phase bias (0.0 = exact BodyMix baseline).
+    fold_open_phase_bias: f64,
     /// Pure-physical 3D torso/booth propagation stage (bypassed when `!spoken`).
     propagation: SpokenPropagation,
 }
@@ -780,6 +815,8 @@ impl HumanVoice {
             phrase_t1: 0.0,
             zipper: ZipperConfig::off(),
             setting_bias: ArticSettingBias::default(),
+            fold_length_scale: 1.0,
+            fold_open_phase_bias: 0.0,
             propagation: SpokenPropagation::new(fs_out),
         };
         let x = v.artic.x;
@@ -880,11 +917,20 @@ impl HumanVoice {
         self.scored_f0_glide
     }
 
+    #[inline]
+    fn effective_open_phase(&self) -> f64 {
+        if self.fold_open_phase_bias == 0.0 {
+            self.airway.body.open_phase
+        } else {
+            clamp(self.airway.body.open_phase + self.fold_open_phase_bias, -0.05, 0.25)
+        }
+    }
+
     /// Closure, skew and open quotient under the spoken-English effort law. Male anatomy adds
     /// [`MALE_SHARP_ADD`] and does not darken when effort falls below speaking pressure.
     /// A free function so `apply_source` can call it while `glottis.params` is borrowed.
     fn shaped_closure(&self, effort: f64) -> (f64, f64, f64) {
-        shape_spoken_closure(self.source, self.airway.body.open_phase, self.open_quotient_offset, self.speech_effort.unwrap_or((0.0, BUILTIN_OQ_PER_EFFORT)), self.spoken, self.male_presence, effort)
+        shape_spoken_closure(self.source, self.effective_open_phase(), self.open_quotient_offset, self.speech_effort.unwrap_or((0.0, BUILTIN_OQ_PER_EFFORT)), self.spoken, self.male_presence, effort)
     }
 
     /// 0 through the body of a spoken phrase, 1 across the last fifth. The rise is finished by
@@ -915,6 +961,9 @@ impl HumanVoice {
         gp.return_jitter = cfg.return_jitter;
         gp.open_skew = cfg.open_skew;
         gp.oq_dyn = cfg.oq_dyn;
+        gp.glottal_return_asym = cfg.glottal_return_asym;
+        gp.subglottal_couple = cfg.subglottal_couple;
+        gp.chest_subharm = cfg.chest_subharm;
     }
 
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
@@ -970,6 +1019,9 @@ impl HumanVoice {
             self.phrase_t1 = 0.0;
             self.airway.net.set_sheen_gain(0.0);
             self.setting_bias = ArticSettingBias::default();
+            self.fold_length_scale = 1.0;
+            self.fold_open_phase_bias = 0.0;
+            self.propagation.set_chest_tilt(0.0);
             self.airway.reset_profile_scales();
         }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
@@ -1318,8 +1370,47 @@ impl HumanVoice {
             if let Some(v) = p.oq_dyn {
                 z.oq_dyn = v;
             }
+            if let Some(v) = p.glottal_return_asym {
+                z.glottal_return_asym = v;
+            }
+            if let Some(v) = p.subglottal_couple {
+                z.subglottal_couple = v;
+            }
+            if let Some(v) = p.chest_subharm {
+                z.chest_subharm = v;
+            }
+            self.set_zipper_config(z);
+        } else if p.glottal_return_asym.is_some() || p.subglottal_couple.is_some() || p.chest_subharm.is_some() {
+            let mut z = self.zipper;
+            if let Some(v) = p.glottal_return_asym {
+                z.glottal_return_asym = v;
+            }
+            if let Some(v) = p.subglottal_couple {
+                z.subglottal_couple = v;
+            }
+            if let Some(v) = p.chest_subharm {
+                z.chest_subharm = v;
+            }
             self.set_zipper_config(z);
         }
+        if let Some(v) = p.fold_length_scale {
+            self.fold_length_scale = clamp(v, 0.50, 1.65);
+            self.airway.set_profile_fold_scale(Some(self.fold_length_scale));
+        }
+        if let Some(v) = p.fold_open_phase_bias {
+            self.fold_open_phase_bias = clamp(v, -0.18, 0.18);
+        }
+        if let Some(v) = p.chest_tilt {
+            self.propagation.set_chest_tilt(v);
+        }
+        self.airway.set_profile_dyn_tract(
+            p.dyn_jaw_cos1,
+            p.dyn_jaw_cos2,
+            p.dyn_jaw_cos3,
+            p.dyn_tbx_cos1,
+            p.dyn_tbx_cos2,
+            p.dyn_open_damp,
+        );
         self.apply_source();
         self.glottis.params.f0_anchor = self.source.f0;
         if self.clock == 0.0 {
@@ -1332,6 +1423,9 @@ impl HumanVoice {
     /// Clear speaker-profile airway/setting offsets and restore the current mode's defaults.
     pub fn clear_voice_profile(&mut self) {
         self.setting_bias = ArticSettingBias::default();
+        self.fold_length_scale = 1.0;
+        self.fold_open_phase_bias = 0.0;
+        self.propagation.set_chest_tilt(0.0);
         self.airway.reset_profile_scales();
         let spoken = self.spoken;
         self.set_spoken_english(spoken);
@@ -1430,11 +1524,13 @@ impl HumanVoice {
 
     fn apply_source(&mut self) {
         let s = self.source;
-        let g = &mut self.glottis.params;
         let k2 = self.airway.body.scale * self.airway.body.scale;
         // the pulse's peak area is the vibrating fold's length by how far its edge swings
         let body = self.airway.body;
-        g.amplitude = 0.17 * body.fold_length * body.scale * (if s.voiced { 1.0 } else { 0.0 });
+        let fl = if self.fold_length_scale == 1.0 { body.fold_length } else { body.fold_length * self.fold_length_scale };
+        let op = self.effective_open_phase();
+        let g = &mut self.glottis.params;
+        g.amplitude = 0.17 * fl * body.scale * (if s.voiced { 1.0 } else { 0.0 });
         // A source change in the middle of a scored note keeps what the score has put on the
         // abduction, the vibrato and the effort (the control step sets them again): dropping them
         // until that step made a stream of changes (aftertouch) crackle.
@@ -1448,7 +1544,7 @@ impl HumanVoice {
         // keeps the closed phase sealed (`chink_scale = 0`): opening it raised Praat harmonicity
         // (experiment 233). Open quotient offset stays +0.08 (Holmberg, Hillman & Perkell 1988).
         g.chink = self.chink_scale * (0.008 + 0.03 * s.breathiness) * k2;
-        g.open_quotient = clamp(0.78 - 0.36 * s.tension + body.open_phase + self.open_quotient_offset, 0.25, 0.95);
+        g.open_quotient = clamp(0.78 - 0.36 * s.tension + op + self.open_quotient_offset, 0.25, 0.95);
         // Zhang 2016 (JASA 139, 1493, table II): closed quotient −0.0247 per degree of resting angle, in a 3D
         // model whose 0-4° open 0-10.1 mm². It's secondary there to the folds' thickness (hill-climb log, experiment 32)
         g.open_with_abduction = 0.98;
@@ -1462,7 +1558,7 @@ impl HumanVoice {
         // the breath actually has.
         let eff = if self.score.size() == 0 { effort_at(s.pressure) } else { g.effort };
         let (sharp, skew) = if let Some(slopes) = self.speech_effort {
-            let (sharp, skew, oq) = shape_spoken_closure(s, body.open_phase, self.open_quotient_offset, slopes, self.spoken, self.male_presence, eff);
+            let (sharp, skew, oq) = shape_spoken_closure(s, op, self.open_quotient_offset, slopes, self.spoken, self.male_presence, eff);
             g.open_quotient = oq;
             (sharp, skew)
         } else {
@@ -1726,6 +1822,9 @@ impl HumanVoice {
                 gp.return_jitter = self.zipper.return_jitter;
                 gp.open_skew = self.zipper.open_skew;
                 gp.oq_dyn = self.zipper.oq_dyn;
+                gp.glottal_return_asym = self.zipper.glottal_return_asym;
+                gp.subglottal_couple = self.zipper.subglottal_couple;
+                gp.chest_subharm = self.zipper.chest_subharm;
                 if self.zipper.tail_creak > 0.0 {
                     let p_cm = self.source.pressure * self.gate;
                     let low_p = smoothstep(6.8, 4.4, p_cm);
