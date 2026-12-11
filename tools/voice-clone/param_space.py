@@ -885,6 +885,11 @@ def blend_profile(
         u_def = spec.encode(spec.default_for(sex))
         u_src = spec.encode(float(prof[spec.key]))
         out[spec.key] = round(spec.decode(u_def + a * (u_src - u_def)), 5)
+    for key, lo, hi, neut in V9_EXT_SPECS[:12]:
+        if key not in prof:
+            continue
+        a = tract_strength if key.startswith("dyn") else source_strength
+        out[key] = round(float(np.clip(neut + a * (float(prof[key]) - neut), lo, hi)), 5)
     if "phoneShift" in prof and isinstance(prof["phoneShift"], dict) and prof["phoneShift"]:
         ps_out: dict[str, dict[str, float]] = {}
         for ipa, shifts in prof["phoneShift"].items():
@@ -896,3 +901,125 @@ def blend_profile(
         if ps_out:
             out["phoneShift"] = ps_out
     return out
+
+
+# ---- Chassis v9 physical extensions (14D delta overlay around zero-neutral) ----
+# Keeping 108D TIMBRE_SPECS intact preserves exact 108D compatibility with encoder_v9_wild.pt
+# and v9/v10/v11 datasets (which all sit cleanly at v9_ext = zeros(14)).
+V9_EXT_SPECS: tuple[tuple[str, float, float, float], ...] = (
+    # (key, lo, hi, neutral)
+    ("foldLengthScale",     0.65,  1.48,  1.0),   # 0: P0 fold geometry decoupled from BodyMix
+    ("foldOpenPhaseBias",  -0.15,  0.15,  0.0),   # 1: P0 modal open phase offset decoupled from BodyMix
+    ("glottalReturnAsym",  -0.48,  0.38,  0.0),   # 2: P1 closing-edge mucosal acceleration asym
+    ("subglottalCouple",   -0.35,  0.90,  0.0),   # 3: P1 transglottal acoustic fold compliance
+    ("chestTilt",          -0.58,  0.72,  0.0),   # 4: P1 torso 200 Hz / 750 Hz chest balance
+    ("chestSubharm",        0.00,  0.34,  0.0),   # 5: P1 low-F0 alternating chest periodicity
+    ("dynJawCos1",         -0.34,  0.34,  0.0),   # 6: P2 open-vs-close vowel cos(pi*u) (F1 & UTMOS)
+    ("dynJawCos2",         -0.32,  0.32,  0.0),   # 7: P2 open-vs-close vowel cos(2pi*u)
+    ("dynJawCos3",         -0.28,  0.28,  0.0),   # 8: P2 open-vs-close vowel cos(3pi*u)
+    ("dynTbxCos1",         -0.32,  0.32,  0.0),   # 9: P2 front-vs-back vowel cos(pi*u)
+    ("dynTbxCos2",         -0.30,  0.30,  0.0),   # 10: P2 front-vs-back vowel cos(2pi*u)
+    ("dynOpenDamp",        -0.55,  1.25,  0.0),   # 11: P2 open-vowel pharyngeal/oral viscous BW
+    ("roughnessDelta",      0.00,  0.095, 0.0),   # 12: P1 unlocked roughness > 0.015
+    ("f0GainDelta",        -0.22,  0.08,  0.0),   # 13: P2 unlocked f0Gain down to 0.54
+)
+V9_EXT_DIM: int = len(V9_EXT_SPECS)
+V9_EXT_KEYS: tuple[str, ...] = tuple(k for k, _, _, _ in V9_EXT_SPECS)
+V9_EXT_BOUNDS: tuple[tuple[float, float], ...] = tuple((lo - neut, hi - neut) for _, lo, hi, neut in V9_EXT_SPECS)
+V9_EXT_SCALES: np.ndarray = np.array([max(abs(lo - neut), abs(hi - neut)) for _, lo, hi, neut in V9_EXT_SPECS], dtype=np.float32)
+
+
+def encode_v9_ext_norm(v9_delta: np.ndarray | list[float]) -> np.ndarray:
+    """Normalize 14D raw Chassis v9 delta vector roughly into [-1, 1] with 0.0 = exact neutral."""
+    v = np.asarray(v9_delta, dtype=np.float32)
+    return v / np.maximum(V9_EXT_SCALES, 1e-6)
+
+
+def apply_v9_ext_to_profile(prof: dict[str, Any], v9_delta: np.ndarray | list[float] | None) -> dict[str, Any]:
+    """Apply 14D Chassis v9 P0/P1/P2 physical deltas cleanly on top of a VoiceProfile dict."""
+    if v9_delta is None:
+        return prof
+    v = np.asarray(v9_delta, dtype=np.float64)
+    if len(v) != V9_EXT_DIM or float(np.max(np.abs(v))) < 1e-4:
+        return prof
+    out = dict(prof)
+    for i, (key, lo, hi, neut) in enumerate(V9_EXT_SPECS[:12]):
+        dv = float(np.clip(v[i], V9_EXT_BOUNDS[i][0], V9_EXT_BOUNDS[i][1]))
+        if abs(dv) > 1e-4:
+            out[key] = round(float(np.clip(neut + dv, lo, hi)), 5)
+    dr = float(np.clip(v[12], V9_EXT_BOUNDS[12][0], V9_EXT_BOUNDS[12][1]))
+    if dr > 1e-4:
+        r0 = float(out.get("roughness", 0.0))
+        out["roughness"] = round(float(np.clip(r0 + dr, 0.0, 0.12)), 5)
+    dfg = float(np.clip(v[13], V9_EXT_BOUNDS[13][0], V9_EXT_BOUNDS[13][1]))
+    if abs(dfg) > 1e-4:
+        fg0 = float(out.get("f0Gain", 1.0))
+        out["f0Gain"] = round(float(np.clip(fg0 + dfg, 0.54, 1.42)), 5)
+    return out
+
+
+def extract_v9_ext_from_profile(prof: dict[str, Any]) -> np.ndarray:
+    """Extract 14D Chassis v9 delta vector from a profile (0.0 for absent neutral fields)."""
+    out = np.zeros(V9_EXT_DIM, dtype=np.float64)
+    for i, (key, lo, hi, neut) in enumerate(V9_EXT_SPECS[:12]):
+        if key in prof:
+            out[i] = float(np.clip(float(prof[key]) - neut, V9_EXT_BOUNDS[i][0], V9_EXT_BOUNDS[i][1]))
+    if "roughness" in prof:
+        # Approximate extra above baseline 0.015 if > 0.015
+        r = float(prof["roughness"])
+        if r > 0.015:
+            out[12] = float(np.clip(r - 0.015, V9_EXT_BOUNDS[12][0], V9_EXT_BOUNDS[12][1]))
+    if "f0Gain" in prof:
+        fg = float(prof["f0Gain"])
+        if fg < 0.76:
+            out[13] = float(np.clip(fg - 0.76, V9_EXT_BOUNDS[13][0], V9_EXT_BOUNDS[13][1]))
+    return out
+
+
+# ---- Unlocked F1 & Wide-Tract Physical Extensions (12D delta overlay around zero-neutral) ----
+# All 12 targets are EXISTING physical parameters in crates/chimera/src/voice/profile.rs whose
+# legacy 108D param_space boxes were too tight to reach human F1 (480-660 Hz) and full +/-0.35
+# cosine modes. Keeping them as an additive zero-neutral overlay preserves exact compatibility
+# with all 14,400 legacy v9/v10/v11/v12 pure-physical synthetic voices (f1_ext = zeros(12)).
+F1_EXT_SPECS: tuple[tuple[str, float, float, float, float, float], ...] = (
+    # (profile_key, lo_delta, hi_delta, clamp_lo, clamp_hi, default_base)
+    ("pharynxAreaScale", -0.36,  0.38,  0.55, 1.72, 1.0),   # 0: pharynx area unlock
+    ("oralAreaScale",    -0.32,  0.48,  0.55, 1.72, 1.0),   # 1: oral area unlock (raises F1!)
+    ("lipAreaScale",     -0.34,  0.54,  0.50, 1.80, 1.0),   # 2: lip area unlock (raises F1!)
+    ("mucosaR",          -0.25,  1.30,  0.20, 2.40, 1.0),   # 3: 650 Hz pharyngeal damper unload
+    ("oralMucosa",       -0.18,  0.16,  0.00, 0.38, 0.0),   # 4: oral mucosa damping unlock
+    ("vowelJawShift",    -0.18,  0.42, -0.25, 0.45, 0.0),   # 5: dynamic vowel jaw F1 unlock
+    ("jawOffset",        -0.18,  0.26, -0.24, 0.28, 0.0),   # 6: static jaw F1 unlock
+    ("lipProtOffset",    -0.26,  0.26, -0.30, 0.30, 0.0),   # 7: lip retraction F1/F2 unlock
+    ("tractCos1",        -0.24,  0.24, -0.35, 0.35, 0.0),   # 8: full +/-0.35 tractCos1
+    ("tractCos2",        -0.22,  0.22, -0.35, 0.35, 0.0),   # 9: full +/-0.35 tractCos2
+    ("tractCos3",        -0.20,  0.20, -0.35, 0.35, 0.0),   # 10: full +/-0.35 tractCos3
+    ("tractCos4",        -0.20,  0.20, -0.35, 0.35, 0.0),   # 11: full +/-0.35 tractCos4
+)
+F1_EXT_DIM: int = len(F1_EXT_SPECS)
+F1_EXT_KEYS: tuple[str, ...] = tuple(k for k, _, _, _, _, _ in F1_EXT_SPECS)
+F1_EXT_BOUNDS: tuple[tuple[float, float], ...] = tuple((lo, hi) for _, lo, hi, _, _, _ in F1_EXT_SPECS)
+F1_EXT_SCALES: np.ndarray = np.array([max(abs(lo), abs(hi)) for _, lo, hi, _, _, _ in F1_EXT_SPECS], dtype=np.float32)
+
+
+def encode_f1_ext_norm(f1_delta: np.ndarray | list[float]) -> np.ndarray:
+    """Normalize 12D raw F1-unlock delta vector into [-1, 1] with 0.0 = exact neutral."""
+    v = np.asarray(f1_delta, dtype=np.float32)
+    return v / np.maximum(F1_EXT_SCALES, 1e-6)
+
+
+def apply_f1_ext_to_profile(prof: dict[str, Any], f1_delta: np.ndarray | list[float] | None) -> dict[str, Any]:
+    """Apply 12D unlocked F1/tract physical deltas on top of a VoiceProfile dict."""
+    if f1_delta is None:
+        return prof
+    v = np.asarray(f1_delta, dtype=np.float64)
+    if len(v) != F1_EXT_DIM or float(np.max(np.abs(v))) < 1e-4:
+        return prof
+    out = dict(prof)
+    for i, (key, lo_d, hi_d, c_lo, c_hi, base_v) in enumerate(F1_EXT_SPECS):
+        dv = float(np.clip(v[i], lo_d, hi_d))
+        if abs(dv) > 1e-4:
+            cur = float(out.get(key, base_v))
+            out[key] = round(float(np.clip(cur + dv, c_lo, c_hi)), 5)
+    return out
+

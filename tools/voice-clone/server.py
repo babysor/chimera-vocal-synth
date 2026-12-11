@@ -359,6 +359,8 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "surrogate": engine.surr_path.name if engine.surr_path else None,
                     "surrogateV10": "surrogate_v10_bm.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v10_bm.pt").exists() else None,
                     "surrogateV11": "surrogate_v11_wide.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v11_wide.pt").exists() else None,
+                    "surrogateV12": "surrogate_v12.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v12.pt").exists() else None,
+                    "surrogateV13": "surrogate_v13.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v13.pt").exists() else None,
                     "vowelPhoneShift": (REPO / "tools/voice-clone/vowel_jacobian_cal_v2.json").exists() or (REPO / "tools/voice-clone/vowel_jacobian_cal.json").exists(),
                     "hasRefine": CHIMERA_BIN.exists(),
                 })
