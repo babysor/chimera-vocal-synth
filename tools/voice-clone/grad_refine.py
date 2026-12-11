@@ -37,10 +37,36 @@ from param_space import (
 )
 from predict_profile import _load_surrogate_cached, _targets_avg_feature, unpack_feature_v8
 from train_surrogate_v10 import DifferentiableForwardSurrogateV10
+from train_surrogate_v11 import WIDE4_BOUNDS, DifferentiableForwardSurrogateV11
 from tts_losses import TargetCache
 
 DEFAULT_SURROGATE_V10 = Path(__file__).resolve().parents[2] / "out/hill/voice-clone-v9/surrogate_v10_bm.pt"
+DEFAULT_SURROGATE_V11 = Path(__file__).resolve().parents[2] / "out/hill/voice-clone-v9/surrogate_v11_wide.pt"
 _V10_CACHE: dict[str, tuple[float, list[DifferentiableForwardSurrogateV10], dict[str, Any]]] = {}
+_V11_CACHE: dict[str, tuple[float, list[DifferentiableForwardSurrogateV11], dict[str, Any]]] = {}
+
+
+def load_surrogate_v11_cached(ckpt_path: Path, dev: torch.device) -> tuple[list[DifferentiableForwardSurrogateV11], dict[str, Any]]:
+    key = f"{ckpt_path.resolve()}::{dev}"
+    mt = ckpt_path.stat().st_mtime
+    hit = _V11_CACHE.get(key)
+    if hit is not None and abs(hit[0] - mt) < 1.0:
+        return hit[1], hit[2]
+    ckpt = torch.load(ckpt_path, map_location=dev, weights_only=False)
+    models: list[DifferentiableForwardSurrogateV11] = []
+    for sd in ckpt["states"]:
+        m = DifferentiableForwardSurrogateV11(
+            u_dim=int(ckpt["u_dim"]),
+            hidden=int(ckpt.get("hidden", 896)),
+            n_blocks=int(ckpt.get("n_blocks", 5)),
+        ).to(dev)
+        m.load_state_dict(sd)
+        m.eval()
+        for p in m.parameters():
+            p.requires_grad_(False)
+        models.append(m)
+    _V11_CACHE[key] = (mt, models, ckpt)
+    return models, ckpt
 
 
 def load_surrogate_v10_cached(ckpt_path: Path, dev: torch.device) -> tuple[list[DifferentiableForwardSurrogateV10], dict[str, Any]]:
@@ -191,11 +217,12 @@ def surrogate_v10_optimize_joint(
         z_eff = z_fixed * (1.0 - mask_t[None, :]) + z_param.clamp(-3.5, 3.5) * mask_t[None, :]
         u_eff = torch.sigmoid(z_eff)
         if sex == "male":
-            fw_eff = bm_param[:, 0].clamp(0.0, 0.58)
+            fw_hi_m = 0.05 if f0_hz < 102.0 else float(np.clip(0.05 + 0.53 * (f0_hz - 102.0) / 30.0, 0.05, 0.58))
+            fw_eff = bm_param[:, 0].clamp(0.0, fw_hi_m)
             cw_eff = torch.zeros_like(fw_eff)
         else:
             cw_eff = bm_param[:, 1].clamp(0.0, 0.16)
-            fw_eff = bm_param[:, 0].clamp(0.75, 1.0)
+            fw_eff = bm_param[:, 0].clamp(0.64, 1.0)
             fw_eff = torch.minimum(fw_eff, 1.0 - cw_eff)
         bm_eff = torch.stack([fw_eff, cw_eff], dim=-1)
 
@@ -225,7 +252,7 @@ def surrogate_v10_optimize_joint(
         l_bnd = w_bnd * (bnd_m - tgt_bnd).abs().mean(-1)
         l_src = w_src * (src_m[:, 1:] - tgt_src[:, 1:]).abs().mean(-1)
         l_dyn = 0.45 * (((mels_m - tgt_mels).abs() * mel_mask_t).sum(-1) / mel_mask_t.sum().clamp_min(1.0)) + 0.55 * (dyn_m - tgt_dyn).abs().mean(-1)
-        l_utm = 16.0 * F.relu(3.80 - utm_pess).pow(2)
+        l_utm = 22.0 * F.relu(3.84 - utm_pess).pow(2)
         l_prior = 0.010 * (((z_eff - z_anc_t[None, :]) ** 2) * mask_t[None, :]).mean(-1)
         l_def = 0.012 * (((z_eff - z_def_t[None, :]) ** 2) * mask_t[None, :]).mean(-1)
 
@@ -261,6 +288,231 @@ def surrogate_v10_optimize_joint(
             "opt_body_mix": bm_out,
         }
     return u_out, bm_out, diag
+
+
+def surrogate_v11_optimize_joint(
+    v11_ckpt_path: Path,
+    targets: list[TargetCache],
+    u_anchor: np.ndarray,
+    sex: str,
+    *,
+    high_cut_hz: float = 10800.0,
+    low_cut_hz: float = 70.0,
+    has_channel_color: bool = False,
+    est_reverb: float = 0.0,
+    extra_seeds_u: list[np.ndarray] | None = None,
+    steps: int = 160,
+    n_restarts: int = 10,
+    lr: float = 0.06,
+    device: str | None = None,
+) -> tuple[list[tuple[np.ndarray, Any, np.ndarray]], dict[str, Any]]:
+    """Jointly optimize 114D `(u_108, female_w, child_w, wide_4)` on `surrogate_v11_wide.pt`.
+
+    Returns TWO Pareto seeds `[(u_ec2, bm_ec2, w4_ec2), (u_clean, bm_clean, w4_clean)]` so real-engine
+    selection gets both max-ECAPA2 and high-UTMOS wide-anatomy candidates in one 0.25s GPU pass.
+    """
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    models, ckpt = load_surrogate_v11_cached(v11_ckpt_path, dev)
+    specs = all_specs(sex, include_f0=True)
+    d = len(specs)
+    if int(ckpt["u_dim"]) != d:
+        return [(u_anchor.copy(), sex, np.zeros(4, dtype=np.float64))], {"pred_sv_cos": 0.0, "pred_ec2_cos": 0.0, "pred_utmos": 3.75}
+
+    u_def = default_u(sex, include_f0=True)
+    u_def[0] = u_anchor[0]
+    f0_hz = float(specs[0].decode(float(u_anchor[0])))
+    bm_init_obj, _ = v9_f0_body_mix(sex, f0_hz)
+    fw0, cw0 = _bm_to_vec(bm_init_obj, sex)
+
+    z_def_np = u_to_z(u_def)
+    z_anc_np = u_to_z(u_anchor)
+    freeze_keys = {"jitterFloor", "shimmerFloor", "returnJitter", "roughness", "velumBias"}
+    active_np = np.array(
+        [i > 0 and (s.key in LASER_ALL_KEYS) and (s.key not in freeze_keys) for i, s in enumerate(specs)],
+        dtype=np.float32,
+    )
+
+    seeds_z: list[np.ndarray] = [z_anc_np.copy(), z_def_np.copy()]
+    if extra_seeds_u:
+        for eu in extra_seeds_u:
+            if eu is not None:
+                seeds_z.append(u_to_z(eu))
+    rng = np.random.default_rng(1177)
+    while len(seeds_z) < n_restarts:
+        base_z = seeds_z[len(seeds_z) % min(len(seeds_z), 3)]
+        seeds_z.append(base_z + rng.normal(0.0, 0.45, size=d) * active_np)
+    z0_batch = np.stack(seeds_z[:n_restarts], axis=0)
+
+    bm0_np = np.zeros((n_restarts, 2), dtype=np.float32)
+    w4_0_np = np.zeros((n_restarts, 4), dtype=np.float32)
+    fw_hi_m11 = 0.05 if f0_hz < 102.0 else float(np.clip(0.05 + 0.53 * (f0_hz - 102.0) / 30.0, 0.05, 0.58))
+    for ri in range(n_restarts):
+        if ri % 3 == 0:
+            bm0_np[ri] = [min(fw0, fw_hi_m11) if sex == "male" else fw0, cw0]
+        elif ri % 3 == 1:
+            bm0_np[ri] = [1.0 if sex == "female" else (min(0.32, fw_hi_m11) if f0_hz >= 122.0 else 0.0), 0.0]
+        else:
+            bm0_np[ri] = [0.74 if sex == "female" else min(0.24, fw_hi_m11), 0.0]
+        if sex == "male" and f0_hz < 98.0 and ri % 2 == 1:
+            w4_0_np[ri] = [0.04, 0.03, -0.18, 0.12]
+        elif ri >= 2:
+            w4_0_np[ri] = [0.0, 0.0, 0.0, 0.12 if ri % 2 == 0 else 0.0]
+
+    feat = unpack_feature_v8(_targets_avg_feature(targets))
+    tgt_sv = torch.from_numpy(feat["sv"]).to(dev)[None, :]
+    tgt_ec2 = torch.from_numpy(feat["ec2"]).to(dev)[None, :]
+    has_ec2 = float(np.linalg.norm(feat["ec2"])) > 1e-3
+    tgt_mel = torch.from_numpy(feat["mel_m"]).to(dev)[None, :]
+    tgt_mels = torch.from_numpy(feat["mel_s"]).to(dev)[None, :]
+    tgt_lpc = torch.from_numpy(feat["lpc"]).to(dev)[None, :]
+    tgt_bnd = torch.from_numpy(feat["bands"]).to(dev)[None, :]
+    tgt_src = torch.from_numpy(feat["src"]).to(dev)[None, :]
+    tgt_dyn = torch.from_numpy(feat["dyn"]).to(dev)[None, :]
+
+    import librosa
+
+    mel_hz = librosa.mel_frequencies(n_mels=80, fmin=50.0, fmax=11000.0)
+    mel_mask_t = torch.from_numpy(((mel_hz >= low_cut_hz * 0.9) & (mel_hz <= high_cut_hz * 0.92)).astype(np.float32)).to(dev)[None, :]
+    lpc_hz = np.linspace(234.0, 8015.0, 64)
+    w_lpc = torch.from_numpy(((lpc_hz >= max(240.0, low_cut_hz)) & (lpc_hz <= high_cut_hz * 0.92)).astype(np.float32)).to(dev)
+    lx = torch.from_numpy(np.log(lpc_hz).astype(np.float32)).to(dev)
+
+    def _detilt(v: torch.Tensor) -> torch.Tensor:
+        wn = w_lpc / w_lpc.sum().clamp_min(1.0)
+        mx = (lx * wn).sum()
+        dx = lx - mx
+        varx = (wn * dx * dx).sum().clamp_min(1e-6)
+        my = (v * wn[None, :]).sum(dim=-1, keepdim=True)
+        sl = ((v - my) * (wn * dx)[None, :]).sum(dim=-1, keepdim=True) / varx
+        return (v - my - sl * dx[None, :]) * w_lpc[None, :]
+
+    tgt_lpc_dt = _detilt(tgt_lpc)
+    z_def_t = torch.tensor(z_def_np, device=dev, dtype=torch.float32)
+    z_anc_t = torch.tensor(z_anc_np, device=dev, dtype=torch.float32)
+    mask_t = torch.tensor(active_np, device=dev, dtype=torch.float32)
+    z_fixed = z_def_t[None, :].clone()
+    z_fixed[:, 0] = float(z_anc_np[0])
+
+    # First half restarts = max-EC2 Pareto, second half = strict high-UTMOS Pareto
+    n_half = n_restarts // 2
+    utm_floor_vec = torch.tensor(
+        [3.82 if i < n_half else 3.92 for i in range(n_restarts)], device=dev, dtype=torch.float32
+    )
+    utm_w_vec = torch.tensor(
+        [20.0 if i < n_half else 42.0 for i in range(n_restarts)], device=dev, dtype=torch.float32
+    )
+
+    z_param = torch.tensor(z0_batch, device=dev, dtype=torch.float32, requires_grad=True)
+    bm_param = torch.tensor(bm0_np, device=dev, dtype=torch.float32, requires_grad=True)
+    w4_param = torch.tensor(w4_0_np, device=dev, dtype=torch.float32, requires_grad=True)
+    opt = torch.optim.Adam([
+        {"params": [z_param], "lr": lr},
+        {"params": [bm_param], "lr": lr * 0.16},
+        {"params": [w4_param], "lr": lr * 0.14},
+    ])
+
+    w4_lo = torch.tensor([b[0] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
+    w4_hi = torch.tensor([b[1] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
+
+    best_loss = torch.full((n_restarts,), float("inf"), device=dev)
+    best_u = torch.sigmoid(z_param.detach())
+    best_bm = bm_param.detach().clone()
+    best_w4 = w4_param.detach().clone()
+
+    w_mel = 0.25 if has_channel_color else 0.65
+    w_bnd = 0.20 if has_channel_color else 0.45
+    w_src = 0.35 if est_reverb > 0.35 else 0.65
+
+    for st in range(steps):
+        frac = st / max(steps - 1, 1)
+        scale_lr = 0.10 + 0.90 * 0.5 * (1.0 + math.cos(math.pi * frac))
+        opt.param_groups[0]["lr"] = lr * scale_lr
+        opt.param_groups[1]["lr"] = lr * 0.16 * scale_lr
+        opt.param_groups[2]["lr"] = lr * 0.14 * scale_lr
+
+        z_eff = z_fixed * (1.0 - mask_t[None, :]) + z_param.clamp(-3.5, 3.5) * mask_t[None, :]
+        u_eff = torch.sigmoid(z_eff)
+        if sex == "male":
+            fw_eff = bm_param[:, 0].clamp(0.0, fw_hi_m11)
+            cw_eff = torch.zeros_like(fw_eff)
+        else:
+            cw_eff = bm_param[:, 1].clamp(0.0, 0.16)
+            fw_eff = bm_param[:, 0].clamp(0.60, 1.0)
+            fw_eff = torch.minimum(fw_eff, 1.0 - cw_eff)
+        bm_eff = torch.stack([fw_eff, cw_eff], dim=-1)
+        w4_eff = torch.clamp(w4_param, w4_lo, w4_hi)
+
+        preds = [m(u_eff, bm_eff, w4_eff) for m in models]
+        sv_s = torch.stack([p["sv"] for p in preds], 0)
+        ec2_s = torch.stack([p["ec2"] for p in preds], 0)
+        utm_s = torch.stack([p["utmos"] for p in preds], 0)
+        mel_m = torch.stack([p["mel_m"] for p in preds], 0).mean(0)
+        mels_m = torch.stack([p["mel_s"] for p in preds], 0).mean(0)
+        lpc_m = torch.stack([p["lpc"] for p in preds], 0).mean(0)
+        bnd_m = torch.stack([p["bands"] for p in preds], 0).mean(0)
+        src_m = torch.stack([p["src"] for p in preds], 0).mean(0)
+        dyn_m = torch.stack([p["dyn"] for p in preds], 0).mean(0)
+
+        sv_m = F.normalize(sv_s.mean(0), dim=-1)
+        ec2_m = F.normalize(ec2_s.mean(0), dim=-1)
+        ec2_unc = (1.0 - (ec2_s * ec2_m[None, :, :]).sum(-1)).mean(0)
+        cos_sv = (sv_m * tgt_sv).sum(-1)
+        cos_ec2 = (ec2_m * tgt_ec2).sum(-1) if has_ec2 else torch.zeros_like(cos_sv)
+        utm_pess = utm_s.mean(0) - 0.60 * utm_s.std(0)
+
+        l_sv = 3.2 * (1.0 - cos_sv)
+        l_ec2 = (10.5 * (1.0 - cos_ec2)) if has_ec2 else torch.zeros_like(l_sv)
+        l_unc = 9.5 * ec2_unc
+        l_mel = w_mel * (((mel_m - tgt_mel).abs() * mel_mask_t).sum(-1) / mel_mask_t.sum().clamp_min(1.0))
+        l_lpc = 1.25 * ((_detilt(lpc_m) - tgt_lpc_dt).abs().sum(-1) / w_lpc.sum().clamp_min(1.0))
+        l_bnd = w_bnd * (bnd_m - tgt_bnd).abs().mean(-1)
+        l_src = w_src * (src_m[:, 1:] - tgt_src[:, 1:]).abs().mean(-1)
+        l_dyn = 0.45 * (((mels_m - tgt_mels).abs() * mel_mask_t).sum(-1) / mel_mask_t.sum().clamp_min(1.0)) + 0.55 * (dyn_m - tgt_dyn).abs().mean(-1)
+        l_utm = utm_w_vec * F.relu(utm_floor_vec - utm_pess).pow(2)
+        l_prior = 0.009 * (((z_eff - z_anc_t[None, :]) ** 2) * mask_t[None, :]).mean(-1)
+        l_def = 0.011 * (((z_eff - z_def_t[None, :]) ** 2) * mask_t[None, :]).mean(-1)
+        l_w4 = 0.14 * (w4_eff[:, 0] ** 2 + w4_eff[:, 1] ** 2) + 0.04 * (w4_eff[:, 2] ** 2) + 0.025 * (w4_eff[:, 3] ** 2)
+
+        per_loss = l_sv + l_ec2 + l_unc + l_mel + l_lpc + l_bnd + l_src + l_dyn + l_utm + l_prior + l_def + l_w4
+        with torch.no_grad():
+            imp = per_loss < best_loss
+            best_loss = torch.where(imp, per_loss, best_loss)
+            best_u = torch.where(imp[:, None], u_eff, best_u)
+            best_bm = torch.where(imp[:, None], bm_eff, best_bm)
+            best_w4 = torch.where(imp[:, None], w4_eff, best_w4)
+        opt.zero_grad()
+        per_loss.sum().backward()
+        opt.step()
+
+    def _decode_idx(idx: int) -> tuple[np.ndarray, Any, np.ndarray]:
+        u_o = best_u[idx].cpu().numpy().astype(np.float64)
+        bm_v = best_bm[idx].cpu().numpy()
+        w4_o = best_w4[idx].cpu().numpy().astype(np.float64)
+        fw_o, cw_o = round(float(bm_v[0]), 3), round(float(bm_v[1]), 3)
+        if sex == "male" and fw_o < 0.02:
+            bm_o: Any = "male"
+        elif sex == "female" and abs(fw_o - 1.0) < 0.02 and cw_o < 0.02:
+            bm_o = "female"
+        else:
+            bm_o = {"female": fw_o, "child": cw_o}
+        return u_o, bm_o, w4_o
+
+    with torch.inference_mode():
+        bi_ec2 = int(torch.argmin(best_loss[:n_half]).item())
+        bi_cln = n_half + int(torch.argmin(best_loss[n_half:]).item())
+        seeds_out = [_decode_idx(bi_ec2), _decode_idx(bi_cln)]
+        pb = [m(best_u[bi_ec2 : bi_ec2 + 1], best_bm[bi_ec2 : bi_ec2 + 1], best_w4[bi_ec2 : bi_ec2 + 1]) for m in models]
+        sv_b = F.normalize(torch.stack([p["sv"] for p in pb], 0).mean(0), dim=-1)
+        ec2_b = F.normalize(torch.stack([p["ec2"] for p in pb], 0).mean(0), dim=-1)
+        utm_b = float(torch.stack([p["utmos"] for p in pb], 0).mean().item())
+        diag = {
+            "pred_sv_cos": round(float((sv_b * tgt_sv).sum().item()), 4),
+            "pred_ec2_cos": round(float((ec2_b * tgt_ec2).sum().item()), 4) if has_ec2 else 0.0,
+            "pred_utmos": round(utm_b, 3),
+            "opt_body_mix": seeds_out[0][1],
+            "opt_wide4": [round(float(x), 3) for x in seeds_out[0][2]],
+        }
+    return seeds_out, diag
 
 # Microscope v3: exact 1.25-4.0 ms quefrency (125-400 Hz bandwidth & side-cavity pole-zero) keys
 FINE_TRACT_BW_KEYS = frozenset({
@@ -298,9 +550,9 @@ def decode_cardinal_phone_shift(w8: np.ndarray, max_shift: float = 0.22) -> dict
             continue
         patch: dict[str, float] = {}
         if abs(dx) >= 0.01:
-            patch["TbX"] = dx
+            patch["tbX"] = dx
         if abs(dy) >= 0.01:
-            patch["TbY"] = dy
+            patch["tbY"] = dy
         for ph in phones:
             out[ph] = dict(patch)
     return out or None
@@ -313,6 +565,7 @@ def compute_surrogate_108d_directions(
     sex: str,
     *,
     body_mix_obj: Any = None,
+    wide4_vec: np.ndarray | None = None,
     high_cut_hz: float = 10800.0,
     low_cut_hz: float = 70.0,
     n_svd: int = 10,
@@ -321,8 +574,11 @@ def compute_surrogate_108d_directions(
 ) -> dict[str, Any]:
     """Compute exact 108D surrogate gradients + top-K ECAPA2/SV Jacobian SVD basis in ~12 ms on GPU."""
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    use_v10 = DEFAULT_SURROGATE_V10.exists() and ("v10" in str(surr_ckpt_path) or surr_ckpt_path == DEFAULT_SURROGATE_V10)
-    if use_v10:
+    use_v11 = DEFAULT_SURROGATE_V11.exists() and ("v11" in str(surr_ckpt_path) or surr_ckpt_path == DEFAULT_SURROGATE_V11)
+    use_v10 = (not use_v11) and DEFAULT_SURROGATE_V10.exists() and ("v10" in str(surr_ckpt_path) or surr_ckpt_path == DEFAULT_SURROGATE_V10)
+    if use_v11:
+        models_v11, ckpt = load_surrogate_v11_cached(surr_ckpt_path, dev)
+    elif use_v10:
         models_v10, ckpt = load_surrogate_v10_cached(surr_ckpt_path, dev)
     else:
         models, ckpt = _load_surrogate_cached(surr_ckpt_path, dev)
@@ -369,7 +625,13 @@ def compute_surrogate_108d_directions(
 
     z_t = torch.tensor(z_cur_np, device=dev, dtype=torch.float32, requires_grad=True)
     u_t = torch.sigmoid(z_t.clamp(-3.8, 3.8)).unsqueeze(0)
-    if use_v10:
+    if use_v11:
+        fw, cw = _bm_to_vec(body_mix_obj, sex)
+        bm_t = torch.tensor([[fw, cw]], device=dev, dtype=torch.float32)
+        w4_np = np.zeros(4, dtype=np.float32) if wide4_vec is None else np.asarray(wide4_vec, dtype=np.float32)
+        w4_t = torch.tensor([w4_np.tolist()], device=dev, dtype=torch.float32)
+        preds = [m(u_t, bm_t, w4_t) for m in models_v11]
+    elif use_v10:
         fw, cw = _bm_to_vec(body_mix_obj, sex)
         bm_t = torch.tensor([[fw, cw]], device=dev, dtype=torch.float32)
         preds = [m(u_t, bm_t) for m in models_v10]
@@ -517,6 +779,7 @@ def surrogate_guided_108d_refine(
     eval_prof_fn: Callable[[list[dict[str, Any]], str], list[dict[str, Any]]] | None = None,
     u_to_prof_fn: Callable[[np.ndarray], dict[str, Any]] | None = None,
     body_mix_obj: Any = None,
+    wide4_vec: np.ndarray | None = None,
     high_cut_hz: float = 10800.0,
     low_cut_hz: float = 70.0,
     n_rounds: int = 6,
@@ -553,6 +816,7 @@ def surrogate_guided_108d_refine(
                 z_best,
                 sex,
                 body_mix_obj=body_mix_obj,
+                wide4_vec=wide4_vec,
                 high_cut_hz=high_cut_hz,
                 low_cut_hz=low_cut_hz,
                 n_svd=10,

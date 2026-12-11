@@ -129,50 +129,37 @@ def build_listen_html(
     per_case: dict[str, dict[str, Any]],
     modes: list[str],
 ) -> None:
-    labels = {
-        "human": "Reference Audio",
-        "default_chcf": "Default CHIMERA (0s)",
-        "v8_baseline": "Old v8 Surrogate",
-        "wild_fast": "New Wild Fast (~3s)",
-        "wild_refine": "New Wild Refine (~15s)",
-    }
+    # Keep ONLY the single most balanced strategy on the listening gallery (Original vs Cloned)
+    best_mode = "wild_refine" if "wild_refine" in modes else modes[-1]
 
     trows = []
     for grp, gtitle in [("clean", "Clean Unseen Speakers (12 Speakers: 6M + 6F)"), ("wild", "Wild Channel / Reverb / Noise / Short (5 Cases)")]:
-        trows.append(f'<tr><th colspan="12" style="text-align:left;background:#1f2937;color:#f3f4f6">{gtitle}</th></tr>')
-        for m in modes:
-            s = summary[grp][m]
-            trows.append(
-                f"<tr><td><b>{html.escape(labels.get(m, m))}</b></td>"
-                f"<td>{s['sex_acc_pct']:.0f}%</td>"
-                f"<td>{s['ec2_cos']:.4f}</td>"
-                f"<td>{s['sv_cos']:.4f}</td>"
-                f"<td>{s.get('id_ec2_pct', 0.0):.1f}%</td>"
-                f"<td>{s.get('id_sv_pct', 0.0):.1f}%</td>"
-                f"<td>{s['f0_abs_st']:.2f} st</td>"
-                f"<td>{s['f123_err_pct']:.1f}%</td>"
-                f"<td>{s['h12_abs_db']:.2f} dB</td>"
-                f"<td>{s['utmos']:.3f}</td>"
-                f"<td>{s['wer_pct']:.1f}%</td>"
-                f"<td>{s.get('ph_std', 0.0):.3f}/{s.get('oq_std', 0.0):.3f}</td></tr>"
-            )
+        s = summary[grp][best_mode]
+        trows.append(
+            f"<tr><td><b>{html.escape(gtitle)}</b></td>"
+            f"<td>{s['sex_acc_pct']:.0f}%</td>"
+            f"<td><b>{s['ec2_cos']:.4f}</b></td>"
+            f"<td>{s['sv_cos']:.4f}</td>"
+            f"<td>{s.get('id_ec2_pct', 0.0):.1f}%</td>"
+            f"<td>{s['f0_abs_st']:.2f} st</td>"
+            f"<td>{s['f123_err_pct']:.1f}%</td>"
+            f"<td>{s['utmos']:.3f}</td>"
+            f"<td>{s['wer_pct']:.1f}%</td></tr>"
+        )
 
     sec_html = []
     for c in cases:
         cid = c["id"]
-        cm = per_case[cid]
-        mline = " | ".join(
-            f"<b>{m}</b>: EC2={cm[m]['ec2_cos']:.3f}, SV={cm[m]['sv_cos']:.3f}, F0e={cm[m]['f0_err_st']:+.2f}st, "
-            f"Ph/Or={cm[m].get('ph',1):.2f}/{cm[m].get('or',1):.2f}, UTM={cm[m]['utmos']:.2f}"
-            for m in modes
+        cm = per_case[cid][best_mode]
+        mline = (
+            f"ECAPA2=<b>{cm['ec2_cos']:.3f}</b> · SV={cm['sv_cos']:.3f} · "
+            f"F0 err={cm['f0_err_st']:+.2f} st · F1–3 err={cm['f123_err_pct']:.1f}% · "
+            f"Ph/Or={cm.get('ph',1):.2f}/{cm.get('or',1):.2f} · UTMOS=<b>{cm['utmos']:.2f}</b>"
         )
         players = [
-            f'<div class="cell"><div class="mlabel">Uploaded Input ({html.escape(c["group"])})</div><audio controls preload="none" src="audio/input/{cid}.wav"></audio></div>'
+            f'<div class="cell"><div class="mlabel">Original Input ({html.escape(c["group"])})</div><audio controls preload="none" src="audio/input/{cid}.wav"></audio></div>',
+            f'<div class="cell"><div class="mlabel">CHIMERA Pure-Physical Clone</div><audio controls preload="none" src="audio/{best_mode}/{cid}_s0.wav"></audio></div>',
         ]
-        for m in modes:
-            players.append(
-                f'<div class="cell"><div class="mlabel">{html.escape(labels.get(m, m))}</div><audio controls preload="none" src="audio/{m}/{cid}_s0.wav"></audio></div>'
-            )
         sec_html.append(
             f'<section class="spk"><h2>{html.escape(cid)} · {html.escape(c["desc"])} ({c["sex"]})</h2>'
             f'<div class="smetrics">{mline}</div><div class="grid">{"".join(players)}</div></section>'
@@ -180,27 +167,27 @@ def build_listen_html(
 
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/>
-<title>CHIMERA Wild & Unseen Pure-Physical Voice Cloning A/B</title>
+<title>CHIMERA Pure-Physical Voice Cloning — Original vs Cloned</title>
 <style>
-  body {{ font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 24px; line-height: 1.45; }}
+  body {{ font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 24px; line-height: 1.45; max-width: 980px; }}
   h1 {{ font-size: 1.45rem; margin-bottom: 6px; }}
   p.sub {{ color: #8b949e; margin-top: 0; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 16px 0 26px; font-size: 0.88rem; }}
-  th, td {{ border: 1px solid #30363d; padding: 7px 9px; text-align: right; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 16px 0 26px; font-size: 0.90rem; }}
+  th, td {{ border: 1px solid #30363d; padding: 8px 10px; text-align: right; }}
   th:first-child, td:first-child {{ text-align: left; }}
   th {{ background: #161b22; color: #58a6ff; }}
-  section.spk {{ background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 14px; margin-bottom: 18px; }}
-  section.spk h2 {{ margin: 0 0 6px; font-size: 1.05rem; color: #79c0ff; }}
-  .smetrics {{ font-size: 0.80rem; color: #8b949e; margin-bottom: 10px; }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }}
-  .cell {{ background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 8px; }}
-  .mlabel {{ font-size: 0.78rem; color: #a5d6ff; margin-bottom: 4px; font-weight: 600; }}
+  section.spk {{ background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 14px; margin-bottom: 14px; }}
+  section.spk h2 {{ margin: 0 0 6px; font-size: 1.02rem; color: #79c0ff; }}
+  .smetrics {{ font-size: 0.82rem; color: #8b949e; margin-bottom: 10px; }}
+  .grid {{ display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 12px; }}
+  .cell {{ background: #0d1117; border: 1px solid #21262d; border-radius: 8px; padding: 10px; }}
+  .mlabel {{ font-size: 0.80rem; color: #a5d6ff; margin-bottom: 6px; font-weight: 600; }}
   audio {{ width: 100%; height: 32px; }}
 </style></head><body>
-<h1>CHIMERA Wild & Unseen Pure-Physical Voice Cloning — Before vs After A/B</h1>
+<h1>CHIMERA Pure-Physical Voice Cloning — Original vs Cloned</h1>
 <p class="sub">100% pure-physical FDTD synthesis (zero audio samples, zero neural vocoders). Enrolled from a single 1.6–6.5s clip per speaker.</p>
 <table>
-<thead><tr><th>Mode</th><th>Sex Acc</th><th>ECAPA2</th><th>WavLM-SV</th><th>ID (EC2)</th><th>ID (SV)</th><th>F0 Err</th><th>F1-3 Err</th><th>H1*-H2* Err</th><th>UTMOS</th><th>WER</th><th>Ph/OQ Std</th></tr></thead>
+<thead><tr><th>Benchmark</th><th>Sex Acc</th><th>ECAPA2</th><th>WavLM-SV</th><th>Top-1 ID</th><th>F0 Err</th><th>F1–3 Err</th><th>UTMOS</th><th>WER</th></tr></thead>
 <tbody>{"".join(trows)}</tbody></table>
 {"".join(sec_html)}
 </body></html>"""

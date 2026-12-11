@@ -358,6 +358,8 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "wildEncoder": engine.wild_enc_path.name if engine.wild_enc_path else None,
                     "surrogate": engine.surr_path.name if engine.surr_path else None,
                     "surrogateV10": "surrogate_v10_bm.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v10_bm.pt").exists() else None,
+                    "surrogateV11": "surrogate_v11_wide.pt" if (REPO / "out/hill/voice-clone-v9/surrogate_v11_wide.pt").exists() else None,
+                    "vowelPhoneShift": (REPO / "tools/voice-clone/vowel_jacobian_cal.json").exists(),
                     "hasRefine": CHIMERA_BIN.exists(),
                 })
             else:
