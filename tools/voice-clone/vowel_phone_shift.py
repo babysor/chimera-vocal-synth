@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""First-principles per-vowel & sonorant `phoneShift` physical inversion for CHIMERA.
+"""First-principles phoneme-conditioned LPC-envelope & formant `phoneShift` inversion for CHIMERA.
 
-Uses offline `facebook/wav2vec2-lv-60-espeak-cv-ft` (language-agnostic 50 Hz IPA CTC)
-to locate each vowel/sonorant family in arbitrary real audio and in CHIMERA's own
-rendered speech, measures formant residuals (Δlog F1, Δlog F2, Δlog F3), and maps
-them via pure-physical CHIMERA vocal-tract Jacobians onto CHIMERA's `phoneShift`
-articulators (lowercase `tbX`, `tbY`, `jaw`, `lipProt`, `root` — matching
-`crates/chimera/src/anatomy/human.rs::ArticKey::NAMES`).
+Upgraded v2:
+  - Uses offline `facebook/wav2vec2-lv-60-espeak-cv-ft` (language-agnostic 50 Hz IPA CTC) to locate
+    8 fine vowel & voiced sonorant families across arbitrary real audio and CHIMERA probes.
+  - Extracts **24-bin tilt-removed 24 kHz LPC-22 spectral envelopes (260–4200 Hz)** per IPA family
+    (immune to >200 Hz soprano harmonic aliasing where Burg fails, and robust to microphone EQ tilt!)
+    combined with Praat Burg `(log F1, log F2, log F3)` where F0 < 210 Hz.
+  - Solves a damped pure-physical Jacobian Newton step directly onto CHIMERA's lowercase
+    `phoneShift` articulators (`tbX`, `tbY`, `jaw`, `lipProt`, `root` — matching
+    `crates/chimera/src/anatomy/human.rs::ArticKey::NAMES`).
+  - Also provides 16D structured lowercase `phoneShift` decoding (`8 families × [tbX, tbY]`)
+    for fast real-engine ridge-gradient refinement.
 
 100% pure-physical calibration (zero real human audio in calibration or training).
 """
@@ -21,23 +26,26 @@ from typing import Any
 
 import librosa
 import numpy as np
-import parselmouth
 import torch
 
 from clone_voice import DEFAULT_CONFORMER, PersistentRenderDaemon
 
-CALIB_PATH = Path(__file__).resolve().parent / "vowel_jacobian_cal.json"
+CALIB_PATH = Path(__file__).resolve().parent / "vowel_jacobian_cal_v2.json"
 ESPEAK_MODEL_ID = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 
-# Canonical vowel/sonorant families:
+# 8 fine vowel & voiced sonorant families:
 # (family_name, espeak_ipa_tokens, chimera_ipa_targets, artic_keys)
-# Note: CHIMERA planner.rs matches `phone_shift` against exact IPA or `base_of(ipa)`
-# for both vowels (lines 1102-1127) and voiced sonorants (lines 1391-1416).
 PHONE_FAMILIES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     (
-        "high_front",
-        ("i", "iː", "ɪ", "e", "eɪ", "eː", "ᵻ"),
-        ("i", "ɪ", "e"),
+        "high_front_tense",
+        ("i", "iː", "e", "eɪ", "eː"),
+        ("i", "e"),
+        ("tbX", "tbY", "jaw", "root"),
+    ),
+    (
+        "high_front_lax",
+        ("ɪ", "ᵻ", "ɨ"),
+        ("ɪ",),
         ("tbX", "tbY", "jaw", "root"),
     ),
     (
@@ -65,24 +73,33 @@ PHONE_FAMILIES: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ..
         ("tbX", "tbY", "lipProt", "root"),
     ),
     (
-        "rhotic_sonorant",
-        ("ɝ", "ɜː", "ɚ", "ɹ", "l", "əl", "ɫ"),
-        ("ɝ", "ɚ", "ɹ", "l", "ɫ"),
+        "rhotic",
+        ("ɝ", "ɜː", "ɚ", "ɹ"),
+        ("ɝ", "ɚ", "ɹ"),
         ("tbX", "tbY", "lipProt", "root"),
+    ),
+    (
+        "lateral_nasal",
+        ("l", "əl", "ɫ", "m", "n", "ŋ", "w", "j"),
+        ("l", "ɫ", "m", "n", "ŋ", "w", "j"),
+        ("tbX", "tbY", "root"),
     ),
 )
 
-# Extra voiced nasal/glide group for real-engine closed-loop phoneShift polish
-SONORANT_NASAL_PHONES: tuple[str, ...] = ("m", "n", "ŋ", "w", "j")
+# 24 log-spaced envelope probe frequencies covering 260..4200 Hz (0–4.5 kHz Microscope band!)
+N_ENV_BINS = 24
+ENV_HZ = np.geomspace(260.0, 4200.0, N_ENV_BINS).astype(np.float64)
+ENV_LOG_HZ = np.log(ENV_HZ)
 
-# Calibration sentence rich in all 6 families (purely synthetic CHIMERA rendering!)
+# Rich synthetic calibration sentences covering all 8 families (0 real human audio!)
 CAL_SENTENCES: tuple[str, ...] = (
     "Heed hid hayed head had hod hawed hoed hood who'd hud heard.",
     "The birch canoe slid on the smooth planks.",
     "Glue the sheet to the dark blue background.",
+    "Many warm yellow lemons roll along the narrow lane.",
 )
 
-# Per-key safe bounds for phoneShift (conservative to preserve intelligibility / WER)
+# Conservative safe bounds to protect intelligibility / WER
 SHIFT_BOUNDS: dict[str, tuple[float, float]] = {
     "tbX": (-0.42, 0.42),
     "tbY": (-0.38, 0.38),
@@ -96,7 +113,6 @@ _ESPEAK_CACHE: dict[str, Any] = {}
 
 
 def _get_espeak_aligner(device: str = "cuda") -> tuple[Any, Any, Any, dict[int, str], int]:
-    """Load and cache offline `facebook/wav2vec2-lv-60-espeak-cv-ft` on GPU."""
     key = f"espeak:{device}"
     if key not in _ESPEAK_CACHE:
         from transformers import AutoTokenizer, Wav2Vec2FeatureExtractor, Wav2Vec2ForCTC
@@ -119,17 +135,62 @@ def _espeak_token_to_family() -> dict[str, str]:
 
 
 _TOK2FAM = _espeak_token_to_family()
+_LPC_FREQS_24K = np.fft.rfftfreq(512, d=1.0 / 24000.0)
 
 
-def measure_family_formants(
+def _lpc22_env_24(seg_24k: np.ndarray, hann: np.ndarray) -> np.ndarray | None:
+    """Compute 24-bin log-frequency LPC-22 vocal-tract envelope (dB) on a 25 ms 24 kHz frame."""
+    if len(seg_24k) != len(hann):
+        return None
+    rms = float(np.sqrt(np.mean(seg_24k ** 2) + 1e-12))
+    if rms < 1e-4:
+        return None
+    seg_pe = np.empty_like(seg_24k, dtype=np.float64)
+    seg_pe[0] = seg_24k[0]
+    seg_pe[1:] = seg_24k[1:] - 0.95 * seg_24k[:-1]
+    sp = np.fft.rfft(seg_pe * hann, n=2048)
+    acf = np.fft.irfft(sp.real ** 2 + sp.imag ** 2, n=2048)[:23]
+    lags = np.arange(23, dtype=np.float64)
+    acf *= np.exp(-0.5 * (lags * 0.022) ** 2)
+    if acf[0] <= 1e-10:
+        return None
+    r = acf / acf[0]
+    r[0] = 1.0 + 1e-4
+    a = np.zeros(23, dtype=np.float64)
+    a[0] = 1.0
+    err = r[0]
+    for k in range(1, 23):
+        acc = r[1] if k == 1 else r[k] + float(np.dot(a[1:k], r[k - 1 : 0 : -1]))
+        refl = float(np.clip(-acc / max(err, 1e-7), -0.992, 0.992))
+        if k > 1:
+            a_prev = a[1:k].copy()
+            a[1:k] = a_prev + refl * a_prev[::-1]
+        a[k] = refl
+        err = max(err * (1.0 - refl * refl), 1e-7)
+    A_f = np.fft.rfft(a, n=512)
+    env_db = -20.0 * np.log10(np.maximum(np.abs(A_f), 1e-4))
+    return np.interp(ENV_HZ, _LPC_FREQS_24K, env_db)
+
+
+def _detilt_env(env: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    """Remove mean + linear log-frequency tilt (cancels microphone EQ tilt cleanly!)."""
+    m = mask if mask is not None and int(np.sum(mask)) >= 6 else np.ones(len(env), dtype=bool)
+    lx = ENV_LOG_HZ[m]
+    ly = env[m]
+    sl, ic = np.polyfit(lx, ly, 1)
+    return env - (sl * ENV_LOG_HZ + ic)
+
+
+def measure_family_envelopes(
     x: np.ndarray,
     sr: int,
-    sex: str,
     *,
     device: str = "cuda",
-    min_prob: float = 0.30,
+    min_prob: float = 0.28,
+    low_cut_hz: float = 260.0,
+    high_cut_hz: float = 4200.0,
 ) -> dict[str, dict[str, Any]]:
-    """Detect IPA vowel/sonorant frames via wav2vec2-espeak and measure robust (F1, F2, F3) per family."""
+    """Detect IPA frames via wav2vec2-espeak and compute robust 24-bin tilt-removed LPC envelopes per family."""
     x_f = np.asarray(x, dtype=np.float32)
     if x_f.ndim > 1:
         x_f = x_f.mean(axis=1)
@@ -138,15 +199,14 @@ def measure_family_formants(
 
     x16 = x_f if sr == 16000 else librosa.resample(x_f, orig_sr=sr, target_sr=16000)
     x24 = x_f if sr == 24000 else librosa.resample(x_f, orig_sr=sr, target_sr=24000)
-    # Limit to 20s for fast inference
-    if len(x16) > 20 * 16000:
-        x16 = x16[: 20 * 16000]
-        x24 = x24[: 20 * 24000]
+    if len(x16) > 24 * 16000:
+        x16 = x16[: 24 * 16000]
+        x24 = x24[: 24 * 24000]
 
     fe, _, model, id2tok, pad_id = _get_espeak_aligner(device=device)
     inp = fe(x16, sampling_rate=16000, return_tensors="pt").input_values.to(device)
     with torch.inference_mode():
-        probs = torch.softmax(model(inp).logits[0], dim=-1)  # [T, V]
+        probs = torch.softmax(model(inp).logits[0], dim=-1)
     top_p, top_i = probs.max(dim=-1)
     top_p_np = top_p.cpu().numpy()
     top_i_np = top_i.cpu().numpy()
@@ -155,21 +215,16 @@ def measure_family_formants(
     if n_t < 3 or dur_s < 0.2:
         return {}
 
-    # Praat Burg formants + pitch on 24 kHz audio (10 ms step)
-    snd = parselmouth.Sound(x24.astype(np.float64), sampling_frequency=24000.0)
-    max_fmt = 5000.0 if sex == "male" else 5600.0
-    f_lo = 55.0 if sex == "male" else 110.0
-    f_hi = 260.0 if sex == "male" else 420.0
-    pitch = snd.to_pitch_ac(time_step=0.01, pitch_floor=f_lo, pitch_ceiling=f_hi)
-    formant = snd.to_formant_burg(
-        time_step=0.01,
-        max_number_of_formants=5,
-        maximum_formant=max_fmt,
-        window_length=0.025,
-        pre_emphasis_from=50.0,
-    )
+    win = 600  # 25 ms @ 24 kHz
+    half = win // 2
+    hann = np.hanning(win)
+    mask_band = (ENV_HZ >= max(260.0, low_cut_hz * 1.1)) & (ENV_HZ <= min(4200.0, high_cut_hz * 0.90))
 
-    fam_samples: dict[str, list[tuple[float, float, float]]] = {fam: [] for fam, _, _, _ in PHONE_FAMILIES}
+    # Global speech energy floor to reject silence frames
+    rms_all = np.sqrt(np.mean(x24 ** 2) + 1e-12)
+    rms_thr = rms_all * 0.16
+
+    fam_envs: dict[str, list[np.ndarray]] = {fam: [] for fam, _, _, _ in PHONE_FAMILIES}
     for ti in range(n_t):
         tid = int(top_i_np[ti])
         if tid == pad_id or float(top_p_np[ti]) < min_prob:
@@ -177,43 +232,31 @@ def measure_family_formants(
         tok_s = id2tok.get(tid, "")
         fam = _TOK2FAM.get(tok_s)
         if fam is None:
-            # Fallback: strip length / diacritic markers
-            base_t = tok_s.replace("ː", "").replace("̩", "")
-            fam = _TOK2FAM.get(base_t)
+            fam = _TOK2FAM.get(tok_s.replace("ː", "").replace("̩", ""))
         if fam is None:
             continue
 
         t_center = (ti + 0.5) * (dur_s / n_t)
-        # Sample ±20 ms around CTC spike (3 probes) to capture vowel steady-state nucleus
-        for dt in (-0.018, 0.0, 0.018):
-            tq = t_center + dt
-            if tq < 0.02 or tq > dur_s - 0.02:
+        for dt in (-0.015, 0.0, 0.015):
+            c_idx = int(round((t_center + dt) * 24000.0))
+            if c_idx - half < 0 or c_idx + half > len(x24):
                 continue
-            f0 = float(pitch.get_value_at_time(tq))
-            if not np.isfinite(f0) or f0 <= 0.0:
+            seg = x24[c_idx - half : c_idx + half]
+            if float(np.sqrt(np.mean(seg ** 2) + 1e-12)) < rms_thr:
                 continue
-            f1 = float(formant.get_value_at_time(1, tq))
-            f2 = float(formant.get_value_at_time(2, tq))
-            f3 = float(formant.get_value_at_time(3, tq))
-            if (
-                np.isfinite(f1) and np.isfinite(f2) and np.isfinite(f3)
-                and 180.0 < f1 < 1150.0
-                and f1 + 140.0 < f2 < 3100.0
-                and f2 + 220.0 < f3 < 4200.0
-            ):
-                fam_samples[fam].append((f1, f2, f3))
+            env = _lpc22_env_24(seg, hann)
+            if env is not None and np.all(np.isfinite(env)):
+                fam_envs[fam].append(_detilt_env(env, mask_band))
 
     out: dict[str, dict[str, Any]] = {}
-    for fam, pts in fam_samples.items():
-        if len(pts) < 2:
+    for fam, envs in fam_envs.items():
+        if len(envs) < 2:
             continue
-        arr = np.asarray(pts, dtype=np.float64)
+        arr = np.stack(envs, axis=0)
+        med = _detilt_env(np.median(arr, axis=0), mask_band)
         out[fam] = {
-            "n": len(pts),
-            "f1": float(np.median(arr[:, 0])),
-            "f2": float(np.median(arr[:, 1])),
-            "f3": float(np.median(arr[:, 2])),
-            "log_f": np.log(np.median(arr, axis=0)).tolist(),
+            "n": len(envs),
+            "env": med.tolist(),
         }
     return out
 
@@ -225,25 +268,25 @@ def measure_or_load_vowel_jacobians(
     force: bool = False,
     device: str = "cuda",
 ) -> dict[str, Any]:
-    """Calibrate pure-physical ∂(log F1, log F2, log F3) / ∂(tbX, tbY, jaw, lipProt, root) per family.
+    """Calibrate pure-physical ∂(lpc_env_24) / ∂(tbX, tbY, jaw, lipProt, root) per family.
 
-    100% synthetic CHIMERA renders (zero real human audio). Cached to `vowel_jacobian_cal.json`.
+    100% synthetic CHIMERA renders (zero real human audio). Cached to `vowel_jacobian_cal_v2.json`.
     """
     if CALIB_PATH.exists() and not force:
         try:
             data = json.loads(CALIB_PATH.read_text())
-            if data.get("version") == 1 and "male" in data and "female" in data:
+            if data.get("version") == 2 and "male" in data and "female" in data:
                 return data
         except Exception:
             pass
 
     conf_p = conformer_path if (conformer_path is not None and conformer_path.exists()) else None
     daemon = PersistentRenderDaemon(chimera_bin, num_jobs=14, fs=24000, conformer_path=conf_p)
-    cal: dict[str, Any] = {"version": 1}
-    eps = 0.16
+    cal: dict[str, Any] = {"version": 2, "env_hz": ENV_HZ.tolist()}
+    eps = 0.18
 
     try:
-        with tempfile.TemporaryDirectory(prefix="chimera_vjac_") as td:
+        with tempfile.TemporaryDirectory(prefix="chimera_vjac2_") as td:
             tdp = Path(td)
             plans = [
                 {"id": f"{sex}_{i}", "text": txt, "body": sex, "tail": 0.12}
@@ -253,7 +296,6 @@ def measure_or_load_vowel_jacobians(
             daemon.plan(plans)
 
             for sex in ("male", "female"):
-                # Build finite-difference jobs: base + (+eps, -eps) on each (family, key)
                 variants: list[tuple[str, dict[str, Any]]] = [("base", {"base": sex})]
                 for fam, _, ch_phones, akeys in PHONE_FAMILIES:
                     for ak in akeys:
@@ -264,15 +306,14 @@ def measure_or_load_vowel_jacobians(
                 rdir = tdp / sex
                 rdir.mkdir(parents=True, exist_ok=True)
                 jobs = []
-                for vi, (vtag, prof) in enumerate(variants):
+                for vi, (_, prof) in enumerate(variants):
                     for pi in range(len(CAL_SENTENCES)):
                         jobs.append({"stem": f"v{vi:03d}_p{pi}", "plan_id": f"{sex}_{pi}", "profile": prof})
                 daemon.render(rdir, jobs)
 
-                # Concatenate the 3 calibration sentences per variant and measure family formants
                 def _load_concat(vi: int) -> np.ndarray:
                     parts = []
-                    gap = np.zeros(int(0.08 * 24000), dtype=np.float32)
+                    gap = np.zeros(int(0.06 * 24000), dtype=np.float32)
                     for pi in range(len(CAL_SENTENCES)):
                         w, _ = librosa.load(str(rdir / f"v{vi:03d}_p{pi}.wav"), sr=24000, mono=True)
                         parts.append(w.astype(np.float32))
@@ -281,26 +322,26 @@ def measure_or_load_vowel_jacobians(
 
                 meas: dict[str, dict[str, Any]] = {}
                 for vi, (vtag, _) in enumerate(variants):
-                    meas[vtag] = measure_family_formants(_load_concat(vi), 24000, sex, device=device)
+                    meas[vtag] = measure_family_envelopes(_load_concat(vi), 24000, device=device)
 
                 sex_cal: dict[str, Any] = {}
                 for fam, _, ch_phones, akeys in PHONE_FAMILIES:
                     base_m = meas["base"].get(fam)
                     if base_m is None:
                         continue
-                    J = np.zeros((3, len(akeys)), dtype=np.float64)
+                    J = np.zeros((N_ENV_BINS, len(akeys)), dtype=np.float64)
                     for ki, ak in enumerate(akeys):
                         mp = meas.get(f"{fam}__{ak}__p", {}).get(fam)
                         mm = meas.get(f"{fam}__{ak}__m", {}).get(fam)
                         if mp is not None and mm is not None:
-                            J[:, ki] = (np.asarray(mp["log_f"]) - np.asarray(mm["log_f"])) / (2.0 * eps)
+                            J[:, ki] = (np.asarray(mp["env"]) - np.asarray(mm["env"])) / (2.0 * eps)
                         elif mp is not None:
-                            J[:, ki] = (np.asarray(mp["log_f"]) - np.asarray(base_m["log_f"])) / eps
+                            J[:, ki] = (np.asarray(mp["env"]) - np.asarray(base_m["env"])) / eps
                     sex_cal[fam] = {
                         "phones": list(ch_phones),
                         "keys": list(akeys),
-                        "base_f": [base_m["f1"], base_m["f2"], base_m["f3"]],
-                        "J": np.round(J, 5).tolist(),
+                        "base_env": np.round(base_m["env"], 3).tolist(),
+                        "J_env": np.round(J, 4).tolist(),
                     }
                 cal[sex] = sex_cal
     finally:
@@ -319,38 +360,43 @@ def compute_analytical_phone_shift(
     cal: dict[str, Any],
     *,
     scale: float = 1.0,
-    ridge: float = 0.035,
-    max_step: float = 0.30,
+    rel_ridge: float = 0.55,
+    max_step: float = 0.16,
+    low_cut_hz: float = 260.0,
+    high_cut_hz: float = 4200.0,
     device: str = "cuda",
 ) -> tuple[dict[str, dict[str, float]] | None, dict[str, Any]]:
-    """Compute damped physical Newton `phoneShift` aligning clone's per-family (F1, F2, F3) to target."""
-    tgt_f = measure_family_formants(target_wav, target_sr, sex, device=device)
-    cln_f = measure_family_formants(clone_wav, clone_sr, sex, device=device)
+    """Compute scale-invariant damped physical Newton `phoneShift` aligning clone's per-family 24-bin LPC envelope to target."""
+    tgt_e = measure_family_envelopes(target_wav, target_sr, device=device, low_cut_hz=low_cut_hz, high_cut_hz=high_cut_hz)
+    cln_e = measure_family_envelopes(clone_wav, clone_sr, device=device, low_cut_hz=low_cut_hz, high_cut_hz=high_cut_hz)
     sex_cal = cal.get(sex, {})
+
+    w_band = ((ENV_HZ >= max(260.0, low_cut_hz * 1.1)) & (ENV_HZ <= min(4200.0, high_cut_hz * 0.90))).astype(np.float64)
+    # Emphasize F1–F3 formant region (320–3200 Hz)
+    w_band *= np.where((ENV_HZ >= 320.0) & (ENV_HZ <= 3200.0), 1.35, 0.75)
+    W = np.diag(w_band)
 
     out: dict[str, dict[str, float]] = {}
     diag: dict[str, Any] = {}
-    # Emphasize F1 & F2 (strongest speaker-identity & vowel quality), moderate F3
-    W = np.diag([1.0, 1.35, 0.85])
-
     for fam, _, ch_phones, akeys in PHONE_FAMILIES:
-        tf = tgt_f.get(fam)
-        cf = cln_f.get(fam)
+        te = tgt_e.get(fam)
+        ce = cln_e.get(fam)
         fc = sex_cal.get(fam)
-        if tf is None or cf is None or fc is None:
+        if te is None or ce is None or fc is None:
             continue
-        # Confidence weight based on observed sample count in target audio
-        n_obs = int(tf["n"])
+        n_obs = int(te["n"])
         conf = min(1.0, math.sqrt(n_obs / 6.0))
-        dlogf = np.asarray(tf["log_f"], dtype=np.float64) - np.asarray(cf["log_f"], dtype=np.float64)
-        # Guard extreme formant tracking outliers (> ±28% shift clipped smoothly)
-        dlogf = np.clip(dlogf, -0.25, 0.25)
+        denv = np.asarray(te["env"], dtype=np.float64) - np.asarray(ce["env"], dtype=np.float64)
+        denv = np.clip(denv, -10.0, 10.0)
 
-        J = np.asarray(fc["J"], dtype=np.float64)  # [3, K]
-        if float(np.linalg.norm(J)) < 1e-4:
+        J = np.asarray(fc["J_env"], dtype=np.float64)  # [24, K]
+        if float(np.linalg.norm(J)) < 1e-3:
             continue
-        A = J.T @ W @ J + (ridge / max(conf, 0.25)) * np.eye(J.shape[1], dtype=np.float64)
-        b = J.T @ W @ dlogf
+        G = J.T @ W @ J
+        avg_diag = max(float(np.trace(G)) / max(J.shape[1], 1), 1.0)
+        lam = (rel_ridge * avg_diag) / max(conf, 0.30)
+        A = G + lam * np.eye(J.shape[1], dtype=np.float64)
+        b = J.T @ W @ denv
         try:
             dtheta = np.linalg.solve(A, b) * (scale * conf)
         except np.linalg.LinAlgError:
@@ -358,7 +404,7 @@ def compute_analytical_phone_shift(
 
         patch: dict[str, float] = {}
         for ki, ak in enumerate(akeys):
-            lo, hi = SHIFT_BOUNDS.get(ak, (-0.30, 0.30))
+            lo, hi = SHIFT_BOUNDS.get(ak, (-0.22, 0.22))
             v = float(np.clip(dtheta[ki], max(lo, -max_step), min(hi, max_step)))
             if abs(v) >= 0.012:
                 patch[ak] = round(v, 4)
@@ -368,8 +414,7 @@ def compute_analytical_phone_shift(
                 out[ph] = dict(patch)
             diag[fam] = {
                 "n_tgt": n_obs,
-                "tgt_f123": [round(tf["f1"], 1), round(tf["f2"], 1), round(tf["f3"], 1)],
-                "cln_f123": [round(cf["f1"], 1), round(cf["f2"], 1), round(cf["f3"], 1)],
+                "env_mae_db": round(float(np.mean(np.abs(denv[w_band > 0]))), 2) if np.any(w_band > 0) else 0.0,
                 "patch": patch,
             }
 
@@ -380,7 +425,6 @@ def scale_phone_shift(
     ps: dict[str, dict[str, float]] | None,
     alpha: float,
 ) -> dict[str, dict[str, float]] | None:
-    """Scale an existing phoneShift dict by `alpha` within safe physical bounds."""
     if not ps or abs(alpha) < 1e-4:
         return None
     out: dict[str, dict[str, float]] = {}
@@ -400,7 +444,6 @@ def merge_phone_shifts(
     base_ps: dict[str, dict[str, float]] | None,
     delta_ps: dict[str, dict[str, float]] | None,
 ) -> dict[str, dict[str, float]] | None:
-    """Add two phoneShift dictionaries cleanly within safe physical bounds."""
     if not base_ps and not delta_ps:
         return None
     out: dict[str, dict[str, float]] = {}
@@ -419,11 +462,9 @@ def merge_phone_shifts(
     return out or None
 
 
-# 14D structured lowercase phoneShift basis for fast real-engine closed-loop polish:
-# 6 vowel/sonorant families × (tbX, tbY) + 2 global sonorant/nasal posture axes (lipProt, root)
-def decode_14d_phone_shift(w14: np.ndarray, max_shift: float = 0.28) -> dict[str, dict[str, float]] | None:
-    """Decode a 14D vector into lowercase CHIMERA `phoneShift` across all 6 vowel families + nasals."""
-    w = np.clip(np.asarray(w14, dtype=np.float64), -max_shift, max_shift)
+def decode_16d_phone_shift(w16: np.ndarray, max_shift: float = 0.28) -> dict[str, dict[str, float]] | None:
+    """Decode a 16D vector (8 vowel/sonorant families × [tbX, tbY]) into lowercase CHIMERA `phoneShift`."""
+    w = np.clip(np.asarray(w16, dtype=np.float64), -max_shift, max_shift)
     if float(np.max(np.abs(w))) < 0.012:
         return None
     out: dict[str, dict[str, float]] = {}
@@ -438,16 +479,8 @@ def decode_14d_phone_shift(w14: np.ndarray, max_shift: float = 0.28) -> dict[str
         if patch:
             for ph in ch_phones:
                 out[ph] = dict(patch)
-    # Last 2 dims: sonorant/nasal resonance cavity posture (root, tbY on /m n ŋ w j/)
-    n_root = round(float(w[12]), 4)
-    n_tby = round(float(w[13]), 4)
-    if abs(n_root) >= 0.012 or abs(n_tby) >= 0.012:
-        npatch: dict[str, float] = {}
-        if abs(n_root) >= 0.012:
-            npatch["root"] = n_root
-        if abs(n_tby) >= 0.012:
-            npatch["tbY"] = n_tby
-        for ph in SONORANT_NASAL_PHONES:
-            out[ph] = dict(npatch)
     return out or None
 
+
+# Backward-compatible alias
+decode_14d_phone_shift = decode_16d_phone_shift

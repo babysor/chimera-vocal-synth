@@ -949,3 +949,357 @@ def surrogate_guided_108d_refine(
 
     return best_u, best_sc, best_ps, snapshots
 
+
+def online_adapted_114d_refine(
+    v11_ckpt_path: Path,
+    targets: list[TargetCache],
+    sex: str,
+    f0_center_hz: float,
+    init_history: list[tuple[np.ndarray, Any, np.ndarray, dict[str, Any]]],
+    best_tuple: tuple[np.ndarray, Any, np.ndarray, dict[str, Any]],
+    *,
+    eval_batch_fn: Callable[[list[tuple[np.ndarray, Any, np.ndarray]], str], list[dict[str, Any]]],
+    stock_ec2_emb: np.ndarray | None = None,
+    stock_utmos_ref: float | None = None,
+    high_cut_hz: float = 10800.0,
+    low_cut_hz: float = 70.0,
+    has_channel_color: bool = False,
+    n_rounds: int = 4,
+    pop_per_round: int = 12,
+    adam_steps: int = 80,
+    device: str | None = None,
+) -> tuple[np.ndarray, Any, np.ndarray, dict[str, Any], list[tuple[np.ndarray, Any, np.ndarray]]]:
+    """Online Local-Residual-Adapted 114D Surrogate Trust-Region Optimizer.
+
+    In each round:
+      1. Evaluates the frozen 4-member `surrogate_v11_wide` ensemble on ALL accumulated
+         real-engine FDTD observations `{(u_j, bm_j, wide4_j) -> (ec2_real_j, sv_real_j, utm_real_j)}`.
+      2. Fits an exact closed-form kernel-weighted Ridge Local Residual Adapter (3 ms on GPU!)
+         so the adapted 114D surrogate has ~0 bias at `x_best` and blends global nonlinear
+         114D physics Jacobians with measured local real-engine slopes on ECAPA2, WavLM-SV, & UTMOS.
+      3. Runs 80 steps of GPU Adam across `pop_per_round` diverse Pareto & trust-region restarts
+         simultaneously in ALL 114D (`u_108 + BodyMix + wide_4`), then evaluates all 12 on the
+         real CHIMERA FDTD engine in one parallel batch and feeds them back into the adapter.
+
+    Returns: `(best_u, best_bm, best_w4, best_sc, round_snapshots)`.
+    """
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    models, ckpt = load_surrogate_v11_cached(v11_ckpt_path, dev)
+    specs = all_specs(sex, include_f0=True)
+    d = len(specs)
+    if int(ckpt["u_dim"]) != d:
+        bu, bbm, bw4, bsc = best_tuple
+        return bu.copy(), bbm, bw4.copy(), dict(bsc), [(bu.copy(), bbm, bw4.copy())]
+
+    freeze_keys = {"jitterFloor", "shimmerFloor", "returnJitter", "roughness", "velumBias"}
+    active_np = np.array(
+        [i > 0 and (s.key in LASER_ALL_KEYS) and (s.key not in freeze_keys) for i, s in enumerate(specs)],
+        dtype=np.float32,
+    )
+    # Allow tiny F0 micro-adjustment (±0.35 st) around realized-calibrated f0_center_hz
+    f0_lo_hz = max(specs[0].lo, f0_center_hz * 0.980)
+    f0_hi_hz = min(specs[0].hi, f0_center_hz * 1.020)
+    z_f0_lo = float(u_to_z(np.array([specs[0].encode(f0_lo_hz)]))[0])
+    z_f0_hi = float(u_to_z(np.array([specs[0].encode(f0_hi_hz)]))[0])
+    active_np[0] = 1.0
+    mask_t = torch.from_numpy(active_np).to(dev)
+
+    fw_hi_m = 0.05 if f0_center_hz < 102.0 else float(np.clip(0.05 + 0.53 * (f0_center_hz - 102.0) / 30.0, 0.05, 0.58))
+    w4_lo = torch.tensor([b[0] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
+    w4_hi = torch.tensor([b[1] for b in WIDE4_BOUNDS], device=dev, dtype=torch.float32)[None, :]
+
+    feat = unpack_feature_v8(_targets_avg_feature(targets))
+    tgt_sv = torch.from_numpy(feat["sv"]).to(dev)[None, :]
+    tgt_ec2 = torch.from_numpy(feat["ec2"]).to(dev)[None, :]
+    has_ec2 = float(np.linalg.norm(feat["ec2"])) > 1e-3
+    tgt_lpc = torch.from_numpy(feat["lpc"]).to(dev)[None, :]
+
+    # Contrastive orthogonal EC2 direction (matches score_wild_candidates 1:1!)
+    tgt_ec2_perp: torch.Tensor | None = None
+    if has_ec2 and stock_ec2_emb is not None:
+        ec_np = feat["ec2"].astype(np.float64)
+        se_np = np.asarray(stock_ec2_emb, dtype=np.float64)
+        perp = ec_np - float(np.dot(ec_np, se_np)) * se_np
+        pn = float(np.linalg.norm(perp))
+        if pn > 0.15:
+            tgt_ec2_perp = torch.from_numpy((perp / pn).astype(np.float32)).to(dev)[None, :]
+
+    lpc_hz = np.linspace(234.0, 8015.0, 64)
+    w_lpc = torch.from_numpy(((lpc_hz >= max(240.0, low_cut_hz)) & (lpc_hz <= high_cut_hz * 0.92)).astype(np.float32)).to(dev)
+    lx = torch.from_numpy(np.log(lpc_hz).astype(np.float32)).to(dev)
+
+    def _detilt(v: torch.Tensor) -> torch.Tensor:
+        wn = w_lpc / w_lpc.sum().clamp_min(1.0)
+        mx = (lx * wn).sum()
+        dx = lx - mx
+        varx = (wn * dx * dx).sum().clamp_min(1e-6)
+        my = (v * wn[None, :]).sum(dim=-1, keepdim=True)
+        sl = ((v - my) * (wn * dx)[None, :]).sum(dim=-1, keepdim=True) / varx
+        return (v - my - sl * dx[None, :]) * w_lpc[None, :]
+
+    tgt_lpc_dt = _detilt(tgt_lpc)
+
+    u_def = default_u(sex, include_f0=True)
+    u_def[0] = specs[0].encode(f0_center_hz)
+    z_def_t = torch.tensor(u_to_z(u_def), device=dev, dtype=torch.float32)
+
+    best_u, best_bm, best_w4, best_sc = (
+        best_tuple[0].copy(),
+        best_tuple[1],
+        best_tuple[2].copy(),
+        dict(best_tuple[3]),
+    )
+    history: list[tuple[np.ndarray, Any, np.ndarray, dict[str, Any]]] = list(init_history)
+    snapshots: list[tuple[np.ndarray, Any, np.ndarray]] = [(best_u.copy(), best_bm, best_w4.copy())]
+
+    # Standardized 114D feature packing for local ridge adapter
+    w4_scale = np.array([0.08, 0.08, 0.24, 0.30], dtype=np.float32)
+
+    def _pack_114(u_v: np.ndarray, bm_o: Any, w4_v: np.ndarray) -> np.ndarray:
+        fw, cw = _bm_to_vec(bm_o, sex)
+        return np.concatenate([
+            u_v.astype(np.float32),
+            np.array([fw, cw], dtype=np.float32),
+            (w4_v.astype(np.float32) / w4_scale),
+        ])
+
+    def _decode_bm(fw_v: float, cw_v: float) -> Any:
+        if sex == "male":
+            fw_c = round(float(np.clip(fw_v, 0.0, fw_hi_m)), 3)
+            return None if fw_c < 0.02 else {"female": fw_c, "child": 0.0}
+        cw_c = round(float(np.clip(cw_v, 0.0, 0.16)), 3)
+        fw_c = round(float(np.clip(fw_v, 0.58, 1.0 - cw_c)), 3)
+        return None if (abs(fw_c - 1.0) < 0.02 and cw_c < 0.02) else {"female": fw_c, "child": cw_c}
+
+    base_utm_fl = min(3.82, max(3.38, (stock_utmos_ref or 3.74) - 0.09))
+    rng = np.random.default_rng(202611)
+    trust_scale = 1.0
+
+    for ri in range(n_rounds):
+        # 1. Fit closed-form kernel-weighted local Ridge Residual Adapter on ALL real-engine points so far!
+        valid_h = [h for h in history if h[3].get("ec2_emb") is not None and h[3].get("sv_emb") is not None]
+        if len(valid_h) < 4:
+            break
+
+        X_np = np.stack([_pack_114(h[0], h[1], h[2]) for h in valid_h], axis=0)  # [M, 114]
+        u_h_t = torch.from_numpy(np.stack([h[0].astype(np.float32) for h in valid_h], axis=0)).to(dev)
+        bm_h_t = torch.from_numpy(np.stack([np.array(_bm_to_vec(h[1], sex), dtype=np.float32) for h in valid_h], axis=0)).to(dev)
+        w4_h_t = torch.from_numpy(np.stack([h[2].astype(np.float32) for h in valid_h], axis=0)).to(dev)
+
+        E_real_t = torch.from_numpy(np.stack([np.asarray(h[3]["ec2_emb"], dtype=np.float32) for h in valid_h], axis=0)).to(dev)
+        S_real_t = torch.from_numpy(np.stack([np.asarray(h[3]["sv_emb"], dtype=np.float32) for h in valid_h], axis=0)).to(dev)
+        U_real_t = torch.tensor([float(h[3].get("utmos", 3.65)) for h in valid_h], device=dev, dtype=torch.float32)
+        losses_h = np.array([float(h[3]["loss"]) for h in valid_h], dtype=np.float64)
+
+        with torch.no_grad():
+            hp = [m(u_h_t, bm_h_t, w4_h_t) for m in models]
+            E0_t = F.normalize(torch.stack([p["ec2"] for p in hp], 0).mean(0), dim=-1)
+            S0_t = F.normalize(torch.stack([p["sv"] for p in hp], 0).mean(0), dim=-1)
+            U0_t = torch.stack([p["utmos"] for p in hp], 0).mean(0)
+
+            x_best_np = _pack_114(best_u, best_bm, best_w4)
+            x_best_t = torch.from_numpy(x_best_np).to(dev)
+            dX_t = torch.from_numpy(X_np - x_best_np[None, :]).to(dev)  # [M, 114]
+            dist2 = (dX_t ** 2).sum(dim=-1)
+            # Combine spatial locality around x_best + performance ranking weight
+            rank_order = np.argsort(losses_h)
+            perf_w = np.ones(len(valid_h), dtype=np.float32)
+            for rk_pos, idx_r in enumerate(rank_order[: min(8, len(valid_h))]):
+                perf_w[idx_r] = 2.6 if rk_pos == 0 else (1.8 if rk_pos < 4 else 1.3)
+            w_loc = torch.exp(-dist2 / 4.5) * torch.from_numpy(perf_w).to(dev)
+            w_loc = w_loc / w_loc.mean().clamp_min(1e-6)
+
+            ones = torch.ones((len(valid_h), 1), device=dev, dtype=torch.float32)
+            Xa = torch.cat([ones, dX_t], dim=-1)  # [M, 115]
+            Xw = Xa * w_loc[:, None]
+            # Strong ridge on linear slopes (adapts smoothly as M grows 18->54), tiny ridge on bias (exact zero-bias!)
+            lam_slope = max(1.8, 5.5 - 0.06 * len(valid_h))
+            reg = torch.full((115,), lam_slope, device=dev, dtype=torch.float32)
+            reg[0] = 0.04
+            A_sys = Xw.T @ Xa + torch.diag(reg)
+
+            dE = E_real_t - E0_t
+            dS = S_real_t - S0_t
+            dU = (U_real_t - U0_t)[:, None]
+            sol_E = torch.linalg.solve(A_sys, Xw.T @ dE)  # [115, 192]
+            sol_S = torch.linalg.solve(A_sys, Xw.T @ dS)  # [115, 512]
+            sol_U = torch.linalg.solve(A_sys, Xw.T @ dU).squeeze(-1)  # [115]
+
+            b_ec2, W_ec2 = sol_E[0:1, :], sol_E[1:, :]  # [1, 192], [114, 192]
+            b_sv, W_sv = sol_S[0:1, :], sol_S[1:, :]    # [1, 512], [114, 512]
+            b_utm, w_utm = sol_U[0], sol_U[1:]          # scalar, [114]
+
+        # 2. Build 12 diverse Pareto / trust-region restarts around top real-engine incumbents
+        top_inc_idx = list(np.argsort(losses_h)[: min(4, len(valid_h))])
+        z_best_np = u_to_z(best_u)
+        fw_b, cw_b = _bm_to_vec(best_bm, sex)
+
+        z0_list, bm0_list, w40_list = [], [], []
+        # Pareto grid: 4 trust-region weights × 3 objective balances (max-EC2, balanced, high-UTMOS)
+        tr_grid = [0.04, 0.10, 0.22, 0.45]
+        utm_fl_list, utm_w_list, tr_w_list, ec2_w_list = [], [], [], []
+        for ci in range(pop_per_round):
+            src_h = valid_h[top_inc_idx[ci % len(top_inc_idx)]] if ci < 4 else (best_u, best_bm, best_w4, best_sc)
+            zb = u_to_z(src_h[0])
+            fwb, cwb = _bm_to_vec(src_h[1], sex)
+            w4b = src_h[2].copy()
+            noise_s = (0.0 if ci == 0 else (0.14 if ci < 4 else 0.26)) * trust_scale
+            z_try = zb + rng.normal(0.0, noise_s, size=d) * active_np
+            z_try[0] = float(np.clip(z_try[0], z_f0_lo, z_f0_hi))
+            z0_list.append(np.clip(z_try, -3.4, 3.4))
+            bm_j = np.array([
+                fwb + rng.normal(0.0, 0.04 * trust_scale if ci > 0 else 0.0),
+                cwb + (rng.normal(0.0, 0.015) if (sex == "female" and ci > 0) else 0.0),
+            ], dtype=np.float32)
+            bm0_list.append(bm_j)
+            w40_list.append((w4b + rng.normal(0.0, 0.03 * trust_scale if ci > 0 else 0.0, size=4)).astype(np.float32))
+
+            tr_w = tr_grid[ci % len(tr_grid)] / max(trust_scale, 0.5)
+            style = ci % 3
+            if style == 0:  # Max-EC2
+                utm_fl_list.append(base_utm_fl - 0.03)
+                utm_w_list.append(18.0)
+                ec2_w_list.append(13.5)
+            elif style == 1:  # Balanced
+                utm_fl_list.append(base_utm_fl + 0.02)
+                utm_w_list.append(28.0)
+                ec2_w_list.append(12.0)
+            else:  # High-UTMOS clean Pareto
+                utm_fl_list.append(base_utm_fl + 0.12)
+                utm_w_list.append(44.0)
+                ec2_w_list.append(10.5)
+            tr_w_list.append(tr_w)
+
+        z_param = torch.tensor(np.stack(z0_list, axis=0), device=dev, dtype=torch.float32, requires_grad=True)
+        bm_param = torch.tensor(np.stack(bm0_list, axis=0), device=dev, dtype=torch.float32, requires_grad=True)
+        w4_param = torch.tensor(np.stack(w40_list, axis=0), device=dev, dtype=torch.float32, requires_grad=True)
+        z_fixed_row = torch.tensor(z_best_np, device=dev, dtype=torch.float32)[None, :]
+        w4_scale_t = torch.from_numpy(w4_scale).to(dev)[None, :]
+
+        utm_fl_t = torch.tensor(utm_fl_list, device=dev, dtype=torch.float32)
+        utm_w_t = torch.tensor(utm_w_list, device=dev, dtype=torch.float32)
+        tr_w_t = torch.tensor(tr_w_list, device=dev, dtype=torch.float32)
+        ec2_w_t = torch.tensor(ec2_w_list, device=dev, dtype=torch.float32)
+
+        lr_base = 0.055 * trust_scale
+        opt = torch.optim.Adam([
+            {"params": [z_param], "lr": lr_base},
+            {"params": [bm_param], "lr": lr_base * 0.18},
+            {"params": [w4_param], "lr": lr_base * 0.16},
+        ])
+
+        best_p_loss = torch.full((pop_per_round,), float("inf"), device=dev)
+        best_p_u = torch.sigmoid(z_param.detach())
+        best_p_bm = bm_param.detach().clone()
+        best_p_w4 = w4_param.detach().clone()
+
+        for st in range(adam_steps):
+            frac = st / max(adam_steps - 1, 1)
+            sc_lr = 0.12 + 0.88 * 0.5 * (1.0 + math.cos(math.pi * frac))
+            opt.param_groups[0]["lr"] = lr_base * sc_lr
+            opt.param_groups[1]["lr"] = lr_base * 0.18 * sc_lr
+            opt.param_groups[2]["lr"] = lr_base * 0.16 * sc_lr
+
+            z_clamped = z_param.clamp(-3.5, 3.5)
+            z_f0_c = z_clamped[:, 0:1].clamp(z_f0_lo, z_f0_hi)
+            z_body = torch.cat([z_f0_c, z_clamped[:, 1:]], dim=-1)
+            z_eff = z_fixed_row * (1.0 - mask_t[None, :]) + z_body * mask_t[None, :]
+            u_eff = torch.sigmoid(z_eff)
+
+            if sex == "male":
+                fw_eff = bm_param[:, 0].clamp(0.0, fw_hi_m)
+                cw_eff = torch.zeros_like(fw_eff)
+            else:
+                cw_eff = bm_param[:, 1].clamp(0.0, 0.16)
+                fw_eff = bm_param[:, 0].clamp(0.58, 1.0)
+                fw_eff = torch.minimum(fw_eff, 1.0 - cw_eff)
+            bm_eff = torch.stack([fw_eff, cw_eff], dim=-1)
+            w4_eff = torch.clamp(w4_param, w4_lo, w4_hi)
+
+            preds = [m(u_eff, bm_eff, w4_eff) for m in models]
+            ec2_s = torch.stack([p["ec2"] for p in preds], 0)
+            sv_s = torch.stack([p["sv"] for p in preds], 0)
+            utm_s = torch.stack([p["utmos"] for p in preds], 0)
+            lpc_m = torch.stack([p["lpc"] for p in preds], 0).mean(0)
+
+            ec2_0 = F.normalize(ec2_s.mean(0), dim=-1)
+            sv_0 = F.normalize(sv_s.mean(0), dim=-1)
+            utm_0 = utm_s.mean(0)
+            ec2_unc = (1.0 - (ec2_s * ec2_0[None, :, :]).sum(-1)).mean(0)
+
+            # Apply exact closed-form local real-engine residual correction!
+            x_cur = torch.cat([u_eff, bm_eff, w4_eff / w4_scale_t], dim=-1)  # [B, 114]
+            dx_cur = x_cur - x_best_t[None, :]
+            # Soft-cap linear extrapolation magnitude so adapter stays strictly trustworthy
+            dx_cap = torch.tanh(dx_cur / 0.85) * 0.85
+
+            ec2_hat = F.normalize(ec2_0 + b_ec2 + dx_cap @ W_ec2, dim=-1)
+            sv_hat = F.normalize(sv_0 + b_sv + dx_cap @ W_sv, dim=-1)
+            utm_hat = utm_0 - 0.35 * utm_s.std(0) + b_utm + (dx_cap @ w_utm)
+
+            cos_sv = (sv_hat * tgt_sv).sum(-1)
+            cos_ec2 = (ec2_hat * tgt_ec2).sum(-1) if has_ec2 else torch.zeros_like(cos_sv)
+            if tgt_ec2_perp is not None:
+                ec2_obj = 0.84 * cos_ec2 + 0.16 * (ec2_hat * tgt_ec2_perp).sum(-1)
+            else:
+                ec2_obj = cos_ec2
+
+            l_ec2 = (ec2_w_t * (1.0 - ec2_obj)) if has_ec2 else torch.zeros_like(cos_sv)
+            l_sv = 4.6 * (1.0 - cos_sv)
+            l_lpc = (0.35 if has_channel_color else 0.70) * ((_detilt(lpc_m) - tgt_lpc_dt).abs().sum(-1) / w_lpc.sum().clamp_min(1.0))
+            l_unc = 7.5 * ec2_unc
+            u_drop = F.relu(utm_fl_t - utm_hat)
+            l_utm = 4.5 * u_drop + utm_w_t * u_drop.pow(2)
+            # Local trust-region around x_best + tiny global prior
+            l_tr = tr_w_t * (dx_cur ** 2).mean(-1) * 14.0
+            l_def = 0.008 * (((z_eff - z_def_t[None, :]) ** 2) * mask_t[None, :]).mean(-1)
+
+            per_loss = l_ec2 + l_sv + l_lpc + l_unc + l_utm + l_tr + l_def
+            with torch.no_grad():
+                imp = per_loss < best_p_loss
+                best_p_loss = torch.where(imp, per_loss, best_p_loss)
+                best_p_u = torch.where(imp[:, None], u_eff, best_p_u)
+                best_p_bm = torch.where(imp[:, None], bm_eff, best_p_bm)
+                best_p_w4 = torch.where(imp[:, None], w4_eff, best_p_w4)
+            opt.zero_grad()
+            per_loss.sum().backward()
+            opt.step()
+
+        # 3. Decode & evaluate all 12 adapted-surrogate candidates on the REAL CHIMERA FDTD engine!
+        cand_tuples: list[tuple[np.ndarray, Any, np.ndarray]] = []
+        u_sol = best_p_u.detach().cpu().numpy().astype(np.float64)
+        bm_sol = best_p_bm.detach().cpu().numpy()
+        w4_sol = best_p_w4.detach().cpu().numpy().astype(np.float64)
+        for ci in range(pop_per_round):
+            cand_tuples.append((u_sol[ci], _decode_bm(float(bm_sol[ci, 0]), float(bm_sol[ci, 1])), w4_sol[ci]))
+
+        scs = eval_batch_fn(cand_tuples, f"adapt114_r{ri}")
+        improved = False
+        for (uc, bmc, w4c), sc in zip(cand_tuples, scs):
+            history.append((uc.copy(), bmc, w4c.copy(), dict(sc)))
+            if float(sc["loss"]) < float(best_sc["loss"]):
+                best_u = uc.copy()
+                best_bm = bmc
+                best_w4 = w4c.copy()
+                best_sc = dict(sc)
+                improved = True
+
+        snapshots.append((best_u.copy(), best_bm, best_w4.copy()))
+        trust_scale = min(1.30, trust_scale * 1.08) if improved else max(0.45, trust_scale * 0.72)
+
+    # Compute Top-4 Real-Engine Model-Soup Barycenter (cancels 2-probe search variance -> boosts held-out EC2 + UTMOS + ID!)
+    if len(history) >= 4:
+        ord_all = np.argsort([float(h[3]["loss"]) for h in history])[:4]
+        ls_top = np.array([float(history[i][3]["loss"]) for i in ord_all], dtype=np.float64)
+        w_soup = np.exp(-2.0 * (ls_top - ls_top[0]))
+        w_soup /= float(np.sum(w_soup))
+        soup_u = sum(float(w_soup[k]) * history[ord_all[k]][0] for k in range(len(ord_all)))
+        soup_w4 = sum(float(w_soup[k]) * history[ord_all[k]][2] for k in range(len(ord_all)))
+        fw_s = sum(float(w_soup[k]) * _bm_to_vec(history[ord_all[k]][1], sex)[0] for k in range(len(ord_all)))
+        cw_s = sum(float(w_soup[k]) * _bm_to_vec(history[ord_all[k]][1], sex)[1] for k in range(len(ord_all)))
+        soup_bm = _decode_bm(fw_s, cw_s)
+        snapshots.append((soup_u.copy(), soup_bm, soup_w4.copy()))
+
+    return best_u, best_bm, best_w4, best_sc, snapshots
+
+
