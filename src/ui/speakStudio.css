@@ -1,7 +1,7 @@
-/* MYOCODE // CODE AUDIO (声音即代码)
+/* UNIVERSAL THROAT // VOCAL PHYSICS ENGINE
  * Precision bio-acoustic instrument aesthetic fusing @crzytooth dark-room anatomy
  * with corner-bracketed telemetry reticles, custom hairline glowing-ring sliders,
- * segmented LED energy meter, live oscilloscope, and syntax-highlighted Code Audio terminal.
+ * segmented LED energy meter, live oscilloscope, and syntax-highlighted Vocal Physics terminal.
  */
 
 .studio {
@@ -966,7 +966,7 @@
   color: var(--coral-hot);
 }
 
-/* ---------- Bottom Live Code Audio Terminal & Diagnostics Deck */
+/* ---------- Bottom Live Vocal Physics Terminal & Diagnostics Deck */
 .st-monitor {
   flex: 1;
   min-height: 158px;

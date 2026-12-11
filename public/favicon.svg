@@ -20,11 +20,10 @@
   <rect width="32" height="32" rx="6" fill="url(#bg)"/>
   <!-- Scientific telemetry corner brackets -->
   <path d="M3 8V3h5M24 3h5v5M3 24v5h5M24 29h5v-5" fill="none" stroke="#ff6b81" stroke-opacity="0.72" stroke-width="1.3" stroke-linecap="square"/>
-  <!-- Outer M / code brackets in warm ivory -->
-  <path d="M7.5 23V9.5L13 17.5" fill="none" stroke="#f6f0ea" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M24.5 23V9.5L19 17.5" fill="none" stroke="#f6f0ea" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Glowing coral-to-violet bio-acoustic pulse linking the M center -->
-  <path d="M12.2 16.5L14.4 20.8L16 11.2L17.6 20.8L19.8 16.5" fill="none" stroke="url(#wave)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+  <!-- Outer U vocal-tract walls in warm ivory -->
+  <path d="M8.5 8.5V18.5C8.5 22.1 11.4 24.5 16 24.5C20.6 24.5 23.5 22.1 23.5 18.5V8.5" fill="none" stroke="#f6f0ea" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Glowing coral-to-violet bio-acoustic glottal pulse inside the tract -->
+  <path d="M11.6 15.6L13.9 19.6L16 10.6L18.1 19.6L20.4 15.6" fill="none" stroke="url(#wave)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
   <!-- Luminous glottal resonance node -->
-  <circle cx="16" cy="11.2" r="1.4" fill="#ffffff"/>
+  <circle cx="16" cy="10.6" r="1.4" fill="#ffffff"/>
 </svg>

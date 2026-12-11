@@ -1,5 +1,5 @@
 /**
- * Lightweight Chinese / English UI localization store & string catalog for CHIMERA.
+ * Lightweight Chinese / English UI localization store & string catalog for Universal Throat.
  * Persists preference in localStorage and supports both React hooks (`useUiLang`)
  * and zero-overhead reads from the 60fps canvas animation loop (`getUiLang`).
  */
@@ -197,8 +197,8 @@ export interface StudioStrings {
 
 const STRINGS: Record<UiLang, StudioStrings> = {
   zh: {
-    brandLead: "声音即代码",
-    brandSub: "仿生声道物理合成",
+    brandLead: "声道物理引擎",
+    brandSub: "第一性原理仿生声道合成",
     pitchCap: "基频 F0",
     body: { male: "男声", female: "女声", child: "童声" },
     live: "发声中",
@@ -274,19 +274,19 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       endRough: ["句尾粗糙度", "短语末尾气声/嘎裂粗糙度比例"],
     },
     doubleClickReset: "双击重置",
-    codeTitle: "声音即代码 · 实时监测",
+    codeTitle: "声道物理引擎 · 实时监测",
     tabScore: "语调谱",
     tabAirway: "声管与声带",
     tabIpa: "音标键盘",
-    codeSubtitle: "myocode.ts · 实时编译声道参数",
+    codeSubtitle: "throat.ts · 实时编译声道物理参数",
     copy: "复制",
     copied: "已复制",
     areaTube: "声道面积管",
     vocalFolds: "声带频闪 (100×)",
     importedProfile: (label) => `已导入物理音色配置：${label}`,
     invalidProfileJson: "无效的 .voice.json 配置文件",
-    cloningFile: (filename, refine, count = 1) =>
-      `正在克隆 ${count > 1 ? `${count} 条音频 (${filename} 等)` : filename}（${refine ? "精修 ~20s" : "快速 ~3s"}）…`,
+    cloningFile: (filename, _refine, count = 1) =>
+      `正在纯物理反演 ${count > 1 ? `${count} 条音频 (${filename} 等)` : filename}（114D 在线闭环 ~40s）…`,
     clonedSummary: (label, dur, elapsed, count = 1) =>
       `已克隆 ${label} · ${count > 1 ? `${count} 条共 ` : ""}${dur}s 音频，耗时 ${elapsed}s`,
     cloneFailed: "音色克隆失败",
@@ -294,7 +294,6 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     micRecording: "正在录音… 请朗读 5–15 秒后点击停止",
     micDenied: "麦克风权限被拒绝",
     removedCustom: "已删除自定义音色",
-    tagline: "纯物理建模语音与声道实验室",
     abOriginal: "▶ 原声 (A)",
     abStopOriginal: "■ 停原声",
     abCloned: "▶ 克隆朗读 (B)",
@@ -304,6 +303,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     tweakBright: "音色明暗",
     tweakBreath: "气声厚薄",
     tweakRate: "语速",
+    tagline: "第一性原理声道物理引擎",
     modes: { speak: "朗读", play: "演奏", sing: "歌唱", beatbox: "口技", bestiary: "生物声道" },
     volumeFull: "音量",
     engineLoad: "引擎负载",
@@ -332,8 +332,8 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     hudShut: "闭",
   },
   en: {
-    brandLead: "CODE AUDIO",
-    brandSub: "biomimetic airway synthesis",
+    brandLead: "VOCAL PHYSICS ENGINE",
+    brandSub: "first-principles FDTD airway",
     pitchCap: "PITCH F0",
     body: { male: "male", female: "female", child: "child" },
     live: "LIVE",
@@ -409,19 +409,19 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       endRough: ["End rough", "Phrase-final roughness ramp over last quarter (%)"],
     },
     doubleClickReset: "double-click to reset",
-    codeTitle: "Code Audio · Live Monitor",
+    codeTitle: "Vocal Physics · Live Monitor",
     tabScore: "Score",
     tabAirway: "Tube & Folds",
     tabIpa: "IPA Pad",
-    codeSubtitle: "myocode.ts · live compiled airway spec",
+    codeSubtitle: "throat.ts · live compiled vocal physics spec",
     copy: "Copy",
     copied: "Copied",
     areaTube: "Area Tube",
     vocalFolds: "Vocal Folds (100×)",
     importedProfile: (label) => `Imported physical profile: ${label}`,
     invalidProfileJson: "Invalid .voice.json file",
-    cloningFile: (filename, refine, count = 1) =>
-      `Cloning ${count > 1 ? `${count} clips (${filename}…)` : filename} (${refine ? "refine ~20s" : "fast ~3s"})…`,
+    cloningFile: (filename, _refine, count = 1) =>
+      `Inverting ${count > 1 ? `${count} clips (${filename}…)` : filename} (114D pure-physical, ~40s)…`,
     clonedSummary: (label, dur, elapsed, count = 1) =>
       `Cloned ${label} · ${count > 1 ? `${count} clips, ` : ""}${dur}s audio in ${elapsed}s`,
     cloneFailed: "Voice cloning failed",
@@ -429,7 +429,6 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     micRecording: "Recording… speak 5–15 s then press Stop",
     micDenied: "Microphone permission denied",
     removedCustom: "Removed custom voice",
-    tagline: "Physical-modeling speech & airway lab",
     abOriginal: "▶ Original (A)",
     abStopOriginal: "■ Stop Ref",
     abCloned: "▶ Cloned (B)",
@@ -439,6 +438,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     tweakBright: "Bright",
     tweakBreath: "Breathy",
     tweakRate: "Rate",
+    tagline: "First-principles vocal physics engine",
     modes: { speak: "Speak", play: "Play", sing: "Sing", beatbox: "Beatbox", bestiary: "Bestiary" },
     volumeFull: "Volume",
     engineLoad: "Engine load",

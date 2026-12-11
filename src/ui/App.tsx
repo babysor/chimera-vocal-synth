@@ -55,7 +55,7 @@ function TopBar() {
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="wordmark">Chimera</span>
+        <span className="wordmark">Universal Throat</span>
         <span className="tagline">{t.tagline}</span>
       </div>
       <Segmented<Mode>
@@ -101,7 +101,7 @@ function TopBar() {
           </span>
         ) : null}
         {!inPlugin && (
-          <a className="plugin-link" href="/plugin/" title="CHIMERA as a CLAP, VST3 and AU plugin for your DAW">
+          <a className="plugin-link" href="/plugin/" title="Universal Throat as a CLAP, VST3 and AU plugin for your DAW">
             {t.pluginLink}
           </a>
         )}

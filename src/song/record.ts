@@ -75,7 +75,7 @@ export class Clip {
         const k = Math.min(W / sw, (H - FOOT) / sh);
         ctx.drawImage(src, (W - sw * k) / 2, (H - FOOT - sh * k) / 2, sw * k, sh * k);
       }
-      label(ctx, "CHIMERA", W / 2, H - FOOT / 2, { size: 30, color: V.blue, weight: "m", ls: 0.34, align: "center" });
+      label(ctx, "UNIVERSAL THROAT", W / 2, H - FOOT / 2, { size: 26, color: V.blue, weight: "m", ls: 0.24, align: "center" });
       this.raf = requestAnimationFrame(draw);
     };
     draw();

@@ -1,8 +1,8 @@
 /**
- * MYOCODE // CODE AUDIO (声音即代码)
+ * UNIVERSAL THROAT // VOCAL PHYSICS ENGINE
  * Precision bio-acoustic speech studio fusing @crzytooth dark-room CT anatomy with
  * live oscilloscope, 14-segment acoustic VU meter, custom hairline glowing-ring controls,
- * and a syntax-highlighted live `myocode.ts` Code Audio terminal.
+ * and a syntax-highlighted live `throat.ts` Vocal Physics terminal.
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import "./speakStudio.css";
@@ -230,7 +230,6 @@ export function SpeakStudio() {
   const [customVoices, setCustomVoices] = useState<readonly VoicePresetItem[]>(() => getCustomVoicePresets());
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneBusy, setCloneBusy] = useState(false);
-  const [cloneMode, setCloneMode] = useState<"fast" | "refine">("fast");
   const [cloneSex, setCloneSex] = useState<"auto" | "female" | "male">("auto");
   const [cloneStatus, setCloneStatus] = useState<string>("");
   const [cloneMeta, setCloneMeta] = useState<{ id: string; durationSec: number; elapsedSec: number } | null>(null);
@@ -315,7 +314,7 @@ export function SpeakStudio() {
 
   const plainCode = useMemo(() => {
     return [
-      `// MYOCODE · Code Audio Model (声音即代码)`,
+      `// UNIVERSAL THROAT · Vocal Physics Engine`,
       `const voice = airway({ body: "${bodyKey}", profile: "${profileTag}", f0: ${Math.round(f0)}, rate: ${rate.toFixed(2)} });`,
       `voice.glottis({ chink: ${tuning.chinkScale.toFixed(2)}, oqOffset: ${tuning.oqOffset >= 0 ? "+" : ""}${tuning.oqOffset.toFixed(2)}, pToF0: ${tuning.f0PerCm.toFixed(2)}, sheen: ${tuning.sheenScale.toFixed(2)} });`,
       `voice.tract({ zeta: ${tuning.articZeta.toFixed(2)}, lipRad: ${tuning.lipRad.toFixed(2)}, wallDamp: ${tuning.wallDamping.toFixed(2)}, turb: ${tuning.turbScale.toFixed(2)} });`,
@@ -415,9 +414,9 @@ export function SpeakStudio() {
     setRefAudio({ url: previewUrl, name: audioClips[0].filename });
 
     setCloneBusy(true);
-    setCloneStatus(t.cloningFile(audioClips[0].filename, cloneMode === "refine", audioClips.length));
+    setCloneStatus(t.cloningFile(audioClips[0].filename, true, audioClips.length));
     try {
-      const res = await cloneVoiceFromClips(audioClips, { filename: audioClips[0].filename, mode: cloneMode, sex: cloneSex });
+      const res = await cloneVoiceFromClips(audioClips, { filename: audioClips[0].filename, mode: "refine", sex: cloneSex });
       const saved = addCustomVoicePreset(res.preset);
       pickVoicePreset(saved.id);
       setCloneMeta({ id: saved.id, durationSec: res.durationSec, elapsedSec: res.elapsedSec });
@@ -826,16 +825,6 @@ export function SpeakStudio() {
                     </button>
                     <select
                       className="st-select st-clone-sel"
-                      aria-label="Clone speed mode"
-                      value={cloneMode}
-                      disabled={cloneBusy}
-                      onChange={(e) => setCloneMode(e.target.value as "fast" | "refine")}
-                    >
-                      <option value="fast">{t.modeFast}</option>
-                      <option value="refine">{t.modeRefine}</option>
-                    </select>
-                    <select
-                      className="st-select st-clone-sel"
                       aria-label="Speaker sex hint"
                       value={cloneSex}
                       disabled={cloneBusy}
@@ -1179,13 +1168,13 @@ export function SpeakStudio() {
             </div>
           </section>
 
-          {/* 3. Live `myocode.ts` Code Audio Terminal & Diagnostics Deck */}
-          <section className="st-card st-frame st-monitor" aria-label="Live code audio and diagnostics">
+          {/* 3. Live `throat.ts` Vocal Physics Spec Terminal & Diagnostics Deck */}
+          <section className="st-card st-frame st-monitor" aria-label="Live vocal physics spec and diagnostics">
             <div className="st-card-head">
               <span className="st-card-title violet">{t.codeTitle}</span>
               <div className="st-pills">
                 <button className={`st-pill violet${monitor === "code" ? " on" : ""}`} onClick={() => setMonitor("code")}>
-                  myocode.ts
+                  throat.ts
                 </button>
                 <button className={`st-pill${monitor === "score" ? " on" : ""}`} onClick={() => setMonitor("score")}>
                   {t.tabScore}
@@ -1214,10 +1203,10 @@ export function SpeakStudio() {
                       {copied ? t.copied : t.copy}
                     </button>
                   </div>
-                  <div className="st-code-lines" role="region" aria-label="Live MYOCODE audio code">
+                  <div className="st-code-lines" role="region" aria-label="Live Universal Throat vocal physics spec">
                     <div className="st-code-line">
                       <span className="st-ln">01</span>
-                      <span className="tok-cm">{"// MYOCODE · Code Audio Model (声音即代码)"}</span>
+                      <span className="tok-cm">{"// UNIVERSAL THROAT · Vocal Physics Engine"}</span>
                     </div>
                     <div className="st-code-line">
                       <span className="st-ln">02</span>
