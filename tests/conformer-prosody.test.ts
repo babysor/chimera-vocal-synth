@@ -27,6 +27,9 @@ describe("pure-Rust CHCF0002 C256 neural prosody & phrasing in WASM", () => {
 
     g2p.setProsodyBytes(CHCF);
     expect(g2p.prosodyLoaded).toBe(true);
+    expect(g2p.cavityBytes).not.toBeNull();
+    expect(g2p.cavityBytes!.length).toBeGreaterThan(200_000);
+    expect(new TextDecoder().decode(g2p.cavityBytes!.slice(0, 8))).toBe("CHCV0001");
 
     const t0 = performance.now();
     const neuralPlan = planPhrases(phrases, opts);

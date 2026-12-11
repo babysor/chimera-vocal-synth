@@ -271,6 +271,28 @@ pub unsafe extern "C" fn engine_set_spoken_english(h: *mut Handle, on: u32) {
     handle!(h).engine.set_spoken_english(on != 0);
 }
 
+/// Load or clear spoken-English `CHCV0001` causal WOLA acoustic cavity weights.
+/// Pass `ptr = null` or `len = 0` to clear. Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_weights(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
 /// Spoken-English live tuning overrides in the value area (NaN: unchanged):
 /// chinkScale, oqOffset, f0PerCm, effortSharp, sheenScale, phraseRough, articZeta, lipRad, wallDamping, turbScale, nasalOpen.
 ///

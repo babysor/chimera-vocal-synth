@@ -206,9 +206,9 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(male.chinkScale).toBe(0);
     expect(male.oqOffset).toBe(-0.10);
     expect(female.oqOffset).toBe(-0.08);
-    expect(male.articZeta).toBe(1.15);
+    expect(male.articZeta).toBe(1.10);
     expect(male.lipRad).toBe(1.35);
-    expect(male.f0PerCm).toBe(0.65);
+    expect(male.f0PerCm).toBe(0.525);
     useSpeech.getState().syncBodyOq({ female: 1, child: 0 });
     expect(useSpeech.getState().tuning.oqOffset).toBe(-0.08);
     useSpeech.getState().syncBodyOq({ female: 0, child: 0 });
@@ -624,7 +624,7 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
       const s = await import("../src/ui/speech.ts");
       return { applyEmotion: e.applyEmotion, READING_RATE_CHECK: s.READING_RATE };
     })();
-    expect(READING_RATE_CHECK).toBe(0.91);
+    expect(READING_RATE_CHECK).toBe(1.02);
     const neut = applyEmotion(undefined, "neutral", true);
     expect(neut.pressure).toBeUndefined();
     const happy = applyEmotion(undefined, "happy", true);

@@ -10,7 +10,8 @@ use chimera::creatures::voice::CreatureVoice;
 use chimera::math;
 use chimera::phonetics::beatbox::{self, BeatStep};
 use chimera::phonetics::conformer::{
-    ConformerModel, ExternalProsodyOverride, ProsodyConfig, apply_external_override, sample_plan_f0_frames,
+    ConformerModel, EmotionProsodyConfig, ExternalProsodyOverride, ProsodyConfig,
+    apply_emotion_prosody, apply_external_override, sample_plan_f0_frames,
 };
 use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
@@ -188,6 +189,10 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.en_prosody = None;
             Ok(json!(true))
         }
+        "enCavityLen" => {
+            let n = st.en_prosody.as_ref().and_then(|m| m.cavity()).map(|c| c.as_bytes().len()).unwrap_or(0);
+            Ok(json!(n))
+        }
         // Pure-Rust CHCF0002 zero-auto-cut neural phrasing (returns null if HeadPause isn't loaded)
         "enRephraseRaw" => {
             let Some(ref model) = st.en_prosody else { return Ok(json!(null)); };
@@ -269,6 +274,22 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             let ov: ExternalProsodyOverride = arg(req, "override")?;
             let mut plan = planner::plan_phrases(&phrases, &options);
             apply_external_override(&mut plan, &ov);
+            if let Some(emo_s) = arg::<Option<String>>(req, "emotion")? {
+                if let Some(ep) = Emotion::parse(&emo_s).and_then(EmotionProsodyConfig::for_emotion) {
+                    let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
+                    let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
+                    let full_phrases: Vec<Phrase> = phrases
+                        .iter()
+                        .map(|p| Phrase {
+                            segments: p.segments.clone(),
+                            intonation: p.intonation.unwrap_or(chimera::phonetics::Intonation::Statement),
+                            pause: p.pause.unwrap_or(0.3),
+                            words: Vec::new(),
+                        })
+                        .collect();
+                    apply_emotion_prosody(&mut plan, &full_phrases, base_f0, &ep);
+                }
+            }
             to_json(&plan)
         }
         "planPhrases" => {
@@ -323,6 +344,22 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                         }
                     }
                     model.apply_english_prosody(&full_phrases, &mut plan, is_female, base_f0, false, &cfg);
+                }
+            }
+            if let Some(emo_s) = arg::<Option<String>>(req, "emotion")? {
+                if let Some(ep) = Emotion::parse(&emo_s).and_then(EmotionProsodyConfig::for_emotion) {
+                    let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
+                    let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
+                    let full_phrases: Vec<Phrase> = phrases
+                        .iter()
+                        .map(|p| Phrase {
+                            segments: p.segments.clone(),
+                            intonation: p.intonation.unwrap_or(chimera::phonetics::Intonation::Statement),
+                            pause: p.pause.unwrap_or(0.3),
+                            words: Vec::new(),
+                        })
+                        .collect();
+                    apply_emotion_prosody(&mut plan, &full_phrases, base_f0, &ep);
                 }
             }
             to_json(&plan)

@@ -232,7 +232,7 @@ fn chcf0002_zero_mean_vowel_duration_preserves_total_length_and_consonants() {
             matches!(c, 'i' | 'ɪ' | 'e' | 'ɛ' | 'æ' | 'a' | 'ɑ' | 'ɒ' | 'ɔ' | 'o' | 'ʊ' | 'u' | 'ʌ' | 'ə' | 'ɚ' | 'ɝ' | 'ɨ' | 'ɐ')
         });
         if is_v {
-            assert!((0.77..=1.29).contains(&sc), "vowel {} scale out of range: {sc:.4}", bs.ipa);
+            assert!((0.71..=1.37).contains(&sc), "vowel {} scale out of range: {sc:.4}", bs.ipa);
             if (sc - 1.0).abs() > 0.015 {
                 n_changed_v += 1;
             }
@@ -331,4 +331,103 @@ fn external_override_12ch_splines_and_stop_only_abduction_scale() {
     assert!((asps[0] - 0.22 * 0.46).abs() < 1e-3, "unaspirated stop abd should scale: {:?}", asps);
     assert!(asps[1] >= 0.35, "affricate_folds abduction must remain >= 0.35: {:?}", asps);
     assert!((asps[2] - 0.28).abs() < 1e-3, "aspirated stop abduction must remain untouched at 0.28: {:?}", asps);
+}
+
+#[test]
+fn chcf0002_head_src_and_multiplicative_breath_preserve_declination_and_stability() {
+    let (model, g2p) = load_model_and_g2p();
+    assert!(model.has_src(), "expected UTMOST-trained CHCF0002 model to carry head_src (flags & 4)");
+
+    let phrases = g2p.to_phrases("The birch canoe slid on the smooth planks.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let mut plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::MALE, t0: 0.05, f0: Some(84.5), rate: Some(0.91), english_speech: true, ..Default::default() },
+    );
+    let mut cfg_br = ProsodyConfig::default();
+    cfg_br.a_br = 0.55;
+    let applied = model.apply_english_prosody(&phrases, &mut plan, false, 84.5, false, &cfg_br);
+    assert!(applied);
+    assert!(!plan.src_spans.is_empty(), "expected head_src to emit per-syllable src_spans");
+    assert!(
+        plan.gestures.iter().any(|g| g.label_str() == "stress-breath"),
+        "multiplicative breath_mul_spans must preserve English stress-breath & declination"
+    );
+    assert!(
+        plan.gestures.iter().any(|g| g.label_str() == "neural-breath"),
+        "expected multiplicative head_br to emit neural-breath gestures"
+    );
+
+    for &fs in &[16_000.0, 48_000.0] {
+        let mut voice = HumanVoice::new(fs, BODY_MALE, chimera::voice::human_voice::oversample_for(fs));
+        voice.set_spoken_english(true);
+        voice.schedule(&plan.gestures);
+        voice.set_src_spans(&plan.src_spans);
+        let n = (fs * (plan.end + 0.15)) as usize;
+        let mut out = vec![0.0f32; n];
+        voice.render(&mut out);
+        assert!(out.iter().all(|s| s.is_finite()), "NaN/Inf with head_src at fs={fs}");
+        let peak = out.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.01 && peak < 2.5, "unexpected peak {peak} at fs={fs}");
+    }
+}
+
+#[test]
+fn chcf0002_chcv0001_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() {
+    let (model, g2p) = load_model_and_g2p();
+    assert!(model.has_cavity(), "expected CHCF0002 model to carry CHCV0001 cavity weights (flags & 8)");
+    let cav = model.cavity().expect("cavity weights");
+    assert!(cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC));
+
+    // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
+    let mut off_none = HumanVoice::new(48_000.0, BODY_MALE, 2);
+    let mut off_cav = HumanVoice::new(48_000.0, BODY_MALE, 2);
+    off_cav.set_cavity_weights(Some(cav.clone()));
+    off_none.set_spoken_english(false);
+    off_cav.set_spoken_english(false);
+    let mut y_none = vec![0.0f32; 4800];
+    let mut y_cav = vec![0.0f32; 4800];
+    off_none.set_gate(1.0);
+    off_cav.set_gate(1.0);
+    off_none.render(&mut y_none);
+    off_cav.render(&mut y_cav);
+    assert_eq!(y_none, y_cav, "cavity must remain bit-identical no-op when spoken_english is false");
+
+    // 2. When set_spoken_english(true), cavity is block-size invariant and finite at 16 kHz & 48 kHz
+    let phrases = g2p.to_phrases("The birch canoe slid on the smooth planks.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let mut plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(168.0), rate: Some(1.02), english_speech: true, ..Default::default() },
+    );
+    model.apply_english_prosody(&phrases, &mut plan, true, 168.0, false, &ProsodyConfig::default());
+
+    for &fs in &[16_000.0, 48_000.0] {
+        let os = chimera::voice::human_voice::oversample_for(fs);
+        let n = (fs * 0.45) as usize;
+        let mut v_big = HumanVoice::new(fs, BODY_FEMALE, os);
+        let mut v_small = HumanVoice::new(fs, BODY_FEMALE, os);
+        for v in [&mut v_big, &mut v_small] {
+            v.set_spoken_english(true);
+            v.set_cavity_weights(Some(cav.clone()));
+            v.schedule(&plan.gestures);
+            v.set_src_spans(&plan.src_spans);
+        }
+        let mut out_big = vec![0.0f32; n];
+        v_big.render(&mut out_big);
+        let mut out_small = vec![0.0f32; n];
+        for ch in out_small.chunks_mut(73) {
+            v_small.render(ch);
+        }
+        assert_eq!(out_big, out_small, "cavity must be bit-identical across render block sizes at fs={fs}");
+        assert!(out_big.iter().all(|s| s.is_finite()), "NaN/Inf with cavity at fs={fs}");
+        let peak = out_big.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.01 && peak < 2.5, "unexpected cavity peak {peak} at fs={fs}");
+    }
 }

@@ -13,7 +13,7 @@ import { wordSpans, type WordSpan } from "./words.ts";
 import { profilePlanExtras, voicePresetById } from "./voicePresets.ts";
 
 /** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
-export const READING_RATE = 0.91;
+export const READING_RATE = 1.02;
 
 export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
@@ -28,11 +28,11 @@ export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
   return {
     chinkScale: 0.0,
     oqOffset: male ? -0.10 : -0.08,
-    f0PerCm: 0.65,
+    f0PerCm: 0.525,
     effortSharp: 0.4,
     sheenScale: 1.0,
     phraseRough: 0.15,
-    articZeta: 1.15,
+    articZeta: 1.10,
     lipRad: 1.35,
     wallDamping: 1.0,
     turbScale: 1.0,
@@ -264,6 +264,9 @@ export function speakPhrases(
     activeBodyOverride = null;
   }
   engine.setSpokenEnglish(useSpokenVoice);
+  if (useSpokenVoice && g2p.cavityBytes) {
+    engine.setCavityWeights?.(g2p.cavityBytes);
+  }
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
@@ -281,7 +284,7 @@ export function speakPhrases(
     engine.clearVoiceProfile?.();
   }
   const readingDefaults = applyWordTuning
-    ? { f0Decl: 0.195, vowelDurScale: 0.99, breathDyn: 0.06, breathSpan: 1.02 }
+    ? { f0Decl: 0.20932, vowelDurScale: 0.99, breathDyn: 0.05598, breathSpan: 1.09243 }
     : {};
   const profileExtras = applyWordTuning && activeProfile ? profilePlanExtras(activeProfile) : {};
   const effRate = applyWordTuning && o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined

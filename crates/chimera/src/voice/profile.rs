@@ -402,7 +402,7 @@ impl VoiceProfile {
         let tens0 = out.tension.unwrap_or(if is_female { 0.45 } else { 0.43 });
         let bri0 = out.brightness.unwrap_or(if is_female { 0.21 } else { 0.24 });
         let epi0 = out.epilarynx.unwrap_or(if is_female { 0.72 } else { 0.86 });
-        let f0_gain0 = out.f0_gain.unwrap_or(1.237);
+        let f0_gain0 = out.f0_gain.unwrap_or(1.0);
         let rate0 = out.rate.unwrap_or(1.0);
         let base_f0 = out.f0_hz.unwrap_or(if is_female { 168.0 } else { 84.5 });
 

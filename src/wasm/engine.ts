@@ -80,6 +80,7 @@ export class EnglishG2P {
   private isNeuralG2pLoaded = false;
   private prosodyLoading: Promise<void> | null = null;
   private isProsodyLoaded = false;
+  private _cavityBytes: Uint8Array | null = null;
 
   get loaded(): boolean {
     return this.isLoaded;
@@ -87,6 +88,10 @@ export class EnglishG2P {
 
   get prosodyLoaded(): boolean {
     return this.isProsodyLoaded;
+  }
+
+  get cavityBytes(): Uint8Array | null {
+    return this._cavityBytes;
   }
 
   /** Load the gzipped dictionary ("word\tPHONES" lines) and, if hosted alongside it, the pure-Rust
@@ -147,11 +152,14 @@ export class EnglishG2P {
   setProsodyBytes(bytes: Uint8Array): void {
     call("enProsodyLoad", { b64: bytesToB64(bytes) });
     this.isProsodyLoaded = true;
+    const cavLen = call<number>("enCavityLen");
+    this._cavityBytes = cavLen > 0 && cavLen <= bytes.length ? bytes.slice(bytes.length - cavLen) : null;
   }
 
   clearProsody(): void {
     call("enProsodyClear");
     this.isProsodyLoaded = false;
+    this._cavityBytes = null;
     this.prosodyLoading = null;
   }
 
