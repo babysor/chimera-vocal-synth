@@ -8,7 +8,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import "./speakStudio.css";
 import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
-import { presetOf, PRESETS, speakingF0 } from "./body.ts";
+import { presetOf, PRESETS } from "./body.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 import {
   CLONED_VOICE_PRESETS,
@@ -17,6 +17,7 @@ import {
   addCustomVoicePreset,
   applyVoiceTweaks,
   cloneVoiceFromClips,
+  defaultEnglishPresetId,
   defaultMandarinPresetId,
   formatCloneDiagnostics,
   getCustomVoicePresets,
@@ -272,6 +273,9 @@ export function SpeakStudio() {
   useEffect(() => {
     preloadEnglishDict();
     edit({ text: EXAMPLES.en[0], ipa: false, lang: "en", rate: READING_RATE });
+    if (voicePresetId === "default" || !voicePresetById(voicePresetId)) {
+      pickVoicePreset(defaultEnglishPresetId(body));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -328,18 +332,10 @@ export function SpeakStudio() {
   }, [bodyKey, profileTag, f0, rate, tuning, accent, phraseTaper, text, ipa, lang]);
 
   const pickVoicePreset = (id: string) => {
-    if (id === "default") {
-      setVoicePreset("default");
-      setSource({ f0: speakingF0(body) });
-      setPlanner({ accent: baseAccent });
-      edit({ rate: READING_RATE });
-      setTweaks({ ...DEFAULT_VOICE_TWEAKS });
-      return;
-    }
     const preset = voicePresetById(id);
     if (!preset) return;
-    setBody(presetBodyMix(preset));
     setVoicePreset(preset.id);
+    setBody(presetBodyMix(preset));
     setSource({ f0: preset.f0Hz });
     setPlanner({ accent: preset.accent });
     if (typeof preset.rate === "number" && Number.isFinite(preset.rate)) {
@@ -496,7 +492,7 @@ export function SpeakStudio() {
   const deleteActiveCustom = () => {
     if (!activeCustomPreset) return;
     removeCustomVoicePreset(activeCustomPreset.id);
-    pickVoicePreset("default");
+    pickVoicePreset(lang === "zh" ? defaultMandarinPresetId(body) : defaultEnglishPresetId(body));
     setCloneStatus(t.removedCustom);
   };
 
@@ -525,19 +521,12 @@ export function SpeakStudio() {
       if (voicePresetId === "default" || isEnglishClonePreset(voicePresetId)) {
         pickVoicePreset(defaultMandarinPresetId(body));
       }
-    } else if (isMandarinVoicePreset(voicePresetId)) {
-      pickVoicePreset("default");
+    } else if (voicePresetId === "default" || isMandarinVoicePreset(voicePresetId)) {
+      pickVoicePreset(defaultEnglishPresetId(body));
     }
   };
 
   const pickBody = (b: BodyName) => {
-    if (lang === "zh" && (b === "male" || b === "female") && (voicePresetId === "default" || isMandarinVoicePreset(voicePresetId))) {
-      pickVoicePreset(b === "female" ? "zh_qinghe" : "zh_chenye");
-      return;
-    }
-    if (b === "child" && isMandarinVoicePreset(voicePresetId)) {
-      setVoicePreset("default");
-    }
     setBody(PRESETS[b]);
   };
 
@@ -735,10 +724,9 @@ export function SpeakStudio() {
                 <select
                   className="st-select"
                   aria-label="Voice preset"
-                  value={voicePresetId}
+                  value={voicePresetById(voicePresetId) ? voicePresetId : (lang === "zh" ? defaultMandarinPresetId(body) : defaultEnglishPresetId(body))}
                   onChange={(e) => pickVoicePreset(e.target.value)}
                 >
-                  <option value="default">{t.voiceDefault}</option>
                   {customVoices.length > 0 && (
                     <optgroup label={t.customClonedGroup}>
                       {customVoices.map((p) => (
@@ -940,6 +928,7 @@ export function SpeakStudio() {
                           className="st-clone-tweak-reset"
                           onClick={() => {
                             applyLiveTweaks({ ...DEFAULT_VOICE_TWEAKS });
+                            setBody(presetBodyMix(activePresetItem));
                             edit({ rate: activePresetItem.rate ?? READING_RATE });
                           }}
                         >

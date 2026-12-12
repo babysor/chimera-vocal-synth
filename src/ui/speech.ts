@@ -117,10 +117,11 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   },
   setSpokenProfile: (on, body = { female: 0, child: 0 }) => {
     const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
+    const pid = get().voicePresetId;
+    const preset = pid !== "default" ? voicePresetById(pid) : undefined;
     set({
       spokenProfile: on,
-      voicePresetId: "default",
-  emotion: "neutral",
+      emotion: "neutral",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
@@ -130,6 +131,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
     engine.setSpeechTuning?.(next);
+    if (preset) engine.setVoiceProfile?.(preset.profile);
   },
   setVoicePreset: (id) => {
     set({ voicePresetId: id });
@@ -157,9 +159,10 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   resetTuning: (body) => {
     const on = get().spokenProfile;
     const next = on ? spokenDefaultsFor(body) : { ...LEGACY_TUNING };
+    const pid = get().voicePresetId;
+    const preset = pid !== "default" ? voicePresetById(pid) : undefined;
     set({
-      voicePresetId: "default",
-  emotion: "neutral",
+      emotion: "neutral",
       tuning: next,
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
@@ -169,6 +172,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
     engine.setSpeechTuning?.(next);
+    if (preset) engine.setVoiceProfile?.(preset.profile);
   },
   setCursor: (i) => {
     set({ cursor: i });
@@ -276,7 +280,7 @@ export function speakPhrases(
   const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
   const activeProfile =
     applyWordTuning && o.emotion && o.emotion !== "neutral"
-      ? applyEmotion(baseProfile as VoiceProfile | undefined, o.emotion, female)
+      ? applyEmotion(baseProfile ? ({ ...baseProfile, f0Hz: o.f0 } as VoiceProfile) : undefined, o.emotion, female)
       : baseProfile;
   if (activeProfile) {
     if (o.profilePatch || (o.emotion && o.emotion !== "neutral")) engine.clearVoiceProfile?.();
@@ -394,7 +398,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
         // Fallback when local CHCF weights are unavailable: local GPU G384 server (/api/prosody-g384)
         const activeProfile =
           o.emotion && o.emotion !== "neutral"
-            ? applyEmotion(preset?.profile, o.emotion, female)
+            ? applyEmotion(preset?.profile ? { ...preset.profile, f0Hz: o.f0 } : undefined, o.emotion, female)
             : preset?.profile;
         const profileExtras = activeProfile ? profilePlanExtras(activeProfile) : {};
         const effRate = o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined ? o.rate * activeProfile.rate : o.rate;

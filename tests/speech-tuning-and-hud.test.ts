@@ -12,8 +12,14 @@ import { initChimera } from "../src/wasm/chimera.ts";
 mock.module("../src/audio/AudioEngine.ts", () => ({
   engine: {
     onPlanned: () => () => undefined,
+    onStatus: () => () => undefined,
+    onRebuilt: () => () => undefined,
     voiceClock: () => 0,
     schedule: () => 1,
+    stopSpeech: () => undefined,
+    setBody: () => undefined,
+    setSource: () => undefined,
+    gate: () => undefined,
     setSpokenEnglish: () => undefined,
     setSpeechTuning: () => undefined,
   },
@@ -634,5 +640,82 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(sad.rate!).toBeLessThan(0.85);
     expect(sad.epilarynx!).toBeLessThan(0.65);
     expect(() => applyEmotion(undefined, "bogus" as any, false)).toThrow();
+  });
+
+  test("BodyPad triangle morphs any voice preset without resetting it to default and GUI removes default option", async () => {
+    await initChimera(bytes);
+    const { readFileSync } = await import("node:fs");
+    const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
+    expect(studioSrc).not.toContain('<option value="default">');
+
+    const { useStore } = await import("../src/ui/store.ts");
+    const { useSpeech } = await import("../src/ui/speech.ts");
+    const { engine } = await import("../src/audio/AudioEngine.ts");
+    const {
+      CLONED_VOICE_PRESETS,
+      MANDARIN_VOICE_PRESETS,
+      defaultEnglishPresetId,
+      morphedPresetF0,
+      presetBodyMix,
+    } = await import("../src/ui/voicePresets.ts");
+
+    expect(defaultEnglishPresetId({ female: 1, child: 0 })).toBe("fa");
+    expect(defaultEnglishPresetId({ female: 0, child: 0 })).toBe("mf");
+
+    const origSetBody = engine.setBody;
+    const origSetSpoken = engine.setSpokenEnglish;
+    const origSetProf = engine.setVoiceProfile;
+    const origClearProf = engine.clearVoiceProfile;
+    const origSetSource = engine.setSource;
+    const origSetTuning = engine.setSpeechTuning;
+
+    const prevPresetId = useSpeech.getState().voicePresetId;
+    const prevBody = useStore.getState().body;
+    const prevMode = useStore.getState().mode;
+
+    let appliedProfile: unknown = null;
+    (engine as any).setBody = () => {};
+    (engine as any).setSpokenEnglish = () => {};
+    (engine as any).setVoiceProfile = (p: unknown) => { appliedProfile = p; };
+    (engine as any).clearVoiceProfile = () => { appliedProfile = null; };
+    (engine as any).setSource = () => {};
+    (engine as any).setSpeechTuning = () => {};
+
+    try {
+      useStore.setState({ mode: "speak" });
+      for (const preset of [CLONED_VOICE_PRESETS[4], MANDARIN_VOICE_PRESETS[0]]) {
+        useSpeech.getState().setVoicePreset(preset.id);
+        const nativeBody = presetBodyMix(preset);
+        expect(morphedPresetF0(preset, nativeBody)).toBeCloseTo(preset.f0Hz, 1);
+
+        // Dragging triangle to child corner preserves active preset & raises pitch smoothly
+        appliedProfile = null;
+        useStore.getState().setBody({ female: 0.5, child: 1.0 });
+        expect(useSpeech.getState().voicePresetId).toBe(preset.id);
+        expect(appliedProfile).toBe(preset.profile);
+        expect(useStore.getState().source.f0).toBeGreaterThan(preset.f0Hz);
+
+        // Dragging triangle to male corner preserves active preset & lowers pitch smoothly
+        appliedProfile = null;
+        useStore.getState().setBody({ female: 0.0, child: 0.0 });
+        expect(useSpeech.getState().voicePresetId).toBe(preset.id);
+        expect(appliedProfile).toBe(preset.profile);
+        expect(useStore.getState().source.f0).toBeLessThan(preset.f0Hz);
+
+        // resetTuning & setSpokenProfile keep the active preset intact
+        useSpeech.getState().resetTuning({ female: 0.0, child: 0.0 });
+        expect(useSpeech.getState().voicePresetId).toBe(preset.id);
+        expect(appliedProfile).toBe(preset.profile);
+      }
+    } finally {
+      useSpeech.getState().setVoicePreset(prevPresetId);
+      useStore.setState({ body: prevBody, mode: prevMode });
+      (engine as any).setBody = origSetBody;
+      (engine as any).setSpokenEnglish = origSetSpoken;
+      (engine as any).setVoiceProfile = origSetProf;
+      (engine as any).clearVoiceProfile = origClearProf;
+      (engine as any).setSource = origSetSource;
+      (engine as any).setSpeechTuning = origSetTuning;
+    }
   });
 });

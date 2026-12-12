@@ -10,7 +10,7 @@
  */
 import type { BodyMix, VoiceProfile, VowelAffine } from "../wasm/types.ts";
 import type { BodyName } from "../worklet/protocol.ts";
-import { nearestBody, PRESETS } from "./body.ts";
+import { nearestBody, PRESETS, speakingF0 } from "./body.ts";
 
 export interface CloneDiagnostics {
   sex?: "male" | "female";
@@ -498,6 +498,17 @@ export function isEnglishClonePreset(id: string): boolean {
 
 export function defaultMandarinPresetId(body: BodyMix): string {
   return body.female >= 0.5 ? "zh_qinghe" : "zh_chenye";
+}
+
+export function defaultEnglishPresetId(body: BodyMix): string {
+  return body.female >= 0.5 ? "fa" : "mf";
+}
+
+/** Scale a preset's nominal pitch smoothly as the user moves its body across the M/F/Child triangle. */
+export function morphedPresetF0(preset: VoicePresetItem, body: BodyMix): number {
+  const baseF0 = speakingF0(presetBodyMix(preset));
+  const ratio = baseF0 > 0 ? speakingF0(body) / baseF0 : 1;
+  return Math.round(clamp(preset.f0Hz * ratio, 60, 340) * 10) / 10;
 }
 
 const CUSTOM_STORAGE_KEY = "chimera:custom-voices:v1";
