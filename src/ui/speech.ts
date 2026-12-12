@@ -264,9 +264,7 @@ export function speakPhrases(
     activeBodyOverride = null;
   }
   engine.setSpokenEnglish(useSpokenVoice);
-  if (useSpokenVoice && g2p.cavityBytes) {
-    engine.setCavityWeights?.(g2p.cavityBytes);
-  }
+  engine.setCavityWeights?.(applyWordTuning ? g2p.cavityBytes : null);
   engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
@@ -392,10 +390,10 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           accent: st.accent,
           overlap: st.overlap,
           phraseTaper: st.phraseTaper,
-          f0Decl: 0.195,
+          f0Decl: 0.20932,
           vowelDurScale: 0.99,
-          breathDyn: 0.06,
-          breathSpan: 1.02,
+          breathDyn: 0.05598,
+          breathSpan: 1.09243,
           ...profileExtras,
           ...(o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
           t0: 0,
