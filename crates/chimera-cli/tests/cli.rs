@@ -522,3 +522,109 @@ fn render_notes_tele_records_the_live_telemetry_without_changing_the_sound() {
     let a_lip = artic["frames"][96][lip].as_f64().unwrap(); // 0.96 s = 60 tele hops
     assert!((at(60, 11 + lip) as f64 - a_lip).abs() < 1e-3, "lipAp {} vs {a_lip}", at(60, 11 + lip));
 }
+
+#[test]
+fn render_daemon_skips_english_cavity_for_non_english_and_supports_float_wav() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let conformer = concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/data/prosody-en.chcf.gz");
+    let out_dir = tmp("daemon-cavity-gate");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chimera"))
+        .args(["render", "daemon", "--jobs", "1", "--fs", "24000", "--conformer", conformer])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn chimera render daemon");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ready\":true"), "daemon ready: {line}");
+
+    let mut rpc = |payload: &serde_json::Value| -> serde_json::Value {
+        writeln!(stdin, "{payload}").unwrap();
+        stdin.flush().unwrap();
+        let mut resp = String::new();
+        reader.read_line(&mut resp).unwrap();
+        serde_json::from_str(&resp).unwrap_or_else(|e| panic!("bad json {resp:?}: {e}"))
+    };
+
+    // Plan one non-English utterance (e.g. Mandarin/Japanese with spoken_voice=true, english_speech=false)
+    // and one English utterance (english_speech=true).
+    let plan_resp = rpc(&serde_json::json!({
+        "cmd": "plan",
+        "plans": [
+            {
+                "id": "non_en",
+                "text": "ni hao",
+                "body": {"female": 1.0, "child": 0.0},
+                "f0_hz": 168.0,
+                "rate": 1.0,
+                "english_speech": false,
+                "spoken_voice": true,
+                "phrases": [{
+                    "segments": [
+                        {"ipa": "n", "dur": 0.06},
+                        {"ipa": "i", "dur": 0.14, "stress": 1, "wordEnd": true},
+                        {"ipa": "h", "dur": 0.07},
+                        {"ipa": "aʊ̠", "dur": 0.18, "stress": 1, "wordEnd": true}
+                    ],
+                    "intonation": "statement",
+                    "pause": 0.12,
+                    "words": ["你", "好"]
+                }]
+            },
+            {
+                "id": "en",
+                "text": "Hello world.",
+                "body": {"female": 0.0, "child": 0.0}
+            }
+        ]
+    }));
+    assert_eq!(plan_resp["ok"], true, "{plan_resp}");
+
+    // Render both with default cavity flag and with disable_cavity=true, plus float WAV on non_en.
+    for (stem, plan_id, disable_cavity, float_wav) in [
+        ("non_en_default", "non_en", false, false),
+        ("non_en_nocav", "non_en", true, false),
+        ("non_en_float", "non_en", false, true),
+        ("en_default", "en", false, false),
+        ("en_nocav", "en", true, false),
+    ] {
+        let r = rpc(&serde_json::json!({
+            "cmd": "render",
+            "out_dir": out_dir,
+            "disable_cavity": disable_cavity,
+            "float": float_wav,
+            "jobs": [{"stem": stem, "plan_id": plan_id}]
+        }));
+        assert_eq!(r["ok"], true, "{stem}: {r}");
+    }
+
+    let q = rpc(&serde_json::json!({"cmd": "quit"}));
+    assert_eq!(q["ok"], true, "{q}");
+    let status = child.wait().unwrap();
+    assert!(status.success(), "daemon exit: {status}");
+
+    // Non-English must ignore English CHCV0002 cavity weights and match disable_cavity=true bit-for-bit.
+    let non_en_def = std::fs::read(format!("{out_dir}/non_en_default.wav")).unwrap();
+    let non_en_nocav = std::fs::read(format!("{out_dir}/non_en_nocav.wav")).unwrap();
+    assert_eq!(non_en_def, non_en_nocav, "English CHCV0002 cavity leaked into non-English render");
+
+    // English must still apply CHCV0002 cavity weights by default.
+    let en_def = std::fs::read(format!("{out_dir}/en_default.wav")).unwrap();
+    let en_nocav = std::fs::read(format!("{out_dir}/en_nocav.wav")).unwrap();
+    assert_ne!(en_def, en_nocav, "English render unexpectedly skipped CHCV0002 cavity");
+
+    // float=true writes an IEEE float WAV (format tag 3, 32-bit).
+    let fwav = std::fs::read(format!("{out_dir}/non_en_float.wav")).unwrap();
+    let fmt_tag = u16::from_le_bytes([fwav[20], fwav[21]]);
+    let bits = u16::from_le_bytes([fwav[34], fwav[35]]);
+    assert_eq!((fmt_tag, bits), (3, 32), "expected 32-bit IEEE float WAV");
+}

@@ -24,9 +24,11 @@ import argparse
 import atexit
 import base64
 import json
+import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -37,6 +39,8 @@ import uuid
 import wave
 from pathlib import Path
 from typing import Any, Literal
+
+logger = logging.getLogger("chimera.api")
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -181,7 +185,26 @@ def wav_duration_sec(wav_bytes: bytes) -> float:
             with wave.open(sp, "rb") as wf:
                 return wf.getnframes() / float(wf.getframerate() or 48000)
     except Exception:
-        return 0.0
+        # Fallback parser for IEEE float WAV (format tag 3), which stdlib `wave` rejects.
+        try:
+            if len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+                return 0.0
+            pos = 12
+            byte_rate = 0
+            data_size = 0
+            while pos + 8 <= len(wav_bytes):
+                cid = wav_bytes[pos : pos + 4]
+                csz = struct.unpack_from("<I", wav_bytes, pos + 4)[0]
+                pos += 8
+                if cid == b"fmt " and csz >= 16 and pos + 16 <= len(wav_bytes):
+                    byte_rate = struct.unpack_from("<I", wav_bytes, pos + 8)[0]
+                elif cid == b"data":
+                    data_size = csz
+                    break
+                pos += csz + (csz & 1)
+            return data_size / float(byte_rate) if byte_rate > 0 else 0.0
+        except Exception:
+            return 0.0
 
 
 def transcode_wav(wav_path: Path, fmt: str) -> bytes:
@@ -262,20 +285,23 @@ class PersistentEngineDaemon:
         out_dir: Path,
         stem: str,
         emotion: str | None = None,
+        wav_float: bool = False,
     ) -> Path:
-        # Base READING_RATE in engine is 0.91; scale cleanly with user speed.
-        # Omit explicit plan-level `rate` when an emotion runs at default speed=1.0 so the
-        # emotion's physiological speaking rate applies cleanly.
+        # Base READING_RATE in engine is 1.02; scale cleanly with user speed.
+        # Omit explicit plan-level `rate` at default speed=1.0 so the engine's
+        # calibrated READING_RATE (and any emotion rate overlay) applies natively.
         emo_active = emotion is not None and emotion != "neutral"
         plan_item: dict[str, Any] = {
             "id": "req",
             "text": text,
             "body": body_mix,
         }
-        if abs(speed - 1.0) > 1e-3 or not emo_active:
-            plan_item["rate"] = round(0.91 * max(0.5, min(1.8, speed)), 4)
+        if abs(speed - 1.0) > 1e-3:
+            plan_item["rate"] = round(1.02 * max(0.5, min(1.8, speed)), 4)
         if f0_hz is not None and f0_hz > 40.0:
             plan_item["f0_hz"] = float(f0_hz)
+        if emo_active:
+            plan_item["emotion"] = emotion
         job: dict[str, Any] = {"stem": stem, "plan_id": "req"}
         if profile is not None:
             job["profile"] = profile
@@ -285,7 +311,7 @@ class PersistentEngineDaemon:
             r1 = self._rpc({"cmd": "plan", "plans": [plan_item]})
             if not r1.get("ok"):
                 raise RuntimeError(f"plan failed: {r1.get('error')}")
-            r2 = self._rpc({"cmd": "render", "out_dir": str(out_dir), "jobs": [job]})
+            r2 = self._rpc({"cmd": "render", "out_dir": str(out_dir), "float": wav_float, "jobs": [job]})
             if not r2.get("ok"):
                 raise RuntimeError(f"render failed: {r2.get('error')}")
         wav_path = out_dir / f"{stem}.wav"
@@ -303,6 +329,7 @@ class PersistentEngineDaemon:
         zh_prosody_url: str,
         out_dir: Path,
         stem: str,
+        wav_float: bool = False,
     ) -> Path:
         female = float(body_mix.get("female", 0.0)) >= 0.5 or (f0_hz is not None and f0_hz > 145.0)
         f0_req = float(f0_hz) if (f0_hz is not None and f0_hz > 40.0) else (
@@ -386,7 +413,13 @@ class PersistentEngineDaemon:
             r1 = self._rpc({"cmd": "plan", "plans": [plan_item]})
             if not r1.get("ok"):
                 raise RuntimeError(f"plan failed: {r1.get('error')}")
-            r2 = self._rpc({"cmd": "render", "out_dir": str(out_dir), "jobs": [job]})
+            r2 = self._rpc({
+                "cmd": "render",
+                "out_dir": str(out_dir),
+                "disable_cavity": True,
+                "float": wav_float,
+                "jobs": [job],
+            })
             if not r2.get("ok"):
                 raise RuntimeError(f"render failed: {r2.get('error')}")
         wav_path = out_dir / f"{stem}.wav"
@@ -404,6 +437,7 @@ class PersistentEngineDaemon:
         ja_prosody_url: str,
         out_dir: Path,
         stem: str,
+        wav_float: bool = False,
     ) -> Path:
         female = float(body_mix.get("female", 0.0)) >= 0.5 or (f0_hz is not None and f0_hz > 145.0)
         f0_req = float(f0_hz) if (f0_hz is not None and f0_hz > 40.0) else (
@@ -427,13 +461,19 @@ class PersistentEngineDaemon:
             raise RuntimeError("Prosody-JA returned empty phrases")
         ja_f0 = float(reph.get("f0Hz") or f0_req)
         ja_rate = round(max(0.65, min(1.5, speed)), 4)
+        eff_body = body_mix
+        if profile is None and isinstance(reph.get("bodyMix"), dict):
+            eff_body = {
+                "female": float(reph["bodyMix"].get("female", body_mix.get("female", 0.0))),
+                "child": float(reph["bodyMix"].get("child", body_mix.get("child", 0.0))),
+            }
 
         with self.lock:
             pinfo = self._rpc({
                 "cmd": "plan_info",
                 "plans": [{
                     "text": text,
-                    "body": body_mix,
+                    "body": eff_body,
                     "f0_hz": ja_f0,
                     "rate": ja_rate,
                     "english_speech": False,
@@ -456,7 +496,7 @@ class PersistentEngineDaemon:
         plan_item: dict[str, Any] = {
             "id": "req_ja",
             "text": text,
-            "body": body_mix,
+            "body": eff_body,
             "f0_hz": ja_f0,
             "rate": ja_rate,
             "english_speech": False,
@@ -467,13 +507,27 @@ class PersistentEngineDaemon:
             plan_item["override"] = pros["override"]
 
         job: dict[str, Any] = {"stem": stem, "plan_id": "req_ja"}
+        prof_patch = pros.get("profilePatch") if isinstance(pros.get("profilePatch"), dict) else None
         if profile is not None:
-            job["profile"] = profile
+            if isinstance(profile, dict) and prof_patch:
+                merged = dict(prof_patch)
+                merged.update({k: v for k, v in profile.items() if v is not None})
+                job["profile"] = merged
+            else:
+                job["profile"] = profile
+        elif prof_patch:
+            job["profile"] = prof_patch
         with self.lock:
             r1 = self._rpc({"cmd": "plan", "plans": [plan_item]})
             if not r1.get("ok"):
                 raise RuntimeError(f"plan failed: {r1.get('error')}")
-            r2 = self._rpc({"cmd": "render", "out_dir": str(out_dir), "jobs": [job]})
+            r2 = self._rpc({
+                "cmd": "render",
+                "out_dir": str(out_dir),
+                "disable_cavity": True,
+                "float": wav_float,
+                "jobs": [job],
+            })
             if not r2.get("ok"):
                 raise RuntimeError(f"render failed: {r2.get('error')}")
         wav_path = out_dir / f"{stem}.wav"
@@ -591,7 +645,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Engine", "X-Render-Ms", "X-Audio-Duration-Sec", "X-Voice-Id", "X-Language"],
+        expose_headers=["X-Engine", "X-Render-Ms", "X-Audio-Duration-Sec", "X-Voice-Id", "X-Language", "X-Prosody-Fallback"],
     )
 
     voice_store.mkdir(parents=True, exist_ok=True)
@@ -867,10 +921,12 @@ def create_app(
         t0 = time.perf_counter()
         resolved_id, body_mix, body_name, profile_obj = resolve_voice(req.voice, req.profile)
         lang = detect_language(req.input, req.language)
+        want_float = req.response_format == "wav_float"
+        prosody_fallback = False
 
         with tempfile.TemporaryDirectory(prefix="ut_tts_") as tmp:
             tmp_dir = Path(tmp)
-            if lang == "en" and req.response_format != "wav_float":
+            if lang == "en":
                 try:
                     wav_path = daemon.render_english(
                         text=req.input,
@@ -881,10 +937,11 @@ def create_app(
                         out_dir=tmp_dir,
                         stem="speech",
                         emotion=req.emotion,
+                        wav_float=want_float,
                     )
                 except Exception as e:
                     raise HTTPException(status_code=500, detail=str(e))
-            elif lang == "zh" and req.response_format != "wav_float":
+            elif lang == "zh":
                 try:
                     wav_path = daemon.render_mandarin(
                         text=req.input,
@@ -895,15 +952,21 @@ def create_app(
                         zh_prosody_url=zh_prosody_url,
                         out_dir=tmp_dir,
                         stem="speech",
+                        wav_float=want_float,
                     )
-                except Exception:
+                except Exception as e:
+                    prosody_fallback = True
+                    logger.warning("Prosody-ZH failed (%s); falling back to rule-based CLI render", e)
                     out_stem = str(tmp_dir / "speech")
-                    cmd = [str(bin_path), "render", "text", out_stem, req.input, body_name]
+                    cmd = [str(bin_path)]
+                    if want_float:
+                        cmd.append("--float")
+                    cmd += ["render", "text", out_stem, req.input, body_name]
                     proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO), timeout=60)
                     if proc.returncode != 0:
                         raise HTTPException(status_code=500, detail=f"Engine render failed: {(proc.stderr or proc.stdout).strip()[:400]}")
                     wav_path = tmp_dir / "speech.wav"
-            elif lang == "ja" and req.response_format != "wav_float":
+            elif lang == "ja":
                 try:
                     wav_path = daemon.render_japanese(
                         text=req.input,
@@ -914,10 +977,16 @@ def create_app(
                         ja_prosody_url=ja_prosody_url,
                         out_dir=tmp_dir,
                         stem="speech",
+                        wav_float=want_float,
                     )
-                except Exception:
+                except Exception as e:
+                    prosody_fallback = True
+                    logger.warning("Prosody-JA failed (%s); falling back to rule-based CLI render", e)
                     out_stem = str(tmp_dir / "speech")
-                    cmd = [str(bin_path), "render", "text", out_stem, req.input, body_name]
+                    cmd = [str(bin_path)]
+                    if want_float:
+                        cmd.append("--float")
+                    cmd += ["render", "text", out_stem, req.input, body_name]
                     proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO), timeout=60)
                     if proc.returncode != 0:
                         raise HTTPException(status_code=500, detail=f"Engine render failed: {(proc.stderr or proc.stdout).strip()[:400]}")
@@ -925,7 +994,7 @@ def create_app(
             else:
                 out_stem = str(tmp_dir / "speech")
                 cmd = [str(bin_path)]
-                if req.response_format == "wav_float":
+                if want_float:
                     cmd.append("--float")
                 if lang == "ipa":
                     cmd += ["render", "speech", out_stem, req.input, body_name]
@@ -936,13 +1005,6 @@ def create_app(
                 else:
                     # `render text` handles EN, ZH (Han), and JA (kana)
                     cmd += ["render", "text", out_stem, req.input, body_name]
-                    if lang == "en" and profile_obj is not None:
-                        if isinstance(profile_obj, str):
-                            cmd += ["--profile", profile_obj]
-                        else:
-                            pf = tmp_dir / "profile.json"
-                            pf.write_text(json.dumps(profile_obj), encoding="utf-8")
-                            cmd += ["--profile", str(pf)]
                 proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO), timeout=60)
                 if proc.returncode != 0:
                     raise HTTPException(status_code=500, detail=f"Engine render failed: {(proc.stderr or proc.stdout).strip()[:400]}")
@@ -952,16 +1014,19 @@ def create_app(
             audio_bytes = transcode_wav(wav_path, req.response_format)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        headers = {
+            "X-Engine": "universal-throat-fdtd",
+            "X-Voice-Id": resolved_id,
+            "X-Language": lang,
+            "X-Render-Ms": f"{elapsed_ms:.1f}",
+            "X-Audio-Duration-Sec": f"{dur_s:.3f}",
+        }
+        if prosody_fallback:
+            headers["X-Prosody-Fallback"] = "1"
         return Response(
             content=audio_bytes,
             media_type=MIME_BY_FORMAT[req.response_format],
-            headers={
-                "X-Engine": "universal-throat-fdtd",
-                "X-Voice-Id": resolved_id,
-                "X-Language": lang,
-                "X-Render-Ms": f"{elapsed_ms:.1f}",
-                "X-Audio-Duration-Sec": f"{dur_s:.3f}",
-            },
+            headers=headers,
         )
 
     @app.post("/v1/audio/sing")

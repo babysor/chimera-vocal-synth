@@ -519,7 +519,8 @@ fn say_phrases_with_profile_and_conformer(
     // breathiness, epilarynx and the noise multipliers afterwards. Singing does not come through here.
     voice.set_spoken_english(spoken_voice);
     let f0 = voice_style(&mut voice, base_f0, spoken_voice)?;
-    if spoken_voice {
+    let use_cavity = english_speech && spoken_voice;
+    if use_cavity {
         voice.set_cavity_weights(conformer.and_then(|c| c.cavity()));
     }
     if let Some(prof) = profile {
@@ -603,9 +604,11 @@ fn say_phrases_with_profile_and_conformer(
     if let Some(track) = align.and_then(|a| a.f0_track.as_ref()) {
         apply_f0_track(&mut plan.gestures, track);
     }
-    plan.cavity_spans = build_cavity_text_spans(phrases, &plan);
-    voice.set_cavity_spans(&plan.cavity_spans);
-    voice.set_cavity_emotion(align.and_then(|a| a.emotion).unwrap_or(Emotion::Neutral));
+    if use_cavity {
+        plan.cavity_spans = build_cavity_text_spans(phrases, &plan);
+        voice.set_cavity_spans(&plan.cavity_spans);
+        voice.set_cavity_emotion(align.and_then(|a| a.emotion).unwrap_or(Emotion::Neutral));
+    }
     voice.schedule(&plan.gestures);
     voice.set_src_spans(&plan.src_spans);
     let tail = align.and_then(|a| a.tail).unwrap_or(0.3);
@@ -1163,6 +1166,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 }
                 let save_meta = req.get("save_meta_json").and_then(|v| v.as_bool()).unwrap_or(false);
                 let disable_cavity = req.get("disable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
+                let use_float = req.get("float").and_then(|v| v.as_bool()).unwrap_or(ctx.float);
                 let n = jobs.len();
                 let threads = jobs_n
                     .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |p| p.get()))
@@ -1216,13 +1220,15 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let mix = job_profile.as_ref().and_then(|p| p.base).unwrap_or(cached.mix);
                                 let b = mix.body();
                                 let base_f0 = job_profile.as_ref().and_then(|p| p.f0_hz).unwrap_or(cached.f0);
+                                let spoken_voice = cached.align.spoken_voice.unwrap_or(cached.english_speech);
                                 let mut voice = HumanVoice::new(fs_out, b, os);
-                                voice.set_spoken_english(true);
-                                if let Err(e) = voice_style(&mut voice, base_f0, true) {
+                                voice.set_spoken_english(spoken_voice);
+                                if let Err(e) = voice_style(&mut voice, base_f0, spoken_voice) {
                                     errors.lock().unwrap().push(format!("{stem}: {e}"));
                                     continue;
                                 }
-                                if !disable_cavity {
+                                let use_cavity = cached.english_speech && spoken_voice && !disable_cavity;
+                                if use_cavity {
                                     voice.set_cavity_weights(conformer.as_ref().and_then(|c| c.cavity()));
                                 }
                                 if let Some(prof) = job_profile.as_ref() {
@@ -1328,16 +1334,22 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     None
                                 };
                                 let plan_ref = dyn_plan.as_ref().unwrap_or(&cached.plan);
-                                let cavity_spans = build_cavity_text_spans(&cached.phrases, plan_ref);
-                                voice.set_cavity_spans(&cavity_spans);
-                                voice.set_cavity_emotion(job_emo.unwrap_or(Emotion::Neutral));
+                                let cavity_spans = if use_cavity || save_meta {
+                                    build_cavity_text_spans(&cached.phrases, plan_ref)
+                                } else {
+                                    Vec::new()
+                                };
+                                if use_cavity {
+                                    voice.set_cavity_spans(&cavity_spans);
+                                    voice.set_cavity_emotion(job_emo.unwrap_or(Emotion::Neutral));
+                                }
                                 voice.schedule(&plan_ref.gestures);
                                 voice.set_src_spans(&plan_ref.src_spans);
                                 let total = js_round(fs_out * (plan_ref.end + cached.tail)) as usize;
                                 let mut buf = vec![0f32; total];
                                 render_blocks(&mut voice, &mut buf);
                                 let file = format!("{out_dir}/{stem}.wav");
-                                if let Err(e) = crate::wav::write(&file, &buf, fs_out as u32, ctx.float).map_err(|e| format!("{file}: {e}")) {
+                                if let Err(e) = crate::wav::write(&file, &buf, fs_out as u32, use_float).map_err(|e| format!("{file}: {e}")) {
                                     errors.lock().unwrap().push(e);
                                 }
                                 if save_meta {
