@@ -69,7 +69,7 @@ const LAX_SCHWA_BLEND: f64 = 0.28;
 /// Vowel-inherent spectral change (VISC, Nearey & Assmann 1986; Hillenbrand 1995) for
 /// connected English monophthongs longer than [`VISC_MIN_DUR`]: tense `/i u/` begin with a
 /// subtle centralized on-glide (`[ɪi, ʊu]`) over their first 30%, while lax/open monophthongs
-/// (`/ɪ ɛ æ ʌ ɑ ɔ ʊ/`) hold their core target for 56% and then glide gently toward central
+/// (`/ɪ ɛ æ ʌ ɑ ɔ ʊ/`) glide through a 56% midpoint toward central
 /// schwa plus half that share toward the following vowel on tongue body and jaw.
 const VISC_MIN_DUR: f64 = 0.085;
 const VISC_BLEND: f64 = 0.16;
@@ -1605,8 +1605,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                             tg.set(k, dst);
                         }
                     }
-                    let t_start = times[i].t0 + 0.56 * vdur;
-                    gestures.push(Gesture::new(t_start, times[i].t1, 0.045, 0.030, 1.3, tg).label("visc-off"));
+                    // Gesture::t0 ends the rise. A fixed 45 ms lead began
+                    // almost at vowel onset on a 90 ms nucleus and froze
+                    // its tail. Centre the rise at 56% and use the late
+                    // measurement point of Fox & Jacewicz (2009) as its end.
+                    let late = times[i].t0 + 0.80 * vdur;
+                    let rise = 2.0 * (0.80 - 0.56) * vdur;
+                    gestures.push(Gesture::new(late, times[i].t1, rise, 0.030, 1.3, tg).label("visc-off"));
                 }
             }
         }

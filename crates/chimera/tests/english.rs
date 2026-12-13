@@ -3657,6 +3657,21 @@ fn connected_english_reading_adds_vowel_inherent_spectral_change() {
         assert!(!g.targets.has(ArticKey::LipProt) && !g.targets.has(ArticKey::TtY));
     }
 
+    // The offglide must still be moving in the second half of the
+    // vowel, including when a slow rate lengthens the nucleus.
+    for rate in [0.72, 1.15] {
+        let plan = plan_for("The green sheet sat on the smooth planks.", PlanOptions { rate: Some(rate), ..read_opts.clone() });
+        let mut count = 0;
+        for glide in plan.gestures.iter().filter(|g| g.label_str() == "visc-off") {
+            let seg = plan.segments.iter().find(|s| (s.t1 - glide.t1).abs() < 1e-8).unwrap();
+            let weight = |fraction| chimera::control::score::activation(glide, seg.t0 + (seg.t1 - seg.t0) * fraction);
+            assert_eq!(weight(0.20), 0.0);
+            assert!(weight(0.60) < weight(0.80), "frozen offglide at rate {rate}");
+            count += 1;
+        }
+        assert!(count > 0);
+    }
+
     // Typed IPA, singing, and single-word citation forms stay untouched (zero visc-* gestures).
     let ipa_plan = plan_for("The green sheet sat on the smooth planks.", PlanOptions { ipa_input: true, ..read_opts.clone() });
     assert!(!ipa_plan.gestures.iter().any(|g| g.label_str().starts_with("visc-")), "typed IPA must not emit VISC");
