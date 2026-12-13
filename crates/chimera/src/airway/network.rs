@@ -1856,20 +1856,23 @@ impl AirwayNetwork {
         out
     }
 
-    /// Mid-band noise on the epilarynx, strong while the vibrating glottis is shut and quiet while
-    /// it is open or abducted. Its own generator, so a gain of 0 leaves the turbulence sequence
-    /// bit-identical. Not Reynolds-driven: a posterior chink raised Praat harmonicity instead.
+    /// Mid-band noise on the epilarynx. Spoken jet noise follows the flow,
+    /// while the legacy source favours the closed phase. Its own generator
+    /// leaves the turbulence sequence unchanged at zero gain.
     fn inject_sheen(&mut self) {
         if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
             return;
         }
-        let area = self.port_area[self.sheen_glottis as usize];
+        // Before the branch solve, port_area is already the next opening.
+        // Pair the jet's flow with the area that produced it, as in compute_noise.
+        let glottis = self.sheen_glottis as usize;
+        let area = if self.flanagan_rad_out { self.branch_area[glottis] } else { self.port_area[glottis] };
         let scale = sqrt(self.fs / 96000.0);
         if self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 {
             let gate = if self.flanagan_rad_out {
                 // Physical pitch-synchronous glottal-jet shear aspiration (Re^2 ∝ (|U|/√A)^2):
                 // peaks during high-velocity open & closing phases instead of filling the closed-phase valley.
-                let u_abs = self.u[self.sheen_glottis as usize].abs();
+                let u_abs = self.u[glottis].abs();
                 let re_proxy = u_abs / sqrt(js_max(area, 0.006));
                 let jet = smoothstep(140.0, 820.0, re_proxy);
                 0.06 + 1.25 * jet * jet
@@ -1895,7 +1898,7 @@ impl AirwayNetwork {
             };
             if self.sheen_open_gain > 0.0 {
                 let open = smoothstep(0.008, 0.055, area);
-                let flow_w = smoothstep(15.0, 140.0, self.u[self.sheen_glottis as usize].abs());
+                let flow_w = smoothstep(15.0, 140.0, self.u[glottis].abs());
                 let amp = self.sheen_gain * gate + self.sheen_open_gain * open * flow_w;
                 self.psrc[self.sheen_fwd as usize] += amp * scale * sheen_filt;
             } else {
@@ -1904,7 +1907,7 @@ impl AirwayNetwork {
         }
         if self.asp_low_gain > 0.0 {
             let open = smoothstep(0.008, 0.055, area);
-            let u_abs = self.u[self.sheen_glottis as usize].abs();
+            let u_abs = self.u[glottis].abs();
             let flow_w = smoothstep(15.0, 140.0, u_abs);
             let w = self.asp_rng.bipolar() * 1.732;
             self.asp_hp += (1.0 - self.asp_hp_coef) * (w - self.asp_hp);
@@ -2056,5 +2059,31 @@ impl AirwayNetwork {
         self.th_p.fill(0.0);
         self.muc_y.fill(0.0);
         self.muc_v.fill(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::voice::human_voice::HumanVoice;
+
+    #[test]
+    fn jet_aspiration_uses_the_aperture_that_produced_the_flow() {
+        let mut voice = HumanVoice::with_defaults(48_000.0);
+        voice.set_spoken_english(true);
+        let port = voice.airway.glottis_port;
+        let pressure = |solved_area, pending_area| {
+            let mut net = voice.airway.net.clone();
+            net.set_sheen_gain(1.0);
+            net.branch_area[port] = solved_area;
+            net.u[port] = 100.0;
+            net.set_port_area(port, pending_area);
+            net.inject_sheen();
+            net.psrc[net.sheen_fwd as usize]
+        };
+        let open = pressure(0.1, 0.1);
+        let narrow = pressure(0.01, 0.01);
+        assert!(narrow.abs() > open.abs());
+        assert_eq!(pressure(0.1, 0.01), open, "closing one sample early");
+        assert_eq!(pressure(0.01, 0.1), narrow, "opening one sample early");
     }
 }
