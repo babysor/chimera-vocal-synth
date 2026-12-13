@@ -572,8 +572,15 @@ impl ParametricGlottis {
         self.zip_post = clamp(p.posterior_gap, 0.0, 0.12);
         self.zip_open_skew = clamp(p.open_skew, 0.55, 1.85);
 
+        // At high F0 the same contact delay in ms takes more of the cycle.
+        // Leave the last slice its closed phase by advancing the whole
+        // contact sequence. Clipping slices separately can make the two
+        // posterior slices close simultaneously, losing the pressure-
+        // dependent delay between them.
+        let latest = 0.95 - zip_ph * (GL_Y[3] - 0.5);
+        let centre = js_min(oq_mean, latest);
         for i in 0..4 {
-            let oq_i = clamp(oq_mean + zip_ph * (GL_Y[i] - 0.5), 0.25, 0.95);
+            let oq_i = clamp(centre + zip_ph * (GL_Y[i] - 0.5), 0.25, 0.95);
             let tp = oq_i * skew;
             let tc = js_max(0.04, oq_i - tp);
             let eps_a = js_max(0.008, slope_end * (eps_ph / tc));
@@ -681,11 +688,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn high_pitch_preserves_the_delay_between_posterior_contacts() {
+        let mut g = ParametricGlottis::new(96_000.0);
+        for f0 in [110.0, 280.0] {
+            g.f0_now = f0;
+            let p = GlottisParams {
+                kinematic_zipper: true,
+                open_quotient: 0.75,
+                adduction_bias: 0.0,
+                high_f0_oq: 0.36,
+                effort: 0.5,
+                source_drift: 0.0,
+                zipper_wedge: 0.50,
+                ..DEFAULT_GLOTTIS
+            };
+            g.update_zipper_cache(p);
+            let contact = g.zip_tp.map(|tp| tp / (p.skew + p.mucosal_lag));
+            let spread = f0 * p.zipper_wedge * 1e-3;
+            for i in 1..4 {
+                let delay = spread * (GL_Y[i] - GL_Y[i - 1]);
+                assert!((contact[i] - contact[i - 1] - delay).abs() < 1e-12, "{f0} Hz: {contact:?}");
+            }
+            if f0 == 110.0 {
+                assert!((0.5 * (contact[0] + contact[3]) - p.open_quotient).abs() < 1e-12);
+            } else {
+                assert!((contact[3] - 0.95).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
     fn zipper_area_is_continuous_at_each_slice_peak() {
         let mut g = ParametricGlottis::new(96_000.0);
         for (f0, oq, fillet) in [(110.0, 0.62, 0.060), (185.0, 0.74, 0.095), (265.0, 0.88, 0.120)] {
+            g.f0_now = f0;
             g.update_zipper_cache(GlottisParams {
-                f0,
                 open_quotient: oq,
                 return_fillet_ms: fillet,
                 kinematic_zipper: true,
