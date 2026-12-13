@@ -109,6 +109,10 @@ and the CLI) under a React UI. See the README.
   `cargo test -p chimera --test english connected_english_reading_adds_vowel_inherent_spectral_change`.
 - **Spoken fold area stays continuous at each slice's peak opening.** Check the contact rounding with
   `cargo test -p chimera --lib zipper_area_is_continuous`.
+- **High-pitched speech keeps the delay between posterior fold contacts when the last slice reaches the closed-phase limit.** Check the instantaneous pitch at 110 and 280 Hz with
+  `cargo test -p chimera --lib high_pitch_preserves_the_delay`.
+- **Spoken glottal aspiration uses the aperture from the same solver step as the flow.** Check both opening and closing with
+  `cargo test -p chimera --lib jet_aspiration_uses_the_aperture`.
 - **Between English vowel spans, sustained voicing carries fold contact timing without extending the vowel's aspiration or adduction adjustments.** Check voiced gaps and silence with
   `cargo test -p chimera --test voice_source voiced_intervocalic_gap`.
 - **Connected English reading applies anticipatory and carryover velar nasal coarticulation (`velum-ant` `0.12` / `velum-car` `0.09`, strength `1.6`) on non-rhotic vowels adjacent to `/m n ŋ/`**

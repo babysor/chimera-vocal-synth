@@ -6693,3 +6693,107 @@ as did the regular workspace run. The build order is recorded in
 `bun run test` passed with 610 Rust and 148 Bun tests. Typecheck and the
 production build passed. Next, listen to the FC pairs before extending
 the glide timing to any other vowel classes.
+
+## English reading — high-pitch closure and timing of aspiration
+
+Two independent trials against `3f06288`, followed by a combined render.
+Each had its own worktree. Predictions and limits preceded the edits.
+Each choice was frozen on Harvard list 1 before scoring eight separate
+LibriTTS-R lines per preset. Use the previous experiment's profiles,
+48 kHz Conformer, voiced windows and judges. FC is the high female
+preset. All 92 combined WAVs matched their instrumented renders.
+
+### Preserve posterior closure delay at high pitch (kept, 648f43d)
+
+[High-speed kymography](https://pubmed.ncbi.nlm.nih.gov/24686860/) and
+[longitudinal contact measurements](https://pubmed.ncbi.nlm.nih.gov/23059188/)
+motivate staggered closure. The 0.95 phase ceiling comes from the existing
+model. At 280 Hz both posterior slices hit it together. The regression
+also exposed that the peak continuity test set the target pitch while
+the cache reads instantaneous pitch. It now exercises all three pitches.
+
+In `sources/glottis.rs`, advance the four contacts together only as far
+as needed to fit the last one. This preserves the delay in milliseconds
+without adding a voice-specific gain. The prediction was a posterior
+spacing error below 1e−10 cycles, plus a drop in FC voiced 2–4 kHz
+share exceeding 0.10 dB on development and persisting separately.
+
+| FC, voicing gate above 0.90 | Development | Separate |
+|---|---:|---:|
+| Shortened intervals, control | 1,058/3,474 | 1,454/4,214 |
+| Of those, simultaneous closures | 339 | 459 |
+| Shortened intervals, closure fix | 0/3,477 | 0/4,216 |
+| Voiced share in dB, control → closure fix | −14.559 → −14.992 | −13.655 → −14.099 |
+
+FA and FI had only 35 shortened intervals between them on development
+and 16 separately. MF had none. All cleared. With both fixes, no interval
+exceeded tolerance in 13,876 and 12,064 voiced cycles across all voices.
+The FC reduction persisted at 0.43 and 0.44 dB. Mean FC pitch moved
+by less than 0.12 Hz. Neither other female preset changed by 0.03 dB.
+
+### Pair aspiration flow and area in the same sample (kept, 76155e8)
+
+Cursor CLI flagged the jet timing. `HumanVoice` sets the next aperture
+before `inject_sheen` runs. The network still has the previous flow.
+For spoken aspiration, use its matching `branch_area` as `compute_noise`
+does. The regression holds flow at 100 and changes pending area from
+0.10 to 0.01. The old injected pressure jumped from 0.00129 to 0.01783.
+It now stays fixed until the solver advances. The legacy source, RNG,
+filter and Reynolds thresholds are unchanged.
+
+Compare the old and corrected jet terms on each solved state against
+1.25 times the squared jet activation using simultaneous flow and area.
+The prespecified count of absolute errors above 0.10 fell from 28 to
+zero across 60 development readings. The 32 separate readings had zero
+above threshold either way. In the combined trace the old formula
+missed by up to 0.1032 and 0.0919 respectively, the fixed one by zero.
+
+A follow-up used the same preset texts and profiles through the 24 kHz
+daemon used for CHCV-v7, at rate 1.02. The same threshold caught
+1,394 errors over 40 readings and 669 over 32 with the original contact
+model, or 1,327 and 461 with the closure change. Both corrected counts
+were zero on both sets. This fixes a timing error. The isolated effect
+on mean female band share was below 0.001 dB.
+
+### Combined checks
+
+| Change | Female preset word errors, dev / separate | UTMOS22 dev / separate | Standard Whisper train / held |
+|---|---:|---:|---:|
+| Control | 16 / 16 | 4.138 / 4.056 | 2.32 / 12.00% |
+| Closure | 16 / 16 | 4.137 / 4.060 | 2.98 / 12.00% |
+| Aspiration | 16 / 16 | 4.138 / 4.056 | 2.32 / 12.00% |
+| Both | 16 / 16 | 4.137 / 4.060 | 2.98 / 11.67% |
+
+Whisper medium.en CUDA float16, beam 5. FA, FI and FC totalled 240
+and 268 words. FC stayed at 6/80 and 6/95. The standard training
+increase came from female nonsense speech. The batch anchor was
+2.32% train and 11.33% held. Held scores were for reporting only.
+The practical limits were +3 points WER with no new FC development
+errors, −0.10 UTMOS22, 2% mean F0 drift and 1 dB mean HNR and H1−H2
+drift. Both trials and the combination passed. The CPU int8 check
+went from 29/508 to 28/508 across female presets. The combined version
+still missed “rare dish” and “faced us” in the FC development check.
+
+Four more FC lines through the WASM AudioWorklet at 48 kHz gave mean
+voiced 2–4 kHz share of −15.093 → −15.517 dB. Through the local CHCV-v7
+runtime with cached speaker packs, 24 kHz daemon, 16 kHz output and
+CHCF0003 off, it was −15.110 → −15.927 dB. Listening pairs were
+loudness matched with fixed gain per utterance. No human preference
+was measured. The 24 separate female readings still average −14.521 dB
+against −19.79 dB for the recordings.
+
+Three alternating pairs of the native male benchmark gave a median
+41.0% → 41.0% of one core at os=2. That path bypasses the spoken
+source. In the 48 kHz English WASM processor check under Bun, CPU
+seconds per audio second went from 0.761 to 0.766. Wall time went from
+0.762 to 0.769. Two passes per build, reversing order, each included
+three warm-up lines and six measured lines. This excludes planning.
+
+Six female song WAVs and one live render matched byte for byte. CSD
+was missing and Zenodo returned HTTP 403. No training or held singer
+score was available. Both new regressions failed against the control.
+Both golden runs and the unmodified workspace test command passed
+612 Rust tests with three ignored. No fixture changed. `bun run test`
+passed the same Rust suite and 148 Bun tests. Typecheck and the
+production build passed, and the bundled WASM matched the listening
+render. Next, check FC diction around weak syllables by ear.
