@@ -540,3 +540,35 @@ fn spoken_3d_propagation_ct_high_f0_oq_and_female_duct_hold() {
         assert!(max_diff < 1e-6, "spoken propagation block-size invariant at {fs_out} Hz (max_diff={max_diff})");
     }
 }
+
+#[test]
+fn voiced_intervocalic_gap_preserves_contact_without_extending_vowel_deltas() {
+    use chimera::anatomy::human::BODY_FEMALE;
+
+    // Two source spans separated by a 100 ms consonant, well outside
+    // either 36 ms skirt. Hold the other articulators still.
+    let spans = [[0.08, 0.20, 0.05, 0.10, 0.04], [0.30, 0.42, 0.05, 0.10, 0.04]];
+    for gate in [0.0, 1.0] {
+        let mut v = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+        v.set_spoken_english(true);
+        v.set_src_spans(&spans);
+        v.set_gate(gate);
+        let mut advance = |ms: usize| {
+            v.render(&mut vec![0.0; ms * 48]);
+            v.glottis.params
+        };
+        let rest = advance(20);
+        let vowel = advance(120);
+        let gap = advance(110);
+        assert_eq!(gap.adduction_bias, rest.adduction_bias);
+        assert_eq!(gap.glottal_return_asym, rest.glottal_return_asym);
+        assert_eq!(gap.posterior_gap, rest.posterior_gap);
+        if gate == 0.0 {
+            assert_eq!(gap.zipper_wedge, rest.zipper_wedge);
+        } else {
+            assert!(v.glottis.voicing > 0.99);
+            let retained = gap.zipper_wedge / vowel.zipper_wedge;
+            assert!((0.95..=1.0).contains(&retained), "contact duration ratio {retained}");
+        }
+    }
+}

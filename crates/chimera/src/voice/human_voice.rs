@@ -2161,6 +2161,8 @@ impl HumanVoice {
                 if !self.src_spans.is_empty() {
                     // Zero-alloc, block-size-independent raised-cosine evaluation of per-syllable
                     // glottal source dynamics `[t0, t1, d_oq, d_asym, d_asp]`.
+                    let mut past_vowel = false;
+                    let mut future_vowel = false;
                     let mut w_sum = 0.0f64;
                     let mut acc_oq = 0.0f64;
                     let mut acc_asym = 0.0f64;
@@ -2170,6 +2172,8 @@ impl HumanVoice {
                         if dur <= 0.006 {
                             continue;
                         }
+                        past_vowel |= s1 <= t;
+                        future_vowel |= t <= s0;
                         let r = clamp(0.32 * dur, 0.012, 0.036);
                         if t < s0 - r || t > s1 + r {
                             continue;
@@ -2188,11 +2192,15 @@ impl HumanVoice {
                         acc_asym += w * d_asym;
                         acc_asp += w * d_asp;
                     }
-                    if w_sum > 1e-6 {
-                        let inv = 1.0 / js_max(1.0, w_sum);
-                        let s_oq = clamp(acc_oq * inv, -0.18, 0.18);
-                        let s_asym = clamp(acc_asym * inv, -0.42, 0.42);
-                        let s_asp = clamp(acc_asp * inv, -0.02, 0.055);
+                    // A voiced consonant can keep the folds vibrating across
+                    // two vowel ramps. Carry contact timing through the uncovered
+                    // part while pressure and adduction sustain voicing. Leave
+                    // the outer ramps and all learned vowel deltas alone.
+                    let mut contact = js_min(1.0, w_sum);
+                    if past_vowel && future_vowel {
+                        contact += (1.0 - contact) * self.glottis.voicing;
+                    }
+                    if contact > 1e-6 {
                         // Thin folds contact progressively along their length on modal
                         // vowels (Orlikoff et al., 2012). Spend their extra open phase
                         // on contact spread rather than moving the entire pulse peak.
@@ -2200,8 +2208,14 @@ impl HumanVoice {
                         // modal/pressed closing-time ratio on /i/ (0.36/0.26,
                         // doi:10.1044/2026_JSLHR-25-00797). Count overlaps only once.
                         let closing = 1.0 - clamp(gp.skew + gp.mucosal_lag, 0.45, 0.80);
-                        let extra = self.airway.body.open_phase * js_min(1.0, w_sum);
+                        let extra = self.airway.body.open_phase * contact;
                         gp.zipper_wedge = js_min(0.55, gp.zipper_wedge * (1.0 + extra / closing));
+                    }
+                    if w_sum > 1e-6 {
+                        let inv = 1.0 / js_max(1.0, w_sum);
+                        let s_oq = clamp(acc_oq * inv, -0.18, 0.18);
+                        let s_asym = clamp(acc_asym * inv, -0.42, 0.42);
+                        let s_asp = clamp(acc_asp * inv, -0.02, 0.055);
                         gp.adduction_bias = clamp(gp.adduction_bias + s_oq, -0.34, 0.26);
                         gp.glottal_return_asym = clamp(gp.glottal_return_asym + s_asym, -0.58, 0.58);
                         if s_asp > 0.0 {
