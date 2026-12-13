@@ -12,6 +12,10 @@ The rules are in [README.md](README.md). Entries are in order, newest last.
 
 ## Leads
 
+For metallic English vowels, check the [contact timing trial](#english-vowels-and-the-timing-of-vocal-fold-contact-kept)
+and listen to the level-matched FA, FI and FC pairs. Use `render texts --conformer`
+to exercise the same vowel source spans as the web presets.
+
 The largest costs at the baseline, and what they point at. When an experiment closes a lead or
 opens a new one, update this list and give the experiment's number.
 
@@ -6471,9 +6475,84 @@ Landed the two `planner.rs` articulatory-control fixes verified in Rounds S6–S
   - Smoke-tested live `http://127.0.0.1:8766/health` and `/prosody` (`segDurMuls` exact segment length match, clamped `[0.78, 1.28]`).
   - Verified full clean-worktree `cargo test --workspace --no-fail-fast`, `bun run wasm && bun test ./tests --timeout 30000`, and `bun run typecheck && bun run build`.
 
+## English vowels and the timing of vocal fold contact (kept)
 
+The three female presets put less voiced energy into the 2–4 kHz band in
+all 54 readings. The drop averaged 1.08 dB on the training sentences and
+1.14 dB on separate material. Word errors held steady and UTMOS22 fell by
+about 0.01. Whether listeners hear less metallic buzz is still open.
 
+### Prediction and decision
 
+On the ten Harvard training lines, FA put 6.08 dB more of its voiced
+energy at 2–4 kHz than the FA01 recordings. At an open quotient of 0.74,
+a peak 65% through the open interval leaves 0.26 of the cycle for closing.
+[High-speed video of sustained /i/](https://doi.org/10.1044/2026_JSLHR-25-00797)
+gives a mean closing quotient of 0.26 in pressed and 0.36 in typical female
+phonation. [Orlikoff et al.](https://pubmed.ncbi.nlm.nih.gov/23059188/)
+observed front-to-back contact in comfortable phonation and more simultaneous
+contact in pressed phonation. Slower contact should reduce the excess.
 
+Before editing, the target was at least a 1 dB decrease in mean voiced
+2–4 kHz share across FA, FI and FC, replicated on separate material. Limits
+were 1 dB worsening at 1–2 kHz, 2 dB movement in H1−H2 or HNR, 2% pitch
+change, 3 points of extra WER and a 0.10 drop in UTMOS22.
 
+Both versions used `f5d8bad` as control. Advancing the whole pulse peak
+by the body's extra open phase missed the target (−0.42 dB on 30 renders,
+H1−H2 +2.47 dB). The version kept in `human_voice.rs` leaves the mean peak
+timing alone and spreads contact along the folds. It scales zipper duration
+by `1 + open_phase × vowel_weight / closing_share` up to the existing 0.55 ms
+limit. The multiplier of about 1.37 at full female blend is a modelling
+estimate based on the ratio above. The study measured overall closing time.
+CHCF0002 vowel ramps fade the change in and out, counting overlaps once.
+The stock male's extra phase is zero. Mixed bodies, including MF, follow
+their blend.
 
+### Measurements
+
+Render the UI profiles with `render texts --conformer` at 48 kHz. Resample
+to 16 kHz and measure 40 ms Hann windows every 5 ms at Praat-voiced centres
+above 2% of maximum voiced window power. Divide summed band power by summed
+full power and average the resulting dB per sentence.
+
+| Measure | Harvard list 1, 30 renders | LibriTTS-R, 24 renders |
+|---|---|---|
+| Voiced 2–4 kHz (dB) | −13.82 → −14.91 | −13.24 → −14.38 |
+| Voiced 1–2 kHz (dB) | −9.34 → −9.79 | −10.63 → −11.13 |
+| H1−H2 (dB) | 3.90 → 3.97 | 4.14 → 4.19 |
+| HNR (dB) | 14.32 → 14.52 | 14.58 → 14.79 |
+| Mean of median F0 (Hz) | 201.29 → 201.15 | 197.00 → 196.96 |
+| UTMOS22 at −23 dBFS | 4.142 → 4.131 | 4.062 → 4.053 |
+| Whisper medium.en, beam 5, CPU | 13/240 → 13/240 | 13/268 → 13/268 |
+
+FA moved −15.64 → −16.72 dB against FA01 at −21.72. The separate set used
+24 LibriTTS-R readers, eight each for FI, FA and FC by recorded median pitch
+(160–180, 180–210 and 210–260 Hz). Their recordings averaged −19.79 dB.
+The remaining difference is 5.41 dB. Check loudness-matched listening
+pairs before increasing the spread further.
+
+Including stock voices and MF, errors were 40/839 both times. No sentence
+changed error count. The standard `speech_wer.py` control scored 2.32%
+training and 11.33% held (medium.en, beam 5). Its `render text` call skips
+the neural spans. All 80 candidate WAVs matched byte for byte so those
+scores carry over unchanged.
+
+### Verification
+
+- Offline Bun runs of the WASM AudioWorklet processor on 12 fresh lines in
+  128-sample blocks reproduced the reduction in all 12 (mean 1.16 dB).
+  The two-word control was sample-identical.
+- Six female song renders and one live render were byte-identical.
+  CSD scores are unavailable because the dataset was absent and Zenodo
+  returned HTTP 403. CSD's `render_notes` enables neither spoken mode nor
+  source spans.
+- The new regression failed on the control. Two golden passes and a regular
+  workspace run each passed 608 tests, 3 ignored, with no fixture changes.
+  `bun run test` passed (148 Bun tests), as did typecheck and build.
+  A concurrent UI rebuild invalidated the plugin's asset paths during an
+  earlier doctest. The plugin doctest and workspace passed after rebuilding.
+- Three paired bench runs gave the same median `os=2` load, 44.4% of one
+  core (1.18 ms per block). The bench uses the stock male without spans.
+
+Engine commit `77f243d`.
