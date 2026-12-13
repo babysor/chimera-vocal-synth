@@ -38,6 +38,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from clone_voice import PersistentRenderDaemon
+try:
+    from chcv_v7_runtime import CHCVv7CloneRuntime
+except Exception:
+    CHCVv7CloneRuntime = None  # type: ignore[assignment]
 from param_space import all_specs, profile_to_u, u_to_profile
 from predict_profile import predict_profile_from_targets, surrogate_optimize_profile
 from tts_losses import ModernTTSLossEngine, PersistentUTMOS, _effective_cpus
@@ -181,6 +185,7 @@ class VoiceCloneServerEngine:
         self.loss_engine: ModernTTSLossEngine | None = None
         self.daemon: PersistentRenderDaemon | None = None
         self.utmos_scorer: PersistentUTMOS | None = None
+        self.chcv_v7: Any | None = None
         self.ready = False
         self.load(enc_path, surr_path)
 
@@ -218,9 +223,20 @@ class VoiceCloneServerEngine:
                 except Exception as exc:
                     print(f"[VoiceClone Server] PersistentUTMOS unavailable ({exc}); continuing without UTMOS guard.", flush=True)
                     self.utmos_scorer = None
+            if self.chcv_v7 is None and CHCVv7CloneRuntime is not None and self.loss_engine is not None:
+                if self.loss_engine.sim_o_model is not None and self.loss_engine.ecapa2_model is not None:
+                    try:
+                        self.chcv_v7 = CHCVv7CloneRuntime(
+                            self.loss_engine.sim_o_model,
+                            self.loss_engine.ecapa2_model,
+                            device=self.device,
+                        )
+                    except Exception as exc:
+                        print(f"[VoiceClone Server] CHCV-v7 unavailable ({exc}); continuing pure-physical.", flush=True)
+                        self.chcv_v7 = None
             self.ready = CHIMERA_BIN.exists() or self.enc_path is not None or self.surr_path is not None or self.wild_enc_path is not None
             print(
-                f"[VoiceClone Server] Ready={self.ready} device={self.device} "
+                f"[VoiceClone Server] Ready={self.ready} device={self.device} chcvV7={bool(self.chcv_v7 and self.chcv_v7.ready)} "
                 f"encoder={self.enc_path} wild_encoder={self.wild_enc_path} surrogate={self.surr_path}",
                 flush=True,
             )
@@ -306,16 +322,40 @@ class VoiceCloneServerEngine:
         f0_out = float(prof.get("f0Hz", diag.get("f0Hz", 118.0 if det_sex == "male" else 195.0)))
         accent_out = float(prof.get("accent", 0.22))
         rate_out = float(diag.get("speakingRate", 0.86))
+        slug = re.sub(r"[^a-z0-9]+", "_", clean_stem.lower()).strip("_") or "voice"
+        cid = f"custom_{slug}_{int(time.time()) % 100000}"
+
+        chcv_voice_id: str | None = None
+        if self.chcv_v7 is not None and self.chcv_v7.ready and self.daemon is not None:
+            try:
+                with self.lock:
+                    pack = self.chcv_v7.enroll_speaker(
+                        cid,
+                        wav_paths,
+                        self.daemon,
+                        sex=det_sex,
+                        f0_hz=f0_out,
+                        f0_gain=float(prof.get("f0Gain", 0.95)),
+                        rate=float(np.clip(rate_out, 0.88, 1.14)),
+                        run_tz=(mode_norm == "refine"),
+                        tz_steps=40,
+                    )
+                chcv_voice_id = cid
+                diag["chcvV7"] = True
+                diag["chcvMode"] = pack.get("mode", "tz")
+                diag["chcvAnchorSim"] = pack.get("sim_anchor", 0.0)
+            except Exception as exc:
+                print(f"[VoiceClone Server] CHCV-v7 enrollment failed ({exc}); keeping physical profile.", flush=True)
+
         elapsed = round(time.time() - t0, 2)
         diag["elapsedSec"] = elapsed
         diag["clipCount"] = len(clip_list)
-        slug = re.sub(r"[^a-z0-9]+", "_", clean_stem.lower()).strip("_") or "voice"
-        cid = f"custom_{slug}_{int(time.time()) % 100000}"
         clip_tag = f" · {len(clip_list)} clips" if len(clip_list) > 1 else ""
         label = f"{clean_stem} · {det_sex[0].upper()} ~{round(f0_out)} Hz{clip_tag}"
         return {
             "ok": True,
             "id": cid,
+            "chcvVoiceId": chcv_voice_id,
             "label": label,
             "body": det_sex,
             "f0Hz": round(f0_out, 2),
@@ -327,6 +367,36 @@ class VoiceCloneServerEngine:
             "mode": mode_norm,
             "diag": diag,
             "profile": prof,
+        }
+
+    def speak_v7(
+        self,
+        text: str,
+        voice_id: str,
+        f0_hz: float | None = None,
+        rate: float | None = None,
+        use_chcf0003: bool = False,
+    ) -> dict[str, Any]:
+        if self.chcv_v7 is None or not self.chcv_v7.ready or self.daemon is None:
+            raise RuntimeError("Path A CHCV-v7 runtime is not loaded")
+        clean_text = text.strip()
+        if not clean_text:
+            raise ValueError("Empty text")
+        if len(clean_text) > 1200:
+            clean_text = clean_text[:1200]
+        with self.lock:
+            wav_bytes, meta = self.chcv_v7.synthesize_text(
+                clean_text,
+                voice_id,
+                self.daemon,
+                f0_hz=f0_hz,
+                rate=rate,
+                use_chcf0003=use_chcf0003,
+            )
+        return {
+            "ok": True,
+            "audioBase64": base64.b64encode(wav_bytes).decode("ascii"),
+            **meta,
         }
 
 
@@ -367,6 +437,9 @@ def make_handler(engine: VoiceCloneServerEngine):
                     "speakerSimModel": "WavLM-Large-ECAPA-SV (Seed-TTS-Eval SIM-o)" if (engine.loss_engine is not None and engine.loss_engine.sim_o_model is not None) else "ECAPA2",
                     "vowelPhoneShift": (REPO / "tools/voice-clone/vowel_jacobian_cal_v2.json").exists() or (REPO / "tools/voice-clone/vowel_jacobian_cal.json").exists(),
                     "hasRefine": CHIMERA_BIN.exists(),
+                    "chcvV7": bool(engine.chcv_v7 and engine.chcv_v7.ready),
+                    "chcf0003": bool(engine.chcv_v7 and engine.chcv_v7.fe_mod is not None),
+                    "chcvVoices": sorted(engine.chcv_v7.speakers.keys()) if (engine.chcv_v7 and engine.chcv_v7.ready) else [],
                 })
             else:
                 self._send(404, {"error": f"not found: {parsed.path}"})
@@ -383,7 +456,22 @@ def make_handler(engine: VoiceCloneServerEngine):
                 if path == "/reload":
                     req = json.loads(raw.decode("utf-8")) if raw else {}
                     engine.load(req.get("encoder", ""), req.get("surrogate", ""))
-                    self._send(200, {"ok": True, "ready": engine.ready})
+                    self._send(200, {"ok": True, "ready": engine.ready, "chcvV7": bool(engine.chcv_v7 and engine.chcv_v7.ready)})
+                    return
+                if path == "/speak-v7":
+                    req = json.loads(raw.decode("utf-8")) if raw else {}
+                    vid = str(req.get("voiceId", "")).strip()
+                    txt = str(req.get("text", "")).strip()
+                    f0_v = req.get("f0Hz")
+                    rt_v = req.get("rate")
+                    res = engine.speak_v7(
+                        txt,
+                        vid,
+                        f0_hz=float(f0_v) if isinstance(f0_v, (int, float)) else None,
+                        rate=float(rt_v) if isinstance(rt_v, (int, float)) else None,
+                        use_chcf0003=bool(req.get("useChcf0003", False)),
+                    )
+                    self._send(200, res)
                     return
                 if path != "/clone":
                     self._send(404, {"ok": False, "error": f"unknown endpoint: {path}"})

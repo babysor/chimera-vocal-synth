@@ -46,6 +46,9 @@ export interface CloneDiagnostics {
   clipCount?: number;
   vowelSpace?: number;
   vowelDurScale?: number;
+  chcvV7?: boolean;
+  chcvMode?: string;
+  chcvAnchorSim?: number;
 }
 
 export interface VoiceTweaks {
@@ -107,6 +110,7 @@ export interface VoicePresetItem {
   baseProfile?: VoiceProfile;
   tweaks?: VoiceTweaks;
   custom?: boolean;
+  chcvVoiceId?: string;
   diag?: CloneDiagnostics;
 }
 
@@ -193,6 +197,7 @@ export function profilePlanExtras(p: VoiceProfile): ProfilePlanExtras {
 export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   {
     id: "ml",
+    chcvVoiceId: "ml",
     label: "ML \u00b7 Deep Baritone ~83 Hz",
     body: "male",
     f0Hz: 84.82,
@@ -224,6 +229,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
   {
     id: "mf",
+    chcvVoiceId: "mf",
     label: "MF \u00b7 Warm Male ~114 Hz",
     body: "male",
     f0Hz: 117.29,
@@ -256,6 +262,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
   {
     id: "mh",
+    chcvVoiceId: "mh",
     label: "MH \u00b7 Bright Tenor ~137 Hz",
     body: "male",
     f0Hz: 134.94,
@@ -289,6 +296,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
   {
     id: "fi",
+    chcvVoiceId: "fi",
     label: "FI \u00b7 Low Alto ~160 Hz",
     body: "female",
     f0Hz: 168.91,
@@ -322,6 +330,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
   {
     id: "fa",
+    chcvVoiceId: "fa",
     label: "FA \u00b7 Bright Female ~188 Hz",
     body: "female",
     f0Hz: 174.91,
@@ -354,6 +363,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
   },
   {
     id: "fc",
+    chcvVoiceId: "fc",
     label: "FC \u00b7 Soft Soprano ~234 Hz",
     body: "female",
     f0Hz: 240.69,
@@ -719,6 +729,7 @@ export function formatCloneDiagnostics(
   }
   if (typeof meta?.elapsedSec === "number" && meta.elapsedSec > 0) parts.push(`${meta.elapsedSec.toFixed(1)}s`);
   if (d.method) parts.push(d.method);
+  if (d.chcvV7) parts.push(`CHCV-v7(${d.chcvMode ?? "tz"})`);
   if (d.channelNote && d.channelNote !== "clean") parts.push(`ch:${d.channelNote}`);
   return parts.join(" · ");
 }
@@ -795,6 +806,7 @@ export async function cloneVoiceFromClips(
     baseProfile: { ...prof },
     tweaks: { ...DEFAULT_VOICE_TWEAKS },
     custom: true,
+    chcvVoiceId: typeof data.chcvVoiceId === "string" && data.chcvVoiceId ? data.chcvVoiceId : undefined,
     diag,
   };
   return {
@@ -810,4 +822,48 @@ export async function cloneVoiceFromClips(
 /** Invert a single reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
 export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions = {}): Promise<CloneAudioResult> {
   return cloneVoiceFromClips([{ blob: audio, filename: opts.filename ?? "voice.wav" }], opts);
+}
+
+export interface ChcvV7SpeakResult {
+  audioBase64: string;
+  sampleRate: number;
+  durationSec: number;
+  elapsedMs: number;
+  voiceId: string;
+  mode: string;
+}
+
+/** Synthesize English speech via local Path A CHCV-v7 (CHIMERA native airway + 31.5ms pitch-sync WaveNet refiner). */
+export async function speakViaChcvV7(req: {
+  text: string;
+  voiceId: string;
+  f0Hz?: number;
+  rate?: number;
+  useChcf0003?: boolean;
+}): Promise<ChcvV7SpeakResult | null> {
+  const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;
+  try {
+    const res = await fetch("/api/voice-clone/speak-v7", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+      signal: ctl?.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!data.ok || typeof data.audioBase64 !== "string" || !data.audioBase64) return null;
+    return {
+      audioBase64: data.audioBase64,
+      sampleRate: Number(data.sampleRate ?? 16000),
+      durationSec: Number(data.durationSec ?? 0),
+      elapsedMs: Number(data.elapsedMs ?? 0),
+      voiceId: String(data.voiceId ?? req.voiceId),
+      mode: String(data.mode ?? "tz"),
+    };
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

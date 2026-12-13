@@ -1245,6 +1245,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let job_override: Option<ExternalProsodyOverride> = job
                                     .get("override")
                                     .and_then(|v| serde_json::from_value::<ExternalProsodyOverride>(v.clone()).ok());
+                                let job_post_override: Option<ExternalProsodyOverride> = job
+                                    .get("post_override")
+                                    .and_then(|v| serde_json::from_value::<ExternalProsodyOverride>(v.clone()).ok());
                                 let job_emo_prosody: Option<EmotionProsodyConfig> = job
                                     .get("emo_prosody")
                                     .and_then(|v| serde_json::from_value::<EmotionProsodyConfig>(v.clone()).ok())
@@ -1254,6 +1257,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     && (mix != cached.mix
                                         || job_prosody.is_some()
                                         || job_override.is_some()
+                                        || job_post_override.is_some()
                                         || job_emo_prosody.is_some()
                                         || clamped.as_ref().is_some_and(|p| {
                                             p.vowel_affine().is_some()
@@ -1325,6 +1329,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     }
                                     if let Some(ep) = job_emo_prosody.as_ref() {
                                         apply_emotion_prosody(&mut pl, &cached.phrases, f0_eff, ep);
+                                    }
+                                    if let Some(po) = job_post_override.as_ref() {
+                                        apply_external_override(&mut pl, po);
                                     }
                                     if let Some(track) = cached.align.f0_track.as_ref() {
                                         apply_f0_track(&mut pl.gestures, track);
