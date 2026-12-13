@@ -186,7 +186,7 @@ pub struct ParametricGlottis {
     closure_sm: f64,
     amp_sm: f64,
     sm_coef: f64,
-    // Kinematic zipper control-rate cached slice constants (updated every 32 samples only when enabled)
+    // Kinematic zipper slice constants, refreshed at the start of each cycle.
     src_drift: Drift,
     ret_rng: Rng,
     zip_tp: [f64; 4],
@@ -194,7 +194,7 @@ pub struct ParametricGlottis {
     zip_inv_tc: [f64; 4],
     zip_eps_a2: [f64; 4],
     zip_fl_end: [f64; 4],
-    zip_inv_1m_fl: [f64; 4],
+    zip_inv_excursion: [f64; 4],
     zip_sharp: f64,
     zip_slope_end: f64,
     zip_post: f64,
@@ -247,7 +247,7 @@ impl ParametricGlottis {
             zip_inv_tc: [5.0; 4],
             zip_eps_a2: [0.002; 4],
             zip_fl_end: [0.001; 4],
-            zip_inv_1m_fl: [1.0; 4],
+            zip_inv_excursion: [1.0; 4],
             zip_sharp: 0.78,
             zip_slope_end: 0.5 * PI * 0.78,
             zip_post: 0.0,
@@ -587,7 +587,11 @@ impl ParametricGlottis {
             self.zip_inv_tc[i] = 1.0 / tc;
             self.zip_eps_a2[i] = eps_a2;
             self.zip_fl_end[i] = fl_end;
-            self.zip_inv_1m_fl[i] = 1.0 / js_max(0.20, 1.0 - fl_end);
+            // Rounding contact also lifts raw = 1 at peak opening. Restore
+            // both endpoints so each slice meets the opening branch at 1
+            // without a step in area (and hence a pressure impulse).
+            let fl_peak = 0.5 * (1.0 + sqrt(1.0 + eps_a2));
+            self.zip_inv_excursion[i] = 1.0 / (fl_peak - fl_end);
         }
     }
 
@@ -625,7 +629,7 @@ impl ParametricGlottis {
                     js_max(-2.0, -slope_end * (u - 1.0))
                 };
                 let sm = 0.5 * (raw + sqrt(raw * raw + self.zip_eps_a2[i]));
-                js_max(0.0, sm - self.zip_fl_end[i]) * self.zip_inv_1m_fl[i]
+                js_max(0.0, sm - self.zip_fl_end[i]) * self.zip_inv_excursion[i]
             };
             let y = GL_Y[i];
             area += W_BOW[i] * (p_i + post * y * y * (1.0 - p_i));
@@ -670,4 +674,31 @@ fn shape(ph: f64, oq: f64, skew: f64, sharp: f64) -> f64 {
     let soft = 0.5 + 0.5 * cos(PI * u);
     let hard = cos(0.5 * PI * u);
     soft + (hard - soft) * sharp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zipper_area_is_continuous_at_each_slice_peak() {
+        let mut g = ParametricGlottis::new(96_000.0);
+        for (f0, oq, fillet) in [(110.0, 0.62, 0.060), (185.0, 0.74, 0.095), (265.0, 0.88, 0.120)] {
+            g.update_zipper_cache(GlottisParams {
+                f0,
+                open_quotient: oq,
+                return_fillet_ms: fillet,
+                kinematic_zipper: true,
+                open_skew: 1.5,
+                posterior_gap: 0.02,
+                ..DEFAULT_GLOTTIS
+            });
+            // Each of the four slices reverses at a different phase. The
+            // other three are still moving, so compare one-sided limits.
+            for tp in g.zip_tp {
+                let step = g.zipper_pulse(tp + 1e-10) - g.zipper_pulse(tp - 1e-10);
+                assert!(step.abs() < 1e-8, "{f0} Hz at phase {tp}: area jumped by {step}");
+            }
+        }
+    }
 }
