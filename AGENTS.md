@@ -49,6 +49,8 @@ and the CLI) under a React UI. See the README.
   Vowel calibration isn't bit-reproducible, so rerun it only when the formants should move.
 - **`src/wasm/chimera.wasm` is a gitignored build product.** After a Rust change, `bun test tests`
   alone tests the old engine: use `bun run test`. Don't share a cargo `target/` between checkouts.
+- Finish `bun run build` before workspace tests. Replacing hashed `dist/` assets during
+  `cargo test` invalidates the plugin's embedded paths. Check with `cargo test -p chimera-plugin --doc`.
 - **Gesture records are defined twice**, in `crates/chimera-wasm/src/lib.rs` and
   `src/wasm/wire.ts`. Change both and bump `LAYOUT_VERSION`.
 - **The wasm loads before the UI.** A module that calls the engine at import must not be reachable
@@ -102,9 +104,13 @@ and the CLI) under a React UI. See the README.
 - **Comma-separated reduplicated English interjections use compact gaps, asymmetric timing, and smooth complementary contours**
   (*“Well, well,”*, *“No, no,”*, *“Now, now,”* pair a brisk lifted arch with a fuller lower-anchored continuation fall-rise while leaving single interjections, sentence-final falls, explicit focus, and `word()` untouched). Check with
   `cargo test -p chimera --test english reduplicated_interjections`.
-- **Connected English reading applies Vowel-Inherent Spectral Change (VISC) to long monophthongs (>85 ms)**
+- **Connected English reading applies Vowel-Inherent Spectral Change (VISC) to long monophthongs (>85 ms). The offglide continues moving from 60% to 80% of the vowel at both slow and fast rates**
   (subtle centralized on-glide on tense `/i u/` and mid-to-late offglide toward schwa + next vowel on lax/open monophthongs on `TbX`/`TbY`/`Jaw`, leaving typed IPA, singing, live notes, citation `word()`, diphthongs, and s-rounded GOOSE/GOAT untouched). Check with
   `cargo test -p chimera --test english connected_english_reading_adds_vowel_inherent_spectral_change`.
+- **Spoken fold area stays continuous at each slice's peak opening.** Check the contact rounding with
+  `cargo test -p chimera --lib zipper_area_is_continuous`.
+- **Between English vowel spans, sustained voicing carries fold contact timing without extending the vowel's aspiration or adduction adjustments.** Check voiced gaps and silence with
+  `cargo test -p chimera --test voice_source voiced_intervocalic_gap`.
 - **Connected English reading applies anticipatory and carryover velar nasal coarticulation (`velum-ant` `0.12` / `velum-car` `0.09`, strength `1.6`) on non-rhotic vowels adjacent to `/m n ŋ/`**
   (leaving native nasal `0.45` aperture, `before_fricative` velum seals, rhotic `/ɝ ɚ/`, typed IPA, singing, live notes, citation `word()`, and explicitly nasalized vowels untouched). Check with
   `cargo test -p chimera --test english connected_english_reading_adds_velar_nasal_coarticulation`.

@@ -6556,3 +6556,140 @@ scores carry over unchanged.
   core (1.18 ms per block). The bench uses the stock male without spans.
 
 Engine commit `77f243d`.
+
+## English reading — fold contact and late vowel movement
+
+Three independent trials started at `d57d644` in separate worktrees. The
+control reproduced all 92 WAVs of the previous best exactly. Predictions,
+raw measurements and the Cursor CLI read-only review are in the local
+`out/hill/english-dynamics-d57d644/` directory. The primary tests were
+registered in `peak.md`, `link.md` and `glide.md` before their code changes.
+Each trial was compared with the control alone before measuring the combination.
+The renderer was `render texts --phones --conformer` with English CHCF0002 and
+CHCV0002 at 48 kHz. The 30 development readings were Harvard list 1 on FA,
+FI and FC. The separate 24 were the same pitch-grouped LibriTTS-R texts as
+the previous experiment. Stock voices and MF brought the totals to 60 and 32.
+
+### Continuous aperture at peak opening (kept, `c8d5ee7`)
+
+- The opening branch stopped at unit area. The closing branch rounded
+  contact with `(x + sqrt(x² + ε²))/2`, which also lifts the peak at x = 1.
+  Using 1 as the rounded peak therefore inserted four area steps per
+  cycle. Continuous displacement at a reversal follows from the oscillation
+  in [Birkholz 2019](https://www.isca-archive.org/interspeech_2019/birkholz19_interspeech.pdf).
+- `sources/glottis.rs` now normalizes the excursion between both actual
+  endpoints once per cycle. No change to open time or peak phase. The
+  regression failed on the control at 110 Hz and also covers 185 and 265 Hz.
+- On each control cycle above 0.90 voicing a temporary probe compared the two
+  normalizations with the same cached parameters. It measured the largest
+  absolute change in normalized area across ±1e-10 phase at the four peaks.
+  The worst step fell from 0.00299 to 1.77e-10 on 13,875 development cycles
+  and from 0.00350 to 1.63e-10 on 12,063 separate cycles (limit 1e-8).
+  The change alone moved mean voiced 2–4 kHz share by less than 0.005 dB
+  on each set. This fixes a displacement discontinuity, with no evidence
+  of an audible difference in isolation.
+
+### Carry fold contact across voiced consonants (kept, `18766f1`)
+
+- A 100 ms fully voiced interval between vowel spans lost the anatomical
+  contact spread once both tapers expired. Cursor CLI identified the hole.
+  The outer vowel ramps already have a regression test. Applying a constant
+  spread to the whole utterance would lose them.
+- In `voice/human_voice.rs`, fill the uncovered fraction only between valid
+  vowel spans, in proportion to the existing smoothed voicing gate. It
+  responds to pressure across the glottis, abduction and closure. The OQ,
+  asymmetry and aspiration residuals still fade normally. The silent control
+  loses all extra spread. The voiced one retains at least 95% of the vowel
+  value. These choices extend the [longitudinal contact model](https://pubmed.ncbi.nlm.nih.gov/23059188/)
+  using [laryngeal control of voicing](https://pubmed.ncbi.nlm.nih.gov/7330093/).
+  The interpolation is a modelling assumption.
+- The prediction was a reduction greater than 0.25 dB in 2–4 kHz share at
+  voiced consonant centres, plus a reduction in whole-utterance voiced
+  share. Use a 30 ms Hann window centred on the phone, normalize by total
+  power and average dB. The paired mask uses control Praat voicing,
+  consonants ≥35 ms between first and last vowel, excluding voiceless
+  phones. The centre changes were −0.287 dB (214 phones) and −0.289 dB
+  (276 phones). Whole-utterance changes were −0.059 and −0.070 dB.
+
+### Duration-scaled offglide in connected reading (kept, `dbb9257`)
+
+- The fixed 45 ms rise started 5.4 ms into a 90 ms vowel and finished
+  at 56% for every duration. This left the tongue-body and jaw offglide
+  stationary throughout the final 44%. The regression reproduced it at
+  slow rate before the change and checks both slow and brisk readings.
+- In `phonetics/planner.rs` the same target rises from 32% to 80%, centred
+  on the old 56% landmark. The endpoint uses the late measurement of
+  [Fox & Jacewicz 2009](https://pubmed.ncbi.nlm.nih.gov/19894839/).
+  The ramp shape and timing are model choices. Segment timing, tense
+  onglides, diphthongs, typed IPA and singing stay unchanged.
+- On CHCF plans the effective ramp started at 36.8% and ended at 80%.
+  With the main vowel and offglide alone, the latter's share
+  `1.3a/(1+1.3a)` (cosine activation a) grew by 0.145 between 60 and 80%
+  of the vowel, up from zero (target >0.10). It was zero at 20%.
+  Praat Burg (5.5 kHz ceiling, 2.5 ms hop) median F1/F2 distance in Bark
+  between those instants rose from 1.001 to 1.056 on 84 development vowels
+  and 0.618 to 0.677 on 80 separate vowels. The allowed loss was 10%.
+  More movement alone does not establish naturalness.
+
+### Combined results and limits
+
+The combined version reduced voiced-consonant centre share by 0.314 dB
+and 0.283 dB, with 147/214 and 188/276 centres lower. Median late F1/F2
+travel went to 1.047 and 0.648 Bark. On the 24 separate readings, mean
+voiced 2–4 kHz share only moved from −14.375 to −14.383 dB. The gap to
+the recordings (−19.79 dB) remains. Avoid claiming a general timbre fix.
+
+| Change | Preset word errors, dev / separate | UTMOS22 dev / separate | Standard Whisper train / held |
+|---|---:|---:|---:|
+| Control | 13 / 16 | 4.131 / 4.053 | 2.32 / 11.33% |
+| Aperture | 13 / 16 | 4.131 / 4.054 | 2.32 / 11.33% |
+| Contact | 13 / 16 | 4.139 / 4.057 | 2.32 / 11.00% |
+| Offglide | 16 / 16 | 4.130 / 4.052 | 2.32 / 12.00% |
+| Combined | 16 / 16 | 4.138 / 4.056 | 2.32 / 12.00% |
+
+Whisper medium.en, beam 5, CUDA float16. Preset denominators were 240
+and 268 words. All three extra errors came from FC on “Four hours of
+steady work faced us.” The stock male recovered three words, leaving the
+full counts unchanged at 23/480 and 20/359. Standard `speech_wer.py`
+skips neural source spans. Held results were for reporting only. UTMOS22
+used −23 dBFS input. Each change stayed within the limits of 3 points
+WER, 0.10 UTMOS, 2% mean pitch and 1 dB mean HNR and H1−H2 drift. The
+aperture change also stayed within 0.25 dB of voiced 2–4 kHz share.
+
+For comparison with the previous experiment, the medium.en CPU int8
+pass on the 54 female readings rose from 26/508 to 29/508 words in
+error. FA and FI stayed level. FC rose from 3 to 6/80 on the development
+list, with two extra errors on “faced us” and one on “rare dish”.
+FC stayed at 6/95 on the separate set. The 92-reading CPU count stayed
+at 40/839. Recheck high-register diction in future listening, particularly
+the transition into weak syllables. The aggregate guard can miss this.
+
+For another 12 lines, the actual WASM
+AudioWorklet processor under Bun in 128-sample blocks gave −14.804 to
+−14.868 dB mean voiced 2–4 kHz share. The separate CHCV-v7 runtime with
+the cached FA/FI/FC speaker packs gave −13.987 to −14.145 dB. For v7 the
+test used the server's 24 kHz Rust daemon, 16 kHz output, 1.02 rate, profile
+F0 and CHCF0003 off. The HTTP server was offline. Both listening sets
+compare the same text with fixed-gain EBU R128 loudness matching. No
+listener preference is implied.
+
+The native male `bench` median at os=2 was 42.9% → 44.9% of one core in
+three pairs (batch anchor 44.4%). The separate 48 kHz WASM processor
+test under Bun warmed up on three sentences then measured six lines in
+each of two passes per build, reversing build order. CPU time per audio
+second was 0.781 → 0.793 s. Wall time was 0.857 → 0.902 s on a shared
+host. This excludes planning and is not a phone or browser latency test.
+
+Six female song renders and one live render matched the previous best
+byte for byte. No singer scores are available for either split. CSD was
+absent and Zenodo returned HTTP 403.
+
+Each new regression failed on its unmodified engine. Both golden runs
+passed 610 Rust tests, with 3 ignored and no fixture changes. A concurrent
+UI rebuild removed old hashed assets during the second plugin doctest
+compilation. The plugin doctest target passed after the build finished,
+as did the regular workspace run. The build order is recorded in
+`AGENTS.md`. The bundled WASM matched the processor listening test binary.
+`bun run test` passed with 610 Rust and 148 Bun tests. Typecheck and the
+production build passed. Next, listen to the FC pairs before extending
+the glide timing to any other vowel classes.
