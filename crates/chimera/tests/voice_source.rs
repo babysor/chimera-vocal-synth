@@ -278,6 +278,39 @@ fn kinematic_zipper_off_is_bit_identical_to_constructor_default() {
 }
 
 #[test]
+fn spoken_vowels_spread_fold_contact_once_as_the_body_blends() {
+    use chimera::anatomy::human::BodyMix;
+
+    // Keep the neural deltas at zero to isolate the vowel timing. The two
+    // adjacent vowels share their ramps for 36 ms on either side of 200 ms.
+    let spans = [[0.08, 0.20, 0.0, 0.0, 0.0], [0.20, 0.32, 0.0, 0.0, 0.0]];
+    for mix in [BodyMix::MALE, BodyMix::new(0.5, 0.0), BodyMix::FEMALE] {
+        let mut v = HumanVoice::new(48_000.0, mix.body(), 2);
+        v.set_spoken_english(true);
+        v.set_src_spans(&spans);
+        let mut advance = |ms: usize| {
+            v.render(&mut vec![0.0; ms * 48]);
+            v.glottis.params.zipper_wedge
+        };
+        let rest = advance(20);
+        let edge = advance(42);
+        let centre = advance(80);
+        let overlap = advance(58);
+        let after = advance(180);
+        assert_eq!(centre, overlap, "adjacent vowels double the spread");
+        assert_eq!(after, rest, "contact timing leaked past the vowel");
+        if mix == BodyMix::MALE {
+            assert_eq!(centre, rest);
+        } else {
+            assert!(rest < edge && edge < centre, "missing smooth onset in {mix:?}");
+            let ratio = centre / rest;
+            let expected = if mix == BodyMix::FEMALE { 1.38 } else { 1.19 };
+            assert!((ratio - expected).abs() < 0.04, "contact spread {ratio} in {mix:?}");
+        }
+    }
+}
+
+#[test]
 fn kinematic_zipper_holds_across_rates_and_block_sizes() {
     use chimera::anatomy::human::BODY_FEMALE;
     use chimera::voice::human_voice::oversample_for;

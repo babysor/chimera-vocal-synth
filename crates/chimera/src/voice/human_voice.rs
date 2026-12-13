@@ -2193,6 +2193,15 @@ impl HumanVoice {
                         let s_oq = clamp(acc_oq * inv, -0.18, 0.18);
                         let s_asym = clamp(acc_asym * inv, -0.42, 0.42);
                         let s_asp = clamp(acc_asp * inv, -0.02, 0.055);
+                        // Thin folds contact progressively along their length on modal
+                        // vowels (Orlikoff et al., 2012). Spend their extra open phase
+                        // on contact spread rather than moving the entire pulse peak.
+                        // At 0.35 closing share, 0.13 extra gives 1.37×, close to the
+                        // modal/pressed closing-time ratio on /i/ (0.36/0.26,
+                        // doi:10.1044/2026_JSLHR-25-00797). Count overlaps only once.
+                        let closing = 1.0 - clamp(gp.skew + gp.mucosal_lag, 0.45, 0.80);
+                        let extra = self.airway.body.open_phase * js_min(1.0, w_sum);
+                        gp.zipper_wedge = js_min(0.55, gp.zipper_wedge * (1.0 + extra / closing));
                         gp.adduction_bias = clamp(gp.adduction_bias + s_oq, -0.34, 0.26);
                         gp.glottal_return_asym = clamp(gp.glottal_return_asym + s_asym, -0.58, 0.58);
                         if s_asp > 0.0 {
