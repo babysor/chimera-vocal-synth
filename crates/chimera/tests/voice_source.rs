@@ -88,7 +88,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert!(v.airway.net.thermal_loss() > 0.0);
         assert!(v.airway.net.mucosa_active());
         assert_eq!(v.chink_scale(), 0.0);
-        let oq = if body.open_phase < 0.02 { -0.10 } else { -0.08 };
+        let oq = if body.open_phase < 0.02 { -0.10 } else { -0.12 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
         assert_eq!(v.airway.seal_rate, 5.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.44474);
@@ -571,4 +571,85 @@ fn voiced_intervocalic_gap_preserves_contact_without_extending_vowel_deltas() {
             assert!((0.95..=1.0).contains(&retained), "contact duration ratio {retained}");
         }
     }
+}
+
+#[test]
+fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::planner::vowel_artic;
+    use std::f64::consts::PI;
+
+    let mut v = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    v.set_spoken_english(true);
+    let targets = vowel_artic("i", BodyMix::FEMALE).expect("female /i/ targets");
+    v.set_articulation(&targets, None);
+    v.artic.snap(&targets);
+    let x = v.artic.x;
+    v.airway.apply(&x, 0.0);
+    v.airway.net.snap_to_targets();
+    v.airway.net.reset();
+    v.airway.net.set_noise_sources(&[]);
+    v.airway.net.noise_scale = 0.0;
+    v.airway.net.set_sheen_gain(0.0);
+    v.airway.net.set_sheen_open_gain(0.0);
+    v.airway.net.set_open_asp_low_gain(0.0);
+    v.airway.net.set_port_area(v.airway.glottis_port, 0.0);
+    v.airway.net.snap_to_targets();
+
+    let ph0 = v.airway.pharynx.first_node();
+    let n_ir = 4096usize;
+    let mut ir = vec![0.0_f64; n_ir];
+    v.airway.net.ext_flow[ph0] = 1.0;
+    for s in &mut ir {
+        *s = v.airway.net.step();
+    }
+    let fs_net = v.airway.net.fs;
+    let mut mag = Vec::with_capacity(430);
+    for bi in 0..430 {
+        let f = 200.0 + bi as f64 * 10.0;
+        let w = 2.0 * PI * f / fs_net;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, &s) in ir.iter().enumerate() {
+            let th = w * n as f64;
+            re += s * th.cos();
+            im -= s * th.sin();
+        }
+        mag.push((re * re + im * im).sqrt());
+    }
+    let max_m = mag.iter().cloned().fold(0.0_f64, f64::max);
+    let mut peaks = Vec::new();
+    for bi in 2..428 {
+        if mag[bi] > mag[bi - 1] && mag[bi] >= mag[bi + 1] && mag[bi] > mag[bi - 2] && mag[bi] > mag[bi + 2] && mag[bi] > max_m * 0.015 {
+            let half = mag[bi] * std::f64::consts::FRAC_1_SQRT_2;
+            let mut lo = bi as f64;
+            for k in (0..bi).rev() {
+                if mag[k] <= half {
+                    lo = k as f64 + (half - mag[k]) / (mag[k + 1] - mag[k]).max(1e-18);
+                    break;
+                }
+            }
+            let mut hi = bi as f64;
+            for k in (bi + 1)..430 {
+                if mag[k] <= half {
+                    hi = k as f64 - (half - mag[k]) / (mag[k - 1] - mag[k]).max(1e-18);
+                    break;
+                }
+            }
+            peaks.push((200.0 + bi as f64 * 10.0, (hi - lo) * 10.0));
+        }
+    }
+    assert!(peaks.len() >= 3, "expected at least 3 vowel poles on female /i/, got {peaks:?}");
+    let (_f2, b2) = peaks[1];
+    let (_f3, b3) = peaks[2];
+    assert!(b2 >= 75.0, "expected widened closed-tract female /i/ B2 >= 75 Hz (was 35 Hz), got {b2:.1}");
+    assert!(b3 >= 140.0, "expected widened closed-tract female /i/ B3 >= 140 Hz (was 60 Hz), got {b3:.1}");
+
+    // Turning spoken English back off must disable all spoken-only tract features cleanly.
+    let mut b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    b.set_spoken_english(true);
+    assert!(b.airway.net.branch_active(b.airway.fossa2_port));
+    b.set_spoken_english(false);
+    assert!(!b.airway.net.branch_active(b.airway.fossa2_port));
+    assert_eq!(b.airway.net.thermal_loss(), 0.0);
+    assert!(!b.airway.net.mucosa_active());
 }

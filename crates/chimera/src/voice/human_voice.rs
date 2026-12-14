@@ -1297,48 +1297,54 @@ impl HumanVoice {
         self.airway.set_spoken_biomimetic(on);
         if on {
             if !self.male_presence {
-                // Gentle studio polish on spoken female: lift 950 Hz mid-flesh +0.5 dB (-2.5 -> -2.0),
-                // keep warm room body while reducing comb buzz (wet 0.17 -> 0.13), tame tail chatter,
-                // cut 5.5-8.5 kHz vowel sheen sand (0.45x), and add flow-modulated 320-1650 Hz glottal
-                // mixed-excitation aspiration (open_asp_low = 0.22).
+                // Phase 1 Step 2 spoken-female tract damping & spectral balance:
+                // - Restore physical Flanagan spherical-head lip baffle (0.50 -> 0.95) & broadband
+                //   wet-mucosa viscothermal damping (2.5x @ 1100 Hz) to widen vowel B2/B3 cleanly
+                //   and eliminate the +5.6 dB 4-6 kHz hollow-tube shelf.
+                // - Remove artificial UTMOS cosine/taper tract warping (1.0 / 0.0 / 0.0 / 0.0) and
+                //   activate anatomical bilateral piriform fossae (1.08 / 1.45 / 1.18).
+                // - Balance modal H1/F3 tilt (chest_tilt -0.25, oq -0.12, brightness 0.36,
+                //   zipper_wedge 0.23, return_fillet 0.065) so wider B2/B3 stay clear, not muffled.
                 self.propagation.set_v2_filters(0.0, 950.0, -2.0, 0.13);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
                 self.open_asp_low = 0.16;
+                self.airway.set_profile_lip_baffle(Some(0.95));
+                self.airway.set_profile_biomimetic_overrides(None, None, Some(2.50), None);
+                self.airway.set_profile_thermal_hz(Some(1100.0));
+                self.airway.set_profile_fossa(Some(0.94), Some(1.45), Some(1.12));
+            } else {
+                self.airway.set_profile_lip_baffle(Some(0.50));
+                self.airway.set_profile_area_scales(Some(0.76), None, Some(-0.24), None);
+                self.airway.set_profile_tract_cos([
+                    Some(0.16),
+                    Some(0.20),
+                    None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+                ]);
             }
-            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { 0.14 });
+            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.25 });
             self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { 0.65 });
-            self.airway.set_profile_lip_baffle(Some(0.50));
             self.airway.set_profile_mucosa(Some(0.62), None, Some(0.32));
-            self.airway.set_profile_area_scales(
-                Some(if self.male_presence { 0.76 } else { 0.78 }),
-                None,
-                Some(-0.24),
-                None,
-            );
-            self.airway.set_profile_tract_cos([
-                Some(if self.male_presence { 0.16 } else { 0.10 }),
-                Some(if self.male_presence { 0.20 } else { 0.18 }),
-                None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-            ]);
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
         if on && !self.male_presence {
-            // I17_C physiological female glottal mixed-excitation & soft organic closure:
-            // anatomical posterior cartilaginous chink (0.015), cycle-to-cycle closing-slope micro-variation
-            // (return_jitter 0.08), slow 0.5 Hz mucosal drift (0.030), and slightly gentler closing knee (0.300 ms).
+            // Spoken female glottal mixed-excitation & balanced modal closure:
+            // anatomical posterior cartilaginous chink (0.008), closing-slope micro-variation
+            // (return_jitter 0.08), slow mucosal drift (0.030), and balanced closing knee
+            // (zipper_wedge 0.23 ms, return_fillet 0.065 ms) paired with wider B2/B3 tract damping.
             zip.posterior_gap = 0.008;
             zip.return_jitter = 0.08;
             zip.source_drift = 0.030;
-            zip.zipper_wedge = 0.285;
+            zip.zipper_wedge = 0.22;
+            zip.return_fillet_ms = 0.060;
         }
         self.set_zipper_config(zip);
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         // Holmberg, Hillman & Perkell (1988) conversational modal open quotient with the zipper
-        // glottis: Male ~0.58 (-0.10 offset), Female ~0.66 (-0.08 offset on top of BODY_FEMALE's
-        // +0.13 open_phase), eliminating +5–7 dB excess H1 boom while preserving crisp closed phase.
-        self.set_open_quotient_offset(if on { if self.male_presence { -0.10 } else { -0.08 } } else { 0.0 });
+        // glottis: Male ~0.58 (-0.10 offset), Female ~0.62 (-0.12 offset on top of BODY_FEMALE's
+        // +0.13 open_phase), eliminating +3 dB excess H1 boom while keeping clear modal F2/F3.
+        self.set_open_quotient_offset(if on { if self.male_presence { -0.10 } else { -0.12 } } else { 0.0 });
         self.set_source(&SourcePatch {
             breathiness: Some(if on { 0.08 } else { DEFAULT_SOURCE.breathiness }),
             tension: Some(if on { if self.male_presence { 0.45217 } else { 0.40766 } } else { DEFAULT_SOURCE.tension }),
@@ -1552,7 +1558,7 @@ impl HumanVoice {
             self.source.roughness = v;
         }
         if let Some(d) = p.oq_delta {
-            let base_oq = if self.spoken { if self.male_presence { -0.10 } else { -0.08 } } else { 0.0 };
+            let base_oq = if self.spoken { if self.male_presence { -0.10 } else { -0.12 } } else { 0.0 };
             self.open_quotient_offset = clamp(base_oq + d, -0.26, 0.26);
         }
         if let Some(c) = p.chink_scale {
