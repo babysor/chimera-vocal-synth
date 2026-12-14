@@ -1361,6 +1361,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 }
                                 if save_meta {
                                     let vc = voice.cavity_voice_cond();
+                                    let f0_frames = sample_plan_f0_frames(plan_ref, vc.f0_hz);
                                     let meta = serde_json::json!({
                                         "cavitySpans": cavity_spans,
                                         "voiceCond": [
@@ -1372,6 +1373,8 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                             vc.breathiness,
                                         ],
                                         "emotionId": voice.cavity_emotion_id(),
+                                        "f0Frames": f0_frames,
+                                        "f0StepMs": 10.0,
                                     });
                                     let meta_path = format!("{out_dir}/{stem}.cavmeta.json");
                                     if let Err(e) = std::fs::write(&meta_path, meta.to_string()) {
