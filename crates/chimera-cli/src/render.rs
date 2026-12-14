@@ -1240,6 +1240,27 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         voice.set_v2_tuning(v2);
                                     }
                                 }
+                                if let Some(tm_val) = job.get("two_mass") {
+                                    let on = tm_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                                    voice.set_two_mass(on);
+                                    if on {
+                                        let p = &mut voice.two_mass.params;
+                                        if let Some(x) = tm_val.get("damp").and_then(|v| v.as_f64()) { p.damp = x; }
+                                        if let Some(x) = tm_val.get("area_scale").and_then(|v| v.as_f64()) { p.area_scale = x; }
+                                        if let Some(x) = tm_val.get("zipper_ms").and_then(|v| v.as_f64()) { p.zipper_ms = x; }
+                                        if let Some(x) = tm_val.get("zipper_smooth").and_then(|v| v.as_f64()) { p.zipper_smooth = x; }
+                                        if let Some(x) = tm_val.get("turb_jitter").and_then(|v| v.as_f64()) { p.turb_jitter = x; }
+                                        if let Some(x) = tm_val.get("conv_ratio").and_then(|v| v.as_f64()) { p.conv_ratio = x; }
+                                        if let Some(x) = tm_val.get("a0_rest").and_then(|v| v.as_f64()) { p.a0_rest = x; }
+                                        if let Some(x) = tm_val.get("mucosal_flutter").and_then(|v| v.as_f64()) { p.mucosal_flutter = x; }
+                                        if let Some(x) = tm_val.get("return_ms").and_then(|v| v.as_f64()) { p.return_ms = x; }
+                                        if let Some(x) = tm_val.get("dyn_effort").and_then(|v| v.as_f64()) { p.dyn_effort = x; }
+                                        if let Some(x) = tm_val.get("pll_gain").and_then(|v| v.as_f64()) { p.pll_gain = x; }
+                                        let ab = tm_val.get("adduct_bias").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let pg = tm_val.get("post_gap_bias").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        voice.set_two_mass_biases(ab, pg);
+                                    }
+                                }
                                 let job_prosody: Option<ProsodyConfig> = job
                                     .get("prosody")
                                     .and_then(|v| serde_json::from_value::<ProsodyConfig>(v.clone()).ok());

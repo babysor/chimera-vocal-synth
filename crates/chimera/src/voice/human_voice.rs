@@ -778,6 +778,10 @@ pub struct HumanVoice {
     pub fs: f64,
     pub airway: HumanAirway,
     pub glottis: crate::sources::glottis::ParametricGlottis,
+    pub two_mass: crate::sources::two_mass::TwoMassGlottis,
+    two_mass_on: bool,
+    two_mass_adduct_bias: f64,
+    two_mass_post_gap_bias: f64,
     pub artic: ArticulatorBank,
     pub source: VoiceSource,
     dec: Decimator,
@@ -912,6 +916,10 @@ impl HumanVoice {
             fs,
             airway,
             glottis: crate::sources::glottis::ParametricGlottis::new(fs),
+            two_mass: crate::sources::two_mass::TwoMassGlottis::new(fs, body.scale),
+            two_mass_on: false,
+            two_mass_adduct_bias: 0.0,
+            two_mass_post_gap_bias: 0.0,
             artic: ArticulatorBank::new(),
             source: DEFAULT_SOURCE,
             dec: Decimator::new(m),
@@ -977,7 +985,7 @@ impl HumanVoice {
             sonorant_shade_scale: 1.0,
             v2_tuning: SpokenV2Tuning::default(),
             propagation: SpokenPropagation::new(fs_out),
-            epilarynx_rest: if male_presence { 0.8397 } else { 0.69069 },
+            epilarynx_rest: if male_presence { 0.8397 } else { 0.59 },
             src_spans: Vec::new(),
         };
         let x = v.artic.x;
@@ -1192,6 +1200,29 @@ impl HumanVoice {
         gp.chest_subharm = cfg.chest_subharm;
     }
 
+    #[inline]
+    fn active_voicing(&self) -> f64 {
+        if self.two_mass_on { self.two_mass.voicing } else { self.glottis.voicing }
+    }
+
+    /// Enable or disable the self-oscillating aero-elastic two-mass vocal fold model.
+    pub fn set_two_mass(&mut self, on: bool) {
+        self.two_mass_on = on;
+        if on {
+            self.two_mass.reset();
+        }
+    }
+
+    /// Additional adduction & posterior-gap biases for calibrating the two-mass vocal folds.
+    pub fn set_two_mass_biases(&mut self, adduct_bias: f64, post_gap_bias: f64) {
+        self.two_mass_adduct_bias = adduct_bias;
+        self.two_mass_post_gap_bias = post_gap_bias;
+    }
+
+    pub fn two_mass_enabled(&self) -> bool {
+        self.two_mass_on
+    }
+
     /// 0 on vowels and stops; ramps to 1 on voiced nasals and narrow oral approximants (/l, ɹ, w, j/).
     fn sonorant_shade(&self) -> f64 {
         let Some(frame) = self.airway.frame.as_ref() else { return 0.0 };
@@ -1204,7 +1235,7 @@ impl HumanVoice {
             }
         }
         let approx = smoothstep(0.04 * k2, 0.09 * k2, oral_min) * (1.0 - smoothstep(1.40 * k2, 2.10 * k2, oral_min));
-        let voice = smoothstep(0.35, 0.70, self.glottis.voicing);
+        let voice = smoothstep(0.35, 0.70, self.active_voicing());
         voice * nasal.max(approx)
     }
 
@@ -1328,19 +1359,19 @@ impl HumanVoice {
                     None, None, None, None, None, None, None, None, None, None, None, None, None, None,
                 ]);
             }
-            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.25 });
-            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { 0.65 });
+            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.48 });
+            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { -2.10 });
             self.airway.set_profile_mucosa(Some(0.62), None, Some(0.32));
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
         if on && !self.male_presence {
             // Spoken female glottal mixed-excitation & balanced modal closure:
             // anatomical posterior cartilaginous chink (0.008), closing-slope micro-variation
-            // (return_jitter 0.08), slow mucosal drift (0.030), and balanced closing knee
-            // (zipper_wedge 0.23 ms, return_fillet 0.065 ms) paired with wider B2/B3 tract damping.
+            // (return_jitter 0.10), slow mucosal drift (0.035), and balanced closing knee
+            // (zipper_wedge 0.22 ms, return_fillet 0.060 ms) paired with wider B2/B3 tract damping.
             zip.posterior_gap = 0.008;
-            zip.return_jitter = 0.08;
-            zip.source_drift = 0.030;
+            zip.return_jitter = 0.10;
+            zip.source_drift = 0.035;
             zip.zipper_wedge = 0.22;
             zip.return_fillet_ms = 0.060;
         }
@@ -1359,7 +1390,9 @@ impl HumanVoice {
         });
         if on {
             let mut rest = ArticPatch::default();
-            rest.set(ArticKey::Epilarynx, if self.male_presence { 0.8397 } else { 0.69069 });
+            // Phase 1 Step 4 spoken-female epilaryngeal speaker's warmth (`0.59`, filling the
+            // 2.0-2.6 kHz hollow scoop alongside `-2.1 dB` 4.8 kHz directivity & `-0.48` chest tilt).
+            rest.set(ArticKey::Epilarynx, if self.male_presence { 0.8397 } else { 0.59 });
             self.set_articulation(&rest, None);
             self.artic.snap(&rest);
             let x = self.artic.x;
@@ -1805,7 +1838,7 @@ impl HumanVoice {
     /// Returns `self.artic.x` untouched (bit-identical) when no setting bias is active.
     #[inline]
     fn effective_artic(&self) -> HumanArtic {
-        self.apply_setting_bias(self.artic.x, self.glottis.voicing)
+        self.apply_setting_bias(self.artic.x, self.active_voicing())
     }
 
     /// Add gestures (times on the voice clock).
@@ -1943,7 +1976,11 @@ impl HumanVoice {
                 // takes beyond the lower airways' own, a passive R_dc + R·s/(s + ωc)
                 self.lung_flow += lung_coef * (net.u[lung_port] - self.lung_flow);
                 net.set_fixed_pressure(lungs, self.p_lung_now + lung_excess * self.lung_flow);
-                let a = self.glottis.next(net.p[sub_node] - net.p[supra]);
+                let a = if self.two_mass_on {
+                    self.two_mass.next(net.p[sub_node] - net.p[supra])
+                } else {
+                    self.glottis.next(net.p[sub_node] - net.p[supra])
+                };
                 net.set_port_area(gp, a);
                 let y = net.step();
                 if self.dec.push(y) {
@@ -1979,7 +2016,7 @@ impl HumanVoice {
                     // glottal scope at output rate
                     self.scope_area[self.scope_pos] = a as f32;
                     self.scope_flow[self.scope_pos] = net.u[gp] as f32;
-                    let ph = self.glottis.cycle_phase();
+                    let ph = if self.two_mass_on { self.two_mass.cycle_phase() } else { self.glottis.cycle_phase() };
                     if ph < self.last_phase {
                         self.cycle_starts[self.cycle_idx & 7] = self.scope_pos;
                         self.cycle_idx += 1;
@@ -2050,7 +2087,7 @@ impl HumanVoice {
         self.clock += dt;
         // contact constraint on the frame computed anyway; re-apply only if a correction was made
         if self.spoken {
-            self.airway.set_glottal_drive(self.glottis.voicing, self.glottis.params.abduction);
+            self.airway.set_glottal_drive(self.active_voicing(), self.glottis.params.abduction);
         }
         let mut x = self.effective_artic();
         if self.spoken && !self.male_presence && self.v2_tuning.high_f0_larynx > 0.0 && self.f0 > 195.0 {
@@ -2088,6 +2125,9 @@ impl HumanVoice {
         // of the whole airway (see `AirwayNetwork::flush_tiny`): nothing is nothing
         crate::airway::network::tiny(&mut self.gate);
         self.glottis.flush_tiny();
+        if self.two_mass_on {
+            self.two_mass.flush_tiny();
+        }
         crate::airway::network::tiny(&mut self.dc_x);
         crate::airway::network::tiny(&mut self.dc_y);
         crate::airway::network::tiny(&mut self.lim_env);
@@ -2098,10 +2138,23 @@ impl HumanVoice {
         }
         self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
         if self.spoken {
+            // Aerodynamic phrase-final breath-out taper on spoken female: gently relaxes lung
+            // pressure over the final 16% of the phrase so final words dissolve organically instead
+            // of terminating abruptly at steady mid-phrase pressure.
+            if !self.male_presence {
+                let span = self.phrase_t1 - self.phrase_t0;
+                if span > 0.20 {
+                    let tail_end = smoothstep(0.84, 1.0, (t - self.phrase_t0) / span);
+                    if tail_end > 0.0 {
+                        self.p_lung *= 1.0 - 0.22 * tail_end;
+                        self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
+                    }
+                }
+            }
             if let Some(frame) = self.airway.frame.as_ref() {
                 let k2 = self.airway.body.scale * self.airway.body.scale;
                 let nasal = smoothstep(0.06 * k2, 0.20 * k2, frame.velum_port);
-                let voice = smoothstep(0.40, 0.75, self.glottis.voicing);
+                let voice = smoothstep(0.40, 0.75, self.active_voicing());
                 let keep = 1.0 - NASAL_PRESSURE_CUT * nasal * voice;
                 if keep < 1.0 {
                     self.p_lung *= keep;
@@ -2130,8 +2183,10 @@ impl HumanVoice {
         if son > 0.0 {
             self.glottis.params.closure_sharpness *= 1.0 - SONORANT_SHARP_CUT * son;
         }
+        let mut tail_now = 0.0;
         if self.spoken {
             let tail = self.phrase_tail(t);
+            tail_now = tail;
             let rough = js_min(0.45, self.source.roughness + tail * self.phrase_rough);
             // Compute open-vowel gate (0 on voiced obstruents/CV onsets -> 1 on open voiced vowels)
             let vgate = if self.v2_tuning.obstruent_protect > 0.0 {
@@ -2143,11 +2198,12 @@ impl HumanVoice {
                     }
                 }
                 let open_oral = smoothstep(0.18 * k2, 0.52 * k2, oral_min);
-                let steady_v = smoothstep(0.55, 0.90, self.glottis.voicing);
+                let steady_v = smoothstep(0.55, 0.90, self.active_voicing());
                 open_oral * steady_v
             } else {
                 1.0
             };
+            let cur_voicing = self.active_voicing();
             let obs_p = clamp(self.v2_tuning.obstruent_protect, 0.0, 1.0);
             let gp = &mut self.glottis.params;
             gp.vowel_gate = vgate;
@@ -2233,7 +2289,7 @@ impl HumanVoice {
                     // the outer ramps and all learned vowel deltas alone.
                     let mut contact = js_min(1.0, w_sum);
                     if past_vowel && future_vowel {
-                        contact += (1.0 - contact) * self.glottis.voicing;
+                        contact += (1.0 - contact) * cur_voicing;
                     }
                     if contact > 1e-6 {
                         // Thin folds contact progressively along their length on modal
@@ -2269,7 +2325,7 @@ impl HumanVoice {
             }
             // Voicing is ~0 while the folds are abducted, so a fricative or a stop burst does not
             // take the sheen. The closed-phase gate inside the airway does the rest.
-            let voice = js_min(1.0, js_max(0.0, self.glottis.voicing));
+            let voice = js_min(1.0, js_max(0.0, self.active_voicing()));
             let (base, boost) = if self.male_presence { (MALE_SHEEN, MALE_SHEEN_TAIL) } else { (FEMALE_SHEEN, FEMALE_SHEEN_TAIL) };
             // The first 80 ms of pressure used to phonate a schwa Whisper heard as "a" / "to".
             let age = t - self.phrase_t0;
@@ -2319,6 +2375,16 @@ impl HumanVoice {
             f0_out *= pow(2.0, self.f0_per_cm * dp / 12.0);
         }
         self.glottis.params.f0 = f0_out;
+        if self.two_mass_on {
+            let gp = &self.glottis.params;
+            let tm = &mut self.two_mass.params;
+            tm.f0 = f0_out;
+            tm.abduction = gp.abduction;
+            tm.closure = gp.closure;
+            tm.adduction_bias = clamp(gp.adduction_bias + self.two_mass_adduct_bias, -0.25, 0.35);
+            tm.posterior_gap = clamp(0.35 * gp.posterior_gap + self.two_mass_post_gap_bias, 0.0, 0.08);
+            tm.tail_relax = tail_now;
+        }
         // smoothed mean flow per tract node (for particle speeds)
         let a = 1.0 - exp(-dt / 0.03);
         let n_ph = self.airway.n_ph;
@@ -2368,7 +2434,12 @@ impl HumanVoice {
         use crate::airway::network::is_denormal;
         let own = [self.gate, self.dc_x, self.dc_y, self.lim_env, self.p_lung_now, self.lung_flow];
         let artic = ArticKey::ALL.iter().filter(|k| is_denormal(self.artic.x.get(**k))).count() + self.artic.v.iter().filter(|v| is_denormal(**v)).count();
-        self.airway.net.denormal_states() + self.glottis.denormal_states() + own.iter().filter(|x| is_denormal(**x)).count() + self.flow_sm.iter().filter(|x| is_denormal(**x)).count() + artic
+        self.airway.net.denormal_states()
+            + self.glottis.denormal_states()
+            + if self.two_mass_on { self.two_mass.denormal_states() } else { 0 }
+            + own.iter().filter(|x| is_denormal(**x)).count()
+            + self.flow_sm.iter().filter(|x| is_denormal(**x)).count()
+            + artic
     }
 
     /// Fill a telemetry snapshot and reset the accumulators.
@@ -2385,7 +2456,7 @@ impl HumanVoice {
         // phase-locked glottal scope: two most recent complete cycles
         let mut start = (self.scope_pos + SCOPE_LEN - 1024) % SCOPE_LEN;
         let mut len = 1024usize;
-        if self.cycle_idx >= 3 && self.glottis.voicing > 0.2 {
+        if self.cycle_idx >= 3 && self.active_voicing() > 0.2 {
             let c2 = self.cycle_starts[(self.cycle_idx - 3) & 7];
             let c0 = self.cycle_starts[(self.cycle_idx - 1) & 7];
             let span = (c0 + SCOPE_LEN - c2) % SCOPE_LEN;
@@ -2425,8 +2496,8 @@ impl HumanVoice {
         } else {
             0.0
         };
-        out.f0 = self.glottis.f0_now;
-        out.voicing = self.glottis.voicing;
+        out.f0 = if self.two_mass_on { self.two_mass.params.f0 } else { self.glottis.f0_now };
+        out.voicing = self.active_voicing();
         out.p_lung = self.p_lung_now / CM_H2O; // the pressure applied, not the ramp's target
         out.out_rms = out_rms;
         out.noise_level = noise_level;

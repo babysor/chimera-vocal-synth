@@ -106,7 +106,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.source.breathiness, 0.08);
         assert_eq!(v.glottis.params.jitter, 0.0);
         assert_eq!(v.glottis.params.shimmer, 0.0);
-        let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.69069 };
+        let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.59 };
         assert_eq!(v.artic.x.epilarynx, epi, "{}", body.name);
         assert_eq!(v.speech_effort_shape(), Some((0.40, -0.25)));
         assert_eq!(v.pressure_f0_coupling(), 0.52455);
@@ -134,7 +134,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.pressure_f0_coupling(), 0.0);
         assert!((v.scored_f0_glide() - 0.03).abs() < 1e-12);
         // epilarynx belongs to the next articulation, not to this switch
-        let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.69069 };
+        let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.59 };
         assert_eq!(v.artic.x.epilarynx, epi, "{}", body.name);
     }
 }
@@ -652,4 +652,42 @@ fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
     assert!(!b.airway.net.branch_active(b.airway.fossa2_port));
     assert_eq!(b.airway.net.thermal_loss(), 0.0);
     assert!(!b.airway.net.mucosa_active());
+}
+
+#[test]
+fn spoken_female_two_mass_opt_in_holds_across_rates_and_block_sizes() {
+    use chimera::anatomy::human::BODY_FEMALE;
+    use chimera::voice::human_voice::oversample_for;
+    // Opt-in TwoMassGlottis aero-elastic vocal fold ODE must remain finite, well-voiced,
+    // denormal-free across 16..96 kHz, and strictly block-size invariant.
+    for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+        let mut v = HumanVoice::new(sr, BODY_FEMALE, oversample_for(sr));
+        v.set_spoken_english(true);
+        v.set_two_mass(true);
+        v.set_source(&SourcePatch { f0: Some(205.0), ..Default::default() });
+        v.set_gate(1.0);
+        let n = (0.20 * sr) as usize;
+        let mut out = vec![0.0f32; n];
+        v.render(&mut out);
+        assert!(out.iter().all(|s| s.is_finite()), "two_mass non-finite at sr={sr}");
+        let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.01 && peak < 1.2, "two_mass peak={peak} at sr={sr}");
+    }
+    let mut a = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    let mut b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    a.set_spoken_english(true);
+    b.set_spoken_english(true);
+    a.set_two_mass(true);
+    b.set_two_mass(true);
+    a.set_gate(1.0);
+    b.set_gate(1.0);
+    let mut ya = vec![0.0f32; 9600];
+    let mut yb = vec![0.0f32; 9600];
+    for ch in ya.chunks_mut(128) {
+        a.render(ch);
+    }
+    for ch in yb.chunks_mut(17) {
+        b.render(ch);
+    }
+    assert_eq!(ya, yb, "opt-in TwoMassGlottis must be strictly block-size invariant");
 }
