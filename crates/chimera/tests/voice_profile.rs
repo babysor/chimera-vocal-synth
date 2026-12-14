@@ -1367,8 +1367,8 @@ fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
         base.set_spoken_english(true);
         prof_v.set_spoken_english(true);
         let neutral = VoiceProfile {
-            pharynx_scale: Some(1.0),
-            oral_scale: Some(1.0),
+            pharynx_scale: Some(if male { 1.0 } else { 0.95 }),
+            oral_scale: Some(if male { 1.0 } else { 1.06 }),
             trachea_scale: Some(1.0),
             nasal_scale: Some(1.0),
             vallecula_scale: Some(1.0),
@@ -1386,7 +1386,7 @@ fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
             epilarynx: Some(if male { 0.8397 } else { 0.69069 }),
             root_offset: Some(0.0),
             velum_bias: Some(0.0),
-            jaw_offset: Some(0.0),
+            jaw_offset: Some(if male { 0.0 } else { -0.03 }),
             lip_prot_offset: Some(0.0),
             tension: Some(if male { 0.45217 } else { 0.40766 }),
             brightness: Some(if male { 0.25648 } else { 0.25561 }),
@@ -1412,6 +1412,7 @@ fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
             dp_couple: Some(0.80),
             onset_couple: Some(0.75),
             f0_per_cm: Some(0.52455),
+            tb_x_offset: Some(if male { 0.0 } else { 0.07 }),
             fossa_scale: Some(if male { 1.0 } else { 0.94 }),
             fossa_area_scale: Some(if male { 1.0 } else { 1.45 }),
             fossa_asym: Some(if male { 1.0 } else { 1.12 }),

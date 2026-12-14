@@ -1313,6 +1313,12 @@ impl HumanVoice {
                 self.airway.set_profile_biomimetic_overrides(None, None, Some(2.50), None);
                 self.airway.set_profile_thermal_hz(Some(1100.0));
                 self.airway.set_profile_fossa(Some(0.94), Some(1.45), Some(1.12));
+                // Phase 1 Step 3 Fitch & Giedd (1999) / Story (1998) adult female MRI proportions:
+                // shorter pharynx (6.55 cm, 0.95x) vs fuller adult oral cavity (8.11 cm, 1.06x;
+                // pharynx/oral = 0.808) and vowel-gated habitual female tongue/jaw centering.
+                self.airway.set_profile_tract_scales(Some(0.95), Some(1.06), None, None, None);
+                self.setting_bias.tb_x = 0.07;
+                self.setting_bias.jaw = -0.03;
             } else {
                 self.airway.set_profile_lip_baffle(Some(0.50));
                 self.airway.set_profile_area_scales(Some(0.76), None, Some(-0.24), None);
