@@ -1165,6 +1165,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                     continue;
                 }
                 let save_meta = req.get("save_meta_json").and_then(|v| v.as_bool()).unwrap_or(false);
+                let save_phones = req.get("save_phones").and_then(|v| v.as_bool()).unwrap_or(false);
                 let disable_cavity = req.get("disable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
                 let use_float = req.get("float").and_then(|v| v.as_bool()).unwrap_or(ctx.float);
                 let n = jobs.len();
@@ -1379,6 +1380,17 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     let meta_path = format!("{out_dir}/{stem}.cavmeta.json");
                                     if let Err(e) = std::fs::write(&meta_path, meta.to_string()) {
                                         errors.lock().unwrap().push(format!("{meta_path}: {e}"));
+                                    }
+                                }
+                                if save_phones {
+                                    let phones: Vec<_> = plan_ref
+                                        .segments
+                                        .iter()
+                                        .map(|p| serde_json::json!([p.ipa, p.stress, p.t0, p.t1]))
+                                        .collect();
+                                    let phones_path = format!("{out_dir}/{stem}.json");
+                                    if let Err(e) = std::fs::write(&phones_path, serde_json::to_string(&phones).unwrap()) {
+                                        errors.lock().unwrap().push(format!("{phones_path}: {e}"));
                                     }
                                 }
                             }

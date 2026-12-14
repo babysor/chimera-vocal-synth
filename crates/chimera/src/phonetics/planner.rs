@@ -2005,6 +2005,17 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     };
                     a = js_max(times[i - 1].t0 + 0.02, t0 - lead);
                     fric_speed = 1.45;
+                } else if reading_english
+                    && connected_en
+                    && !o.ipa_input
+                    && o.body.body().open_phase >= 0.02
+                    && def.ipa == "s"
+                    && prev_seg.is_some_and(|p| p.vowel.is_some() || p.def.as_ref().is_some_and(|d| matches!(d.manner, Manner::Approximant | Manner::Lateral | Manner::Nasal)))
+                {
+                    // Seamless vowel/sonorant -> /s/ aerodynamic handoff: form the alveolar
+                    // tongue-tip groove 14 ms early so frication rises out of the same airstream.
+                    a = js_max(times[i - 1].t0 + 0.02, t0 - 0.014);
+                    fric_speed = 1.45;
                 }
                 // /j/ after /v/ ("view"): the glide's 24 ms early start plus its 30 ms ramp
                 // moves the palate while the lips are still closing. That closure is the
@@ -2030,6 +2041,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     b = js_max(t0 + 0.010, b - 0.002);
                 }
                 add_oral(&def.targets, from, b, fric_speed * fast, def.ipa);
+                // After a rounded vowel ("view stunned", "two stops"), unround and open the lips
+                // cleanly onto /s/ so /u/ rounding doesn't drop /s/ into postalveolar /ʃ/.
+                if reading_english
+                    && connected_en
+                    && !o.ipa_input
+                    && o.body.body().open_phase >= 0.02
+                    && def.ipa == "s"
+                    && prev_seg.is_some_and(|p| matches!(base_of(p.ipa), "u" | "ʊ" | "oʊ" | "ɔ" | "ɔɪ" | "aʊ"))
+                {
+                    let mut unround = ArticPatch::default();
+                    unround.set(ArticKey::LipProt, 0.02);
+                    unround.set(ArticKey::LipWidth, 0.68);
+                    unround.set(ArticKey::LipAp, 0.78);
+                    add_oral(&unround, js_max(times[i - 1].t0 + 0.020, t0 - 0.022), b, 2.5 * fast, "s-unround");
+                }
                 if clear_bilab_lab {
                     for g in &mut gestures[seg_first_gesture..] {
                         if g.targets.has(ArticKey::Labiodental) {
@@ -2296,8 +2322,13 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         })
                 });
                 if spoken && o.english_speech && def.manner == Manner::Fricative && prev_sonorant {
-                    from = t0;
-                    ramp_in = 0.025;
+                    if reading_english && connected_en && !o.ipa_input && o.body.body().open_phase >= 0.02 && def.ipa == "s" {
+                        from = t0 + 0.004;
+                        ramp_in = 0.032;
+                    } else {
+                        from = t0;
+                        ramp_in = 0.025;
+                    }
                 }
                 if spoken && def.manner == Manner::Fricative && prev_seg.and_then(|p| p.def.as_ref()).is_some_and(|p| homorganic_stop_fricative(p, def)) {
                     let after_nasal_stop = o.english_speech
@@ -4383,6 +4414,35 @@ fn rhotic_shares_juncture_lead(left: Option<&PhraseInput>, right: &PhraseInput, 
 /// Keep both segment durations and the second stop's complete breath-to-release sequence.
 fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing, o: &PlanOptions) -> f64 {
     let pause = p.pause.unwrap_or(0.25);
+    if o.english_speech
+        && !o.ipa_input
+        && o.sung != Some(true)
+        && o.open_end != Some(true)
+        && o.body.body().open_phase >= 0.02
+        && p.intonation == Some(Intonation::Flat)
+        && pause > 0.045
+        && pause <= 0.145
+        && p.segments.last().is_some_and(|s| is_vowel(&s.ipa, o.body))
+        && next.and_then(|n| n.segments.first()).is_some_and(|s| matches!(base_of(&s.ipa), "s" | "ʃ" | "f" | "θ"))
+    {
+        // A female vowel -> voiceless-fricative Flat juncture ("view | stunned") has no vowel
+        // hiatus; trimming the 140 ms + 40 ms lead down to a 15 ms transition keeps connected airflow seamless.
+        return -0.025;
+    }
+    if o.english_speech
+        && !o.ipa_input
+        && o.sung != Some(true)
+        && o.open_end != Some(true)
+        && o.body.body().open_phase >= 0.02
+        && p.intonation == Some(Intonation::Flat)
+        && pause == 0.0
+        && p.segments.last().is_some_and(|s| matches!(base_of(&s.ipa), "z" | "s" | "v" | "n" | "l" | "ɫ" | "m" | "ɹ"))
+        && next.and_then(|n| n.segments.first()).is_some_and(|s| matches!(base_of(&s.ipa), "h" | "s" | "ʃ" | "f" | "θ" | "v" | "ð"))
+    {
+        // A female consonant -> fricative/h Flat juncture ("poodles | have") keeps a smooth 18 ms
+        // connected flow instead of dropping to a 40 ms dead silence hole.
+        return -0.022;
+    }
     if !o.english_speech || o.sung == Some(true) || o.open_end == Some(true) || p.intonation != Some(Intonation::Flat) || pause != 0.0 {
         return pause;
     }
@@ -4441,6 +4501,7 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
     let mut t = o.t0;
     let mut chain_origin = t;
     let mut reset = false;
+    let mut prev_gap = 1.0;
     for (i, p) in phrases.iter().enumerate() {
         let tone = p.intonation.unwrap_or(Intonation::Statement);
         let mut opts = PlanOptions { t0: t, intonation: Some(tone), onset_reset: reset && o.english_speech, ..o.clone() };
@@ -4462,11 +4523,13 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
             opts.question_chain = phrases[b].intonation == Some(Intonation::Question);
             opts.onset_reset = false;
         }
-        if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && phrases[i - 1].pause.unwrap_or(0.25) < 0.05 {
+        if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && prev_gap < 0.05 {
             opts.short_juncture = true;
         }
         let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all), share_r_lead(i));
-        t = timing.end + gap_after_phrase(p, phrases.get(i + 1), timing, o);
+        let gap = gap_after_phrase(p, phrases.get(i + 1), timing, o);
+        t = timing.end + gap;
+        prev_gap = gap;
         all.end = timing.end;
         reset = tone == Intonation::Continuation;
     }

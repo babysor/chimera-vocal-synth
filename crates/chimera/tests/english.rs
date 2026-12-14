@@ -4258,3 +4258,38 @@ fn bare_possessive_alternative_and_exclamation_f0_bridge() {
     let plan = plan_phrases(&inputs, &opts);
     assert!(plan.gestures.iter().filter(|g| g.targets.get(ControlKey::F0).is_some()).count() >= 6, "expected multi-step bridged F0 gestures in exclamation");
 }
+
+#[test]
+fn female_flat_juncture_trims_mid_clause_silence_holes() {
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let g = g2p();
+    let plan_for = |text: &str, body: &str| {
+        let opts = PlanOptions { body: body.into(), t0: 0.08, english_speech: true, rate: Some(1.0), ..Default::default() };
+        let inputs: Vec<PhraseInput> = g
+            .to_phrases(text)
+            .into_iter()
+            .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+            .collect();
+        plan_phrases(&inputs, &opts)
+    };
+    let max_gap = |text: &str, body: &str| {
+        plan_for(text, body)
+            .segments
+            .windows(2)
+            .map(|w| w[1].t0 - w[0].t1)
+            .fold(0.0_f64, f64::max)
+    };
+
+    // Female spoken English trims mid-clause Flat holes ("view | stunned", "poodles | have") <= 22 ms.
+    let f_view = max_gap("The beauty of the view stunned the young boy.", "female");
+    let f_poodles = max_gap("Pure bred poodles have curls.", "female");
+    assert!(f_view <= 0.022, "expected female 'view | stunned' gap <= 22 ms, got {:.1} ms", f_view * 1000.0);
+    assert!(f_poodles <= 0.022, "expected female 'poodles | have' gap <= 22 ms, got {:.1} ms", f_poodles * 1000.0);
+
+    // Male keeps its legacy Flat juncture gaps untouched.
+    let m_view = max_gap("The beauty of the view stunned the young boy.", "male");
+    let m_poodles = max_gap("Pure bred poodles have curls.", "male");
+    assert!(m_view >= 0.050, "male 'view | stunned' must stay legacy, got {:.1} ms", m_view * 1000.0);
+    assert!(m_poodles >= 0.035, "male 'poodles | have' must stay legacy, got {:.1} ms", m_poodles * 1000.0);
+}

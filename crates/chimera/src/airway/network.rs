@@ -1936,11 +1936,16 @@ impl AirwayNetwork {
                     amp = (s.gain * scale * x) / (1.0 + x / sat); // bounded growth at very high Re
                 }
             }
-            // white → high-pass (1st order) → 2nd-order low-pass
+            // white → high-pass (1st order) → low-pass (2-pole for female alveolar /s/ teeth jet ≥3 kHz
+            // so 6.5-10 kHz sibilance is preserved; 4-pole Kolmogorov elsewhere).
             let w = self.rng.bipolar() * 1.732;
             s.hp += (1.0 - s.hp_coef) * (w - s.hp); // s.hp holds a low-passed copy
             let hp_out = w - s.hp;
-            let filt = if self.flanagan_rad_out {
+            let filt = if self.flanagan_rad_out && s.highpass_hz >= 3000.0 {
+                s.lp1 += s.lp_coef * (hp_out - s.lp1);
+                s.lp2 += s.lp_coef * (s.lp1 - s.lp2);
+                s.lp2
+            } else if self.flanagan_rad_out {
                 // 4th-order Kolmogorov turbulent viscous-dissipation rolloff (-24 dB/oct above cutoff,
                 // -3 dB corner matched to legacy 2-pole via 1.48x pole scaling, smooth natural rolloff).
                 let c = s.lp4_coef;

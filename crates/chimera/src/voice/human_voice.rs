@@ -1296,6 +1296,16 @@ impl HumanVoice {
         self.airway.set_spoken_pharynx_scale(if on { SPOKEN_PHARYNX_SCALE } else { 1.0 });
         self.airway.set_spoken_biomimetic(on);
         if on {
+            if !self.male_presence {
+                // Gentle studio polish on spoken female: lift 950 Hz mid-flesh +0.5 dB (-2.5 -> -2.0),
+                // keep warm room body while reducing comb buzz (wet 0.17 -> 0.13), tame tail chatter,
+                // cut 5.5-8.5 kHz vowel sheen sand (0.45x), and add flow-modulated 320-1650 Hz glottal
+                // mixed-excitation aspiration (open_asp_low = 0.22).
+                self.propagation.set_v2_filters(0.0, 950.0, -2.0, 0.13);
+                self.phrase_rough = 0.05;
+                self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
+                self.open_asp_low = 0.16;
+            }
             self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { 0.14 });
             self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { 0.65 });
             self.airway.set_profile_lip_baffle(Some(0.50));
@@ -1312,7 +1322,17 @@ impl HumanVoice {
                 None, None, None, None, None, None, None, None, None, None, None, None, None, None,
             ]);
         }
-        self.set_zipper_config(if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() });
+        let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
+        if on && !self.male_presence {
+            // I17_C physiological female glottal mixed-excitation & soft organic closure:
+            // anatomical posterior cartilaginous chink (0.015), cycle-to-cycle closing-slope micro-variation
+            // (return_jitter 0.08), slow 0.5 Hz mucosal drift (0.030), and slightly gentler closing knee (0.300 ms).
+            zip.posterior_gap = 0.008;
+            zip.return_jitter = 0.08;
+            zip.source_drift = 0.030;
+            zip.zipper_wedge = 0.285;
+        }
+        self.set_zipper_config(zip);
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         // Holmberg, Hillman & Perkell (1988) conversational modal open quotient with the zipper
@@ -2043,6 +2063,9 @@ impl HumanVoice {
         self.score_breath_hold = if breath_act > 0.0 { 0.15 } else { js_max(0.0, self.score_breath_hold - dt) };
         let tau = if gate_goal > self.gate {
             0.025
+        } else if self.spoken && !self.male_presence && gate_goal < 0.05 && self.gate > 0.01 {
+            // Smooth aerodynamic breath-out decay at female phrase ends without deflating the final vowel.
+            0.032
         } else if self.score_breath_hold > 0.0 {
             0.02
         } else {
