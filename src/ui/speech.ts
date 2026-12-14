@@ -72,7 +72,7 @@ interface SpeechState {
   spokenProfile: boolean;
   /** Optional cloned physical speaker preset id ("default" = baseline stock voice) */
   voicePresetId: string;
-  /** Path A CHCV-v7 (31.5ms pitch-sync gated WaveNet refiner over CHIMERA native airway) via local GPU server */
+  /** Path A CHCV-v8 (16L pitch-sync gated WaveNet refiner over CHIMERA native airway) via local GPU server */
   chcvV7: boolean;
   /** Pure-physical English spoken emotion overlay */
   emotion: Emotion;
@@ -221,6 +221,7 @@ let v7Seq = 0;
 function stopChcvV7Audio(): void {
   v7Seq++;
   v7Playing = false;
+  engine.stopExternalAudio?.();
   if (v7Audio) {
     try {
       v7Audio.pause();
@@ -239,13 +240,46 @@ function stopChcvV7Audio(): void {
   }
 }
 
-function playChcvV7WavBase64(b64: string): boolean {
-  if (typeof Audio === "undefined" || typeof atob === "undefined") return false;
+function decodeBase64Bytes(b64: string): Uint8Array | null {
+  if (typeof atob === "undefined") return null;
   try {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes], { type: "audio/wav" });
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function scalePlanToDuration(plan: Plan, targetSec: number): Plan {
+  if (!Number.isFinite(targetSec) || targetSec <= 0.05 || !Number.isFinite(plan.end) || plan.end <= 0.05) {
+    return plan;
+  }
+  const s = Math.max(0.65, Math.min(1.5, targetSec / plan.end));
+  if (Math.abs(s - 1.0) < 0.015) return plan;
+  return {
+    gestures: plan.gestures.map((g) => ({
+      ...g,
+      t0: g.t0 * s,
+      t1: g.t1 * s,
+      rampIn: g.rampIn * s,
+      rampOut: g.rampOut * s,
+      ...(g.releaseHold !== undefined ? { releaseHold: g.releaseHold * s } : {}),
+    })),
+    segments: plan.segments.map((seg) => ({ ...seg, t0: seg.t0 * s, t1: seg.t1 * s })),
+    end: plan.end * s,
+    ...(plan.srcSpans ? { srcSpans: plan.srcSpans.map((sp) => [sp[0] * s, sp[1] * s, ...sp.slice(2)]) } : {}),
+    ...(plan.cavitySpans ? { cavitySpans: plan.cavitySpans.map((sp) => [sp[0] * s, sp[1] * s, ...sp.slice(2)]) } : {}),
+  };
+}
+
+function playChcvV7WavBase64(b64: string): boolean {
+  if (typeof Audio === "undefined") return false;
+  const bytes = decodeBase64Bytes(b64);
+  if (!bytes) return false;
+  try {
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
     if (!v7Audio) v7Audio = new Audio();
     if (v7AudioUrl) URL.revokeObjectURL(v7AudioUrl);
@@ -314,9 +348,11 @@ export function speakPhrases(
     profilePatch?: Partial<VoiceProfile>;
     bodyOverride?: BodyMix;
     emotion?: Emotion;
+    /** Internal: keep active external CHCV-v8 audio running while scheduling muted WASM shadow physics */
+    keepExternalAudio?: boolean;
   },
 ): SpokenPlan {
-  stopChcvV7Audio();
+  if (!o.keepExternalAudio) stopChcvV7Audio();
   const st = useSpeech.getState();
   const useSpoken = o.englishSpeech === true && st.spokenProfile;
   const useSpokenVoice = o.spokenVoice !== undefined ? (o.spokenVoice && st.spokenProfile) : useSpoken;
@@ -456,23 +492,69 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           voiceId: preset.chcvVoiceId,
           f0Hz: o.f0,
           rate: o.rate,
-          useChcf0003: false,
+          useChcf0003: true,
         });
         if (mySeq !== v7Seq) return null;
-        if (v7Res && playChcvV7WavBase64(v7Res.audioBase64)) {
-          const ph = g2p.toPhrases(text);
-          const sp: SpokenPlan = {
-            plan: { gestures: [], segments: [], end: v7Res.durationSec },
-            offset: null,
-            id: -1000 - mySeq,
-            transcription: transcribe(ph),
-            intonations: ph.map((p) => p.intonation ?? "statement"),
-            hasFocus: false,
-            words: [],
-          };
-          current = sp;
-          for (const l of listeners) l(current);
-          return sp;
+        if (v7Res) {
+          const bytes = decodeBase64Bytes(v7Res.audioBase64);
+          const ext = bytes && engine.playExternalWav
+            ? await engine.playExternalWav(bytes.buffer as ArrayBuffer, () => {
+                if (mySeq === v7Seq) v7Playing = false;
+              })
+            : null;
+          if (mySeq !== v7Seq) {
+            if (ext) engine.stopExternalAudio?.();
+            return null;
+          }
+          if (ext) {
+            v7Playing = true;
+            // Drive 3D/2D tongue, lips, jaw, airway tube, glottal stroboscope & phoneme score via muted WASM shadow plan
+            const rawShadow = g2p.toPhrasesRaw(text);
+            const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
+            const shadowPhrases =
+              rawShadow.length && g2p.prosodyLoaded
+                ? (rephraseEnglishRaw(rawShadow, female) ?? g2p.toPhrases(text))
+                : g2p.toPhrases(text);
+            if (shadowPhrases.length) {
+              const profileExtras = preset ? profilePlanExtras(preset.profile) : {};
+              const rawPlan = planPhrases(shadowPhrases, {
+                ...o,
+                englishSpeech: true,
+                accent: st.accent,
+                overlap: st.overlap,
+                phraseTaper: st.phraseTaper,
+                f0Decl: 0.20932,
+                vowelDurScale: 0.99,
+                breathDyn: 0.05598,
+                breathSpan: 1.09243,
+                ...profileExtras,
+                t0: 0,
+              });
+              const alignedPlan = scalePlanToDuration(rawPlan, Math.max(0.05, ext.duration - 0.04));
+              return speakPhrases(shadowPhrases, {
+                ...o,
+                ipaInput: false,
+                englishSpeech: true,
+                preplanned: alignedPlan,
+                keepExternalAudio: true,
+              });
+            }
+          }
+          if (playChcvV7WavBase64(v7Res.audioBase64)) {
+            const ph = g2p.toPhrases(text);
+            const sp: SpokenPlan = {
+              plan: { gestures: [], segments: [], end: v7Res.durationSec },
+              offset: null,
+              id: -1000 - mySeq,
+              transcription: transcribe(ph),
+              intonations: ph.map((p) => p.intonation ?? "statement"),
+              hasFocus: false,
+              words: [],
+            };
+            current = sp;
+            for (const l of listeners) l(current);
+            return sp;
+          }
         }
       }
       const rawPhrases = g2p.toPhrasesRaw(text);

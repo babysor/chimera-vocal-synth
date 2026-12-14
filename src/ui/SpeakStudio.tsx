@@ -24,6 +24,7 @@ import {
   isEnglishClonePreset,
   isMandarinVoicePreset,
   parseVoiceProfileJson,
+  pollChcvCloneStatus,
   presetBodyMix,
   removeCustomVoicePreset,
   setBuiltinVoiceTweaks,
@@ -248,9 +249,14 @@ export function SpeakStudio() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const refAudioElRef = useRef<HTMLAudioElement | null>(null);
   const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; timer: number; t0: number } | null>(null);
+  const refinePollRef = useRef<number | null>(null);
 
   useEffect(() => subscribeCustomVoices(() => setCustomVoices(getCustomVoicePresets())), []);
   useEffect(() => () => {
+    if (refinePollRef.current !== null) {
+      window.clearInterval(refinePollRef.current);
+      refinePollRef.current = null;
+    }
     const r = recRef.current;
     if (r) {
       window.clearInterval(r.timer);
@@ -416,11 +422,65 @@ export function SpeakStudio() {
     setCloneBusy(true);
     setCloneStatus(t.cloningFile(audioClips[0].filename, true, audioClips.length));
     try {
-      const res = await cloneVoiceFromClips(audioClips, { filename: audioClips[0].filename, mode: "refine", sex: cloneSex });
+      const res = await cloneVoiceFromClips(audioClips, {
+        filename: audioClips[0].filename,
+        mode: "refine",
+        sex: cloneSex,
+        asyncRefine: true,
+      });
       const saved = addCustomVoicePreset(res.preset);
       pickVoicePreset(saved.id);
       setCloneMeta({ id: saved.id, durationSec: res.durationSec, elapsedSec: res.elapsedSec });
-      setCloneStatus(t.clonedSummary(saved.label, res.durationSec.toFixed(1), res.elapsedSec.toFixed(1), res.clipCount));
+      const baseMsg = t.clonedSummary(saved.label, res.durationSec.toFixed(1), res.elapsedSec.toFixed(1), res.clipCount);
+      setCloneStatus(
+        res.chcvRefining
+          ? `${baseMsg} · ${uiLang === "zh" ? "Zero-Shot 已可播放，后台 TZ 精修中…" : "Zero-Shot ready, refining TZ in background…"}`
+          : baseMsg,
+      );
+      if (res.chcvRefining && saved.chcvVoiceId) {
+        if (refinePollRef.current !== null) {
+          window.clearInterval(refinePollRef.current);
+          refinePollRef.current = null;
+        }
+        const vid = saved.chcvVoiceId;
+        const pid = saved.id;
+        let tries = 0;
+        refinePollRef.current = window.setInterval(() => {
+          tries++;
+          if (tries > 24) {
+            if (refinePollRef.current !== null) {
+              window.clearInterval(refinePollRef.current);
+              refinePollRef.current = null;
+            }
+            return;
+          }
+          void pollChcvCloneStatus(vid).then((st) => {
+            if (!st || st.status === "refining") return;
+            if (refinePollRef.current !== null) {
+              window.clearInterval(refinePollRef.current);
+              refinePollRef.current = null;
+            }
+            const cur = voicePresetById(pid);
+            if (cur) {
+              updateCustomVoicePreset(pid, {
+                diag: {
+                  ...(cur.diag ?? {}),
+                  chcvRefining: false,
+                  chcvMode: st.mode ?? cur.diag?.chcvMode,
+                  chcvAnchorSim: st.simAnchor ?? cur.diag?.chcvAnchorSim,
+                },
+              });
+            }
+            if (st.status === "ready") {
+              setCloneStatus(
+                uiLang === "zh"
+                  ? `${saved.label} · 后台 TZ 精修完成 (${st.elapsedSec?.toFixed(1) ?? ""}s)`
+                  : `${saved.label} · TZ refinement complete (${st.elapsedSec?.toFixed(1) ?? ""}s)`,
+              );
+            }
+          });
+        }, 1500);
+      }
     } catch (e) {
       setCloneStatus("");
       setCloneErr(e instanceof Error ? e.message : t.cloneFailed);
@@ -775,9 +835,13 @@ export function SpeakStudio() {
                     type="button"
                     className={`st-clone-toggle${chcvV7 ? " active" : ""}`}
                     onClick={() => setChcvV7(!chcvV7)}
-                    title={uiLang === "zh" ? "切换 Path A CHCV-v7（31.5ms 因果 WaveNet 声门精修）或纯 WASM" : "Toggle Path A CHCV-v7 (31.5ms causal WaveNet glottal refiner) vs pure WASM"}
+                    title={
+                      uiLang === "zh"
+                        ? "切换：CHCV-v8（最强 Path A 声线克隆）↔ WASM（纯前端物理引擎）"
+                        : "Toggle: CHCV-v8 (best Path A voice clone) ↔ WASM (pure-physical browser engine)"
+                    }
                   >
-                    {chcvV7 ? "CHCV-v7" : "WASM"}
+                    {chcvV7 ? "CHCV-v8" : "WASM"}
                   </button>
                 )}
                 {!ipa && lang === "en" && (

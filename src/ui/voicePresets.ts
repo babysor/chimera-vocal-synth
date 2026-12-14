@@ -47,8 +47,10 @@ export interface CloneDiagnostics {
   vowelSpace?: number;
   vowelDurScale?: number;
   chcvV7?: boolean;
+  chcvVersion?: string;
   chcvMode?: string;
   chcvAnchorSim?: number;
+  chcvRefining?: boolean;
 }
 
 export interface VoiceTweaks {
@@ -663,6 +665,7 @@ export interface CloneAudioOptions {
   mode?: "fast" | "refine";
   sex?: "auto" | "male" | "female";
   name?: string;
+  asyncRefine?: boolean;
 }
 
 export interface CloneAudioResult {
@@ -671,6 +674,7 @@ export interface CloneAudioResult {
   elapsedSec: number;
   clipCount: number;
   mode: string;
+  chcvRefining?: boolean;
   diag?: CloneDiagnostics;
 }
 
@@ -729,7 +733,10 @@ export function formatCloneDiagnostics(
   }
   if (typeof meta?.elapsedSec === "number" && meta.elapsedSec > 0) parts.push(`${meta.elapsedSec.toFixed(1)}s`);
   if (d.method) parts.push(d.method);
-  if (d.chcvV7) parts.push(`CHCV-v7(${d.chcvMode ?? "tz"})`);
+  if (d.chcvV7) {
+    const tag = d.chcvVersion === "v9" ? "CHCV-v9" : d.chcvVersion === "v8" ? "CHCV-v8" : "CHCV-v7";
+    parts.push(d.chcvRefining ? `${tag}(zs→tz…)` : `${tag}(${d.chcvMode ?? "tz"})`);
+  }
   if (d.channelNote && d.channelNote !== "clean") parts.push(`ch:${d.channelNote}`);
   return parts.join(" · ");
 }
@@ -763,6 +770,7 @@ export async function cloneVoiceFromClips(
           mode: opts.mode ?? "refine",
           sex: opts.sex ?? "auto",
           name: opts.name ?? "",
+          asyncRefine: Boolean(opts.asyncRefine),
         }
       : {
           clips: encoded,
@@ -770,6 +778,7 @@ export async function cloneVoiceFromClips(
           mode: opts.mode ?? "refine",
           sex: opts.sex ?? "auto",
           name: opts.name ?? "",
+          asyncRefine: Boolean(opts.asyncRefine),
         };
   const res = await fetch("/api/voice-clone/clone", {
     method: "POST",
@@ -815,8 +824,41 @@ export async function cloneVoiceFromClips(
     elapsedSec: Number(data.elapsedSec ?? 0),
     clipCount: Number(data.clipCount ?? encoded.length),
     mode: String(data.mode ?? opts.mode ?? "refine"),
+    chcvRefining: Boolean(data.chcvRefining),
     diag,
   };
+}
+
+export interface ChcvCloneStatus {
+  ok: boolean;
+  voiceId: string;
+  status: "refining" | "ready" | "error" | "unknown" | string;
+  mode?: string;
+  simAnchor?: number;
+  elapsedSec?: number;
+  error?: string;
+}
+
+/** Poll background TZ refinement progress for an asynchronously cloned CHCV-v8 custom voice. */
+export async function pollChcvCloneStatus(voiceId: string): Promise<ChcvCloneStatus | null> {
+  try {
+    const res = await fetch(`/api/voice-clone/clone-status?voiceId=${encodeURIComponent(voiceId)}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    return {
+      ok: Boolean(data.ok),
+      voiceId: String(data.voiceId ?? voiceId),
+      status: String(data.status ?? "unknown"),
+      mode: typeof data.mode === "string" ? data.mode : undefined,
+      simAnchor: typeof data.simAnchor === "number" ? data.simAnchor : undefined,
+      elapsedSec: typeof data.elapsedSec === "number" ? data.elapsedSec : undefined,
+      error: typeof data.error === "string" ? data.error : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Invert a single reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
@@ -840,6 +882,7 @@ export async function speakViaChcvV7(req: {
   f0Hz?: number;
   rate?: number;
   useChcf0003?: boolean;
+  qualityMode?: "auto" | "zs";
 }): Promise<ChcvV7SpeakResult | null> {
   const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;

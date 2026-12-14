@@ -44,6 +44,10 @@ export class AudioEngine {
   /** long time-domain window for the waveform scope */
   analyserScope: AnalyserNode | null = null;
   private master: GainNode | null = null;
+  /** Separates WASM worklet output from external (CHCV-v8) AudioBuffer playback so shadow telemetry runs silently */
+  private workletGain: GainNode | null = null;
+  private extSource: AudioBufferSourceNode | null = null;
+  private extSeq = 0;
   /** "close mic" chain: proximity bass, presence, compression (beatboxers cup the mic) */
   private micIn: AudioNode | null = null;
   private micOn = false;
@@ -146,6 +150,10 @@ export class AudioEngine {
     const master = ctx.createGain();
     master.gain.value = 0.8;
     this.master = master;
+    const workletGain = ctx.createGain();
+    workletGain.gain.value = 1.0;
+    this.workletGain = workletGain;
+    this.extSource = null;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = ANALYSER_SIZE;
     analyser.smoothingTimeConstant = ANALYSER_SMOOTHING;
@@ -177,7 +185,8 @@ export class AudioEngine {
     makeup.gain.value = 2.2;
     shelf.connect(presence).connect(comp).connect(makeup).connect(master);
     this.micIn = shelf;
-    node.connect(this.micOn ? shelf : master);
+    node.connect(workletGain);
+    workletGain.connect(this.micOn ? shelf : master);
     master.connect(ctx.destination);
     master.connect(analyser);
     master.connect(fast);
@@ -333,6 +342,72 @@ export class AudioEngine {
     this.send({ type: "stopSpeech" });
   }
 
+  /** Stop any external (CHCV-v8) WAV playback and restore WASM worklet audio output. */
+  stopExternalAudio(): void {
+    this.extSeq++;
+    const src = this.extSource;
+    this.extSource = null;
+    if (src) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // already stopped
+      }
+    }
+    if (this.workletGain && this.ctx) {
+      const t = this.ctx.currentTime;
+      this.workletGain.gain.cancelScheduledValues(t);
+      this.workletGain.gain.setTargetAtTime(1.0, t, 0.008);
+    }
+  }
+
+  /**
+   * Play a rendered WAV buffer (e.g. Path A CHCV-v8) through `master` & analysers while muting the
+   * WASM worklet's audio output so the worklet can still run a time-aligned shadow gestural plan
+   * driving 3D/2D tongue, lips, airway tube, glottal stroboscope, and phoneme score.
+   */
+  async playExternalWav(wavBytes: ArrayBuffer, onEnded?: () => void): Promise<{ duration: number } | null> {
+    if (inPlugin || !this.ctx || !this.master || !this.workletGain) return null;
+    this.stopExternalAudio();
+    const mySeq = this.extSeq;
+    try {
+      if (this.ctx.state === "suspended") await this.ctx.resume();
+      const audioBuf = await this.ctx.decodeAudioData(wavBytes.slice(0));
+      if (mySeq !== this.extSeq || !this.ctx || !this.master || !this.workletGain) return null;
+      const t = this.ctx.currentTime;
+      this.workletGain.gain.cancelScheduledValues(t);
+      this.workletGain.gain.setValueAtTime(0.0, t);
+      const src = this.ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(this.master);
+      this.extSource = src;
+      src.onended = () => {
+        if (this.extSource !== src) return;
+        this.extSource = null;
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+        // Stop shadow plan first, then unmute worklet after a tiny safety margin to avoid tail blips
+        this.stopSpeech();
+        if (this.workletGain && this.ctx) {
+          const tn = this.ctx.currentTime;
+          this.workletGain.gain.cancelScheduledValues(tn);
+          this.workletGain.gain.setTargetAtTime(1.0, tn + 0.04, 0.01);
+        }
+        onEnded?.();
+      };
+      src.start(t);
+      return { duration: audioBuf.duration };
+    } catch {
+      if (mySeq === this.extSeq) this.stopExternalAudio();
+      return null;
+    }
+  }
+
   /** The output's RMS over the fast analyser's window (~40 ms); 0 before start(). */
   level(): number {
     const a = this.analyserFast;
@@ -421,9 +496,9 @@ export class AudioEngine {
     if (inPlugin) return ipc({ type: "mic", on });
     if (on === this.micOn) return;
     this.micOn = on;
-    if (!this.node || !this.master || !this.micIn) return;
-    this.node.disconnect();
-    this.node.connect(on ? this.micIn : this.master);
+    if (!this.workletGain || !this.master || !this.micIn) return;
+    this.workletGain.disconnect();
+    this.workletGain.connect(on ? this.micIn : this.master);
   }
 
   setBeat(m: { steps?: import("../wasm/types.ts").BeatStep[] | (import("../wasm/types.ts").BeatStep | null)[]; bpm?: number; swing?: number; playing?: boolean; preset?: string | null }): void {
@@ -437,10 +512,12 @@ export class AudioEngine {
 
   /** Gestures planned on the main thread, times relative to arrival + lead (live playing). */
   scheduleGestures(gestures: import("../wasm/types.ts").Gesture[], lead = 0.006): void {
+    if (this.extSource) this.stopExternalAudio();
     this.send({ type: "schedule", gestures, segments: [], end: 0, id: ++this.speakId, replace: false, lead });
   }
 
   beatHit(id: string, note?: number, accent?: number): void {
+    if (this.extSource) this.stopExternalAudio();
     this.send({ type: "beatHit", id, note, accent });
   }
 
@@ -454,6 +531,7 @@ export class AudioEngine {
   }
 
   gate(level: number): void {
+    if (level > 0 && this.extSource) this.stopExternalAudio();
     this.send({ type: "gate", level });
   }
 
