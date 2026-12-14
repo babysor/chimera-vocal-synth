@@ -894,7 +894,10 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
     if let Some(ov) = align.external_override.as_ref() {
         apply_external_override(&mut plan, ov);
     } else if english_speech {
-        apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None, None);
+        let custom_pc: Option<ProsodyConfig> = item
+            .get("prosody_cfg")
+            .and_then(|v| serde_json::from_value::<ProsodyConfig>(v.clone()).ok());
+        apply_conformer_opt(conformer, &phrases, &mut plan, mix, f0, None, None, custom_pc.as_ref());
     }
     if let Some(track) = align.f0_track.as_ref() {
         apply_f0_track(&mut plan.gestures, track);

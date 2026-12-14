@@ -2218,6 +2218,7 @@ impl HumanVoice {
             gp.jitter = self.jitter_floor + 0.0245 * rough;
             gp.shimmer = self.shimmer_floor + 0.22 * rough;
             let mut t_rel = 1.0;
+            let mut dyn_src_asp = 0.0;
             if self.zipper.enabled {
                 let t_delta = self.source.tension - 0.5;
                 let b_delta = self.source.brightness - DEFAULT_SOURCE.brightness;
@@ -2304,13 +2305,17 @@ impl HumanVoice {
                     }
                     if w_sum > 1e-6 {
                         let inv = 1.0 / js_max(1.0, w_sum);
-                        let s_oq = clamp(acc_oq * inv, -0.18, 0.18);
-                        let s_asym = clamp(acc_asym * inv, -0.42, 0.42);
-                        let s_asp = clamp(acc_asp * inv, -0.02, 0.055);
-                        gp.adduction_bias = clamp(gp.adduction_bias + s_oq, -0.34, 0.26);
-                        gp.glottal_return_asym = clamp(gp.glottal_return_asym + s_asym, -0.58, 0.58);
+                        let s_oq = clamp(acc_oq * inv, -0.24, 0.28);
+                        let s_asym = clamp(acc_asym * inv, -0.48, 0.48);
+                        let s_asp = clamp(acc_asp * inv, -0.02, 0.085);
+                        gp.adduction_bias = clamp(gp.adduction_bias + s_oq, -0.38, 0.34);
+                        gp.glottal_return_asym = clamp(gp.glottal_return_asym + s_asym, -0.64, 0.64);
                         if s_asp > 0.0 {
-                            gp.posterior_gap = clamp(gp.posterior_gap + s_asp, 0.0, 0.12);
+                            gp.posterior_gap = clamp(gp.posterior_gap + s_asp, 0.0, 0.14);
+                            if !self.male_presence {
+                                dyn_src_asp = s_asp;
+                                gp.return_jitter = clamp(gp.return_jitter + 2.0 * s_asp, 0.0, 0.35);
+                            }
                         }
                     }
                 }
@@ -2333,8 +2338,9 @@ impl HumanVoice {
             let boost_eff = if self.zipper.tail_oq < 0.0 { boost * t_rel } else { boost };
             let sheen = base * self.sheen_scale * (1.0 + boost_eff * tail) * voice * onset;
             self.airway.net.set_sheen_gain(if son > 0.0 { sheen * (1.0 - SONORANT_SHEEN_CUT * son) } else { sheen });
-            if self.open_aspiration > 0.0 {
-                let open_asp = base * self.open_aspiration * (1.0 + boost_eff * tail) * voice * onset;
+            let open_asp_eff = self.open_aspiration + 16.0 * dyn_src_asp;
+            if open_asp_eff > 0.0 {
+                let open_asp = base * open_asp_eff * (1.0 + boost_eff * tail) * voice * onset;
                 self.airway.net.set_sheen_open_gain(if son > 0.0 {
                     open_asp * (1.0 - SONORANT_SHEEN_CUT * son)
                 } else {
@@ -2343,12 +2349,13 @@ impl HumanVoice {
             } else {
                 self.airway.net.set_sheen_open_gain(0.0);
             }
-            if self.open_asp_low > 0.0 {
+            let open_asp_low_eff = self.open_asp_low + 22.0 * dyn_src_asp;
+            if open_asp_low_eff > 0.0 {
                 // Sub-2 kHz harmonics sit ~20-25 dB above 3 kHz sheen, so open-phase glottal jet
                 // aspiration uses a sex-independent physical pressure scale (~900 dyn/cm², ~13% of
                 // lung pressure, further gated by open * flow_w) to lower <1.6 kHz HNR smoothly.
                 const ASP_LOW_BASE: f64 = 900.0;
-                let asp_lo = ASP_LOW_BASE * self.open_asp_low * (1.0 + boost * tail) * voice * onset;
+                let asp_lo = ASP_LOW_BASE * open_asp_low_eff * (1.0 + boost * tail) * voice * onset;
                 self.airway.net.set_open_asp_low_gain(if son > 0.0 {
                     asp_lo * (1.0 - SONORANT_SHEEN_CUT * son)
                 } else {

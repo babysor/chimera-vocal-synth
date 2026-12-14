@@ -994,6 +994,19 @@ impl ConformerModel {
                 let mut si = 0usize;
                 let d_lo = cfg.dur_lo.clamp(0.62, 0.95);
                 let d_hi = cfg.dur_hi.clamp(1.05, 1.55);
+                let mut son_mu = 0.0f64;
+                let mut son_n = 0usize;
+                if cfg.a_dur_son > 1e-4 {
+                    for (i, s) in flat.iter().enumerate() {
+                        if s.is_sonorant && !s.is_vowel {
+                            son_mu += preds[i][3] as f64;
+                            son_n += 1;
+                        }
+                    }
+                    if son_n > 0 {
+                        son_mu /= son_n as f64;
+                    }
+                }
                 for (i, s) in flat.iter().enumerate() {
                     let n_sub = if s.is_diph { 2 } else { 1 };
                     if s.is_vowel {
@@ -1012,6 +1025,12 @@ impl ConformerModel {
                             if si + k < seg_muls.len() {
                                 seg_muls[si + k] = sc;
                             }
+                        }
+                    } else if cfg.a_dur_son > 1e-4 && s.is_sonorant && son_n >= 2 {
+                        let dl = (cfg.a_dur_son * ((preds[i][3] as f64) - son_mu)).clamp(-0.24, 0.26);
+                        let sc = crate::math::exp(dl).clamp(0.78, 1.28);
+                        if si < seg_muls.len() {
+                            seg_muls[si] = sc;
                         }
                     }
                     si += n_sub;
@@ -1255,11 +1274,12 @@ impl ConformerModel {
             if v_br.len() >= 2 {
                 let mu = sum_b / v_br.len() as f64;
                 let mut bmuls: Vec<[f64; 3]> = Vec::with_capacity(v_br.len());
-                let floor_v = cfg.br_floor.clamp(0.68, 0.98);
+                let floor_v = cfg.br_floor.clamp(0.50, 0.98);
+                let hi_v = cfg.br_hi.clamp(1.15, 1.55);
                 for (i, b) in v_br {
                     let s = &flat[i];
                     if s.t1 > s.t0 + 0.010 {
-                        let mul = (1.0 + cfg.a_br * (b - mu)).clamp(floor_v, 1.38);
+                        let mul = (1.0 + cfg.a_br * (b - mu)).clamp(floor_v, hi_v);
                         bmuls.push([s.t0, s.t1, mul]);
                     }
                 }
@@ -1280,7 +1300,8 @@ impl ConformerModel {
                 let mut sum_oq = 0.0f64;
                 let mut sum_asym = 0.0f64;
                 for (i, s) in flat.iter().enumerate() {
-                    if s.is_vowel && i < src_preds.len() {
+                    let take = if cfg.src_all_sonorants { s.is_sonorant } else { s.is_vowel };
+                    if take && i < src_preds.len() {
                         let sp = [src_preds[i][0] as f64, src_preds[i][1] as f64, src_preds[i][2] as f64];
                         sum_oq += sp[0];
                         sum_asym += sp[1];
@@ -1289,15 +1310,16 @@ impl ConformerModel {
                 }
                 if v_src.len() >= 2 {
                     let n_v = v_src.len() as f64;
-                    let mu_oq = sum_oq / n_v;
-                    let mu_asym = sum_asym / n_v;
+                    let keep_c = 1.0 - cfg.src_uncenter.clamp(0.0, 1.0);
+                    let mu_oq = (sum_oq / n_v) * keep_c;
+                    let mu_asym = (sum_asym / n_v) * keep_c;
                     let mut sspans: Vec<[f64; 5]> = Vec::with_capacity(v_src.len());
                     for (i, sp) in v_src {
                         let s = &flat[i];
                         if s.t1 > s.t0 + 0.010 {
-                            let d_oq = (cfg.a_src * (sp[0] - mu_oq)).clamp(-0.15, 0.15);
-                            let d_asym = (cfg.a_src * (sp[1] - mu_asym)).clamp(-0.36, 0.36);
-                            let d_asp = (cfg.a_src * sp[2]).clamp(0.0, 0.045);
+                            let d_oq = (cfg.a_src * (sp[0] - mu_oq)).clamp(-0.22, 0.26);
+                            let d_asym = (cfg.a_src * (sp[1] - mu_asym)).clamp(-0.45, 0.45);
+                            let d_asp = (cfg.a_src * sp[2]).clamp(0.0, 0.080);
                             sspans.push([s.t0, s.t1, d_oq, d_asym, d_asp]);
                         }
                     }
@@ -1308,12 +1330,17 @@ impl ConformerModel {
             }
         }
 
-        // 3-pt physically-clamped neural vowel splines ([TbX, TbY, Jaw] + CHCF0002 [LipAp, LipWidth, Root, Epilarynx])
-        if cfg.a_art > 0.0 {
+        // 3-pt physically-clamped neural vowel (+ optional sonorant) splines ([TbX, TbY, Jaw] + CHCF0002 [LipAp, LipWidth, Root, Epilarynx])
+        if cfg.a_art > 0.0 || cfg.a_son_art > 0.0 {
             let mut ssplines: Vec<ExternalSegSpline> = Vec::new();
             let mut si = 0usize;
             for (i, s) in flat.iter().enumerate() {
-                if s.is_vowel {
+                let is_son_c = s.is_sonorant && !s.is_vowel;
+                if (s.is_vowel && cfg.a_art > 0.0) || (is_son_c && cfg.a_son_art > 0.0) {
+                    let ga = if s.is_vowel { cfg.a_art } else { cfg.a_son_art };
+                    let ge = if s.is_vowel { cfg.g_ex } else { cfg.a_son_art * 0.65 };
+                    let dk = if s.is_vowel { cfg.dc_keep } else { 0.30 };
+                    let de = if s.is_vowel { cfg.dc_ex } else { 0.25 };
                     let mut v0 = [0.0f64; 8];
                     let mut v1 = [0.0f64; 8];
                     let mut v2 = [0.0f64; 8];
@@ -1322,19 +1349,19 @@ impl ConformerModel {
                         let p1 = preds[i][9 + j] as f64;
                         let p2 = preds[i][13 + j] as f64;
                         let dc = 0.25 * p0 + 0.50 * p1 + 0.25 * p2;
-                        v0[j] = cfg.a_art * ((p0 - dc) + cfg.dc_keep * dc);
-                        v1[j] = cfg.a_art * ((p1 - dc) + cfg.dc_keep * dc);
-                        v2[j] = cfg.a_art * ((p2 - dc) + cfg.dc_keep * dc);
+                        v0[j] = ga * ((p0 - dc) + dk * dc);
+                        v1[j] = ga * ((p1 - dc) + dk * dc);
+                        v2[j] = ga * ((p2 - dc) + dk * dc);
                     }
-                    if let (Some(ex12), true) = (&extras, cfg.g_ex > 0.0) {
+                    if let (Some(ex12), true) = (&extras, ge > 0.0) {
                         for j in 0..4 {
                             let e0 = ex12[i][j] as f64;
                             let e1 = ex12[i][4 + j] as f64;
                             let e2 = ex12[i][8 + j] as f64;
                             let edc = 0.25 * e0 + 0.50 * e1 + 0.25 * e2;
-                            v0[3 + j] = cfg.g_ex * ((e0 - edc) + cfg.dc_ex * edc);
-                            v1[3 + j] = cfg.g_ex * ((e1 - edc) + cfg.dc_ex * edc);
-                            v2[3 + j] = cfg.g_ex * ((e2 - edc) + cfg.dc_ex * edc);
+                            v0[3 + j] = ge * ((e0 - edc) + de * edc);
+                            v1[3 + j] = ge * ((e1 - edc) + de * edc);
+                            v2[3 + j] = ge * ((e2 - edc) + de * edc);
                         }
                     }
                     if s.is_diph {
@@ -1347,7 +1374,14 @@ impl ConformerModel {
                         ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: m0, d_off: v1, ..Default::default() });
                         ssplines.push(ExternalSegSpline { seg_idx: si + 1, d_on: v1, d_mid: m1, d_off: v2, ..Default::default() });
                     } else {
-                        ssplines.push(ExternalSegSpline { seg_idx: si, d_on: v0, d_mid: v1, d_off: v2, ..Default::default() });
+                        ssplines.push(ExternalSegSpline {
+                            seg_idx: si,
+                            d_on: v0,
+                            d_mid: v1,
+                            d_off: v2,
+                            allow_consonant: is_son_c,
+                            ..Default::default()
+                        });
                     }
                 }
                 si += if s.is_diph { 2 } else { 1 };
@@ -1382,7 +1416,7 @@ fn apply_statement_end_breath_taper(plan: &mut Plan, end_br: f64, has_q: bool) {
         } else {
             let u = ((t - t_start) / span).clamp(0.0, 1.0);
             let s = 0.5 - 0.5 * crate::math::cos(std::f64::consts::PI * u);
-            (1.0 + (end_br - 1.0) * s).clamp(0.62, 1.35)
+            (1.0 + (end_br - 1.0) * s).clamp(0.42, 1.35)
         }
     };
 
@@ -1463,11 +1497,16 @@ pub struct ProsodyConfig {
     pub g_ex: f64,
     pub dc_ex: f64,
     pub a_dur_zm: f64,
+    pub a_dur_son: f64,
     pub dur_lo: f64,
     pub dur_hi: f64,
     pub a_br: f64,
     pub br_floor: f64,
+    pub br_hi: f64,
     pub a_src: f64,
+    pub a_son_art: f64,
+    pub src_all_sonorants: bool,
+    pub src_uncenter: f64,
     pub q_art_unlock: bool,
 }
 
@@ -1490,11 +1529,16 @@ impl Default for ProsodyConfig {
             g_ex: 0.24182,
             dc_ex: 0.12,
             a_dur_zm: 0.80304,
+            a_dur_son: 0.0,
             dur_lo: 0.72,
             dur_hi: 1.36,
             a_br: 0.78,
             br_floor: 0.83,
+            br_hi: 1.38,
             a_src: 1.25,
+            a_son_art: 0.0,
+            src_all_sonorants: false,
+            src_uncenter: 0.0,
             q_art_unlock: false,
         }
     }
@@ -2599,8 +2643,8 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
                     let b = base_score.blend(ControlKey::BREATH, tm);
                     let base_val = if b.weight > 0.0 { b.value } else { 1.0 };
                     let base_w = if b.weight > 0.0 { b.weight } else { 1.0 };
-                    let m_clamped = mul.clamp(0.72, 1.38);
-                    let target = (base_val + (1.0 + base_w / w_n) * base_val * (m_clamped - 1.0)).clamp(0.58, 1.52);
+                    let m_clamped = mul.clamp(0.50, 1.52);
+                    let target = (base_val + (1.0 + base_w / w_n) * base_val * (m_clamped - 1.0)).clamp(0.42, 1.65);
                     let dur = t1 - t0;
                     let r = (0.35 * dur).clamp(0.015, 0.040);
                     let mut tg = Targets::default();
