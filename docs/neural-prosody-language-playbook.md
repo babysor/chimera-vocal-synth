@@ -35,7 +35,7 @@ Do **not** modify `crates/chimera/src/airway/`, `sources/`, `anatomy/`, or `voic
   - Primary fast ASR: SenseVoice (`sherpa_onnx` in `/root/.cache/chimera-asr/scramble/.venv/bin/python`) with per-phoneme/mora/accent confusion tables (top initial, final/vowel, tone/accent confusions, sub/del/ins breakdown, worst-5 sentences).
   - Independent verification ASR: `openai/whisper-large-v3` (normalize script/kana/kanji consistently).
   - Naturalness (loudness-normalized to `-23 dBFS`):
-    - **Primary non-English / CJK MOS judge: `SHEET-All8 (WavLM-Large)`** (`unilight/sheet-models`: `bvcc+somos+singmos+nisqa+tmhint-qi+tencent+pstn+urgent2024-mos/sslmos-wavlm_large/1337`, pre-installed in `/tmp/zh_seed_eval/.mos_venv`, ~0.04 s/utt on GPU). Trained on Tencent Mandarin + TMHINT-QI Mandarin + SingMOS + BVCC + SOMOS + NISQA + PSTN + URGENT2024 — gives clean human-aligned discrimination on CJK (ZH `Baseline 3.47–3.55 → v2 4.00 → v2.5 4.18–4.20` vs `Human 4.13` and `Kokoro-v1.1-zh 4.59`).
+    - **Primary non-English / CJK MOS judge: `SHEET-All8 (WavLM-Large)`** (`unilight/sheet-models`: `bvcc+somos+singmos+nisqa+tmhint-qi+tencent+pstn+urgent2024-mos/sslmos-wavlm_large/1337`, ~0.04 s/utt on GPU). Trained on Tencent Mandarin + TMHINT-QI Mandarin + SingMOS + BVCC + SOMOS + NISQA + PSTN + URGENT2024 — gives clean human-aligned discrimination on CJK (ZH `Baseline 3.47–3.55 → v2 4.00 → v2.5 4.18–4.20` vs `Human 4.13` and `Kokoro-v1.1-zh 4.59`).
     - **Mandarin auxiliary MOS**: `SHEET-Tencent` (`tencent/sslmos/2337`, 11.5k+ native Mandarin ratings: `Baseline 4.29 → v2.5 4.59` vs `Kokoro 4.79`).
     - **Reference only**: `UTMOS22` (`-23 dBFS`, English-trained BVCC/VCC — under-scores CJK by ~0.5–0.7 pts, capping even Kokoro-v1.1-zh at `3.67`, though still directionally correlated).
     - **Avoid `UTMOSv2` on CJK**: slow (~4.5 s/utt) and severely miscalibrated on Mandarin (`Human 2.71`, `Kokoro-v1.1-zh 2.87`, inverted ranking vs `Baseline`).
@@ -92,7 +92,7 @@ Run clean single-factor ablations on `dev24` before combining! What actually mov
 - **Note on UTMOS22 language bias**: UTMOS22 is English-trained (BVCC/VCC), so even native neural vocoders (`Kokoro-82M-v1.1-zh`) cap around **`3.62–3.71`** on CJK speech (vs `4.3+` on English). Always benchmark the teacher on the same split so you know the true ceiling.
 
 ### Step 6 — Full-Stack Ship & Regression Checklist
-1. Update `tools/prosody-server/<lang>_prosody_net.py`, `<lang>_server.py` (with `ZHFrontend`/`misaki` + zero-dep lexicon fallback, and automatic GPU/CPU VRAM check `>= 1.5 GB`).
+1. Update `tools/prosody-server/<lang>_prosody_net.py`, `<lang>_server.py` (with zero-dep lexicon G2P and automatic GPU/CPU VRAM check `>= 1.5 GB`).
 2. Wire GUI (`vite.config.ts` `/api/prosody-<lang>`, `src/wasm/engine.ts` with `6000 ms` timeout, `src/ui/speech.ts` respecting the rate slider).
 3. Wire Public HTTP API (`tools/api-server/server.py` `:8780` `/v1/audio/speech`) via persistent `chimera render daemon` (`english_speech: false`, `spoken_voice: true`, full `VoiceProfile` support) and restart `:8780`!
 4. Rebuild `src/wasm/chimera.wasm` (`bun run wasm`) and atomically replace `target/release/chimera` (`cp ... chimera.new && mv -f`).

@@ -15,15 +15,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import torch
 
-try:
-    import jieba.posseg as _jieba_psg
-    from misaki.zh_frontend import ZHFrontend as _ZHFrontend
-    _HAS_ZHF = True
-except Exception:
-    _jieba_psg = None
-    _ZHFrontend = None
-    _HAS_ZHF = False
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
@@ -266,63 +257,6 @@ class MandarinLexiconPy:
         return syls
 
 
-def _zhf_text_to_syllables(zhf, text: str):
-    """Use Kokoro-82M-v1.1-zh ZHFrontend (jieba POS + polyphone + tone sandhi) when available."""
-    syls = []
-    for seg in re.findall(r"[\u4e00-\u9fff]+|[^\u4e00-\u9fff]+", text):
-        if "\u4e00" <= seg[0] <= "\u9fff":
-            seg_cut = [(w.word, w.flag) for w in _jieba_psg.lcut(seg)]
-            seg_cut = zhf.tone_modifier.pre_merge_for_modify(seg_cut)
-            for wi, (word, pos) in enumerate(seg_cut):
-                inis, fins = zhf._get_initials_finals(word)
-                if word == "地":
-                    next_pos = seg_cut[wi + 1][1] if wi + 1 < len(seg_cut) else None
-                    if next_pos is None or next_pos[0] in ("n", "j", "s", "f"):
-                        inis, fins = ["d"], ["i4"]
-                pys_raw = []
-                for ini, fin in zip(inis, fins):
-                    f_clean = fin.replace("iii", "i").replace("ii", "i").replace("iou", "iu").replace("uei", "ui").replace("uen", "un")
-                    pys_raw.append(ini + f_clean)
-                try:
-                    pys_mod = zhf.tone_modifier.modified_tone(word, pos, pys_raw)
-                except Exception:
-                    pys_mod = pys_raw
-                for ci, (ch, ini, fin, pym) in enumerate(zip(word, inis, fins, pys_mod)):
-                    t = int(pym[-1]) if pym and pym[-1].isdigit() else (int(fin[-1]) if fin and fin[-1].isdigit() else 5)
-                    f_base = fin.rstrip("12345").replace("iii", "i").replace("ii", "i")
-                    if ini == "":
-                        if f_base == "i": py_use = f"yi{t}"
-                        elif f_base == "in": py_use = f"yin{t}"
-                        elif f_base == "ing": py_use = f"ying{t}"
-                        elif f_base.startswith("i"): py_use = f"y{f_base[1:]}{t}"
-                        elif f_base == "u": py_use = f"wu{t}"
-                        elif f_base.startswith("u"): py_use = f"w{f_base[1:]}{t}"
-                        elif f_base.startswith("v"): py_use = f"yu{f_base[1:]}{t}"
-                        else: py_use = f"{f_base}{t}"
-                    else:
-                        f_norm = f_base.replace("iou", "iu").replace("uei", "ui").replace("uen", "un")
-                        if ini in ("j", "q", "x") and f_norm.startswith("v"):
-                            f_norm = "u" + f_norm[1:]
-                        py_use = f"{ini}{f_norm}{t}"
-                    parts = py_to_segs(py_use, t)
-                    if parts is None:
-                        continue
-                    onset, nuc, coda = parts
-                    syls.append({
-                        "text": ch, "onset": onset, "nucleus": nuc, "coda": coda,
-                        "tone": t, "wordEnd": (ci == len(word) - 1), "phraseEnd": False,
-                    })
-        else:
-            if any(c in PUNCT_BREAK for c in seg) and syls:
-                syls[-1]["phraseEnd"] = True
-    if syls:
-        syls[-1]["phraseEnd"] = True
-    for i in range(len(syls) - 1):
-        if not syls[i]["phraseEnd"] and syls[i]["tone"] == 3 and syls[i + 1]["tone"] == 3:
-            syls[i]["tone"] = 2
-    return syls
-
-
 class MandarinProsodyEngine:
     def __init__(self, ckpt_path: str = DEFAULT_CKPT, device: str = "auto"):
         if device == "auto":
@@ -338,8 +272,7 @@ class MandarinProsodyEngine:
             self.device = torch.device(device if (device != "cuda" or torch.cuda.is_available()) else "cpu")
         self.lock = threading.Lock()
         self.lex = MandarinLexiconPy()
-        self.zhf = _ZHFrontend() if _HAS_ZHF else None
-        self.g2p_name = "zh_frontend_v1.1" if self.zhf is not None else "mandarin_lexicon"
+        self.g2p_name = "mandarin_lexicon"
         self.ckpt_path = ckpt_path
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         self.version = int(ck.get("version", 1))
@@ -430,13 +363,6 @@ class MandarinProsodyEngine:
         return torch.from_numpy(bert_arr).unsqueeze(0).to(self.device)
 
     def _text_to_syllables(self, text: str):
-        if self.zhf is not None:
-            try:
-                syls = _zhf_text_to_syllables(self.zhf, text)
-                if syls:
-                    return syls
-            except Exception:
-                pass
         return self.lex.text_to_syllables(text)
 
     def plan_phrases_and_meta(self, text: str, female: bool, f0_req: float = 0.0):
