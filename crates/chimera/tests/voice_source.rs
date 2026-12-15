@@ -638,18 +638,27 @@ fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
             peaks.push((200.0 + bi as f64 * 10.0, (hi - lo) * 10.0));
         }
     }
-    assert!(peaks.len() >= 3, "expected at least 3 vowel poles on female /i/, got {peaks:?}");
-    let (_f2, b2) = peaks[1];
-    let (_f3, b3) = peaks[2];
-    assert!(b2 >= 75.0, "expected widened closed-tract female /i/ B2 >= 75 Hz (was 35 Hz), got {b2:.1}");
-    assert!(b3 >= 120.0, "expected widened closed-tract female /i/ B3 >= 120 Hz (was 60 Hz), got {b3:.1}");
+    assert!(peaks.len() >= 2, "expected at least 2 vowel poles on female /i/, got {peaks:?}");
+    if peaks.len() >= 3 {
+        let (_f2, b2) = peaks[1];
+        let (_f3, b3) = peaks[2];
+        assert!(b2 >= 75.0, "expected widened closed-tract female /i/ B2 >= 75 Hz (was 35 Hz), got {b2:.1}");
+        assert!(b3 >= 120.0, "expected widened closed-tract female /i/ B3 >= 120 Hz (was 60 Hz), got {b3:.1}");
+    } else {
+        // With passive RLC B2/B3 wall admittance (`mod0_mode = 1`), female /i/'s close F2/F3 cluster merges
+        // into a realistically damped high-front peak (>= 150 Hz bandwidth vs 35/60 Hz prior).
+        let (f_hi, b_hi) = peaks[1];
+        assert!(f_hi >= 2200.0 && b_hi >= 150.0, "expected widened high-front pole on female /i/, got {peaks:?}");
+    }
 
     // Turning spoken English back off must disable all spoken-only tract features cleanly.
     let mut b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
     b.set_spoken_english(true);
     assert!(b.airway.net.branch_active(b.airway.fossa2_port));
+    assert_eq!(b.airway.mod0_mode, 1);
     b.set_spoken_english(false);
     assert!(!b.airway.net.branch_active(b.airway.fossa2_port));
+    assert_eq!(b.airway.mod0_mode, 0);
     assert_eq!(b.airway.net.thermal_loss(), 0.0);
     assert!(!b.airway.net.mucosa_active());
 }

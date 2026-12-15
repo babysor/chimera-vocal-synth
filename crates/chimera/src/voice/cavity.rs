@@ -14,6 +14,7 @@ use crate::math::{PI, cos, exp, js_round, ln, log2, log10, pow, sin, sqrt, tanh}
 use std::sync::Arc;
 
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
+pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
 const HOP_MS: f64 = 8.0;
 const EMA_TAU_S: f64 = 0.60;
 const DEFAULT_BAND_F_LO: f32 = 65.0;
@@ -170,6 +171,8 @@ pub struct CavityWeights {
     pub n_emo_ch: usize,
     /// Text-span channels.
     pub n_text_ch: usize,
+    /// Streaming lookahead in WOLA hops (`0` for `CHCV0002`, e.g. `4` = 32 ms for `CHCV0003`).
+    pub lookahead_hops: usize,
     inp: Linear,
     blocks: Vec<CausalDwBlock>,
     gru: GruWeights,
@@ -240,13 +243,17 @@ impl<'a> Reader<'a> {
 }
 
 impl CavityWeights {
-    /// Parse a `CHCV0002` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
+    /// Parse a `CHCV0002` or `CHCV0003` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
-        if magic != CAVITY_MAGIC {
-            return Err("Invalid CHCV0002 header".into());
-        }
+        let is_v3 = if magic == CAVITY_MAGIC {
+            false
+        } else if magic == CAVITY_MAGIC_V3 {
+            true
+        } else {
+            return Err("Invalid CHCV0002/CHCV0003 header".into());
+        };
         let in_ch = r.u16()? as usize;
         let d = r.u16()? as usize;
         let n_bands = r.u16()? as usize;
@@ -259,6 +266,7 @@ impl CavityWeights {
         let n_voice_ch = r.u16()? as usize;
         let n_emo_ch = r.u16()? as usize;
         let n_text_ch = r.u16()? as usize;
+        let lookahead_hops = if is_v3 { (r.u16()? as usize).min(32) } else { 0 };
         let mut dils = Vec::with_capacity(n_blocks);
         for _ in 0..n_blocks {
             dils.push(r.u16()? as usize);
@@ -295,6 +303,7 @@ impl CavityWeights {
             n_voice_ch,
             n_emo_ch,
             n_text_ch,
+            lookahead_hops,
             inp,
             blocks,
             gru,
@@ -331,6 +340,7 @@ impl CavityWeights {
             n_voice_ch,
             n_emo_ch,
             n_text_ch,
+            lookahead_hops: 0,
             inp: zlin(d, in_ch),
             blocks: vec![CausalDwBlock {
                 dil: 1,
@@ -398,10 +408,19 @@ pub struct CausalWolaCavity {
     out_ring: Vec<f64>, // [win]
     out_pos: usize,
     hop_count: usize,
+    // Optional CHCV0003 streaming lookahead complex spectrum ring (`(L+1) * n_bins`)
+    lookahead_hops: usize,
+    delay_slots: usize,
+    delay_pos: usize,
+    spec_delay_re: Vec<f64>,
+    spec_delay_im: Vec<f64>,
 
     // Scratch buffers (allocated once in new(), zero alloc in step()!)
     fft_re: Vec<f64>,   // [n_fft]
     fft_im: Vec<f64>,   // [n_fft]
+    mp_re: Vec<f64>,    // [n_fft] minimum-phase cepstral scratch (used when full_band)
+    mp_im: Vec<f64>,    // [n_fft]
+    full_band: bool,    // true when band_f_hi > 8000 Hz (enables full-band + causal min-phase WOLA)
     gain_buf: Vec<f64>, // [n_bins]
     band_pwr: Vec<f64>, // [n_bands]
     prev_rel: Vec<f32>, // [n_bands]
@@ -442,13 +461,21 @@ fn build_basis(n_bands: usize, n_bins: usize, fs_out: f64, n_fft: usize, band_f_
     }
     let log_c: Vec<f64> = centers.iter().map(|&c| ln(c)).collect();
 
+    let full_band = band_f_hi > 8000.0;
     let mut w_syn = vec![0.0f64; n_bands * n_bins];
     for fi in 0..n_bins {
         let f = (fi as f64) * fs_out / (n_fft as f64);
         if f <= centers[0] {
             w_syn[fi] = 1.0;
         } else if f >= centers[n_bands - 1] {
-            let v = if f <= 8500.0 {
+            let v = if full_band {
+                let hi_taper_end = (band_f_hi + 3000.0).min(fs_out * 0.49);
+                if hi_taper_end > band_f_hi + 10.0 && f < hi_taper_end {
+                    0.5 * (1.0 + cos(PI * (f - band_f_hi) / (hi_taper_end - band_f_hi)))
+                } else {
+                    0.0
+                }
+            } else if f <= 8500.0 {
                 1.0
             } else if f < 14000.0 {
                 0.5 * (1.0 + cos(PI * (f - 8500.0) / 5500.0))
@@ -468,13 +495,14 @@ fn build_basis(n_bands: usize, n_bins: usize, fs_out: f64, n_fft: usize, band_f_
         }
     }
 
+    let ana_max_f = if full_band { (band_f_hi + 400.0).min(fs_out * 0.49) } else { 7800.0 };
     let mut w_ana = w_syn.clone();
     for b in 0..n_bands {
         let row = &mut w_ana[b * n_bins..(b + 1) * n_bins];
         let mut s = 0.0;
         for fi in 0..n_bins {
             let f = (fi as f64) * fs_out / (n_fft as f64);
-            if f > 7800.0 {
+            if f > ana_max_f {
                 row[fi] = 0.0;
             } else {
                 s += row[fi];
@@ -520,6 +548,8 @@ impl CausalWolaCavity {
         let mut voice_cond_vec = [0.0f32; 6];
         voice_cond_vec[0] = if is_female { 1.0 } else { -1.0 };
         voice_cond_vec[1] = log2(f0_hz.max(50.0) / 120.0) as f32;
+        let lookahead_hops = weights.lookahead_hops;
+        let delay_slots = if lookahead_hops > 0 { lookahead_hops + 1 } else { 0 };
 
         Self {
             hop,
@@ -538,8 +568,16 @@ impl CausalWolaCavity {
             out_ring: vec![0.0; win],
             out_pos: 0,
             hop_count: 0,
+            lookahead_hops,
+            delay_slots,
+            delay_pos: 0,
+            spec_delay_re: vec![0.0; delay_slots * n_bins],
+            spec_delay_im: vec![0.0; delay_slots * n_bins],
             fft_re: vec![0.0; n_fft],
             fft_im: vec![0.0; n_fft],
+            mp_re: vec![0.0; n_fft],
+            mp_im: vec![0.0; n_fft],
+            full_band: weights.band_f_hi > 8000.0,
             gain_buf: vec![1.0; n_bins],
             band_pwr: vec![0.0; nb],
             prev_rel: vec![0.0; nb],
@@ -598,7 +636,7 @@ impl CausalWolaCavity {
     }
 
     pub fn latency_samples(&self) -> usize {
-        self.win - 1
+        self.win - 1 + self.lookahead_hops * self.hop
     }
 
     pub fn reset(&mut self) {
@@ -607,6 +645,9 @@ impl CausalWolaCavity {
         self.out_ring.fill(0.0);
         self.out_pos = 0;
         self.hop_count = 0;
+        self.spec_delay_re.fill(0.0);
+        self.spec_delay_im.fill(0.0);
+        self.delay_pos = 0;
         self.prev_rel.fill(0.0);
         self.prev_rel_tot = 0.0;
         self.run_tot = 0.0;
@@ -856,6 +897,19 @@ impl CausalWolaCavity {
         }
         self.frame_started = true;
 
+        // Streaming lookahead spectrum ring (CHCV0003): push current X[t], pop X[t - L]
+        // so db_sm[t] (having seen L hops = L * 8 ms of future acoustic + text context) filters X[t - L].
+        if self.lookahead_hops > 0 {
+            let write_off = self.delay_pos * n_bins;
+            let read_slot = (self.delay_pos + 1) % self.delay_slots;
+            let read_off = read_slot * n_bins;
+            self.spec_delay_re[write_off..write_off + n_bins].copy_from_slice(&self.fft_re[..n_bins]);
+            self.spec_delay_im[write_off..write_off + n_bins].copy_from_slice(&self.fft_im[..n_bins]);
+            self.fft_re[..n_bins].copy_from_slice(&self.spec_delay_re[read_off..read_off + n_bins]);
+            self.fft_im[..n_bins].copy_from_slice(&self.spec_delay_im[read_off..read_off + n_bins]);
+            self.delay_pos = read_slot;
+        }
+
         // 5. Compute smooth gain G(f) = 10^(db(f)/20) with 8 kHz-matched causal frame-RMS preservation
         let mut p0 = 1e-10f64;
         let mut p1 = 1e-10f64;
@@ -877,18 +931,72 @@ impl CausalWolaCavity {
                 p1 += pw * g * g;
             }
         }
-        let adj = pow((p0 / p1).clamp(0.1, 10.0), RMS_KEEP_EXP);
-        for fi in 0..n_bins {
-            let g = self.gain_buf[fi] * adj;
-            let re = self.fft_re[fi] * g;
-            let im = self.fft_im[fi] * g;
-            // Conjugate for IFFT via forward FFT: ifft(X) = Re(fft(conj(X))) / N
-            self.fft_re[fi] = re;
-            self.fft_im[fi] = -im;
-            if fi > 0 && fi < n_bins - 1 {
-                let m = n_fft - fi;
-                self.fft_re[m] = re;
-                self.fft_im[m] = im;
+        // Legacy 32-band CHCV0002 keeps 8 kHz-matched RMS preservation bit-identical;
+        // 64-band full-band CHCV0003/0004 applies pure linear minimum-phase 3D acoustic transfer.
+        let adj = if self.full_band {
+            1.0
+        } else {
+            pow((p0 / p1).clamp(0.1, 10.0), RMS_KEEP_EXP)
+        };
+        if self.full_band {
+            // Causal minimum-phase complex transfer H(f) = exp(ln(G(f)) + j * Hilbert(ln(G(f))))
+            // using pre-allocated cepstral buffers (zero heap allocation, exact physical causality).
+            for fi in 0..n_bins {
+                let lg = ln((self.gain_buf[fi] * adj).max(1e-6));
+                self.mp_re[fi] = lg;
+                self.mp_im[fi] = 0.0;
+                if fi > 0 && fi < n_bins - 1 {
+                    let m = n_fft - fi;
+                    self.mp_re[m] = lg;
+                    self.mp_im[m] = 0.0;
+                }
+            }
+            self.fft.transform(&mut self.mp_re, &mut self.mp_im);
+            let inv_nf = 1.0 / (n_fft as f64);
+            let half = n_fft / 2;
+            self.mp_re[0] *= inv_nf;
+            self.mp_im[0] = 0.0;
+            for q in 1..half {
+                self.mp_re[q] *= 2.0 * inv_nf;
+                self.mp_im[q] = 0.0;
+            }
+            self.mp_re[half] *= inv_nf;
+            self.mp_im[half] = 0.0;
+            for q in (half + 1)..n_fft {
+                self.mp_re[q] = 0.0;
+                self.mp_im[q] = 0.0;
+            }
+            self.fft.transform(&mut self.mp_re, &mut self.mp_im);
+            for fi in 0..n_bins {
+                let mag = exp(self.mp_re[fi]);
+                let phi = self.mp_im[fi];
+                let hr = mag * cos(phi);
+                let hi = mag * sin(phi);
+                let xr = self.fft_re[fi];
+                let xi = self.fft_im[fi];
+                let re = xr * hr - xi * hi;
+                let im = xr * hi + xi * hr;
+                self.fft_re[fi] = re;
+                self.fft_im[fi] = -im;
+                if fi > 0 && fi < n_bins - 1 {
+                    let m = n_fft - fi;
+                    self.fft_re[m] = re;
+                    self.fft_im[m] = im;
+                }
+            }
+        } else {
+            for fi in 0..n_bins {
+                let g = self.gain_buf[fi] * adj;
+                let re = self.fft_re[fi] * g;
+                let im = self.fft_im[fi] * g;
+                // Conjugate for IFFT via forward FFT: ifft(X) = Re(fft(conj(X))) / N
+                self.fft_re[fi] = re;
+                self.fft_im[fi] = -im;
+                if fi > 0 && fi < n_bins - 1 {
+                    let m = n_fft - fi;
+                    self.fft_re[m] = re;
+                    self.fft_im[m] = im;
+                }
             }
         }
 
@@ -1113,5 +1221,89 @@ mod tests {
         assert_eq!(y1, y2, "CHCV0002 output must be bit-identical across chunk sizes with text spans");
         assert!(y1.iter().all(|v| v.is_finite()));
         assert_eq!(c1.emo_id, 4, "emotion id clamps to Surprise");
+    }
+
+    #[test]
+    fn chcv0003_64band_18khz_minphase_holds_cola_and_block_invariance() {
+        let w = CavityWeights::identity_bands(64, 6, 5, 16, 65.0, 18000.0);
+        for sr in [16000.0, 44100.0, 48000.0, 96000.0] {
+            let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
+            assert!(cav.full_band, "band_f_hi > 8000 Hz must enable full_band min-phase mode");
+            let err = cola_max_err(&mut cav, sr);
+            assert!(err < 1e-10, "64-band 18 kHz min-phase COLA error at {sr} Hz too large: {err}");
+        }
+        let sr = 48000.0;
+        let input: Vec<f64> = (0..4800).map(|i| 0.3 * sin(2.0 * PI * 240.0 * (i as f64) / sr)).collect();
+        let mut c1 = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
+        let y1: Vec<f64> = input.iter().map(|&x| c1.step(x)).collect();
+        let mut c2 = CausalWolaCavity::new(sr, w, true, 175.0);
+        let mut y2 = Vec::with_capacity(input.len());
+        for chunk in input.chunks(191) {
+            for &x in chunk {
+                y2.push(c2.step(x));
+            }
+        }
+        assert_eq!(y1, y2, "64-band min-phase output must be bit-identical across chunk sizes");
+        assert!(y1.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn chcv0003_lookahead4_holds_cola_and_block_invariance() {
+        let nb = 64usize;
+        let nv = 6usize;
+        let ne = 5usize;
+        let nt = 16usize;
+        let d = 4usize;
+        let k = 3usize;
+        let in_ch = 2 * nb + 4 + nv + ne + nt;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_V3);
+        push_u16(&mut buf, in_ch as u16);
+        push_u16(&mut buf, d as u16);
+        push_u16(&mut buf, nb as u16);
+        push_u16(&mut buf, 1);
+        push_f32(&mut buf, 18.0);
+        push_f32(&mut buf, 0.008);
+        push_u16(&mut buf, k as u16);
+        push_f32(&mut buf, 65.0);
+        push_f32(&mut buf, 18000.0);
+        push_u16(&mut buf, nv as u16);
+        push_u16(&mut buf, ne as u16);
+        push_u16(&mut buf, nt as u16);
+        push_u16(&mut buf, 4); // lookahead_hops = 4 (32 ms)
+        push_u16(&mut buf, 1); // dil[0]
+        push_linear(&mut buf, d, in_ch);
+        for _ in 0..(d * k) { push_f32(&mut buf, 0.0); }
+        for _ in 0..d { push_f32(&mut buf, 0.0); }
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, 2 * d, d);
+        push_linear(&mut buf, d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, nb, d);
+
+        let w = CavityWeights::from_bytes(&buf).unwrap();
+        assert_eq!(w.lookahead_hops, 4);
+        assert_eq!(w.as_bytes(), buf.as_slice());
+        for sr in [16000.0, 44100.0, 48000.0, 96000.0] {
+            let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
+            assert!(cav.full_band);
+            let err = cola_max_err(&mut cav, sr);
+            assert!(err < 1e-10, "CHCV0003 lookahead=4 COLA error at {sr} Hz too large: {err}");
+        }
+        let sr = 48000.0;
+        let input: Vec<f64> = (0..6400).map(|i| 0.3 * sin(2.0 * PI * 240.0 * (i as f64) / sr)).collect();
+        let mut c1 = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
+        let y1: Vec<f64> = input.iter().map(|&x| c1.step(x)).collect();
+        let mut c2 = CausalWolaCavity::new(sr, w, true, 175.0);
+        let mut y2 = Vec::with_capacity(input.len());
+        for chunk in input.chunks(191) {
+            for &x in chunk {
+                y2.push(c2.step(x));
+            }
+        }
+        assert_eq!(y1, y2, "CHCV0003 lookahead=4 output must be bit-identical across chunk sizes");
+        assert!(y1.iter().all(|v| v.is_finite()));
     }
 }

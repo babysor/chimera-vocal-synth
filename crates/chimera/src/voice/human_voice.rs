@@ -1289,6 +1289,7 @@ impl HumanVoice {
             self.propagation.set_chest_freq_hz(200.0);
             self.propagation.set_directivity_db(0.0);
             self.airway.reset_profile_scales();
+            self.airway.set_mod0_mode(0);
         }
         self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
@@ -1336,7 +1337,8 @@ impl HumanVoice {
                 //   activate anatomical bilateral piriform fossae (1.08 / 1.45 / 1.18).
                 // - Balance modal H1/F3 tilt (chest_tilt -0.25, oq -0.12, brightness 0.36,
                 //   zipper_wedge 0.23, return_fillet 0.065) so wider B2/B3 stay clear, not muffled.
-                self.propagation.set_v2_filters(0.0, 950.0, -2.0, 0.13);
+                self.propagation.set_v2_filters(0.0, 950.0, 0.0, 0.13);
+                self.airway.set_mod0_mode(1);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
                 self.open_asp_low = 0.16;
@@ -1354,6 +1356,7 @@ impl HumanVoice {
                 self.airway.set_profile_voiced_noise_scale(Some(1.40));
                 self.sonorant_shade_scale = 1.35;
             } else {
+                self.airway.set_mod0_mode(0);
                 self.airway.set_profile_lip_baffle(Some(0.50));
                 self.airway.set_profile_area_scales(Some(0.76), None, Some(-0.24), None);
                 self.airway.set_profile_tract_cos([
@@ -1876,6 +1879,11 @@ impl HumanVoice {
     /// Clear per-syllable glottal source dynamics spans.
     pub fn clear_src_spans(&mut self) {
         self.src_spans.clear();
+    }
+
+    /// Opt-in passive RLC frequency-selective wall admittance (`0=off, 1=B2/B3, 2=bronchial, 3=both`).
+    pub fn set_mod0_mode(&mut self, mode: u8) {
+        self.airway.set_mod0_mode(mode);
     }
 
     /// Cancel scheduled gestures (speech stops; the voice returns to the performer's posture).

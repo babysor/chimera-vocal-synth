@@ -213,38 +213,60 @@ fn chcf0002_zero_mean_vowel_duration_preserves_total_length_and_consonants() {
     assert!(applied);
     assert_eq!(base_plan.segments.len(), zm_plan.segments.len());
 
-    // Total utterance length stays nearly identical (~1.000x, within ±3%)
     let ratio = zm_plan.end / base_plan.end;
-    assert!(
-        (0.97..=1.03).contains(&ratio),
-        "zero-mean vowel timing must preserve total length: base={} zm={} ratio={ratio:.4}",
-        base_plan.end,
-        zm_plan.end
-    );
-
-    // Consonants keep exact 1.000x duration; vowels vary smoothly inside [0.78, 1.28]
-    let mut n_changed_v = 0usize;
-    for (bs, zs) in base_plan.segments.iter().zip(zm_plan.segments.iter()) {
-        let bd = (bs.t1 - bs.t0).max(1e-6);
-        let zd = (zs.t1 - zs.t0).max(1e-6);
-        let sc = zd / bd;
-        let is_v = bs.ipa.chars().next().is_some_and(|c| {
-            matches!(c, 'i' | 'ɪ' | 'e' | 'ɛ' | 'æ' | 'a' | 'ɑ' | 'ɒ' | 'ɔ' | 'o' | 'ʊ' | 'u' | 'ʌ' | 'ə' | 'ɚ' | 'ɝ' | 'ɨ' | 'ɐ')
-        });
-        if is_v {
-            assert!((0.71..=1.37).contains(&sc), "vowel {} scale out of range: {sc:.4}", bs.ipa);
+    if model.has_full_prosody() {
+        // CHCF0004 (`flags & 16`) unlocks ALL-segment neural timing (vowels + consonants) within safe physical bounds.
+        assert!(
+            (0.75..=1.35).contains(&ratio),
+            "full-prosody timing ratio out of range: base={} zm={} ratio={ratio:.4}",
+            base_plan.end,
+            zm_plan.end
+        );
+        let mut n_changed = 0usize;
+        for (bs, zs) in base_plan.segments.iter().zip(zm_plan.segments.iter()) {
+            let bd = (bs.t1 - bs.t0).max(1e-6);
+            let zd = (zs.t1 - zs.t0).max(1e-6);
+            let sc = zd / bd;
+            assert!(zd >= 0.025, "segment {} collapsed below physical floor: {zd:.5}", bs.ipa);
+            assert!((0.45..=2.05).contains(&sc), "segment {} scale out of range: {sc:.4}", bs.ipa);
             if (sc - 1.0).abs() > 0.015 {
-                n_changed_v += 1;
+                n_changed += 1;
             }
-        } else {
-            assert!(
-                (sc - 1.0).abs() < 1e-4,
-                "consonant {} duration must stay exact 1.0x: base={bd:.5} zm={zd:.5} sc={sc:.5}",
-                bs.ipa
-            );
         }
+        assert!(n_changed >= 3, "expected full-prosody timing to modulate segments (changed={n_changed})");
+    } else {
+        // Legacy CHCF0002: total utterance length stays nearly identical (~1.000x, within ±3%)
+        assert!(
+            (0.97..=1.03).contains(&ratio),
+            "zero-mean vowel timing must preserve total length: base={} zm={} ratio={ratio:.4}",
+            base_plan.end,
+            zm_plan.end
+        );
+
+        // Consonants keep exact 1.000x duration; vowels vary smoothly inside [0.71, 1.37]
+        let mut n_changed_v = 0usize;
+        for (bs, zs) in base_plan.segments.iter().zip(zm_plan.segments.iter()) {
+            let bd = (bs.t1 - bs.t0).max(1e-6);
+            let zd = (zs.t1 - zs.t0).max(1e-6);
+            let sc = zd / bd;
+            let is_v = bs.ipa.chars().next().is_some_and(|c| {
+                matches!(c, 'i' | 'ɪ' | 'e' | 'ɛ' | 'æ' | 'a' | 'ɑ' | 'ɒ' | 'ɔ' | 'o' | 'ʊ' | 'u' | 'ʌ' | 'ə' | 'ɚ' | 'ɝ' | 'ɨ' | 'ɐ')
+            });
+            if is_v {
+                assert!((0.71..=1.37).contains(&sc), "vowel {} scale out of range: {sc:.4}", bs.ipa);
+                if (sc - 1.0).abs() > 0.015 {
+                    n_changed_v += 1;
+                }
+            } else {
+                assert!(
+                    (sc - 1.0).abs() < 1e-4,
+                    "consonant {} duration must stay exact 1.0x: base={bd:.5} zm={zd:.5} sc={sc:.5}",
+                    bs.ipa
+                );
+            }
+        }
+        assert!(n_changed_v >= 2, "expected zero-mean vowel timing to modulate vowels (changed={n_changed_v})");
     }
-    assert!(n_changed_v >= 2, "expected zero-mean vowel timing to modulate vowels (changed={n_changed_v})");
     for g in &zm_plan.gestures {
         assert!(g.t1 >= g.t0 && g.t0.is_finite() && g.t1.is_finite(), "invalid warped gesture {:?}", g.label_str());
     }
@@ -380,7 +402,10 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
     let (model, g2p) = load_model_and_g2p();
     assert!(model.has_cavity(), "expected CHCF0002 model to carry CHCV0002 cavity weights (flags & 8)");
     let cav = model.cavity().expect("cavity weights");
-    assert!(cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC));
+    assert!(
+        cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC)
+            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V3)
+    );
 
     // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
     let mut off_none = HumanVoice::new(48_000.0, BODY_MALE, 2);

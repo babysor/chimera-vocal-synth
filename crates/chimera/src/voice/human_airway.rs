@@ -280,6 +280,7 @@ pub struct HumanAirway {
     profile_dyn_jaw: [f64; 3],
     profile_dyn_tbx: [f64; 2],
     profile_dyn_open_damp: f64,
+    pub mod0_mode: u8,
     spoken_bio: bool,
     profile_fold_scale: f64,
     profile_glottal_slit_scale: f64,
@@ -522,6 +523,7 @@ impl HumanAirway {
             profile_dyn_jaw: [0.0; 3],
             profile_dyn_tbx: [0.0; 2],
             profile_dyn_open_damp: 0.0,
+            mod0_mode: 0,
             spoken_bio: false,
             profile_fold_scale: 1.0,
             profile_glottal_slit_scale: 1.0,
@@ -1388,6 +1390,80 @@ impl HumanAirway {
     }
 
     /// Register turbulence sources: glottis, narrowest supraglottal constriction, teeth obstacle.
+    pub fn set_mod0_mode(&mut self, mode: u8) {
+        self.mod0_mode = mode;
+        let n_nodes = self.net.n_nodes;
+        if mode == 0 || n_nodes == 0 {
+            for s in 0..3 {
+                self.net.set_rlc_branch(s, &[], 0.0, 0.0, 0.0, false);
+            }
+            return;
+        }
+        let k2 = self.body.scale * self.body.scale;
+        self.net.set_rlc_area_gate(0.16 * k2, 0.45 * k2);
+        let mut w0 = [0.0f64; 256];
+        let mut w1 = [0.0f64; 256];
+        let mut w2 = [0.0f64; 256];
+        let nn = n_nodes.min(256);
+        if (mode & 1) != 0 {
+            let d_ph = js_max(1.0, (self.pharynx.n.saturating_sub(1)) as f64);
+            for i in 0..self.pharynx.n {
+                let k = self.pharynx.node(i);
+                if k < nn {
+                    let u = i as f64 / d_ph;
+                    w0[k] = 0.65 * smooth(0.45, 0.88, u);
+                    w1[k] = 0.65 * smooth(0.55, 0.95, u);
+                }
+            }
+            let d_or = js_max(1.0, (self.oral.n.saturating_sub(1)) as f64);
+            for i in 0..self.oral.n {
+                let k = self.oral.node(i);
+                if k < nn {
+                    let u = i as f64 / d_or;
+                    w0[k] = 0.85 * (1.0 - smooth(0.40, 0.78, u));
+                    w1[k] = smooth(0.04, 0.20, u) * (1.0 - smooth(0.68, 0.90, u));
+                }
+            }
+            let f0 = 1760.0;
+            let q0 = 1.40;
+            let r0 = 760.0;
+            let w_b2 = 2.0 * PI * f0;
+            let m0 = q0 * r0 / w_b2;
+            let k0 = m0 * w_b2 * w_b2;
+            self.net.set_rlc_branch(0, &w0[..nn], m0, r0, k0, true);
+
+            let f1 = 2950.0;
+            let q1 = 2.25;
+            let r1 = 580.0;
+            let w_b3 = 2.0 * PI * f1;
+            let m1 = q1 * r1 / w_b3;
+            let k1 = m1 * w_b3 * w_b3;
+            self.net.set_rlc_branch(1, &w1[..nn], m1, r1, k1, true);
+        } else {
+            self.net.set_rlc_branch(0, &[], 0.0, 0.0, 0.0, true);
+            self.net.set_rlc_branch(1, &[], 0.0, 0.0, 0.0, true);
+        }
+        if (mode & 2) != 0 {
+            let d_tr = js_max(1.0, (self.trachea.n.saturating_sub(1)) as f64);
+            for i in 0..self.trachea.n {
+                let k = self.trachea.node(i);
+                if k < nn {
+                    let u = i as f64 / d_tr;
+                    w2[k] = 1.0 - 0.75 * smooth(0.35, 0.85, u);
+                }
+            }
+            let f2 = 1750.0;
+            let q2 = 0.85;
+            let r2 = 1500.0;
+            let w_tr = 2.0 * PI * f2;
+            let m2 = q2 * r2 / w_tr;
+            let k2_s = m2 * w_tr * w_tr;
+            self.net.set_rlc_branch(2, &w2[..nn], m2, r2, k2_s, false);
+        } else {
+            self.net.set_rlc_branch(2, &[], 0.0, 0.0, 0.0, false);
+        }
+    }
+
     fn update_noise(&mut self, f: &HumanFrame, lateral: f64, labiodental: f64) {
         let g = self.noise_gain;
         let mut list = core::mem::take(&mut self.noise_list);

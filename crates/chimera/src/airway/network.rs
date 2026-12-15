@@ -433,6 +433,18 @@ pub struct AirwayNetwork {
     muc_weight: Vec<f64>,
     muc_y: Vec<f64>,
     muc_v: Vec<f64>,
+    /// Phase 3 Module 0: passive positive-real parallel RLC frequency-selective tract admittances.
+    rlc_on: [bool; 3],
+    rlc_area_gated: [bool; 3],
+    rlc_m: [f64; 3],
+    rlc_r: [f64; 3],
+    rlc_k: [f64; 3],
+    rlc_scale: [f64; 3],
+    rlc_area_lo: f64,
+    rlc_area_hi: f64,
+    rlc_w: [Vec<f64>; 3],
+    rlc_v: [Vec<f64>; 3],
+    rlc_y: [Vec<f64>; 3],
     /// last output sample (radiated pressure derivative)
     pub out: f64,
 }
@@ -576,6 +588,17 @@ impl AirwayNetwork {
             muc_weight: Vec::new(),
             muc_y: Vec::new(),
             muc_v: Vec::new(),
+            rlc_on: [false; 3],
+            rlc_area_gated: [true, true, false],
+            rlc_m: [0.0; 3],
+            rlc_r: [0.0; 3],
+            rlc_k: [0.0; 3],
+            rlc_scale: [1.0; 3],
+            rlc_area_lo: 0.22,
+            rlc_area_hi: 0.58,
+            rlc_w: [Vec::new(), Vec::new(), Vec::new()],
+            rlc_v: [Vec::new(), Vec::new(), Vec::new()],
+            rlc_y: [Vec::new(), Vec::new(), Vec::new()],
             out: 0.0,
         }
     }
@@ -789,6 +812,11 @@ impl AirwayNetwork {
         self.muc_weight = zf(n);
         self.muc_y = zf(n);
         self.muc_v = zf(n);
+        for s in 0..3 {
+            self.rlc_w[s] = zf(n);
+            self.rlc_v[s] = zf(n);
+            self.rlc_y[s] = zf(n);
+        }
         let mut degree = vec![0usize; n];
         for j in 0..b {
             degree[self.b_a[j]] += 1;
@@ -1065,6 +1093,46 @@ impl AirwayNetwork {
     /// Whether the secondary mucosal wall resonator is active.
     pub fn mucosa_active(&self) -> bool {
         self.muc_on
+    }
+
+    /// Configure a passive positive-real series RLC shunt admittance slot (`0..3`) with per-node weights.
+    pub fn set_rlc_branch(&mut self, slot: usize, node_weights: &[f64], m: f64, r: f64, k: f64, area_gated: bool) {
+        assert!(self.finalized, "network not finalized");
+        if slot >= 3 {
+            return;
+        }
+        self.rlc_w[slot].fill(0.0);
+        self.rlc_v[slot].fill(0.0);
+        self.rlc_y[slot].fill(0.0);
+        self.rlc_area_gated[slot] = area_gated;
+        if m > 0.0 && r > 0.0 && k > 0.0 {
+            let n = self.rlc_w[slot].len().min(node_weights.len());
+            for i in 0..n {
+                self.rlc_w[slot][i] = clamp(node_weights[i], 0.0, 1.0);
+            }
+            self.rlc_m[slot] = m;
+            self.rlc_r[slot] = r;
+            self.rlc_k[slot] = k;
+            self.rlc_on[slot] = true;
+        } else {
+            self.rlc_on[slot] = false;
+            self.rlc_m[slot] = 0.0;
+            self.rlc_r[slot] = 0.0;
+            self.rlc_k[slot] = 0.0;
+        }
+    }
+
+    /// Control-rate dynamic selectivity multiplier (`0..=1.5`) for an RLC admittance slot.
+    pub fn set_rlc_scale(&mut self, slot: usize, scale: f64) {
+        if slot < 3 {
+            self.rlc_scale[slot] = clamp(scale, 0.0, 1.5);
+        }
+    }
+
+    /// Set open-tract area smoothstep thresholds (`cm²`) for area-gated RLC slots.
+    pub fn set_rlc_area_gate(&mut self, lo: f64, hi: f64) {
+        self.rlc_area_lo = js_max(0.02, lo);
+        self.rlc_area_hi = js_max(self.rlc_area_lo + 0.05, hi);
     }
 
     /// Viscous-loss multiplier of one tube. Every section, or `None` if they differ.
@@ -1352,7 +1420,13 @@ impl AirwayNetwork {
         let arrays = per_node.iter().chain(per_branch.iter()).map(|a| a.iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let noise = self.noise.iter().map(|s| [s.hp, s.lp1, s.lp2, s.lp3, s.lp4, s.level].iter().filter(|x| is_denormal(**x)).count()).sum::<usize>();
         let sheen = [self.sheen_hp, self.sheen_lp1, self.sheen_lp2, self.sheen_lp3, self.sheen_lp4].iter().filter(|x| is_denormal(**x)).count();
-        arrays + noise + sheen + is_denormal(self.rad_prev_total) as usize + is_denormal(self.nose_lp) as usize
+        let rlc_d: usize = (0..3)
+            .map(|s| {
+                self.rlc_v[s].iter().filter(|x| is_denormal(**x)).count()
+                    + self.rlc_y[s].iter().filter(|x| is_denormal(**x)).count()
+            })
+            .sum();
+        arrays + noise + sheen + rlc_d + is_denormal(self.rad_prev_total) as usize + is_denormal(self.nose_lp) as usize
     }
 
     /// Zero whatever has decayed to nothing, each on its own. The flush above waits for the whole
@@ -1374,6 +1448,10 @@ impl AirwayNetwork {
             tiny(&mut self.th_p[k]);
             tiny(&mut self.muc_y[k]);
             tiny(&mut self.muc_v[k]);
+            for s in 0..3 {
+                tiny(&mut self.rlc_v[s][k]);
+                tiny(&mut self.rlc_y[s][k]);
+            }
         }
         for j in 0..self.n_branches {
             tiny(&mut self.u[j]);
@@ -1740,6 +1818,22 @@ impl AirwayNetwork {
         let mut rad_total = wall_rad_sum;
         let mut rad_direct = 0.0;
         let cl = self.closed_area;
+        let rlc_any = (self.rlc_on[0] && self.rlc_scale[0] > 1e-6)
+            || (self.rlc_on[1] && self.rlc_scale[1] > 1e-6)
+            || (self.rlc_on[2] && self.rlc_scale[2] > 1e-6);
+        let mut rlc_g = [0.0f64; 3];
+        let mut rlc_cv = [0.0f64; 3];
+        if rlc_any {
+            for s in 0..3 {
+                if self.rlc_on[s] && self.rlc_scale[s] > 1e-6 {
+                    let r_s = self.rlc_r[s];
+                    let two_m_it = 2.0 * self.rlc_m[s] * inv_t;
+                    let half_kt = 0.5 * self.rlc_k[s] * t;
+                    rlc_g[s] = 1.0 / (r_s + two_m_it + half_kt);
+                    rlc_cv[s] = r_s - two_m_it + half_kt;
+                }
+            }
+        }
         for k in 0..n {
             if self.fixed[k] {
                 continue;
@@ -1747,6 +1841,13 @@ impl AirwayNetwork {
             // sealed if the cell itself, or its narrowest point, is closed (then all its series
             // branches are closed too, and compressing its remaining volume would trap pressure)
             if self.area[k] < cl || self.amin[k] < cl {
+                if rlc_any {
+                    for s in 0..3 {
+                        if rlc_g[s] > 0.0 && self.rlc_w[s][k] > 0.0 {
+                            self.rlc_v[s][k] *= 0.96;
+                        }
+                    }
+                }
                 let rr = self.rad_of[k];
                 if rr >= 0 {
                     // sealed aperture: its outer face is the atmosphere, so it relaxes to 0 (tracking the
@@ -1798,12 +1899,43 @@ impl AirwayNetwork {
             } else {
                 0.0
             };
+            let mut g_rlc_tot = 0.0;
+            let mut i_eq_tot = 0.0;
+            let mut sk_slot = [0.0f64; 3];
+            let mut veq_slot = [0.0f64; 3];
+            if rlc_any {
+                let p_old_k = self.p[k];
+                let vol_w = self.vol[k];
+                let gate = smoothstep(self.rlc_area_lo, self.rlc_area_hi, self.area[k]);
+                for s in 0..3 {
+                    let g_i = rlc_g[s];
+                    if g_i <= 0.0 {
+                        continue;
+                    }
+                    let w = self.rlc_w[s][k];
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let sc = vol_w * w * self.rlc_scale[s] * if self.rlc_area_gated[s] { gate } else { 1.0 };
+                    if sc <= 0.0 {
+                        self.rlc_v[s][k] *= 0.96;
+                        continue;
+                    }
+                    let v_eq = g_i * (p_old_k - rlc_cv[s] * self.rlc_v[s][k] - 2.0 * self.rlc_k[s] * self.rlc_y[s][k]);
+                    sk_slot[s] = sc;
+                    veq_slot[s] = v_eq;
+                    g_rlc_tot += sc * g_i;
+                    i_eq_tot += sc * v_eq;
+                }
+            }
             if r < 0 {
-                if th_active {
+                if th_active || g_rlc_tot > 0.0 {
                     let ci = c * inv_t;
-                    let p_new = (ci * self.p[k] + self.flow_sum[k] + g_th * self.th_p[k]) / (ci + g_th);
+                    let p_new = (ci * self.p[k] + self.flow_sum[k] + g_th * self.th_p[k] - i_eq_tot) / (ci + g_th + g_rlc_tot);
                     self.p[k] = p_new;
-                    self.th_p[k] += self.th_alpha * (p_new - self.th_p[k]);
+                    if th_active {
+                        self.th_p[k] += self.th_alpha * (p_new - self.th_p[k]);
+                    }
                 } else {
                     self.p[k] += (t / c) * self.flow_sum[k];
                 }
@@ -1841,8 +1973,8 @@ impl AirwayNetwork {
                 // unstable at small apertures. U_L lives at integer steps; the node sees its mean.
                 let h = t / (2.0 * lr);
                 let g = 0.5 / rr;
-                let p_new = if th_active {
-                    (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev + g_th * self.th_p[k]) / (c * inv_t + 0.5 * h + g + g_th)
+                let p_new = if th_active || g_rlc_tot > 0.0 {
+                    (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev + g_th * self.th_p[k] - i_eq_tot) / (c * inv_t + 0.5 * h + g + g_rlc_tot)
                 } else {
                     (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev) / (c * inv_t + 0.5 * h + g)
                 };
@@ -1858,6 +1990,17 @@ impl AirwayNetwork {
                     rad_direct += (0.5 * (p_old + p_new)) / lr;
                 } else {
                     rad_total += self.nasal_radiated(rad_i, ur);
+                }
+            }
+            if g_rlc_tot > 0.0 {
+                let p_new_k = self.p[k];
+                for s in 0..3 {
+                    if sk_slot[s] > 0.0 {
+                        let v_old = self.rlc_v[s][k];
+                        let v_new = rlc_g[s] * p_new_k + veq_slot[s];
+                        self.rlc_y[s][k] += 0.5 * t * (v_new + v_old);
+                        self.rlc_v[s][k] = v_new;
+                    }
                 }
             }
         }

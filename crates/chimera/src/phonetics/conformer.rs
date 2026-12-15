@@ -191,6 +191,7 @@ pub struct ConformerModel {
     head_pause: Option<PauseHead>,
     head_src: Option<MlpHead>,
     cavity: Option<Arc<CavityWeights>>,
+    has_full_prosody: bool,
 }
 
 struct Reader<'a> {
@@ -345,7 +346,7 @@ impl ConformerModel {
         let head_br = MlpHead { l1: rd.linear(64, d_model)?, l2: rd.linear(1, 64)? };
         let head_art = MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? };
 
-        let (head_art4_extra, head_pause, head_src, cavity) = if is_v2 {
+        let (head_art4_extra, head_pause, head_src, cavity, has_full_prosody) = if is_v2 {
             let flags = rd.u32()?;
             let ex = if (flags & 1) != 0 {
                 Some(MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? })
@@ -373,9 +374,10 @@ impl ConformerModel {
             } else {
                 None
             };
-            (ex, hp, hs, cav)
+            let full_pros = (flags & 16) != 0;
+            (ex, hp, hs, cav, full_pros)
         } else {
-            (None, None, None, None)
+            (None, None, None, None, false)
         };
 
         Ok(Self {
@@ -384,7 +386,7 @@ impl ConformerModel {
             in_l, in_ln, blocks,
             gru_l0_f, gru_l0_r, gru_l1_f, gru_l1_r, post_ln,
             head_f0, head_dur, head_br, head_art,
-            head_art4_extra, head_pause, head_src, cavity,
+            head_art4_extra, head_pause, head_src, cavity, has_full_prosody,
         })
     }
 
@@ -402,6 +404,9 @@ impl ConformerModel {
 
     pub fn has_cavity(&self) -> bool {
         self.cavity.is_some()
+    }
+    pub fn has_full_prosody(&self) -> bool {
+        self.has_full_prosody
     }
 
     pub fn cavity(&self) -> Option<Arc<CavityWeights>> {
@@ -971,9 +976,8 @@ impl ConformerModel {
 
         let (preds, extras, srcs) = self.predict_encoded_all(&cat, &cont);
 
-        // Optional duration-weighted zero-mean vowel timing contrast (preserves ~1.000x total
-        // utterance duration and exact 1.000x consonant durations; refreshes flat t0/t1 before F0/splines).
-        if cfg.a_dur_zm > 0.0 && !plan.segments.is_empty() {
+        // Optional duration-weighted vowel (+ full all-segment when `flags & 16` CHCF0004) timing contrast.
+        if (cfg.a_dur_zm > 0.0 || self.has_full_prosody) && !plan.segments.is_empty() {
             let mut v_idx = Vec::new();
             for (i, s) in flat.iter().enumerate() {
                 if s.is_vowel {
@@ -981,19 +985,20 @@ impl ConformerModel {
                 }
             }
             if v_idx.len() >= 3 {
+                let eff_a_dur = if self.has_full_prosody { 0.90 } else { cfg.a_dur_zm };
                 let mut w_sum = 0.0f64;
                 let mut wl_sum = 0.0f64;
                 for &i in &v_idx {
                     let bd = (flat[i].t1 - flat[i].t0).max(0.02);
-                    let dl = cfg.a_dur_zm * (preds[i][3] as f64);
+                    let dl = eff_a_dur * (preds[i][3] as f64);
                     w_sum += bd;
                     wl_sum += bd * dl;
                 }
                 let mean_log = wl_sum / w_sum.max(1e-6);
                 let mut seg_muls = vec![1.0f64; plan.segments.len()];
                 let mut si = 0usize;
-                let d_lo = cfg.dur_lo.clamp(0.62, 0.95);
-                let d_hi = cfg.dur_hi.clamp(1.05, 1.55);
+                let d_lo = if self.has_full_prosody { 0.55 } else { cfg.dur_lo.clamp(0.62, 0.95) };
+                let d_hi = if self.has_full_prosody { 1.85 } else { cfg.dur_hi.clamp(1.05, 1.55) };
                 let mut son_mu = 0.0f64;
                 let mut son_n = 0usize;
                 if cfg.a_dur_son > 1e-4 {
@@ -1011,20 +1016,35 @@ impl ConformerModel {
                     let n_sub = if s.is_diph { 2 } else { 1 };
                     if s.is_vowel {
                         let bd = (s.t1 - s.t0).max(0.015);
-                        let dl = (cfg.a_dur_zm * (preds[i][3] as f64) - mean_log).clamp(-0.28, 0.34);
+                        let dl = if self.has_full_prosody {
+                            (eff_a_dur * (preds[i][3] as f64) - 0.35 * mean_log).clamp(-0.55, 0.62)
+                        } else {
+                            (eff_a_dur * (preds[i][3] as f64) - mean_log).clamp(-0.28, 0.34)
+                        };
                         let mut sc = crate::math::exp(dl);
-                        let fl = if s.is_diph {
+                        let fl = if self.has_full_prosody {
+                            if s.is_diph { 0.085 } else if s.stress > 0 { 0.065 } else { 0.042 }
+                        } else if s.is_diph {
                             0.095
                         } else if s.stress > 0 {
                             0.075
                         } else {
                             0.045
                         };
-                        sc = sc.clamp(fl / bd, 0.250 / bd).clamp(d_lo, d_hi);
+                        let hi_cap = if self.has_full_prosody { 0.320 } else { 0.250 };
+                        sc = sc.clamp(fl / bd, hi_cap / bd).clamp(d_lo, d_hi);
                         for k in 0..n_sub {
                             if si + k < seg_muls.len() {
                                 seg_muls[si + k] = sc;
                             }
+                        }
+                    } else if self.has_full_prosody {
+                        let bd = (s.t1 - s.t0).max(0.015);
+                        let dl = (0.80 * (preds[i][3] as f64)).clamp(-0.48, 0.55);
+                        let fl = if s.is_sonorant { 0.030 } else { 0.036 };
+                        let sc = crate::math::exp(dl).clamp(fl / bd, 0.220 / bd).clamp(0.55, 1.75);
+                        if si < seg_muls.len() {
+                            seg_muls[si] = sc;
                         }
                     } else if cfg.a_dur_son > 1e-4 && s.is_sonorant && son_n >= 2 {
                         let dl = (cfg.a_dur_son * ((preds[i][3] as f64) - son_mu)).clamp(-0.24, 0.26);
@@ -1088,7 +1108,9 @@ impl ConformerModel {
                 son_ys.push(preds[i][1] as f64);
             }
         }
-        let use_detrend = son_ts.len() >= 3 && (cfg.slope_gain - cfg.f0_gain).abs() > 1e-4;
+        let eff_slope_gain = if self.has_full_prosody { 0.90 } else { cfg.slope_gain };
+        let eff_f0_gain = if self.has_full_prosody { 1.0 } else { cfg.f0_gain };
+        let use_detrend = son_ts.len() >= 3 && (eff_slope_gain - eff_f0_gain).abs() > 1e-4;
         let (t_mu, b_sl, a_ic) = if use_detrend {
             let n = son_ts.len() as f64;
             let tm = son_ts.iter().sum::<f64>() / n;
@@ -1112,10 +1134,12 @@ impl ConformerModel {
             if !s.is_sonorant {
                 continue;
             }
-            let mut eff_a = cfg.a_f0;
-            if let Some(a_str) = cfg.a_f0_str {
-                if s.is_vowel && s.stress == 1 {
-                    eff_a = a_str;
+            let mut eff_a = if self.has_full_prosody { 0.96 } else { cfg.a_f0 };
+            if !self.has_full_prosody {
+                if let Some(a_str) = cfg.a_f0_str {
+                    if s.is_vowel && s.stress == 1 {
+                        eff_a = a_str;
+                    }
                 }
             }
             if cfg.q_guard
@@ -1132,9 +1156,9 @@ impl ConformerModel {
                 let raw_st = preds[i][col] as f64;
                 let st_val = if use_detrend {
                     let trend = a_ic + b_sl * (tk - t_mu);
-                    cfg.slope_gain * trend + cfg.f0_gain * (raw_st - trend)
+                    eff_slope_gain * trend + eff_f0_gain * (raw_st - trend)
                 } else {
-                    cfg.f0_gain * raw_st
+                    eff_f0_gain * raw_st
                 };
                 let nn_hz = med_f0 * pow(2.0, st_val.clamp(-8.5, 10.0) / 12.0);
                 t_anc.push(tk);
@@ -1181,7 +1205,8 @@ impl ConformerModel {
         }
 
         let mut log_blend = vec![0.0; m];
-        if let Some(a_mac) = cfg.a_macro {
+        let eff_a_macro = if self.has_full_prosody { None } else { cfg.a_macro };
+        if let Some(a_mac) = eff_a_macro {
             // Frequency-split Macro/Local F0 blending:
             // High neural weight on slow phrase-level macro declination (curing Q1 spike + Q3 bulge)
             // while keeping stress-adaptive moderate weight on local word pitch accents (zero WER cost!).
@@ -1227,7 +1252,8 @@ impl ConformerModel {
         }
 
         // Post-blend AC variance restoration (linear phrase slope untouched)
-        if (cfg.post_ac_gain - 1.0).abs() > 1e-4 && m >= 4 {
+        let eff_post_ac = if self.has_full_prosody { 0.96 } else { cfg.post_ac_gain };
+        if (eff_post_ac - 1.0).abs() > 1e-4 && m >= 4 {
             let mf = m as f64;
             let t_mu_g = grid_t.iter().sum::<f64>() / mf;
             let y_mu_g = log_blend.iter().sum::<f64>() / mf;
@@ -1241,7 +1267,7 @@ impl ConformerModel {
             let b_g = num / den;
             for k in 0..m {
                 let trend_g = y_mu_g + b_g * (grid_t[k] - t_mu_g);
-                let eff_g = if alpha_curve[k] > 0.01 { cfg.post_ac_gain } else { 1.0 };
+                let eff_g = if alpha_curve[k] > 0.01 { eff_post_ac } else { 1.0 };
                 log_blend[k] = trend_g + eff_g * (log_blend[k] - trend_g);
             }
         }
@@ -1274,12 +1300,14 @@ impl ConformerModel {
             if v_br.len() >= 2 {
                 let mu = sum_b / v_br.len() as f64;
                 let mut bmuls: Vec<[f64; 3]> = Vec::with_capacity(v_br.len());
-                let floor_v = cfg.br_floor.clamp(0.50, 0.98);
-                let hi_v = cfg.br_hi.clamp(1.15, 1.55);
+                let eff_a_br = if self.has_full_prosody { 1.85 } else { cfg.a_br };
+                let floor_v = if self.has_full_prosody { 0.58 } else { cfg.br_floor.clamp(0.50, 0.98) };
+                let hi_v = if self.has_full_prosody { 1.58 } else { cfg.br_hi.clamp(1.15, 1.55) };
+                let mu_scale = if self.has_full_prosody { 0.35 } else { 1.0 };
                 for (i, b) in v_br {
                     let s = &flat[i];
                     if s.t1 > s.t0 + 0.010 {
-                        let mul = (1.0 + cfg.a_br * (b - mu)).clamp(floor_v, hi_v);
+                        let mul = (1.0 + eff_a_br * (b - mu_scale * mu)).clamp(floor_v, hi_v);
                         bmuls.push([s.t0, s.t1, mul]);
                     }
                 }
