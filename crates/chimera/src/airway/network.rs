@@ -935,13 +935,24 @@ impl AirwayNetwork {
             self.port_area_target[branch] = 0.0;
             self.port_area_step[branch] = 0.0;
         }
+        let mut off = 0usize;
+        self.nbr_start[0] = 0;
         for k in 0..self.n_nodes {
             let mut deg = 0usize;
             for j in 0..self.n_branches {
-                if self.branch_active[j] && (self.b_a[j] == k || self.b_b[j] == k) {
-                    deg += 1;
+                if self.branch_active[j] {
+                    if self.b_a[j] == k {
+                        self.nbr_list[off] = self.b_b[j];
+                        off += 1;
+                        deg += 1;
+                    } else if self.b_b[j] == k {
+                        self.nbr_list[off] = self.b_a[j];
+                        off += 1;
+                        deg += 1;
+                    }
                 }
             }
+            self.nbr_start[k + 1] = off;
             self.is_junction[k] = deg >= 3;
         }
     }

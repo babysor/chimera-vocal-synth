@@ -1002,11 +1002,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + 0.35); }
                     }
                     "ʊ\u{031F}" => {
-                        let foot_shift = if mouth_offglide { 0.175 * (1.0 - body.weights()[0].1) } else { 0.175 };
-                        if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + foot_shift); }
-                        if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - foot_shift); }
-                        if let Some(x) = v.get(ArticKey::LipProt) { v.set(ArticKey::LipProt, x + 0.175); }
-                        if let Some(x) = v.get(ArticKey::LipAp) { v.set(ArticKey::LipAp, x - 0.175); }
+                        if body.preset() == Some(BodyName::Female) && !s.glide_from {
+                            // Female monophthong FOOT (/ʊ/: "good", "book", "Pure") does not take
+                            // the male forward/closed Extra FOOT pinch (which trapped female F1 -97 Hz
+                            // and LipProt at 1.575); open jaw/lips and back tongue slightly instead.
+                            if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, clamp(x - 0.005, 1.2, 5.4)); }
+                            if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, clamp(x + 0.025, -0.1, 2.6)); }
+                            if let Some(x) = v.get(ArticKey::LipProt) { v.set(ArticKey::LipProt, clamp(x - 0.175, -0.1, 1.5)); }
+                            if let Some(x) = v.get(ArticKey::LipAp) { v.set(ArticKey::LipAp, clamp(x - 0.015, 0.02, 1.8)); }
+                        } else {
+                            let foot_shift = if mouth_offglide { 0.175 * (1.0 - body.weights()[0].1) } else { 0.175 };
+                            if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x + foot_shift); }
+                            if let Some(x) = v.get(ArticKey::Jaw) { v.set(ArticKey::Jaw, x - foot_shift); }
+                            if let Some(x) = v.get(ArticKey::LipProt) { v.set(ArticKey::LipProt, x + 0.175); }
+                            if let Some(x) = v.get(ArticKey::LipAp) { v.set(ArticKey::LipAp, x - 0.175); }
+                        }
                     }
                     "ə\u{031F}" => {
                         if let Some(x) = v.get(ArticKey::TbX) { v.set(ArticKey::TbX, x - 0.3); }
@@ -1046,6 +1056,16 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 && let Some(d) = s.def.as_mut()
             {
                 d.targets.set(ArticKey::LipWidth, POSTALVEOLAR_FRICTION_WIDTH);
+            }
+            // Spoken-female dark /ɫ/ backing: lowers female dark-L F2 (+556 Hz bias) toward ~1.1 kHz
+            // without touching male, clear /l/, typed IPA, or singing.
+            if spoken && o.english_speech && !o.ipa_input && s.ipa == "ɫ"
+                && body.preset() == Some(BodyName::Female)
+                && let Some(d) = s.def.as_mut()
+            {
+                if let Some(x) = d.targets.get(ArticKey::TbX) { d.targets.set(ArticKey::TbX, x - 0.25); }
+                if let Some(y) = d.targets.get(ArticKey::TbY) { d.targets.set(ArticKey::TbY, y - 0.18); }
+                if let Some(j) = d.targets.get(ArticKey::Jaw) { d.targets.set(ArticKey::Jaw, j + 0.08); }
             }
             if let (Some(d), Some(af)) = (s.def.as_mut(), affine.as_ref()) {
                 if af.rhotic_curl != 1.0 && s.ipa == "ɹ" {
@@ -1097,6 +1117,23 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 segs[i + 1].dur = total * 0.45;
                 if let Some(ih) = ih_v {
                     segs[i + 1].vowel = Some(ih);
+                }
+            }
+        }
+        // Phase 2 P0 connected spoken-female rounded-vowel lip relaxation (0.82x on connected
+        // female English reading only, leaving citation words, /aʊ/ offglide, male, and singing untouched).
+        let is_connected_female = o.english_speech && !o.ipa_input && body.preset() == Some(BodyName::Female) && segs.iter().filter(|s| s.word_end).count() >= 2;
+        if is_connected_female && affine.as_ref().is_none_or(|af| (af.lip_round - 1.0).abs() < 1e-6) {
+            for s in &mut segs {
+                if s.glide_from && base_of(s.ipa) == "ʊ" {
+                    continue;
+                }
+                let Some(v) = s.vowel.as_mut() else { continue };
+                if let Some(lp) = v.get(ArticKey::LipProt) {
+                    v.set(ArticKey::LipProt, clamp(lp * 0.82, -0.1, 1.5));
+                }
+                if let Some(lw) = v.get(ArticKey::LipWidth) {
+                    v.set(ArticKey::LipWidth, clamp(1.0 - (1.0 - lw) * 0.82, 0.04, 1.0));
                 }
             }
         }

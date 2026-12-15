@@ -1350,6 +1350,9 @@ impl HumanVoice {
                 self.airway.set_profile_tract_scales(Some(0.95), Some(1.06), None, None, None);
                 self.setting_bias.tb_x = 0.07;
                 self.setting_bias.jaw = -0.03;
+                // Phase 2 P0 spoken-female voiced-fricative turbulence & sonorant glottal shading:
+                self.airway.set_profile_voiced_noise_scale(Some(1.40));
+                self.sonorant_shade_scale = 1.35;
             } else {
                 self.airway.set_profile_lip_baffle(Some(0.50));
                 self.airway.set_profile_area_scales(Some(0.76), None, Some(-0.24), None);
@@ -1369,7 +1372,7 @@ impl HumanVoice {
             // anatomical posterior cartilaginous chink (0.008), closing-slope micro-variation
             // (return_jitter 0.10), slow mucosal drift (0.035), and balanced closing knee
             // (zipper_wedge 0.22 ms, return_fillet 0.060 ms) paired with wider B2/B3 tract damping.
-            zip.posterior_gap = 0.008;
+            zip.posterior_gap = 0.025;
             zip.return_jitter = 0.10;
             zip.source_drift = 0.035;
             zip.zipper_wedge = 0.22;

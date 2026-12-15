@@ -1423,7 +1423,7 @@ fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
             teeth_noise_scale: Some(1.0),
             constriction_noise_scale: Some(1.0),
             sibilant_band_scale: Some(1.0),
-            posterior_gap: Some(if male { 0.0 } else { 0.008 }),
+            posterior_gap: Some(if male { 0.0 } else { 0.025 }),
             source_drift: Some(if male { 0.0 } else { 0.035 }),
             effort_sharp: Some(0.40),
             effort_oq: Some(-0.25),
@@ -1451,10 +1451,10 @@ fn explicit_neutral_spoken_profile_is_bit_identical_to_spoken_baseline() {
             dyn_tbx_cos2: Some(0.0),
             dyn_open_damp: Some(0.0),
             aspiration_hz: Some(if male { 1700.0 } else { 2500.0 }),
-            voiced_noise_scale: Some(1.0),
+            voiced_noise_scale: Some(if male { 1.0 } else { 1.40 }),
             directivity_db: Some(if male { 2.15 } else { -2.10 }),
             chest_freq_hz: Some(200.0),
-            sonorant_shade_scale: Some(1.0),
+            sonorant_shade_scale: Some(if male { 1.0 } else { 1.35 }),
             glottal_slit_scale: Some(1.0),
             ..Default::default()
         };
