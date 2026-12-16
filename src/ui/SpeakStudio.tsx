@@ -227,7 +227,7 @@ export function SpeakStudio() {
   const uiLang = useUiLang();
   const t = uiText(uiLang);
 
-  const { text, ipa, lang, rate, spokenProfile, voicePresetId, chcvV7, emotion, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setChcvV7, setEmotion, setTuning, setPlanner, resetTuning } = useSpeech();
+  const { text, ipa, lang, rate, spokenProfile, voicePresetId, emotion, tuning, accent, phraseTaper, edit, setSpokenProfile, setVoicePreset, setEmotion, setTuning, setPlanner, resetTuning } = useSpeech();
 
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0 });
@@ -830,20 +830,6 @@ export function SpeakStudio() {
                 >
                   {cloneBusy ? t.cloningBtn : t.cloneBtn}
                 </button>
-                {!ipa && lang === "en" && spokenProfile && activePresetItem?.chcvVoiceId && (
-                  <button
-                    type="button"
-                    className={`st-clone-toggle${chcvV7 ? " active" : ""}`}
-                    onClick={() => setChcvV7(!chcvV7)}
-                    title={
-                      uiLang === "zh"
-                        ? "切换：CHCV-v8（最强 Path A 声线克隆）↔ WASM（纯前端物理引擎）"
-                        : "Toggle: CHCV-v8 (best Path A voice clone) ↔ WASM (pure-physical browser engine)"
-                    }
-                  >
-                    {chcvV7 ? "CHCV-v8" : "WASM"}
-                  </button>
-                )}
                 {!ipa && lang === "en" && (
                   <select
                     className="st-select"
