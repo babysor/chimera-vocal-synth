@@ -467,6 +467,7 @@ pub struct ZipperConfig {
     pub glottal_return_asym: f64,
     pub subglottal_couple: f64,
     pub chest_subharm: f64,
+    pub corr_perturb: f64,
 }
 
 impl ZipperConfig {
@@ -492,6 +493,7 @@ impl ZipperConfig {
             glottal_return_asym: -0.07513,
             subglottal_couple: 0.0,
             chest_subharm: 0.0,
+            corr_perturb: 0.0,
         }
     }
 
@@ -517,6 +519,7 @@ impl ZipperConfig {
             glottal_return_asym: 0.0,
             subglottal_couple: 0.0,
             chest_subharm: 0.0,
+            corr_perturb: 0.0,
         }
     }
 
@@ -542,6 +545,7 @@ impl ZipperConfig {
             glottal_return_asym: 0.0,
             subglottal_couple: 0.0,
             chest_subharm: 0.0,
+            corr_perturb: 0.0,
         }
     }
 }
@@ -1374,19 +1378,26 @@ impl HumanVoice {
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
         if on && !self.male_presence {
-            // Phase 5 P0 spoken female glottal organic perturbation & balanced modal closure:
-            // physiological posterior chink, return jitter, slow source drift, and subglottal
-            // pressure coupling raise voiced AP_lo organically without flat shimmer noise.
+            // Phase 5+7 spoken female glottal organic perturbation & phrase-final dephonation:
+            // physiological posterior chink, return jitter, slow source drift, 48 ms correlated
+            // cycle-to-cycle micro-perturbation, and progressive tail OQ relaxation raise voiced
+            // AP_lo organically without flat sandpaper shimmer noise.
             zip.posterior_gap = 0.025;
             zip.return_jitter = 0.25;
             zip.source_drift = 0.080;
             zip.subglottal_couple = 0.55;
             zip.zipper_wedge = 0.22;
             zip.return_fillet_ms = 0.060;
+            zip.corr_perturb = 1.0;
+            zip.tail_oq = 0.045;
+            zip.tail_creak = 0.06;
         } else if on {
             zip.return_jitter = 0.14;
             zip.source_drift = 0.050;
             zip.subglottal_couple = 0.35;
+            zip.corr_perturb = 0.80;
+            zip.tail_oq = 0.040;
+            zip.tail_creak = 0.06;
         }
         self.set_zipper_config(zip);
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
@@ -2268,6 +2279,7 @@ impl HumanVoice {
                 gp.glottal_return_asym = self.zipper.glottal_return_asym;
                 gp.subglottal_couple = self.zipper.subglottal_couple;
                 gp.chest_subharm = self.zipper.chest_subharm;
+                gp.corr_perturb = self.zipper.corr_perturb;
                 if !self.src_spans.is_empty() {
                     // Zero-alloc, block-size-independent raised-cosine evaluation of per-syllable
                     // glottal source dynamics `[t0, t1, d_oq, d_asym, d_asp]`.

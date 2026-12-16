@@ -1210,6 +1210,17 @@ impl ConformerModel {
                             (eff_a_dur * (preds[i][3] as f64) - mean_log).clamp(-0.28, 0.34)
                         };
                         let mut sc = crate::math::exp(dl);
+                        if let Some(ref sem_rows) = sem {
+                            if let Some(sr) = sem_rows.get(i) {
+                                if sr[6] > 0.5 {
+                                    // Phrase-final nuclear vowel unfolding (boy /ɔɪ/, dry /aɪ/, field, lonesome)
+                                    sc *= 1.10;
+                                } else if sr[2] > 0.5 {
+                                    // Pre-boundary lengthening at syntactic clause pivots (rug|onto, book|informs, water|in)
+                                    sc *= 1.08;
+                                }
+                            }
+                        }
                         let fl = if self.has_full_prosody {
                             if s.is_diph { 0.085 } else if s.stress > 0 { 0.065 } else { 0.042 }
                         } else if s.is_diph {
@@ -1238,7 +1249,18 @@ impl ConformerModel {
                             8 | 10 => 0.022,
                             _ => 0.034,
                         };
-                        let sc = crate::math::exp(dl).clamp(fl / bd, 0.220 / bd).clamp(0.58, 1.75);
+                        let mut sc = crate::math::exp(dl);
+                        if s.is_sonorant {
+                            if let Some(ref sem_rows) = sem {
+                                if let Some(sr) = sem_rows.get(i) {
+                                    if sr[6] > 0.5 {
+                                        // Phrase-final sonorant coda unfolding (/ɫ, m, n, ŋ, ɹ/ decay)
+                                        sc *= 1.16;
+                                    }
+                                }
+                            }
+                        }
+                        let sc = sc.clamp(fl / bd, 0.220 / bd).clamp(0.58, 1.75);
                         if si < seg_muls.len() {
                             seg_muls[si] = sc;
                         }
@@ -1470,11 +1492,18 @@ impl ConformerModel {
 
         let lo_hz = med_f0 * 0.64;
         let hi_hz = med_f0 * 1.78;
-        let knots: Vec<[f64; 2]> = grid_t
+        let mut knots: Vec<[f64; 2]> = grid_t
             .iter()
             .zip(log_blend.iter())
             .map(|(&tk, &lb)| [tk, exp(lb).clamp(lo_hz, hi_hz)])
             .collect();
+        if self.prosody_v5.is_some() {
+            // Hold the final F0 cleanly past breath ramp-out + cavity lookahead flush so
+            // score.blend(F0) never expires early and snaps pitch back up to base_f0!
+            if let Some(&[_, last_hz]) = knots.last() {
+                knots.push([plan.end + 0.35, last_hz]);
+            }
+        }
 
         plan.gestures.retain(|g| !g.targets.has(ControlKey::F0));
         push_f0_spline_knots(&mut plan.gestures, &knots, cfg.f0_strength);
@@ -1500,10 +1529,16 @@ impl ConformerModel {
                 let floor_v = if self.has_full_prosody { 0.60 } else { cfg.br_floor.clamp(0.50, 0.98) };
                 let hi_v = if self.has_full_prosody { 1.65 } else { cfg.br_hi.clamp(1.15, 1.55) };
                 let mu_scale = if self.has_full_prosody { 0.45 } else { 1.0 };
+                let last_v_idx = v_br.last().map(|&(idx, _)| idx);
                 for (i, b) in v_br {
                     let s = &flat[i];
                     if s.t1 > s.t0 + 0.010 {
-                        let mul = (1.0 + eff_a_br * (b - mu_scale * mu)).clamp(floor_v, hi_v);
+                        let mut mul = (1.0 + eff_a_br * (b - mu_scale * mu)).clamp(floor_v, hi_v);
+                        if self.prosody_v5.is_some() && !has_q && Some(i) == last_v_idx {
+                            // Gently support ONLY the utterance-final vowel on its own span [s.t0, s.t1]
+                            // (never extend t1 past the vowel, or breath would bleed into silent pauses/stops).
+                            mul = mul.clamp(0.95, 1.38);
+                        }
                         bmuls.push([s.t0, s.t1, mul]);
                     }
                 }
@@ -1537,15 +1572,37 @@ impl ConformerModel {
                     let keep_c = 1.0 - cfg.src_uncenter.clamp(0.0, 1.0);
                     let mu_oq = (sum_oq / n_v) * keep_c;
                     let mu_asym = (sum_asym / n_v) * keep_c;
-                    let mut sspans: Vec<[f64; 5]> = Vec::with_capacity(v_src.len());
+                    let mut sspans: Vec<[f64; 5]> = Vec::with_capacity(v_src.len() + 2);
+                    let t_deph = (plan.end - 0.210).max(0.20);
+                    let mut covered_tail = false;
                     for (i, sp) in v_src {
                         let s = &flat[i];
                         if s.t1 > s.t0 + 0.010 {
-                            let d_oq = (cfg.a_src * (sp[0] - mu_oq)).clamp(-0.22, 0.26);
-                            let d_asym = (cfg.a_src * (sp[1] - mu_asym)).clamp(-0.45, 0.45);
-                            let d_asp = (cfg.a_src * sp[2]).clamp(0.0, 0.080);
+                            let mut d_oq = (cfg.a_src * (sp[0] - mu_oq)).clamp(-0.22, 0.26);
+                            let mut d_asym = (cfg.a_src * (sp[1] - mu_asym)).clamp(-0.45, 0.45);
+                            let mut d_asp = (cfg.a_src * sp[2]).clamp(0.0, 0.080);
+                            if self.prosody_v5.is_some() && !has_q && s.t1 > t_deph {
+                                let tm = 0.5 * (s.t0 + s.t1);
+                                let u = ((tm - t_deph) / (plan.end - t_deph).max(0.06)).clamp(0.0, 1.0);
+                                d_oq = (d_oq + 0.045 * u).clamp(-0.22, 0.26);
+                                d_asym = (d_asym + 0.065 * u).clamp(-0.45, 0.46);
+                                d_asp = (d_asp + 0.022 * u).clamp(0.0, 0.082);
+                                if s.t1 >= plan.end - 0.09 {
+                                    covered_tail = true;
+                                }
+                            }
                             sspans.push([s.t0, s.t1, d_oq, d_asym, d_asp]);
                         }
+                    }
+                    // Also extend physiological glottal relaxation across phrase-final sonorant codas (/ɫ, m, n, ɹ/)
+                    if self.prosody_v5.is_some() && !has_q && !covered_tail {
+                        for s in flat.iter().rev().take(3) {
+                            if s.is_sonorant && !s.is_vowel && s.t1 > t_deph && s.t1 > s.t0 + 0.012 {
+                                sspans.push([s.t0, s.t1, 0.075, 0.090, 0.030]);
+                                break;
+                            }
+                        }
+                        sspans.sort_by(|a, b| a[0].total_cmp(&b[0]));
                     }
                     if !sspans.is_empty() {
                         plan.src_spans = sspans;
@@ -1561,8 +1618,17 @@ impl ConformerModel {
             for (i, s) in flat.iter().enumerate() {
                 let is_son_c = s.is_sonorant && !s.is_vowel;
                 if (s.is_vowel && cfg.a_art > 0.0) || (is_son_c && cfg.a_son_art > 0.0) {
-                    let ga = if s.is_vowel { cfg.a_art } else { cfg.a_son_art };
-                    let ge = if s.is_vowel { cfg.g_ex } else { cfg.a_son_art * 0.65 };
+                    let prom_art = if s.is_vowel {
+                        if let Some(sr) = sem.as_ref().and_then(|rows| rows.get(i)) {
+                            if sr[0] > 0.5 && s.stress == 1 { 1.06 } else if sr[0] < 0.5 && s.stress == 0 { 0.84 } else { 1.0 }
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    };
+                    let ga = (if s.is_vowel { cfg.a_art } else { cfg.a_son_art }) * prom_art;
+                    let ge = (if s.is_vowel { cfg.g_ex } else { cfg.a_son_art * 0.65 }) * prom_art;
                     let dk = if s.is_vowel { cfg.dc_keep } else { 0.30 };
                     let de = if s.is_vowel { cfg.dc_ex } else { 0.25 };
                     let mut v0 = [0.0f64; 8];
@@ -1617,9 +1683,12 @@ impl ConformerModel {
                 );
             }
         }
-        // Gentle statement-final breath taper (splits phrase-long carrier "breath" over the final 220 ms
-        // so Birkholz-Titze zipper glottis natural tail creak actually engages without touching earlier speech)
-        let eff_end_br = if self.has_full_prosody && (cfg.end_br - 0.72).abs() < 1e-4 {
+        // Phrase-final breath support: smoothly counter English's steep final-quarter plateau drop
+        // (`bin 3`) over the last 260 ms so volume doesn't cliff-drop mid-word, while leaving
+        // legacy CHCF0002/0004 untouched and keeping pauses/stop closures 100% silent.
+        let eff_end_br = if self.prosody_v5.is_some() && !has_q && (cfg.end_br - 0.72).abs() < 1e-4 {
+            1.18
+        } else if self.has_full_prosody && (cfg.end_br - 0.72).abs() < 1e-4 {
             0.90
         } else {
             cfg.end_br
@@ -1629,7 +1698,8 @@ impl ConformerModel {
     }
 }
 
-/// Apply a smooth cosine statement-final breath taper over the last 220 ms of `plan`.
+/// Apply a smooth cosine statement-final breath taper over the last 220 ms (or 260 ms when
+/// supporting tail energy with `end_br > 1.0`) of `plan`.
 /// Splits phrase-long carrier `BREATH` gestures (> 120 ms) into an untouched prefix plus smooth 25 ms
 /// partition-of-unity knots across `[t_start .. g.t1]`, avoiding the midpoint bug where phrase-long
 /// carriers were missed completely. Leaves `burst-breath` and `v-support` untouched.
@@ -1637,7 +1707,8 @@ fn apply_statement_end_breath_taper(plan: &mut Plan, end_br: f64, has_q: bool) {
     if (end_br - 1.0).abs() <= 1e-4 || has_q || plan.end <= 0.45 {
         return;
     }
-    let t_start = (plan.end - 0.220).max(0.20);
+    let win_s = if end_br > 1.0 { 0.260 } else { 0.220 };
+    let t_start = (plan.end - win_s).max(0.20);
     let span = (plan.end - t_start).max(0.05);
     let eval_mul = |t: f64| -> f64 {
         if t <= t_start {

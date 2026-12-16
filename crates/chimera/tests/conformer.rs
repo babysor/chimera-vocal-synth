@@ -539,6 +539,49 @@ fn chcf0005_semantic_features_and_latent_brain_roundtrip_and_determinism() {
     assert_eq!(no_sem, no_sem_again, "predict_encoded_all is predict_encoded_all_v5(..., None)");
 }
 
+#[test]
+fn prosody_v5_holds_final_f0_and_never_bleeds_breath_across_pauses() {
+    let v5 = ConformerModel::from_bytes(&synth_chcf(4 | 32)).expect("load v5");
+    let g2p = EnglishG2P::new();
+    // Multi-phrase utterance with a comma pause between two phrases:
+    let (phrases, mut plan) = english_utterance(&g2p, "Boards will warp, unless kept dry.");
+    assert!(phrases.len() >= 2, "expected multi-phrase utterance");
+    let applied = v5.apply_english_prosody(&phrases, &mut plan, false, 84.5, false, &ProsodyConfig::default());
+    assert!(applied);
+
+    // 1) Final F0 hold knot must extend well past plan.end so score.blend(F0) never snaps back up.
+    let f0_knots: Vec<(f64, f64)> = plan
+        .gestures
+        .iter()
+        .filter(|g| g.label_str() == "ctrl-f0")
+        .filter_map(|g| g.targets.get(ControlKey::F0).map(|v| (g.t0, v)))
+        .collect();
+    assert!(f0_knots.len() >= 3);
+    let last = *f0_knots.last().unwrap();
+    let prev = f0_knots[f0_knots.len() - 2];
+    assert!(last.0 >= plan.end + 0.25, "final ctrl-f0 knot must hold past plan.end: {last:?} vs {}", plan.end);
+    assert!((last.1 - prev.1).abs() < 1e-6, "final hold knot must match last contour pitch: {prev:?} vs {last:?}");
+
+    // 2) No single neural-breath gesture may span past the first phrase's end into the pause.
+    let p0_end = plan
+        .segments
+        .iter()
+        .take(phrases[0].segments.len())
+        .map(|s| s.t1)
+        .fold(0.0f64, f64::max);
+    for g in &plan.gestures {
+        if g.label_str() == "neural-breath" && g.t0 < p0_end {
+            assert!(
+                g.t1 <= p0_end + 0.05,
+                "first-phrase neural-breath bled into inter-phrase pause: [{:.3}..{:.3}] vs p0_end={:.3}",
+                g.t0,
+                g.t1,
+                p0_end
+            );
+        }
+    }
+}
+
 fn art_cols(rows: &[[f32; 17]]) -> Vec<[f32; 12]> {
     rows.iter().map(|r| r[5..17].try_into().unwrap()).collect()
 }

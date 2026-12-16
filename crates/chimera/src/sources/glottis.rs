@@ -106,6 +106,9 @@ pub struct GlottisParams {
     pub high_f0_smooth: f64,
     /// Effort-coupled dynamic `glottal_return_asym` modulation (`-0.5..+0.5`; 0 = bit-identical).
     pub syll_asym_dyn: f64,
+    /// Physiologically time-correlated (48 ms AR(1)) cycle-to-cycle micro-perturbation depth
+    /// coupling period, amplitude, OQ, closure edge, and intermittent posterior leak (`0.0..1.5`; 0 = bit-identical off).
+    pub corr_perturb: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -150,6 +153,7 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     obstruent_protect: 0.0,
     high_f0_smooth: 0.0,
     syll_asym_dyn: 0.0,
+    corr_perturb: 0.0,
 };
 
 #[derive(Clone, Debug)]
@@ -207,6 +211,11 @@ pub struct ParametricGlottis {
     dp_cnt: u32,
     dp_cycle: f64,
     zip_ready: bool,
+    // 48 ms AR(1) colored physiological perturbation states (inactive when corr_perturb == 0).
+    corr_p: f64,
+    corr_a: f64,
+    corr_q: f64,
+    corr_mod: f64,
 }
 
 /// Constructor voicing-gate pole (Hz). Spoken English raises it to 45.
@@ -260,6 +269,10 @@ impl ParametricGlottis {
             dp_cnt: 0,
             dp_cycle: 6.4 * CM_H2O,
             zip_ready: false,
+            corr_p: 0.0,
+            corr_a: 0.0,
+            corr_q: 0.0,
+            corr_mod: 1.0,
         }
     }
 
@@ -274,6 +287,10 @@ impl ParametricGlottis {
         self.zip_ready = false;
         self.zip_alt_oq = 0.0;
         self.zip_alt_fil = 1.0;
+        self.corr_p = 0.0;
+        self.corr_a = 0.0;
+        self.corr_q = 0.0;
+        self.corr_mod = 1.0;
     }
 
     /// One-pole rate of the voicing gate (Hz). The constructor uses [`DEFAULT_VOICE_POLE_HZ`].
@@ -341,9 +358,30 @@ impl ParametricGlottis {
                 chaos_p = 0.45 * p.chaos * dev;
                 chaos_a = 1.1 * p.chaos * dev;
             }
-            self.cycle_period_scale = 1.0 + p.jitter * self.rng.gauss() + (p.diplophonia * 0.08 + chest_sub * 0.028) * alt + chaos_p;
+            let mut corr_per = 0.0;
+            let mut corr_amp = 0.0;
+            if p.corr_perturb > 0.0 {
+                let cp = clamp(p.corr_perturb, 0.0, 1.5);
+                let dt = 1.0 / clamp(self.f0_now, 55.0, 420.0);
+                let rho = exp(-dt / 0.048);
+                let s_in = sqrt(js_max(0.0, 1.0 - rho * rho));
+                let g1 = clamp(self.ret_rng.gauss(), -2.6, 2.6);
+                let g2 = clamp(self.ret_rng.gauss(), -2.6, 2.6);
+                let g3 = clamp(self.ret_rng.gauss(), -2.6, 2.6);
+                self.corr_p = clamp(rho * self.corr_p + s_in * g1, -2.5, 2.5);
+                self.corr_a = clamp(rho * self.corr_a + s_in * (0.55 * g1 + 0.835 * g2), -2.5, 2.5);
+                self.corr_q = clamp(rho * self.corr_q + s_in * (0.45 * g2 + 0.893 * g3), -2.5, 2.5);
+                let dp_n = clamp(self.dp_sm / (6.4 * CM_H2O), 0.30, 1.40);
+                let dp_dr = js_max(0.0, 1.0 - dp_n);
+                let v_sf = 1.0 - smoothstep(0.15, 0.90, self.voicing_sm);
+                let dm = 1.0 + 0.70 * dp_dr + 0.55 * v_sf;
+                self.corr_mod = dm;
+                corr_per = cp * 0.0040 * dm * (0.65 * self.corr_p + 0.35 * g1);
+                corr_amp = cp * 0.014 * dm * (0.70 * self.corr_a + 0.30 * g2);
+            }
+            self.cycle_period_scale = 1.0 + p.jitter * self.rng.gauss() + corr_per + (p.diplophonia * 0.08 + chest_sub * 0.028) * alt + chaos_p;
             self.cycle_period_scale = clamp(self.cycle_period_scale, 0.55, 1.8);
-            self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() - (p.diplophonia * 0.35 + chest_sub * 0.18) * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
+            self.cycle_amp = js_max(0.12, 1.0 + p.shimmer * self.rng.gauss() + corr_amp - (p.diplophonia * 0.35 + chest_sub * 0.18) * (if alt > 0.0 { 1.0 } else { 0.0 }) + chaos_a);
             if p.chest_subharm > 0.0 {
                 self.zip_alt_oq = -0.045 * chest_sub * alt;
                 self.zip_alt_fil = 1.0 + 0.25 * chest_sub * alt;
@@ -420,7 +458,12 @@ impl ParametricGlottis {
     fn update_zipper_cache(&mut self, p: GlottisParams) {
         let sd = self.src_drift.step() * p.source_drift;
         let eff_delta = p.effort - 0.5;
-        let oq_base = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd, 0.28, 0.93);
+        let corr_oq = if p.corr_perturb > 0.0 {
+            clamp(p.corr_perturb, 0.0, 1.5) * 0.022 * self.corr_mod * self.corr_q
+        } else {
+            0.0
+        };
+        let oq_base = clamp(p.open_quotient - 0.18 * eff_delta + p.adduction_bias + sd + corr_oq, 0.28, 0.93);
         // Scale dynamic OQ expansion by remaining closed-phase headroom so male (OQ ~0.63)
         // gets natural H1-H2 breathing without pushing female (OQ ~0.82) into whisper.
         let headroom = clamp((0.91 - oq_base) / 0.30, 0.22, 1.0);
@@ -564,12 +607,19 @@ impl ParametricGlottis {
             zip_ms = clamp(zip_ms * (1.0 + 0.70 * rj), 0.04, 1.30);
             fil_ms = clamp(fil_ms * (1.0 + 1.00 * rj), 0.02, 0.85);
         }
+        let mut post_leak = p.posterior_gap;
+        if p.corr_perturb > 0.0 {
+            let cp = clamp(p.corr_perturb, 0.0, 1.5) * self.corr_mod;
+            zip_ms = clamp(zip_ms * (1.0 + 0.14 * cp * self.corr_p), 0.04, 1.30);
+            fil_ms = clamp(fil_ms * (1.0 + 0.18 * cp * self.corr_p), 0.02, 0.85);
+            post_leak += 0.014 * cp * js_max(0.0, self.corr_q);
+        }
         let zip_ph = clamp(f0_ref * zip_ms * 1e-3, 0.004, 0.28);
         let eps_ph = clamp(f0_ref * fil_ms * 1e-3, 0.002, 0.24);
 
         self.zip_sharp = sharp;
         self.zip_slope_end = slope_end;
-        self.zip_post = clamp(p.posterior_gap, 0.0, 0.12);
+        self.zip_post = clamp(post_leak, 0.0, 0.14);
         self.zip_open_skew = clamp(p.open_skew, 0.55, 1.85);
 
         // At high F0 the same contact delay in ms takes more of the cycle.
@@ -737,5 +787,37 @@ mod tests {
                 assert!(step.abs() < 1e-8, "{f0} Hz at phase {tp}: area jumped by {step}");
             }
         }
+    }
+
+    #[test]
+    fn correlated_perturbation_is_deterministic_and_zero_is_bit_identical() {
+        let mut g_off_a = ParametricGlottis::new(48_000.0);
+        let mut g_off_b = ParametricGlottis::new(48_000.0);
+        let mut g_on_a = ParametricGlottis::new(48_000.0);
+        let mut g_on_b = ParametricGlottis::new(48_000.0);
+        let p_off = GlottisParams {
+            kinematic_zipper: true,
+            f0: 195.0,
+            effort: 0.62,
+            corr_perturb: 0.0,
+            ..DEFAULT_GLOTTIS
+        };
+        let p_on = GlottisParams { corr_perturb: 1.0, ..p_off };
+        g_off_a.params = p_off;
+        g_off_b.params = p_off;
+        g_on_a.params = p_on;
+        g_on_b.params = p_on;
+        let mut diff_on_off = 0.0f64;
+        for _ in 0..4800 {
+            let oa = g_off_a.next(8.0 * CM_H2O);
+            let ob = g_off_b.next(8.0 * CM_H2O);
+            assert_eq!(oa.to_bits(), ob.to_bits(), "corr_perturb=0 must be bit-identical");
+            let na = g_on_a.next(8.0 * CM_H2O);
+            let nb = g_on_b.next(8.0 * CM_H2O);
+            assert!(na.is_finite());
+            assert_eq!(na.to_bits(), nb.to_bits(), "corr_perturb=1 must be deterministic");
+            diff_on_off = diff_on_off.max((na - oa).abs());
+        }
+        assert!(diff_on_off > 1e-6, "corr_perturb=1 should modulate cycle-to-cycle glottal flow");
     }
 }
