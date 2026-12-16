@@ -727,7 +727,7 @@ impl ConformerModel {
                 src_vec.push([
                     0.15 * tanh_f32(out_src[0]),
                     0.35 * tanh_f32(out_src[1]),
-                    0.04 * tanh_f32(out_src[2]),
+                    0.055 * tanh_f32(out_src[2]),
                 ]);
             }
         }
@@ -1040,9 +1040,17 @@ impl ConformerModel {
                         }
                     } else if self.has_full_prosody {
                         let bd = (s.t1 - s.t0).max(0.015);
-                        let dl = (0.80 * (preds[i][3] as f64)).clamp(-0.48, 0.55);
-                        let fl = if s.is_sonorant { 0.030 } else { 0.036 };
-                        let sc = crate::math::exp(dl).clamp(fl / bd, 0.220 / bd).clamp(0.55, 1.75);
+                        let dl = (0.76 * (preds[i][3] as f64)).clamp(-0.42, 0.55);
+                        let fl = match s.manner_id {
+                            5 => 0.072,
+                            4 if s.is_sibilant => if s.is_voiceless { 0.058 } else { 0.048 },
+                            4 => if s.is_voiceless { 0.046 } else { 0.038 },
+                            2 => if s.is_voiceless { 0.048 } else { 0.040 },
+                            3 => 0.040,
+                            8 | 10 => 0.022,
+                            _ => 0.034,
+                        };
+                        let sc = crate::math::exp(dl).clamp(fl / bd, 0.220 / bd).clamp(0.58, 1.75);
                         if si < seg_muls.len() {
                             seg_muls[si] = sc;
                         }
@@ -1108,7 +1116,7 @@ impl ConformerModel {
                 son_ys.push(preds[i][1] as f64);
             }
         }
-        let eff_slope_gain = if self.has_full_prosody { 0.90 } else { cfg.slope_gain };
+        let eff_slope_gain = if self.has_full_prosody { 1.0 } else { cfg.slope_gain };
         let eff_f0_gain = if self.has_full_prosody { 1.0 } else { cfg.f0_gain };
         let use_detrend = son_ts.len() >= 3 && (eff_slope_gain - eff_f0_gain).abs() > 1e-4;
         let (t_mu, b_sl, a_ic) = if use_detrend {
@@ -1134,7 +1142,7 @@ impl ConformerModel {
             if !s.is_sonorant {
                 continue;
             }
-            let mut eff_a = if self.has_full_prosody { 0.96 } else { cfg.a_f0 };
+            let mut eff_a = if self.has_full_prosody { 0.98 } else { cfg.a_f0 };
             if !self.has_full_prosody {
                 if let Some(a_str) = cfg.a_f0_str {
                     if s.is_vowel && s.stress == 1 {
@@ -1252,7 +1260,7 @@ impl ConformerModel {
         }
 
         // Post-blend AC variance restoration (linear phrase slope untouched)
-        let eff_post_ac = if self.has_full_prosody { 0.96 } else { cfg.post_ac_gain };
+        let eff_post_ac = if self.has_full_prosody { 1.0 } else { cfg.post_ac_gain };
         if (eff_post_ac - 1.0).abs() > 1e-4 && m >= 4 {
             let mf = m as f64;
             let t_mu_g = grid_t.iter().sum::<f64>() / mf;
@@ -1300,10 +1308,10 @@ impl ConformerModel {
             if v_br.len() >= 2 {
                 let mu = sum_b / v_br.len() as f64;
                 let mut bmuls: Vec<[f64; 3]> = Vec::with_capacity(v_br.len());
-                let eff_a_br = if self.has_full_prosody { 1.85 } else { cfg.a_br };
-                let floor_v = if self.has_full_prosody { 0.58 } else { cfg.br_floor.clamp(0.50, 0.98) };
-                let hi_v = if self.has_full_prosody { 1.58 } else { cfg.br_hi.clamp(1.15, 1.55) };
-                let mu_scale = if self.has_full_prosody { 0.35 } else { 1.0 };
+                let eff_a_br = if self.has_full_prosody { 2.35 } else { cfg.a_br };
+                let floor_v = if self.has_full_prosody { 0.60 } else { cfg.br_floor.clamp(0.50, 0.98) };
+                let hi_v = if self.has_full_prosody { 1.65 } else { cfg.br_hi.clamp(1.15, 1.55) };
+                let mu_scale = if self.has_full_prosody { 0.45 } else { 1.0 };
                 for (i, b) in v_br {
                     let s = &flat[i];
                     if s.t1 > s.t0 + 0.010 {
@@ -1423,7 +1431,12 @@ impl ConformerModel {
         }
         // Gentle statement-final breath taper (splits phrase-long carrier "breath" over the final 220 ms
         // so Birkholz-Titze zipper glottis natural tail creak actually engages without touching earlier speech)
-        apply_statement_end_breath_taper(plan, cfg.end_br, has_q);
+        let eff_end_br = if self.has_full_prosody && (cfg.end_br - 0.72).abs() < 1e-4 {
+            0.90
+        } else {
+            cfg.end_br
+        };
+        apply_statement_end_breath_taper(plan, eff_end_br, has_q);
         true
     }
 }
@@ -1854,6 +1867,9 @@ pub struct FlatSegMeta {
     pub is_diph: bool,
     pub stress: u8,
     pub is_sonorant: bool,
+    pub manner_id: usize,
+    pub is_sibilant: bool,
+    pub is_voiceless: bool,
     pub word_end: bool,
     pub intonation: Intonation,
     pub pitch_role: u8,
@@ -2291,6 +2307,9 @@ pub fn encode_english_phrases(
             is_diph: r.is_diph,
             stress: r.stress,
             is_sonorant,
+            manner_id: r.manner_id,
+            is_sibilant: is_sibilant(&r.base),
+            is_voiceless: is_voiceless_obstr(&r.base),
             word_end: r.word_end,
             intonation: r.intonation,
             pitch_role: r.pitch_role,

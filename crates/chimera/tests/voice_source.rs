@@ -104,7 +104,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
             assert_eq!(v.airway.noise_gain.glottis, 6.4e-6 * 1.40);
         }
         assert_eq!(v.source.breathiness, 0.08);
-        assert_eq!(v.glottis.params.jitter, 0.0);
+        assert_eq!(v.glottis.params.jitter, 0.0018);
         assert_eq!(v.glottis.params.shimmer, 0.0);
         let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.59 };
         assert_eq!(v.artic.x.epilarynx, epi, "{}", body.name);

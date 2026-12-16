@@ -1643,7 +1643,7 @@ impl HumanAirway {
                             // Finite incisor-edge vortex scale caps sibilant turbulence near ~10.8 kHz
                             // (13.8 kHz for crisp female alveolar /s/, whose short ~0.95 cm front cavity high-passes ~5.6 kHz).
                             if alv_s && wt > 0.45 {
-                                top = js_min(top * 1.45, 13800.0);
+                                top = js_min(top * 1.35, 11400.0);
                                 hp_teeth = 3400.0;
                                 alv_boost = 1.65;
                             } else {

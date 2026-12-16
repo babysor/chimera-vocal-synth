@@ -1291,7 +1291,7 @@ impl HumanVoice {
             self.airway.reset_profile_scales();
             self.airway.set_mod0_mode(0);
         }
-        self.set_perturbation_floor(if on { 0.0 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
+        self.set_perturbation_floor(if on { 0.0018 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
         self.airway.seal_rate = 5.0;
         self.propagation.reset();
@@ -1341,7 +1341,8 @@ impl HumanVoice {
                 self.airway.set_mod0_mode(1);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
-                self.open_asp_low = 0.16;
+                self.open_asp_low = 0.08;
+                self.open_aspiration = 0.06;
                 self.airway.set_profile_lip_baffle(Some(0.95));
                 self.airway.set_profile_biomimetic_overrides(None, None, Some(2.50), None);
                 self.airway.set_profile_thermal_hz(Some(1100.0));
@@ -1357,6 +1358,8 @@ impl HumanVoice {
                 self.sonorant_shade_scale = 1.35;
             } else {
                 self.airway.set_mod0_mode(0);
+                self.open_asp_low = 0.14;
+                self.open_aspiration = 0.08;
                 self.airway.set_profile_lip_baffle(Some(0.50));
                 self.airway.set_profile_area_scales(Some(0.76), None, Some(-0.24), None);
                 self.airway.set_profile_tract_cos([
@@ -1371,15 +1374,19 @@ impl HumanVoice {
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
         if on && !self.male_presence {
-            // Spoken female glottal mixed-excitation & balanced modal closure:
-            // anatomical posterior cartilaginous chink (0.008), closing-slope micro-variation
-            // (return_jitter 0.10), slow mucosal drift (0.035), and balanced closing knee
-            // (zipper_wedge 0.22 ms, return_fillet 0.060 ms) paired with wider B2/B3 tract damping.
+            // Phase 5 P0 spoken female glottal organic perturbation & balanced modal closure:
+            // physiological posterior chink, return jitter, slow source drift, and subglottal
+            // pressure coupling raise voiced AP_lo organically without flat shimmer noise.
             zip.posterior_gap = 0.025;
-            zip.return_jitter = 0.10;
-            zip.source_drift = 0.035;
+            zip.return_jitter = 0.25;
+            zip.source_drift = 0.080;
+            zip.subglottal_couple = 0.55;
             zip.zipper_wedge = 0.22;
             zip.return_fillet_ms = 0.060;
+        } else if on {
+            zip.return_jitter = 0.14;
+            zip.source_drift = 0.050;
+            zip.subglottal_couple = 0.35;
         }
         self.set_zipper_config(zip);
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
@@ -2157,7 +2164,7 @@ impl HumanVoice {
                 if span > 0.20 {
                     let tail_end = smoothstep(0.84, 1.0, (t - self.phrase_t0) / span);
                     if tail_end > 0.0 {
-                        self.p_lung *= 1.0 - 0.22 * tail_end;
+                        self.p_lung *= 1.0 - 0.09 * tail_end;
                         self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
                     }
                 }
@@ -2323,10 +2330,9 @@ impl HumanVoice {
                         gp.glottal_return_asym = clamp(gp.glottal_return_asym + s_asym, -0.64, 0.64);
                         if s_asp > 0.0 {
                             gp.posterior_gap = clamp(gp.posterior_gap + s_asp, 0.0, 0.14);
-                            if !self.male_presence {
-                                dyn_src_asp = s_asp;
-                                gp.return_jitter = clamp(gp.return_jitter + 2.0 * s_asp, 0.0, 0.35);
-                            }
+                            let asp_mul = if self.male_presence { 0.65 } else { 1.0 };
+                            dyn_src_asp = s_asp * asp_mul;
+                            gp.return_jitter = clamp(gp.return_jitter + 2.0 * dyn_src_asp, 0.0, 0.35);
                         }
                     }
                 }
