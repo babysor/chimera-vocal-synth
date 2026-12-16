@@ -2,9 +2,10 @@
 //! Matches `LargeJointConformerNet` (`d_model`, `n_blocks`, 8-head MHA, kernel-7 GLU-Conv,
 //! 2-layer BiGRU, 4 MLP heads). Runs strictly off the audio thread at utterance plan time,
 //! uses only `crate::math::{exp, tanh}` for transcendentals, deterministic across native & wasm32.
+//! `CHCF0005` (`flags & 32`) adds [`ProsodyBrainV5`], which refines only F0, duration, and breath.
 
 use crate::control::score::{ControlKey, Gesture, GestureScore, Targets};
-use crate::math::{exp, ln, pow, tanh};
+use crate::math::{exp, ln, pow, tanh, Rng as Mulberry32};
 use crate::phonetics::english::Phrase;
 use crate::phonetics::pos_tagger;
 use crate::phonetics::{Intonation, Plan};
@@ -164,6 +165,23 @@ struct PauseHead {
     l3: Linear,
 }
 
+/// Residual semantic/syntactic conditioner + 8-dim conditional style sample (`CHCF0005`).
+/// Touches only `[f0_on, f0_mid, f0_off]`, `log_dur`, and breath. The shared encoder and the
+/// articulator / source / pause heads stay on `hs`.
+struct ProsodyBrainV5 {
+    sem_proj: Linear,
+    sem_ln: LayerNorm,
+    prior_l1: Linear,
+    prior_l2: Linear,
+    z_proj: Linear,
+    gru_f: GruDir,
+    gru_r: GruDir,
+    pros_ln: LayerNorm,
+    head_f0: MlpHead,
+    head_dur: MlpHead,
+    head_br: MlpHead,
+}
+
 pub struct ConformerModel {
     pub d_model: usize,
     pub n_blocks: usize,
@@ -191,7 +209,9 @@ pub struct ConformerModel {
     head_pause: Option<PauseHead>,
     head_src: Option<MlpHead>,
     cavity: Option<Arc<CavityWeights>>,
+    cavity_offset: usize,
     has_full_prosody: bool,
+    prosody_v5: Option<ProsodyBrainV5>,
 }
 
 struct Reader<'a> {
@@ -346,7 +366,7 @@ impl ConformerModel {
         let head_br = MlpHead { l1: rd.linear(64, d_model)?, l2: rd.linear(1, 64)? };
         let head_art = MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? };
 
-        let (head_art4_extra, head_pause, head_src, cavity, has_full_prosody) = if is_v2 {
+        let (head_art4_extra, head_pause, head_src, cavity, cavity_offset, has_full_prosody, prosody_v5) = if is_v2 {
             let flags = rd.u32()?;
             let ex = if (flags & 1) != 0 {
                 Some(MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? })
@@ -367,17 +387,44 @@ impl ConformerModel {
             } else {
                 None
             };
-            let cav = if (flags & 8) != 0 {
+            let (cav, cav_off) = if (flags & 8) != 0 {
                 let n_bytes = rd.u32()? as usize;
+                let off = 8 + rd.pos;
                 let slice = rd.take(n_bytes)?;
-                Some(CavityWeights::from_bytes(slice)?)
+                (Some(CavityWeights::from_bytes(slice)?), off)
+            } else {
+                (None, 0)
+            };
+            // `flags & 16` is CHCF0004 full prosody: no extra payload.
+            let full_pros = (flags & 16) != 0;
+            // `flags & 32` is CHCF0005, read immediately after the cavity block.
+            let v5 = if (flags & 32) != 0 {
+                let sem_dim = rd.u32()? as usize;
+                let z_dim = rd.u32()? as usize;
+                if sem_dim != 8 || z_dim != 8 {
+                    return Err(format!(
+                        "CHCF0005 ProsodyBrainV5 requires sem_dim=8 and z_dim=8, got {sem_dim} and {z_dim}"
+                    ));
+                }
+                Some(ProsodyBrainV5 {
+                    sem_proj: rd.linear(d_model, d_model + sem_dim)?,
+                    sem_ln: rd.ln(d_model)?,
+                    prior_l1: rd.linear(64, d_model)?,
+                    prior_l2: rd.linear(2 * z_dim, 64)?,
+                    z_proj: rd.linear(d_model, z_dim)?,
+                    gru_f: rd.gru_dir(d_model, d_model / 2)?,
+                    gru_r: rd.gru_dir(d_model, d_model / 2)?,
+                    pros_ln: rd.ln(d_model)?,
+                    head_f0: MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(3, 128)? },
+                    head_dur: MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(1, 128)? },
+                    head_br: MlpHead { l1: rd.linear(64, d_model)?, l2: rd.linear(1, 64)? },
+                })
             } else {
                 None
             };
-            let full_pros = (flags & 16) != 0;
-            (ex, hp, hs, cav, full_pros)
+            (ex, hp, hs, cav, cav_off, full_pros, v5)
         } else {
-            (None, None, None, None, false)
+            (None, None, None, None, 0, false, None)
         };
 
         Ok(Self {
@@ -386,7 +433,8 @@ impl ConformerModel {
             in_l, in_ln, blocks,
             gru_l0_f, gru_l0_r, gru_l1_f, gru_l1_r, post_ln,
             head_f0, head_dur, head_br, head_art,
-            head_art4_extra, head_pause, head_src, cavity, has_full_prosody,
+            head_art4_extra, head_pause, head_src, cavity, cavity_offset, has_full_prosody,
+            prosody_v5,
         })
     }
 
@@ -405,8 +453,15 @@ impl ConformerModel {
     pub fn has_cavity(&self) -> bool {
         self.cavity.is_some()
     }
+    pub fn cavity_offset(&self) -> usize {
+        self.cavity_offset
+    }
     pub fn has_full_prosody(&self) -> bool {
         self.has_full_prosody
+    }
+
+    pub fn has_prosody_v5(&self) -> bool {
+        self.prosody_v5.is_some()
     }
 
     pub fn cavity(&self) -> Option<Arc<CavityWeights>> {
@@ -661,10 +716,24 @@ impl ConformerModel {
     /// Forward pass from pre-encoded categorical `[6]` and continuous `[24]` features per segment.
     /// Returns `[f32; 17]` per segment plus optional `[f32; 12]` 4-ch extra vowel splines (`flags & 1`)
     /// and optional `[f32; 3]` per-syllable glottal source dynamics (`flags & 4`: `[d_oq, d_asym, d_asp]`).
+    /// Delegates to [`Self::predict_encoded_all_v5`] with no semantic features, so callers that
+    /// predate `CHCF0005` keep the same signature. A model without `ProsodyBrainV5` is unchanged.
     pub fn predict_encoded_all(
         &self,
         cat: &[[usize; 6]],
         cont: &[[f32; 24]],
+    ) -> (Vec<[f32; 17]>, Option<Vec<[f32; 12]>>, Option<Vec<[f32; 3]>>) {
+        self.predict_encoded_all_v5(cat, cont, None)
+    }
+
+    /// [`Self::predict_encoded_all`] plus optional 8-dim semantic features for `CHCF0005`.
+    /// `sem` aligns 1-to-1 with `cat`. Missing rows are zeros. When `prosody_v5` is absent the
+    /// numeric path is the legacy head stack.
+    pub fn predict_encoded_all_v5(
+        &self,
+        cat: &[[usize; 6]],
+        cont: &[[f32; 24]],
+        sem: Option<&[[f32; 8]]>,
     ) -> (Vec<[f32; 17]>, Option<Vec<[f32; 12]>>, Option<Vec<[f32; 3]>>) {
         let hs = self.encode_hidden(cat, cont);
         let t_len = hs.len();
@@ -731,7 +800,121 @@ impl ConformerModel {
                 ]);
             }
         }
+        if let Some(v5) = &self.prosody_v5 {
+            Self::refine_prosody_v5(v5, self.d_model, cat, &hs, sem, &mut preds);
+        }
         (preds, extras, srcs)
+    }
+
+    /// Replace `row[0..5]` with the `CHCF0005` prosody brain. `row[5..17]` is left as `head_art` wrote it.
+    fn refine_prosody_v5(
+        v5: &ProsodyBrainV5,
+        d: usize,
+        cat: &[[usize; 6]],
+        hs: &[Vec<f32>],
+        sem: Option<&[[f32; 8]]>,
+        preds: &mut [[f32; 17]],
+    ) {
+        let t_len = hs.len();
+        if t_len == 0 || preds.len() != t_len || d == 0 {
+            return;
+        }
+        let mut sem_rows = vec![[0.0f32; 8]; t_len];
+        if let Some(src) = sem {
+            for (dst, row) in sem_rows.iter_mut().zip(src.iter()) {
+                *dst = *row;
+            }
+        }
+
+        let mut concat = vec![0.0f32; d + 8];
+        let mut proj = vec![0.0f32; d];
+        let mut ln_buf = vec![0.0f32; d];
+        let mut h_sem = Vec::with_capacity(t_len);
+        for t in 0..t_len {
+            concat[..d].copy_from_slice(&hs[t]);
+            concat[d..d + 8].copy_from_slice(&sem_rows[t]);
+            v5.sem_proj.apply(&concat, &mut proj);
+            v5.sem_ln.apply_into(&proj, &mut ln_buf);
+            for v in ln_buf.iter_mut() {
+                *v = silu_f32(*v);
+            }
+            h_sem.push(ln_buf.clone());
+        }
+
+        let mut h_pool = vec![0.0f32; d];
+        for row in &h_sem {
+            for c in 0..d {
+                h_pool[c] += row[c];
+            }
+        }
+        let inv_t = 1.0 / (t_len as f32);
+        for c in 0..d {
+            h_pool[c] *= inv_t;
+        }
+
+        let mut prior_h = vec![0.0f32; 64];
+        v5.prior_l1.apply(&h_pool, &mut prior_h);
+        for v in prior_h.iter_mut() {
+            *v = silu_f32(*v);
+        }
+        let mut prior_out = vec![0.0f32; 16];
+        v5.prior_l2.apply(&prior_h, &mut prior_out);
+
+        let seed = prosody_v5_style_seed(cat, &sem_rows);
+        let mut rng = Mulberry32::new(seed);
+        let mut z = [0.0f32; 8];
+        for k in 0..8 {
+            let r0 = rng.next();
+            let r1 = rng.next();
+            let r2 = rng.next();
+            let r3 = rng.next();
+            let u = ((r0 + r1 + r2 + r3 - 2.0) * 1.7320508075688772).clamp(-1.5, 1.5);
+            let std_k = exp(f64::from(prior_out[8 + k].clamp(-4.0, 0.5))) as f32;
+            z[k] = prior_out[k] + 0.90 * std_k * (u as f32);
+        }
+
+        let mut z_emb = vec![0.0f32; d];
+        v5.z_proj.apply(&z, &mut z_emb);
+        for row in &mut h_sem {
+            for c in 0..d {
+                row[c] += z_emb[c];
+            }
+        }
+
+        let fwd = Self::run_gru_dir(&v5.gru_f, &h_sem, false);
+        let rev = Self::run_gru_dir(&v5.gru_r, &h_sem, true);
+        let hid = d / 2;
+        let mut mixed = vec![0.0f32; d];
+        let mut h_pros = vec![0.0f32; d];
+        let mut m128 = vec![0.0f32; 128];
+        let mut m64 = vec![0.0f32; 64];
+        let mut out_f0 = [0.0f32; 3];
+        let mut out_dur = [0.0f32; 1];
+        let mut out_br = [0.0f32; 1];
+        for t in 0..t_len {
+            mixed[..hid].copy_from_slice(&fwd[t]);
+            mixed[hid..].copy_from_slice(&rev[t]);
+            for c in 0..d {
+                mixed[c] += h_sem[t][c];
+            }
+            v5.pros_ln.apply_into(&mixed, &mut h_pros);
+
+            v5.head_f0.l1.apply(&h_pros, &mut m128);
+            for v in m128.iter_mut() { *v = silu_f32(*v); }
+            v5.head_f0.l2.apply(&m128, &mut out_f0);
+
+            v5.head_dur.l1.apply(&h_pros, &mut m128);
+            for v in m128.iter_mut() { *v = silu_f32(*v); }
+            v5.head_dur.l2.apply(&m128, &mut out_dur);
+
+            v5.head_br.l1.apply(&h_pros, &mut m64);
+            for v in m64.iter_mut() { *v = silu_f32(*v); }
+            v5.head_br.l2.apply(&m64, &mut out_br);
+
+            preds[t][0..3].copy_from_slice(&out_f0);
+            preds[t][3] = out_dur[0];
+            preds[t][4] = 0.20 * tanh_f32(out_br[0]);
+        }
     }
 
     /// Forward pass from pre-encoded categorical `[6]` and continuous `[24]` features per segment.
@@ -974,7 +1157,12 @@ impl ConformerModel {
             return false;
         }
 
-        let (preds, extras, srcs) = self.predict_encoded_all(&cat, &cont);
+        let sem = if self.prosody_v5.is_some() {
+            Some(encode_english_semantic_features(phrases, plan))
+        } else {
+            None
+        };
+        let (preds, extras, srcs) = self.predict_encoded_all_v5(&cat, &cont, sem.as_deref());
 
         // Optional duration-weighted vowel (+ full all-segment when `flags & 16` CHCF0004) timing contrast.
         if (cfg.a_dur_zm > 0.0 || self.has_full_prosody) && !plan.segments.is_empty() {
@@ -2099,6 +2287,172 @@ pub fn build_cavity_text_spans(phrases: &[Phrase], plan: &Plan) -> Vec<[f64; 17]
                 nuclear_or_final,
                 intonation_signal(r.intonation),
             ]);
+        }
+    }
+    out
+}
+
+fn prosody_v5_style_seed(cat: &[[usize; 6]], sem: &[[f32; 8]]) -> u32 {
+    // FNV-1a 32. Width is fixed (not `usize`) so native and wasm32 hash the same bytes.
+    let mut h: u32 = 2166136261;
+    let feed = |h: &mut u32, b: u8| {
+        *h ^= u32::from(b);
+        *h = h.wrapping_mul(16777619);
+    };
+    let t_len = sem.len();
+    for b in (t_len as u32).to_le_bytes() {
+        feed(&mut h, b);
+    }
+    for row in cat.iter().take(t_len) {
+        for &id in row {
+            for b in (id as u32).to_le_bytes() {
+                feed(&mut h, b);
+            }
+        }
+    }
+    for row in sem {
+        for &v in row {
+            let q = (v.clamp(0.0, 1.0) * 255.0) as u32;
+            feed(&mut h, q.min(255) as u8);
+        }
+    }
+    if h == 0 { 1 } else { h }
+}
+
+fn is_lexical_verb(p: pos_tagger::Pos) -> bool {
+    matches!(
+        p,
+        pos_tagger::Pos::VerbBase | pos_tagger::Pos::VerbPast | pos_tagger::Pos::Verb3sg | pos_tagger::Pos::VerbIng
+    )
+}
+
+fn is_content_pos(p: pos_tagger::Pos) -> bool {
+    matches!(p, pos_tagger::Pos::Noun | pos_tagger::Pos::Adj | pos_tagger::Pos::Adv | pos_tagger::Pos::Num)
+        || is_lexical_verb(p)
+}
+
+fn is_noun_or_pronoun(p: pos_tagger::Pos) -> bool {
+    matches!(p, pos_tagger::Pos::Noun | pos_tagger::Pos::Pron)
+}
+
+/// 8-dim semantic/syntactic/salience features, one row per encoded segment.
+///
+/// The walk matches [`encode_english_phrases`]: the same diphthong pairing against
+/// `plan.segments`, so row `t` lines up with `cat[t]` and `cont[t]`.
+/// `Proper` and `Interj` are not tags in [`pos_tagger::Pos`]; content is
+/// Noun / lexical Verb / Adj / Adv / Num. Clause pivots are content words before
+/// Adp, Conj, or Aux, plus an NP→VP boundary (Noun or Pronoun before a lexical verb).
+/// The nuclear accent is the phrase's last content-word primary vowel that is not
+/// deaccented (`pitch_role != 4`). `content_words_left` counts content words at or
+/// after the current word.
+pub fn encode_english_semantic_features(phrases: &[Phrase], plan: &Plan) -> Vec<[f32; 8]> {
+    let segs_c = &plan.segments;
+    struct Seg {
+        wi: usize,
+        is_v: bool,
+        stress: u8,
+        pitch_role: u8,
+    }
+
+    let mut out = Vec::new();
+    let mut si = 0usize;
+    for ph in phrases {
+        let lower_words: Vec<String> = ph.words.iter().map(|w| w.to_lowercase()).collect();
+        let word_refs: Vec<&str> = lower_words.iter().map(|s| s.as_str()).collect();
+        let ptags: Vec<pos_tagger::Pos> = if word_refs.is_empty() {
+            Vec::new()
+        } else {
+            pos_tagger::tag_sentence(&word_refs)
+        };
+
+        let mut segs: Vec<Seg> = Vec::new();
+        let mut wi = 0usize;
+        for s in &ph.segments {
+            if si >= segs_c.len() {
+                break;
+            }
+            let diph = si + 1 < segs_c.len() && is_diph_ipa(&s.ipa);
+            let base = strip_diacritics(&s.ipa);
+            segs.push(Seg {
+                wi,
+                is_v: is_vowel_base(&base),
+                stress: s.stress.unwrap_or(0),
+                pitch_role: s.pitch_role,
+            });
+            if s.word_end.unwrap_or(false) {
+                wi += 1;
+            }
+            si += if diph { 2 } else { 1 };
+        }
+        let n_words = segs.last().map(|s| s.wi + 1).unwrap_or(0);
+        if n_words == 0 {
+            continue;
+        }
+
+        let mut content = vec![false; n_words];
+        for w in 0..n_words {
+            if let Some(&tag) = ptags.get(w) {
+                content[w] = is_content_pos(tag);
+            }
+        }
+        let mut remaining = vec![0u32; n_words];
+        let mut acc = 0u32;
+        for w in (0..n_words).rev() {
+            if content[w] {
+                acc += 1;
+            }
+            remaining[w] = acc;
+        }
+        let mut pivot = vec![false; n_words];
+        let mut modifier = vec![0.0f32; n_words];
+        for w in 0..n_words {
+            let Some(&curr) = ptags.get(w) else { continue };
+            let next = if w + 1 < n_words { ptags.get(w + 1).copied() } else { None };
+            let prev = if w > 0 { ptags.get(w - 1).copied() } else { None };
+            if let Some(nxt) = next {
+                let function_starter = matches!(nxt, pos_tagger::Pos::Adp | pos_tagger::Pos::Conj | pos_tagger::Pos::Aux);
+                let np_vp = is_noun_or_pronoun(curr) && is_lexical_verb(nxt);
+                pivot[w] = (content[w] && function_starter) || np_vp;
+            }
+            let followed_by_head = next.is_some_and(|nxt| {
+                matches!(nxt, pos_tagger::Pos::Noun | pos_tagger::Pos::Adj) || is_lexical_verb(nxt)
+            });
+            if matches!(curr, pos_tagger::Pos::Adj | pos_tagger::Pos::Adv) && followed_by_head {
+                modifier[w] = 1.0;
+            } else if (curr == pos_tagger::Pos::Noun || is_lexical_verb(curr))
+                && prev.is_some_and(|p| matches!(p, pos_tagger::Pos::Adj | pos_tagger::Pos::Adv))
+            {
+                modifier[w] = 0.5;
+            }
+        }
+
+        let mut nuclear: Option<usize> = None;
+        for (j, seg) in segs.iter().enumerate() {
+            let word_content = content.get(seg.wi).copied().unwrap_or(false);
+            if word_content && seg.is_v && seg.stress == 1 && seg.pitch_role != 4 {
+                nuclear = Some(j);
+            }
+        }
+
+        let denom = (n_words - 1).max(1) as f32;
+        for (j, seg) in segs.iter().enumerate() {
+            let w = seg.wi.min(n_words - 1);
+            let tag_content = content[w];
+            let w_txt = lower_words.get(w).map(String::as_str).unwrap_or("");
+            let mut srow = [0.0f32; 8];
+            srow[0] = if tag_content { 1.0 } else { 0.0 };
+            srow[1] = if tag_content {
+                ((w_txt.len() as f32 - 3.0).clamp(0.0, 8.0)) / 8.0
+            } else {
+                0.0
+            };
+            srow[2] = if pivot[w] { 1.0 } else { 0.0 };
+            srow[3] = if nuclear.is_some_and(|n| j > n) { 1.0 } else { 0.0 };
+            srow[4] = ((remaining[w] as f32) / 6.0).min(1.0);
+            srow[5] = (w as f32) / denom;
+            srow[6] = if w + 1 == n_words { 1.0 } else { 0.0 };
+            srow[7] = modifier[w];
+            out.push(srow);
         }
     }
     out

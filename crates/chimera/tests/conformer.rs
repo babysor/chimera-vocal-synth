@@ -3,8 +3,12 @@ use std::path::Path;
 
 use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, BodyMix};
 use chimera::control::score::ControlKey;
-use chimera::phonetics::conformer::{ConformerModel, ProsodyConfig};
-use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::conformer::{
+    encode_english_phrases, encode_english_semantic_features, ConformerModel, ProsodyConfig,
+};
+use chimera::phonetics::english::{EnglishG2P, Phrase};
+use chimera::phonetics::pos_tagger::{self, Pos};
+use chimera::phonetics::Plan;
 use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
 use chimera::voice::human_voice::HumanVoice;
 use flate2::read::GzDecoder;
@@ -405,6 +409,7 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
     assert!(
         cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC)
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V3)
+            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V4)
     );
 
     // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
@@ -454,5 +459,393 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
         assert!(out_big.iter().all(|s| s.is_finite()), "NaN/Inf with cavity at fs={fs}");
         let peak = out_big.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
         assert!(peak > 0.01 && peak < 2.5, "unexpected cavity peak {peak} at fs={fs}");
+    }
+}
+
+#[test]
+fn chcf0005_semantic_features_and_latent_brain_roundtrip_and_determinism() {
+    let (real, g2p) = load_model_and_g2p();
+    assert!(
+        real.has_prosody_v5(),
+        "shipped CHCF0005 (flags & 32) must load ProsodyBrainV5"
+    );
+
+    let sentences = [
+        "The quick brown fox jumps over the lazy dog.",
+        "The dog ran home and the cat sat down.",
+    ];
+    let mut encoded = Vec::new();
+    for text in sentences {
+        let (phrases, plan) = english_utterance(&g2p, text);
+        let (cat, cont, _) = encode_english_phrases(&phrases, &plan, false);
+        let sem = encode_english_semantic_features(&phrases, &plan);
+        assert_eq!(sem.len(), cat.len(), "semantic rows must align with cat for {text:?}");
+        assert_eq!(sem.len(), cont.len(), "semantic rows must align with cont for {text:?}");
+        assert!(!sem.is_empty(), "expected encoded segments for {text:?}");
+        assert_semantic_spec(&phrases, &plan, &sem, text);
+        encoded.push((cat, cont, sem));
+    }
+
+    let legacy = ConformerModel::from_bytes(&synth_chcf(4)).expect("parse synthetic CHCF0002");
+    assert!(!legacy.has_prosody_v5());
+    assert!(legacy.has_src(), "fixture keeps head_src so the bypass can be compared");
+
+    let v5 = ConformerModel::from_bytes(&synth_chcf(4 | 32)).expect("parse synthetic CHCF0005");
+    assert!(v5.has_prosody_v5());
+    assert!(v5.has_src());
+    assert!(!v5.has_7ch(), "fixture leaves head_art4_extra absent");
+    assert!(!v5.has_full_prosody(), "flags & 16 stays independent of flags & 32");
+
+    let (cat_a, cont_a, sem_a) = &encoded[0];
+    let (cat_b, cont_b, sem_b) = &encoded[1];
+
+    let (once, ex_once, src_once) = v5.predict_encoded_all_v5(cat_a, cont_a, Some(sem_a));
+    let (twice, ex_twice, src_twice) = v5.predict_encoded_all_v5(cat_a, cont_a, Some(sem_a));
+    assert_eq!(once, twice, "same sentence must reproduce the style sample");
+    assert_eq!(ex_once, ex_twice);
+    assert_eq!(src_once, src_twice);
+    assert!(once.iter().all(|r| r.iter().all(|v| v.is_finite())));
+
+    let (other, _, src_other) = v5.predict_encoded_all_v5(cat_b, cont_b, Some(sem_b));
+    assert_ne!(
+        once[0][0], other[0][0],
+        "different sentences must draw a distinct style latent (f0_on)"
+    );
+    // Encoder weights are zero, so every frame's articulator/source row is the shared-head
+    // bias. A leak from the style latent would move these with the sentence.
+    let art0 = &once[0][5..17];
+    assert!(
+        once.iter().chain(other.iter()).all(|r| &r[5..17] == art0),
+        "ProsodyBrainV5 must not move head_art when the sentence hash changes"
+    );
+    let src0 = src_once.as_ref().expect("head_src")[0];
+    assert!(
+        src_once.as_ref().unwrap().iter().chain(src_other.as_ref().unwrap().iter()).all(|s| *s == src0),
+        "ProsodyBrainV5 must not move head_src"
+    );
+
+    let (base, _, src_base) = legacy.predict_encoded_all(cat_a, cont_a);
+    assert_eq!(art_cols(&once), art_cols(&base), "head_art stays on the shared encoder hidden");
+    assert_eq!(src_once, src_base, "head_src stays on the shared encoder hidden");
+    assert_ne!(once[0][0], base[0][0], "v5 must replace base f0");
+    assert!(base.iter().all(|r| r[0] == 0.0 && r[3] == 0.0 && r[4] == 0.0));
+
+    // sem participates in the style hash. Zero semantic rows are a different sentence id.
+    let (no_sem, _, src_no_sem) = v5.predict_encoded_all(cat_a, cont_a);
+    assert_ne!(once[0][0], no_sem[0][0], "semantic features must change the z draw");
+    assert_eq!(art_cols(&once), art_cols(&no_sem));
+    assert_eq!(src_once, src_no_sem);
+    let (no_sem_again, _, _) = v5.predict_encoded_all_v5(cat_a, cont_a, None);
+    assert_eq!(no_sem, no_sem_again, "predict_encoded_all is predict_encoded_all_v5(..., None)");
+}
+
+fn art_cols(rows: &[[f32; 17]]) -> Vec<[f32; 12]> {
+    rows.iter().map(|r| r[5..17].try_into().unwrap()).collect()
+}
+
+fn english_utterance(g2p: &EnglishG2P, text: &str) -> (Vec<Phrase>, Plan) {
+    let phrases = g2p.to_phrases(text);
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput {
+            segments: p.segments.clone(),
+            intonation: Some(p.intonation),
+            pause: Some(p.pause),
+        })
+        .collect();
+    let plan = plan_phrases(
+        &inputs,
+        &PlanOptions {
+            body: BodyMix::MALE,
+            t0: 0.05,
+            f0: Some(84.5),
+            rate: Some(1.18),
+            english_speech: true,
+            ..Default::default()
+        },
+    );
+    (phrases, plan)
+}
+
+fn assert_semantic_spec(phrases: &[Phrase], plan: &Plan, sem: &[[f32; 8]], text: &str) {
+    let rows = align_encoded(phrases, plan);
+    assert_eq!(rows.len(), sem.len(), "oracle walk drifted from the encoder for {text:?}");
+
+    let mut saw_pivot = false;
+    let mut saw_post = false;
+    let mut saw_final = false;
+    let mut saw_not_final = false;
+    let mut saw_modifier = false;
+    let mut cursor = 0usize;
+    for (pi, ph) in phrases.iter().enumerate() {
+        if cursor >= rows.len() || rows[cursor].phrase_id != pi {
+            continue;
+        }
+        let words: Vec<String> = ph.words.iter().map(|w| w.to_lowercase()).collect();
+        let refs: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+        let tags: Vec<Pos> = if refs.is_empty() { Vec::new() } else { pos_tagger::tag_sentence(&refs) };
+        let n = rows[cursor..].iter().take_while(|r| r.phrase_id == pi).count();
+        let phrase = &rows[cursor..cursor + n];
+        cursor += n;
+        if phrase.is_empty() {
+            continue;
+        }
+        let n_words = phrase.last().unwrap().wi + 1;
+        assert_eq!(words.len(), n_words, "word list must match word groups in {text:?}: {words:?} tags={tags:?}");
+
+        let content: Vec<bool> = (0..n_words).map(|w| tags.get(w).copied().is_some_and(is_content_pos)).collect();
+        let mut remaining = vec![0u32; n_words];
+        let mut acc = 0u32;
+        for w in (0..n_words).rev() {
+            if content[w] {
+                acc += 1;
+            }
+            remaining[w] = acc;
+        }
+        let mut pivot = vec![false; n_words];
+        let mut modifier = vec![0.0f32; n_words];
+        for w in 0..n_words {
+            let Some(curr) = tags.get(w).copied() else { continue };
+            let next = tags.get(w + 1).copied();
+            if let Some(nxt) = next {
+                let function_starter = matches!(nxt, Pos::Adp | Pos::Conj | Pos::Aux);
+                let np_vp = matches!(curr, Pos::Noun | Pos::Pron) && is_lexical_verb(nxt);
+                pivot[w] = (content[w] && function_starter) || np_vp;
+            }
+            let followed = next.is_some_and(|nxt| matches!(nxt, Pos::Noun | Pos::Adj) || is_lexical_verb(nxt));
+            if matches!(curr, Pos::Adj | Pos::Adv) && followed {
+                modifier[w] = 1.0;
+            } else if (curr == Pos::Noun || is_lexical_verb(curr))
+                && w > 0
+                && tags.get(w - 1).copied().is_some_and(|p| matches!(p, Pos::Adj | Pos::Adv))
+            {
+                modifier[w] = 0.5;
+            }
+        }
+        let mut nuclear: Option<usize> = None;
+        for (j, row) in phrase.iter().enumerate() {
+            if content[row.wi] && row.is_vowel && row.stress == 1 && row.pitch_role != 4 {
+                nuclear = Some(j);
+            }
+        }
+        let denom = (n_words - 1).max(1) as f32;
+        for (j, row) in phrase.iter().enumerate() {
+            let s = sem[cursor - n + j];
+            let w = row.wi;
+            let expect_content = if content[w] { 1.0 } else { 0.0 };
+            let salience = if content[w] {
+                ((words[w].len() as f32 - 3.0).clamp(0.0, 8.0)) / 8.0
+            } else {
+                0.0
+            };
+            assert_eq!(s[0], expect_content, "{text:?} seg {j} word {} content", words[w]);
+            assert_eq!(s[1], salience, "{text:?} seg {j} word {} salience", words[w]);
+            assert_eq!(s[2], if pivot[w] { 1.0 } else { 0.0 }, "{text:?} word {} pivot tags={tags:?}", words[w]);
+            let post = if nuclear.is_some_and(|nuc| j > nuc) { 1.0 } else { 0.0 };
+            assert_eq!(s[3], post, "{text:?} seg {j} ({}) post-nuclear", row.ipa);
+            assert_eq!(s[4], ((remaining[w] as f32) / 6.0).min(1.0), "{text:?} content-words-left");
+            assert_eq!(s[5], (w as f32) / denom, "{text:?} word-idx");
+            let final_word = if w + 1 == n_words { 1.0 } else { 0.0 };
+            assert_eq!(s[6], final_word, "{text:?} phrase-final {}", words[w]);
+            assert_eq!(s[7], modifier[w], "{text:?} modifier {}", words[w]);
+            saw_pivot |= pivot[w];
+            saw_post |= post == 1.0;
+            if final_word == 1.0 {
+                saw_final = true;
+            } else {
+                saw_not_final = true;
+            }
+            saw_modifier |= modifier[w] == 1.0;
+        }
+        if let Some(nuc) = nuclear {
+            assert_eq!(sem[cursor - n + nuc][3], 0.0, "the nuclear vowel itself is not post-nuclear");
+            assert!(nuc + 1 < phrase.len(), "{text:?} needs a segment after the nuclear vowel, tags={tags:?}");
+        }
+    }
+    assert_eq!(cursor, rows.len());
+    assert!(saw_pivot, "clause pivot never fired for {text:?}");
+    assert!(saw_post, "post-nuclear flag never fired for {text:?}");
+    assert!(saw_final && saw_not_final, "phrase-final flag must be true on the last word only ({text:?})");
+    if text.contains("lazy") {
+        assert!(saw_modifier, "expected an Adj/Adv modifier head in {text:?}");
+    }
+}
+
+struct EncRow {
+    phrase_id: usize,
+    wi: usize,
+    ipa: String,
+    is_vowel: bool,
+    stress: u8,
+    pitch_role: u8,
+}
+
+fn align_encoded(phrases: &[Phrase], plan: &Plan) -> Vec<EncRow> {
+    let segs_c = &plan.segments;
+    let mut out = Vec::new();
+    let mut si = 0usize;
+    for (pi, ph) in phrases.iter().enumerate() {
+        let mut wi = 0usize;
+        for s in &ph.segments {
+            if si >= segs_c.len() {
+                break;
+            }
+            let diph = si + 1 < segs_c.len() && is_diph_ipa(&s.ipa);
+            let base = strip_diacritics(&s.ipa);
+            out.push(EncRow {
+                phrase_id: pi,
+                wi,
+                ipa: s.ipa.clone(),
+                is_vowel: is_vowel_base(&base),
+                stress: s.stress.unwrap_or(0),
+                pitch_role: s.pitch_role,
+            });
+            if s.word_end.unwrap_or(false) {
+                wi += 1;
+            }
+            si += if diph { 2 } else { 1 };
+        }
+    }
+    out
+}
+
+fn is_lexical_verb(p: Pos) -> bool {
+    matches!(p, Pos::VerbBase | Pos::VerbPast | Pos::Verb3sg | Pos::VerbIng)
+}
+
+fn is_content_pos(p: Pos) -> bool {
+    matches!(p, Pos::Noun | Pos::Adj | Pos::Adv | Pos::Num) || is_lexical_verb(p)
+}
+
+fn is_diph_ipa(ipa: &str) -> bool {
+    let mut chars = ipa.chars();
+    let Some(c0) = chars.next() else { return false };
+    let Some(c1) = chars.next() else { return false };
+    matches!((c0, c1), ('a', 'ɪ') | ('a', 'ʊ') | ('ɔ', 'ɪ') | ('e', 'ɪ') | ('o', 'ʊ'))
+}
+
+fn strip_diacritics(ipa: &str) -> String {
+    ipa.chars()
+        .filter(|&c| !matches!(c, '\u{0318}' | '\u{0319}' | '\u{031d}' | '\u{031e}' | '\u{031f}' | '\u{0320}'))
+        .collect()
+}
+
+fn is_vowel_base(base: &str) -> bool {
+    base.chars().next().is_some_and(|c| {
+        matches!(
+            c,
+            'i' | 'ɪ' | 'e' | 'ɛ' | 'æ' | 'a' | 'ɑ' | 'ɒ' | 'ɔ' | 'o' | 'ʊ' | 'u' | 'ʌ' | 'ə' | 'ɚ' | 'ɝ' | 'ɨ' | 'ɐ'
+        )
+    })
+}
+
+fn synth_chcf(flags: u32) -> Vec<u8> {
+    let d = 8usize;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"CHCF0002");
+    push_u32(&mut buf, d as u32);
+    push_u32(&mut buf, 0);
+    push_u32(&mut buf, 1);
+    push_u32(&mut buf, 7);
+    for _ in 0..6 {
+        push_u32(&mut buf, 1);
+    }
+    push_fmat_zero(&mut buf, 1, 32);
+    push_fmat_zero(&mut buf, 1, 12);
+    push_fmat_zero(&mut buf, 1, 12);
+    push_fmat_zero(&mut buf, 1, 8);
+    push_fmat_zero(&mut buf, 1, 12);
+    push_fmat_zero(&mut buf, 1, 20);
+    push_linear_zero(&mut buf, d, 120);
+    push_ln(&mut buf, d, 1.0, 0.0);
+    let hid = d / 2;
+    for _ in 0..4 {
+        push_gru_zero(&mut buf, d, hid);
+    }
+    push_ln(&mut buf, d, 1.0, 0.0);
+    push_linear_zero(&mut buf, 128, d);
+    push_linear_zero(&mut buf, 3, 128);
+    push_linear_zero(&mut buf, 128, d);
+    push_linear_zero(&mut buf, 1, 128);
+    push_linear_zero(&mut buf, 64, d);
+    push_linear_zero(&mut buf, 1, 64);
+    // head_art reads hidden dim 0, so a non-zero h_pros would move it. Bias keeps hs=0 audible.
+    push_linear(&mut buf, 128, d, |r, c| if r == 0 && c == 0 { 1i8 } else { 0 }, |_| 0.0);
+    push_linear(&mut buf, 12, 128, |_, c| if c == 0 { 1i8 } else { 0 }, |_| 0.8);
+    push_u32(&mut buf, flags);
+    if flags & 4 != 0 {
+        push_linear(&mut buf, 64, d, |r, c| if r == 0 && c == 0 { 1i8 } else { 0 }, |_| 0.0);
+        push_linear(&mut buf, 3, 64, |_, c| if c == 0 { 1i8 } else { 0 }, |_| 0.4);
+    }
+    if flags & 32 != 0 {
+        push_u32(&mut buf, 8);
+        push_u32(&mut buf, 8);
+        push_linear_zero(&mut buf, d, d + 8);
+        push_ln(&mut buf, d, 1.0, 0.0);
+        push_linear_zero(&mut buf, 64, d);
+        push_linear_zero(&mut buf, 16, 64);
+        push_linear(&mut buf, d, 8, |r, c| if r == c { 1i8 } else { 0 }, |_| 0.0);
+        push_gru_zero(&mut buf, d, hid);
+        push_gru_zero(&mut buf, d, hid);
+        push_ln(&mut buf, d, 1.0, 0.0);
+        push_linear(&mut buf, 128, d, |r, c| if r == 0 && c == 0 { 1i8 } else { 0 }, |_| 0.0);
+        push_linear(&mut buf, 3, 128, |r, c| if r == 0 && c == 0 { 1i8 } else { 0 }, |_| 0.0);
+        push_linear_zero(&mut buf, 128, d);
+        push_linear_zero(&mut buf, 1, 128);
+        push_linear_zero(&mut buf, 64, d);
+        push_linear_zero(&mut buf, 1, 64);
+    }
+    buf
+}
+
+fn push_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+fn push_f32(buf: &mut Vec<u8>, v: f32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+fn push_fmat_zero(buf: &mut Vec<u8>, rows: usize, cols: usize) {
+    for _ in 0..(rows * cols) {
+        push_f32(buf, 0.0);
+    }
+}
+fn push_qmat(buf: &mut Vec<u8>, rows: usize, cols: usize, mut w: impl FnMut(usize, usize) -> i8) {
+    for _ in 0..rows {
+        push_f32(buf, 1.0);
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            buf.push(w(r, c) as u8);
+        }
+    }
+}
+fn push_linear(
+    buf: &mut Vec<u8>,
+    out_dim: usize,
+    in_dim: usize,
+    w: impl FnMut(usize, usize) -> i8,
+    mut bias: impl FnMut(usize) -> f32,
+) {
+    push_qmat(buf, out_dim, in_dim, w);
+    for r in 0..out_dim {
+        push_f32(buf, bias(r));
+    }
+}
+fn push_linear_zero(buf: &mut Vec<u8>, out_dim: usize, in_dim: usize) {
+    push_linear(buf, out_dim, in_dim, |_, _| 0, |_| 0.0);
+}
+fn push_ln(buf: &mut Vec<u8>, dim: usize, w: f32, b: f32) {
+    for _ in 0..dim {
+        push_f32(buf, w);
+    }
+    for _ in 0..dim {
+        push_f32(buf, b);
+    }
+}
+fn push_gru_zero(buf: &mut Vec<u8>, in_dim: usize, hid: usize) {
+    push_qmat(buf, 3 * hid, in_dim, |_, _| 0);
+    push_qmat(buf, 3 * hid, hid, |_, _| 0);
+    for _ in 0..(6 * hid) {
+        push_f32(buf, 0.0);
     }
 }

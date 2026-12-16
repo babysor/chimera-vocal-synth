@@ -8,14 +8,21 @@
 //!
 //! `CHCV0002` is a hybrid audio + voice + emotion + text causal WOLA cavity
 //! (`in_ch = 2*n_bands + 4 + n_voice + n_emo + n_text`, default 32-band `65..7600 Hz` filterbank).
+//! `CHCV0003` adds streaming lookahead and full-band minimum-phase transfer. `CHCV0004` shortens
+//! the hop (`hop_ms`, default still 8 ms for V2/V3) and adds a pitch-synchronous glottal breath
+//! noise path plus smooth all-pass high-frequency phase dispersion. V2 and V3 blobs never touch
+//! that path.
 
 use crate::analysis::fft::Fft;
-use crate::math::{PI, cos, exp, js_round, ln, log2, log10, pow, sin, sqrt, tanh};
+use crate::math::{PI, cos, exp, js_round, ln, log2, log10, pow, sin, sqrt, tanh, Rng};
 use std::sync::Arc;
 
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
 pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
+pub const CAVITY_MAGIC_V4: &[u8; 8] = b"CHCV0004";
 const HOP_MS: f64 = 8.0;
+/// Mulberry32 seed for the `CHCV0004` breath-noise and phase-dispersion draws (`crate::math::Rng`).
+const DUAL_RNG_SEED: u32 = 0xC41C_0004;
 const EMA_TAU_S: f64 = 0.60;
 const DEFAULT_BAND_F_LO: f32 = 65.0;
 const DEFAULT_BAND_F_HI: f32 = 7600.0;
@@ -173,11 +180,21 @@ pub struct CavityWeights {
     pub n_text_ch: usize,
     /// Streaming lookahead in WOLA hops (`0` for `CHCV0002`, e.g. `4` = 32 ms for `CHCV0003`).
     pub lookahead_hops: usize,
+    /// Analysis hop in milliseconds. `8.0` for `CHCV0002` / `CHCV0003` (bit-identical hop).
+    /// `CHCV0004` stores the value and clamps it to `2.0..=16.0`.
+    pub hop_ms: f32,
+    /// Breath-noise synthesis bands (`0` unless `CHCV0004`).
+    pub n_noise_bands: usize,
+    /// High-frequency phase-dispersion bands (`0` unless `CHCV0004`).
+    pub n_phase_bands: usize,
     inp: Linear,
     blocks: Vec<CausalDwBlock>,
     gru: GruWeights,
     out_ln: LayerNorm,
     out: Linear,
+    /// `CHCV0004` dual head: `Linear(n_noise_bands + n_phase_bands, d)`. `None` for V2/V3 and for
+    /// V4 blobs that declare no noise or phase bands.
+    out_dual: Option<Linear>,
     raw_bytes: Vec<u8>,
 }
 
@@ -243,16 +260,18 @@ impl<'a> Reader<'a> {
 }
 
 impl CavityWeights {
-    /// Parse a `CHCV0002` or `CHCV0003` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
+    /// Parse a `CHCV0002`, `CHCV0003`, or `CHCV0004` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
-        let is_v3 = if magic == CAVITY_MAGIC {
-            false
+        let version = if magic == CAVITY_MAGIC {
+            2u8
         } else if magic == CAVITY_MAGIC_V3 {
-            true
+            3
+        } else if magic == CAVITY_MAGIC_V4 {
+            4
         } else {
-            return Err("Invalid CHCV0002/CHCV0003 header".into());
+            return Err("Invalid CHCV0002/CHCV0003/CHCV0004 header".into());
         };
         let in_ch = r.u16()? as usize;
         let d = r.u16()? as usize;
@@ -266,7 +285,18 @@ impl CavityWeights {
         let n_voice_ch = r.u16()? as usize;
         let n_emo_ch = r.u16()? as usize;
         let n_text_ch = r.u16()? as usize;
-        let lookahead_hops = if is_v3 { (r.u16()? as usize).min(32) } else { 0 };
+        // V3 keeps the historical `.min(32)` clamp so existing blobs stay bit-identical.
+        // V4 extends the streaming lookahead budget to 48 hops.
+        let lookahead_hops = if version == 4 {
+            (r.u16()? as usize).min(48)
+        } else if version == 3 {
+            (r.u16()? as usize).min(32)
+        } else {
+            0
+        };
+        let hop_ms = if version == 4 { r.f32()?.clamp(2.0, 16.0) } else { HOP_MS as f32 };
+        let n_noise_bands = if version == 4 { r.u16()? as usize } else { 0 };
+        let n_phase_bands = if version == 4 { r.u16()? as usize } else { 0 };
         let mut dils = Vec::with_capacity(n_blocks);
         for _ in 0..n_blocks {
             dils.push(r.u16()? as usize);
@@ -291,6 +321,8 @@ impl CavityWeights {
         let gru = GruWeights { w_ih, w_hh };
         let out_ln = r.layer_norm(d)?;
         let out = r.linear(n_bands, d)?;
+        let n_dual = n_noise_bands + n_phase_bands;
+        let out_dual = if version == 4 && n_dual > 0 { Some(r.linear(n_dual, d)?) } else { None };
 
         Ok(Arc::new(Self {
             in_ch,
@@ -304,11 +336,15 @@ impl CavityWeights {
             n_emo_ch,
             n_text_ch,
             lookahead_hops,
+            hop_ms,
+            n_noise_bands,
+            n_phase_bands,
             inp,
             blocks,
             gru,
             out_ln,
             out,
+            out_dual,
             raw_bytes: bytes[..r.pos].to_vec(),
         }))
     }
@@ -341,6 +377,9 @@ impl CavityWeights {
             n_emo_ch,
             n_text_ch,
             lookahead_hops: 0,
+            hop_ms: HOP_MS as f32,
+            n_noise_bands: 0,
+            n_phase_bands: 0,
             inp: zlin(d, in_ch),
             blocks: vec![CausalDwBlock {
                 dil: 1,
@@ -354,6 +393,58 @@ impl CavityWeights {
             gru: GruWeights { w_ih: zlin(3 * d, d), w_hh: zlin(3 * d, d) },
             out_ln: zln(d),
             out: zlin(n_bands, d),
+            out_dual: None,
+            raw_bytes: Vec::new(),
+        })
+    }
+
+    /// Zero-gain `CHCV0004` identity weights (`hop_ms = 4`, lookahead 12 hops, 8 noise + 8 phase bands).
+    ///
+    /// `out_dual.b = -30` so `sigmoid(-30)` is a numerical zero: identity rendering adds no breath
+    /// noise and no phase dispersion. A bias of `0` yields `sigmoid(0) = 0.5` and an audible dual path.
+    pub fn identity_v4_for_test() -> Arc<Self> {
+        let n_bands = 64usize;
+        let n_voice_ch = 6usize;
+        let n_emo_ch = 5usize;
+        let n_text_ch = 16usize;
+        let n_noise = 8usize;
+        let n_phase = 8usize;
+        let n_dual = n_noise + n_phase;
+        let d = 16usize;
+        let in_ch = 2 * n_bands + 4 + n_voice_ch + n_emo_ch + n_text_ch;
+        let zlin = |r: usize, c: usize| Linear { rows: r, cols: c, w: vec![0.0; r * c], b: vec![0.0; r] };
+        let zln = |n: usize| LayerNorm { w: vec![1.0; n], b: vec![0.0; n] };
+        let mut out_dual = zlin(n_dual, d);
+        out_dual.b.fill(-30.0);
+        Arc::new(Self {
+            in_ch,
+            d,
+            n_bands,
+            max_db: 24.0,
+            smooth_tau_s: 0.005,
+            band_f_lo: 65.0,
+            band_f_hi: 18000.0,
+            n_voice_ch,
+            n_emo_ch,
+            n_text_ch,
+            lookahead_hops: 12,
+            hop_ms: 4.0,
+            n_noise_bands: n_noise,
+            n_phase_bands: n_phase,
+            inp: zlin(d, in_ch),
+            blocks: vec![CausalDwBlock {
+                dil: 1,
+                k_size: 5,
+                dw_w: vec![0.0; d * 5],
+                dw_b: vec![0.0; d],
+                ln: zln(d),
+                pw1: zlin(2 * d, d),
+                pw2: zlin(d, d),
+            }],
+            gru: GruWeights { w_ih: zlin(3 * d, d), w_hh: zlin(3 * d, d) },
+            out_ln: zln(d),
+            out: zlin(n_bands, d),
+            out_dual: Some(out_dual),
             raw_bytes: Vec::new(),
         })
     }
@@ -439,6 +530,28 @@ pub struct CausalWolaCavity {
     gru_gh: Vec<f32>,   // [3*d]
     db_raw: Vec<f32>,   // [n_bands]
     db_sm: Vec<f32>,    // [n_bands]
+
+    // CHCV0004 dual path. Empty / inert unless `weights.out_dual` is present.
+    // `crate::math::Rng` is the Mulberry32 generator (`next` ∈ [0, 1), `bipolar` ∈ [-1, 1)).
+    has_dual: bool,
+    noise_ring: Vec<f64>,
+    noise_fft_re: Vec<f64>,
+    noise_fft_im: Vec<f64>,
+    noise_delay_re: Vec<f64>,
+    noise_delay_im: Vec<f64>,
+    x_lp: f64,
+    rms2: f64,
+    lp_a: f64,
+    rms_a: f64,
+    rng: Rng,
+    w_noise_syn: Vec<f64>,
+    w_phase_syn: Vec<f64>,
+    dual_raw: Vec<f32>,
+    dual_sm: Vec<f32>,
+    prev_phi: Vec<f64>,
+    phi_tmp: Vec<f64>,
+    mag_buf: Vec<f64>,
+    env_buf: Vec<f64>,
 }
 
 /// Band edges used by tilt / voicing summaries across `n_bands` log-spaced bands.
@@ -518,9 +631,65 @@ fn build_basis(n_bands: usize, n_bins: usize, fs_out: f64, n_fft: usize, band_f_
     (w_syn, w_ana)
 }
 
+/// Log-spaced triangular synthesis weights. Interior bins partition unity between adjacent
+/// centers. The first and last bands taper to zero across `[f_cut_lo, f_lo]` and `[f_hi, f_cut_hi]`.
+/// Bins outside `[f_cut_lo, f_cut_hi]` stay zero.
+fn build_log_tri_basis(n_bands: usize, n_bins: usize, fs_out: f64, n_fft: usize, f_lo: f64, f_hi: f64, f_cut_lo: f64, f_cut_hi: f64) -> Vec<f64> {
+    let mut w = vec![0.0f64; n_bands * n_bins];
+    if n_bands == 0 || n_bins == 0 {
+        return w;
+    }
+    let log_lo = ln(f_lo.max(1.0));
+    let log_hi = ln(f_hi.max(f_lo.max(1.0) + 1.0));
+    let mut log_c = vec![0.0f64; n_bands];
+    for b in 0..n_bands {
+        let frac = (b as f64) / ((n_bands - 1).max(1) as f64);
+        log_c[b] = log_lo + frac * (log_hi - log_lo);
+    }
+    let log_cut_lo = ln(f_cut_lo.max(1.0));
+    let log_cut_hi = ln(f_cut_hi.max(f_cut_lo.max(1.0) + 1.0));
+    for fi in 0..n_bins {
+        let f = (fi as f64) * fs_out / (n_fft as f64);
+        if f < f_cut_lo || f > f_cut_hi {
+            continue;
+        }
+        let lf = ln(f.max(1.0));
+        if n_bands == 1 {
+            let lc = log_c[0];
+            let t = if lf <= lc {
+                if lc > log_cut_lo { (lf - log_cut_lo) / (lc - log_cut_lo) } else { 1.0 }
+            } else if log_cut_hi > lc {
+                (log_cut_hi - lf) / (log_cut_hi - lc)
+            } else {
+                1.0
+            };
+            w[fi] = t.clamp(0.0, 1.0);
+        } else if lf <= log_c[0] {
+            let den = log_c[0] - log_cut_lo;
+            let t = if den > 1e-12 { (lf - log_cut_lo) / den } else { 1.0 };
+            w[fi] = t.clamp(0.0, 1.0);
+        } else if lf >= log_c[n_bands - 1] {
+            let den = log_cut_hi - log_c[n_bands - 1];
+            let t = if den > 1e-12 { (log_cut_hi - lf) / den } else { 1.0 };
+            w[(n_bands - 1) * n_bins + fi] = t.clamp(0.0, 1.0);
+        } else {
+            let mut idx = 0usize;
+            while idx + 1 < n_bands - 1 && log_c[idx + 1] < lf {
+                idx += 1;
+            }
+            let t = (lf - log_c[idx]) / (log_c[idx + 1] - log_c[idx]);
+            w[idx * n_bins + fi] = 1.0 - t;
+            w[(idx + 1) * n_bins + fi] = t;
+        }
+    }
+    w
+}
+
 impl CausalWolaCavity {
     pub fn new(fs_out: f64, weights: Arc<CavityWeights>, is_female: bool, f0_hz: f64) -> Self {
-        let hop = (js_round((HOP_MS * 1e-3) * fs_out) as usize).max(1);
+        // V2/V3 store `hop_ms == 8.0` exactly, so hop / win / n_fft match the old `HOP_MS` literal.
+        let hop_ms = weights.hop_ms as f64;
+        let hop = (js_round((hop_ms * 1e-3) * fs_out) as usize).max(1);
         let win = 4 * hop;
         let mut n_fft = 1usize;
         while n_fft < win + hop {
@@ -542,14 +711,56 @@ impl CausalWolaCavity {
         let nb = weights.n_bands;
         let d = weights.d;
         let (w_syn, w_ana) = build_basis(nb, n_bins, fs_out, n_fft, weights.band_f_lo as f64, weights.band_f_hi as f64);
-        let ema_a = exp(-(HOP_MS * 1e-3) / EMA_TAU_S);
-        let smooth_a = exp(-(HOP_MS * 1e-3) / (weights.smooth_tau_s.max(1e-4) as f64)) as f32;
+        let ema_a = exp(-(hop_ms * 1e-3) / EMA_TAU_S);
+        let smooth_a = exp(-(hop_ms * 1e-3) / (weights.smooth_tau_s.max(1e-4) as f64)) as f32;
         let dw_states = weights.blocks.iter().map(|b| CausalDwState::new(b.k_size, b.dil, d)).collect();
         let mut voice_cond_vec = [0.0f32; 6];
         voice_cond_vec[0] = if is_female { 1.0 } else { -1.0 };
         voice_cond_vec[1] = log2(f0_hz.max(50.0) / 120.0) as f32;
         let lookahead_hops = weights.lookahead_hops;
         let delay_slots = if lookahead_hops > 0 { lookahead_hops + 1 } else { 0 };
+        let has_dual = weights.out_dual.is_some();
+        let n_noise = weights.n_noise_bands;
+        let n_phase = weights.n_phase_bands;
+        let n_dual = n_noise + n_phase;
+        let (noise_ring, noise_fft_re, noise_fft_im, noise_delay_re, noise_delay_im, w_noise_syn, w_phase_syn, dual_raw, dual_sm, prev_phi, phi_tmp, mag_buf, env_buf, lp_a, rms_a) =
+            if has_dual {
+                (
+                    vec![0.0; win],
+                    vec![0.0; n_fft],
+                    vec![0.0; n_fft],
+                    vec![0.0; delay_slots * n_bins],
+                    vec![0.0; delay_slots * n_bins],
+                    build_log_tri_basis(n_noise, n_bins, fs_out, n_fft, 600.0, 10500.0, 450.0, 12000.0),
+                    build_log_tri_basis(n_phase, n_bins, fs_out, n_fft, 1200.0, 14000.0, 900.0, 16000.0),
+                    vec![0.0; n_dual],
+                    vec![0.0; n_dual],
+                    vec![0.0; n_bins],
+                    vec![0.0; n_bins],
+                    vec![0.0; n_bins],
+                    vec![0.0; n_bins],
+                    exp(-2.0 * PI * 750.0 / fs_out),
+                    exp(-1.0 / (0.035 * fs_out)),
+                )
+            } else {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    0.0,
+                    0.0,
+                )
+            };
 
         Self {
             hop,
@@ -596,6 +807,25 @@ impl CausalWolaCavity {
             gru_gh: vec![0.0; 3 * d],
             db_raw: vec![0.0; nb],
             db_sm: vec![0.0; nb],
+            has_dual,
+            noise_ring,
+            noise_fft_re,
+            noise_fft_im,
+            noise_delay_re,
+            noise_delay_im,
+            x_lp: 0.0,
+            rms2: 0.0,
+            lp_a,
+            rms_a,
+            rng: Rng::new(DUAL_RNG_SEED),
+            w_noise_syn,
+            w_phase_syn,
+            dual_raw,
+            dual_sm,
+            prev_phi,
+            phi_tmp,
+            mag_buf,
+            env_buf,
             fs_out,
             sample_count: 0,
             voice_cond_vec,
@@ -659,6 +889,14 @@ impl CausalWolaCavity {
         self.db_sm.fill(0.0);
         self.sample_count = 0;
         self.span_cursor = 0;
+        self.noise_ring.fill(0.0);
+        self.noise_delay_re.fill(0.0);
+        self.noise_delay_im.fill(0.0);
+        self.x_lp = 0.0;
+        self.rms2 = 0.0;
+        self.dual_sm.fill(0.0);
+        self.prev_phi.fill(0.0);
+        self.rng = Rng::new(DUAL_RNG_SEED);
     }
 
     #[inline]
@@ -673,7 +911,17 @@ impl CausalWolaCavity {
     #[inline]
     pub fn step_at(&mut self, x: f64, t_sec: f64) -> f64 {
         // Write current sample into causal input ring
-        self.in_ring[self.in_pos] = x;
+        let write_idx = self.in_pos;
+        self.in_ring[write_idx] = x;
+        if self.has_dual {
+            // Pitch-synchronous glottal envelope: 750 Hz one-pole on the waveform, 35 ms RMS.
+            self.x_lp = self.lp_a * self.x_lp + (1.0 - self.lp_a) * x;
+            self.rms2 = self.rms_a * self.rms2 + (1.0 - self.rms_a) * self.x_lp * self.x_lp;
+            let glottal_mod = (self.x_lp.max(0.0) / sqrt(self.rms2 + 1e-10)).min(2.5);
+            // Sum of 4 Mulberry32 uniforms, centered, scaled to unit variance (`sqrt(3)`).
+            let u = (self.rng.next() + self.rng.next() + self.rng.next() + self.rng.next() - 2.0) * 1.7320508075688772;
+            self.noise_ring[write_idx] = u * (0.35 + 0.65 * glottal_mod);
+        }
         self.in_pos += 1;
         if self.in_pos == self.win {
             self.in_pos = 0;
@@ -694,6 +942,108 @@ impl CausalWolaCavity {
         y
     }
 
+    /// Window `noise_ring` and forward-FFT it into `noise_fft_*`. Same alignment as the signal frame.
+    fn analyze_noise(&mut self) {
+        let win = self.win;
+        let n_fft = self.n_fft;
+        for i in 0..win {
+            let idx = (self.in_pos + i) % win;
+            self.noise_fft_re[i] = self.noise_ring[idx] * self.window[i];
+        }
+        for i in win..n_fft {
+            self.noise_fft_re[i] = 0.0;
+        }
+        self.noise_fft_im.fill(0.0);
+        self.fft.transform(&mut self.noise_fft_re, &mut self.noise_fft_im);
+    }
+
+    /// All-pass phase dispersion, then envelope-shaped pitch-synchronous breath noise.
+    /// `fft_re/im[0..n_bins]` hold the positive spectrum (not yet conjugated).
+    fn apply_dual_spectrum(&mut self) {
+        let n_bins = self.n_bins;
+        let n_noise = self.weights.n_noise_bands;
+        let n_phase = self.weights.n_phase_bands;
+        let last = (n_bins - 1) as i32;
+
+        for fi in 0..n_bins {
+            let u = self.rng.bipolar();
+            self.phi_tmp[fi] = u;
+        }
+        for fi in 0..n_bins {
+            let mut acc = 0.0;
+            let fi_i = fi as i32;
+            for k in -4i32..=4 {
+                let j = (fi_i + k).clamp(0, last) as usize;
+                acc += self.phi_tmp[j];
+            }
+            let sm = acc / 9.0;
+            let leak = 0.50 * self.prev_phi[fi] + 0.50 * (sm * 1.8);
+            self.prev_phi[fi] = leak;
+            let mut phase_rad = 0.0;
+            for b in 0..n_phase {
+                let wt = self.w_phase_syn[b * n_bins + fi];
+                if wt != 0.0 {
+                    phase_rad += wt * (self.dual_sm[n_noise + b] as f64);
+                }
+            }
+            let phi = leak * phase_rad;
+            let c = cos(phi);
+            let s = sin(phi);
+            let re = self.fft_re[fi];
+            let im = self.fft_im[fi];
+            let re2 = re * c - im * s;
+            let im2 = re * s + im * c;
+            self.fft_re[fi] = re2;
+            self.fft_im[fi] = im2;
+            self.mag_buf[fi] = sqrt(re2 * re2 + im2 * im2);
+        }
+        for fi in 0..n_bins {
+            let mut acc = 0.0;
+            let fi_i = fi as i32;
+            for k in -5i32..=5 {
+                let j = (fi_i + k).clamp(0, last) as usize;
+                acc += self.mag_buf[j];
+            }
+            self.env_buf[fi] = acc / 11.0;
+        }
+        let mut energy = 0.0;
+        for fi in 0..n_bins {
+            let re = self.noise_fft_re[fi];
+            let im = self.noise_fft_im[fi];
+            energy += re * re + im * im;
+        }
+        let n_rms = sqrt(energy / (n_bins as f64));
+        let inv_rms = 1.0 / n_rms.max(1e-8);
+        for fi in 0..n_bins {
+            let mut noise_mix = 0.0;
+            for b in 0..n_noise {
+                let wt = self.w_noise_syn[b * n_bins + fi];
+                if wt != 0.0 {
+                    noise_mix += wt * (self.dual_sm[b] as f64);
+                }
+            }
+            let scale = noise_mix * self.env_buf[fi] * inv_rms;
+            self.fft_re[fi] += scale * self.noise_fft_re[fi];
+            self.fft_im[fi] += scale * self.noise_fft_im[fi];
+        }
+    }
+
+    /// Conjugate-symmetric packing for the forward-FFT inverse: `(re, -im)` and mirror `(re, +im)`.
+    fn write_hermitian(&mut self) {
+        let n_bins = self.n_bins;
+        let n_fft = self.n_fft;
+        for fi in 0..n_bins {
+            let re = self.fft_re[fi];
+            let im = self.fft_im[fi];
+            self.fft_im[fi] = -im;
+            if fi > 0 && fi < n_bins - 1 {
+                let m = n_fft - fi;
+                self.fft_re[m] = re;
+                self.fft_im[m] = im;
+            }
+        }
+    }
+
     fn process_frame(&mut self, t_sec: f64) {
         let win = self.win;
         let n_fft = self.n_fft;
@@ -712,6 +1062,9 @@ impl CausalWolaCavity {
 
         // 2. Forward FFT
         self.fft.transform(&mut self.fft_re, &mut self.fft_im);
+        if self.has_dual {
+            self.analyze_noise();
+        }
 
         // 3. Extract 100% causal band-energy features (identical to extract_causal_features_np!)
         let mut tot_p = 0.0;
@@ -882,6 +1235,9 @@ impl CausalWolaCavity {
             *v = silu_f32(*v);
         }
         w.out.apply(&self.h_ln, &mut self.db_raw);
+        if let Some(dual) = w.out_dual.as_ref() {
+            dual.apply(&self.h_ln, &mut self.dual_raw);
+        }
 
         let max_db = w.max_db;
         let inv_max = 1.0 / max_db.max(0.1);
@@ -893,6 +1249,22 @@ impl CausalWolaCavity {
                 self.db_sm[bi] = db;
             } else {
                 self.db_sm[bi] = a * self.db_sm[bi] + b_sm * db;
+            }
+        }
+        if self.has_dual {
+            // `sigmoid(0) = 0.5` is not an identity dual path. Identity weights set `b = -30`
+            // so `sigmoid(-30)` is ~0 and both breath noise and phase dispersion stay off.
+            // `b = 0` opens the path at half scale (`0.21` noise mix, `0.625` rad).
+            let n_noise = self.weights.n_noise_bands;
+            let n_dual = self.dual_raw.len();
+            for i in 0..n_dual {
+                let v = self.dual_raw[i];
+                let mapped = if i < n_noise { 0.42 * sigmoid_f32(v) } else { 1.25 * sigmoid_f32(v) };
+                if !self.frame_started {
+                    self.dual_sm[i] = mapped;
+                } else {
+                    self.dual_sm[i] = a * self.dual_sm[i] + b_sm * mapped;
+                }
             }
         }
         self.frame_started = true;
@@ -907,6 +1279,12 @@ impl CausalWolaCavity {
             self.spec_delay_im[write_off..write_off + n_bins].copy_from_slice(&self.fft_im[..n_bins]);
             self.fft_re[..n_bins].copy_from_slice(&self.spec_delay_re[read_off..read_off + n_bins]);
             self.fft_im[..n_bins].copy_from_slice(&self.spec_delay_im[read_off..read_off + n_bins]);
+            if self.has_dual {
+                self.noise_delay_re[write_off..write_off + n_bins].copy_from_slice(&self.noise_fft_re[..n_bins]);
+                self.noise_delay_im[write_off..write_off + n_bins].copy_from_slice(&self.noise_fft_im[..n_bins]);
+                self.noise_fft_re[..n_bins].copy_from_slice(&self.noise_delay_re[read_off..read_off + n_bins]);
+                self.noise_fft_im[..n_bins].copy_from_slice(&self.noise_delay_im[read_off..read_off + n_bins]);
+            }
             self.delay_pos = read_slot;
         }
 
@@ -967,23 +1345,48 @@ impl CausalWolaCavity {
                 self.mp_im[q] = 0.0;
             }
             self.fft.transform(&mut self.mp_re, &mut self.mp_im);
-            for fi in 0..n_bins {
-                let mag = exp(self.mp_re[fi]);
-                let phi = self.mp_im[fi];
-                let hr = mag * cos(phi);
-                let hi = mag * sin(phi);
-                let xr = self.fft_re[fi];
-                let xi = self.fft_im[fi];
-                let re = xr * hr - xi * hi;
-                let im = xr * hi + xi * hr;
-                self.fft_re[fi] = re;
-                self.fft_im[fi] = -im;
-                if fi > 0 && fi < n_bins - 1 {
-                    let m = n_fft - fi;
-                    self.fft_re[m] = re;
-                    self.fft_im[m] = im;
+            if self.has_dual {
+                // Positive spectrum only. Phase dispersion and breath noise run before the
+                // conjugate that the inverse FFT consumes.
+                for fi in 0..n_bins {
+                    let mag = exp(self.mp_re[fi]);
+                    let phi = self.mp_im[fi];
+                    let hr = mag * cos(phi);
+                    let hi = mag * sin(phi);
+                    let xr = self.fft_re[fi];
+                    let xi = self.fft_im[fi];
+                    self.fft_re[fi] = xr * hr - xi * hi;
+                    self.fft_im[fi] = xr * hi + xi * hr;
+                }
+                self.apply_dual_spectrum();
+                self.write_hermitian();
+            } else {
+                for fi in 0..n_bins {
+                    let mag = exp(self.mp_re[fi]);
+                    let phi = self.mp_im[fi];
+                    let hr = mag * cos(phi);
+                    let hi = mag * sin(phi);
+                    let xr = self.fft_re[fi];
+                    let xi = self.fft_im[fi];
+                    let re = xr * hr - xi * hi;
+                    let im = xr * hi + xi * hr;
+                    self.fft_re[fi] = re;
+                    self.fft_im[fi] = -im;
+                    if fi > 0 && fi < n_bins - 1 {
+                        let m = n_fft - fi;
+                        self.fft_re[m] = re;
+                        self.fft_im[m] = im;
+                    }
                 }
             }
+        } else if self.has_dual {
+            for fi in 0..n_bins {
+                let g = self.gain_buf[fi] * adj;
+                self.fft_re[fi] *= g;
+                self.fft_im[fi] *= g;
+            }
+            self.apply_dual_spectrum();
+            self.write_hermitian();
         } else {
             for fi in 0..n_bins {
                 let g = self.gain_buf[fi] * adj;
@@ -1024,6 +1427,9 @@ mod tests {
         buf.extend_from_slice(&v.to_le_bytes());
     }
     fn push_linear(buf: &mut Vec<u8>, rows: usize, cols: usize) {
+        push_linear_bias(buf, rows, cols, 0.0);
+    }
+    fn push_linear_bias(buf: &mut Vec<u8>, rows: usize, cols: usize, bias: f32) {
         push_u32(buf, rows as u32);
         push_u32(buf, cols as u32);
         for _ in 0..rows {
@@ -1031,7 +1437,7 @@ mod tests {
         }
         buf.extend(std::iter::repeat_n(0u8, rows * cols));
         for _ in 0..rows {
-            push_f32(buf, 0.0);
+            push_f32(buf, bias);
         }
     }
     fn push_ln(buf: &mut Vec<u8>, d: usize) {
@@ -1305,5 +1711,135 @@ mod tests {
         }
         assert_eq!(y1, y2, "CHCV0003 lookahead=4 output must be bit-identical across chunk sizes");
         assert!(y1.iter().all(|v| v.is_finite()));
+    }
+
+    /// Real `CHCV0004` blob: 4 ms hop, 12-hop lookahead, 8 noise bands, 8 phase bands.
+    /// `dual_bias = -30` is the identity dual head (`sigmoid(-30) ≈ 0`). `0` opens the path.
+    fn v4_blob(dual_bias: f32) -> Vec<u8> {
+        let nb = 64usize;
+        let nv = 6usize;
+        let ne = 5usize;
+        let nt = 16usize;
+        let d = 4usize;
+        let k = 3usize;
+        let in_ch = 2 * nb + 4 + nv + ne + nt;
+        let n_noise = 8u16;
+        let n_phase = 8u16;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_V4);
+        push_u16(&mut buf, in_ch as u16);
+        push_u16(&mut buf, d as u16);
+        push_u16(&mut buf, nb as u16);
+        push_u16(&mut buf, 1);
+        push_f32(&mut buf, 24.0);
+        push_f32(&mut buf, 0.005);
+        push_u16(&mut buf, k as u16);
+        push_f32(&mut buf, 65.0);
+        push_f32(&mut buf, 18000.0);
+        push_u16(&mut buf, nv as u16);
+        push_u16(&mut buf, ne as u16);
+        push_u16(&mut buf, nt as u16);
+        push_u16(&mut buf, 12);
+        push_f32(&mut buf, 4.0);
+        push_u16(&mut buf, n_noise);
+        push_u16(&mut buf, n_phase);
+        push_u16(&mut buf, 1);
+        push_linear(&mut buf, d, in_ch);
+        for _ in 0..(d * k) {
+            push_f32(&mut buf, 0.0);
+        }
+        for _ in 0..d {
+            push_f32(&mut buf, 0.0);
+        }
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, 2 * d, d);
+        push_linear(&mut buf, d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, nb, d);
+        push_linear_bias(&mut buf, (n_noise + n_phase) as usize, d, dual_bias);
+        buf
+    }
+
+    #[test]
+    fn chcv0004_roundtrip_cola_and_block_invariance_at_all_rates() {
+        let blob = v4_blob(-30.0);
+        let w = CavityWeights::from_bytes(&blob).unwrap();
+        assert!(w.as_bytes().starts_with(CAVITY_MAGIC_V4));
+        assert_eq!(w.as_bytes(), blob.as_slice());
+        assert_eq!(w.hop_ms, 4.0);
+        assert_eq!(w.lookahead_hops, 12);
+        assert_eq!(w.n_noise_bands, 8);
+        assert_eq!(w.n_phase_bands, 8);
+        assert_eq!(w.out_dual.as_ref().unwrap().b, vec![-30.0f32; 16]);
+        let id = CavityWeights::identity_v4_for_test();
+        assert!(id.out_dual.as_ref().unwrap().b.iter().all(|&b| b == -30.0));
+
+        // V2 still uses the 8 ms hop. Identity COLA does not catch a hop-length regression.
+        let v2 = CausalWolaCavity::new(48000.0, CavityWeights::identity_for_test(), false, 84.5);
+        assert_eq!(v2.hop, js_round(0.008 * 48000.0) as usize);
+        assert_eq!(v2.weights.hop_ms, 8.0);
+        assert!(!v2.has_dual);
+        assert_eq!(v2.weights.n_noise_bands, 0);
+        assert_eq!(v2.weights.n_phase_bands, 0);
+
+        for &sr in &[16000.0, 44100.0, 48000.0, 96000.0] {
+            let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
+            let expect_hop = (js_round(0.004 * sr) as usize).max(1);
+            assert_eq!(cav.hop, expect_hop, "CHCV0004 hop must follow hop_ms at {sr} Hz");
+            assert_eq!(cav.win, 4 * expect_hop);
+            assert!(cav.full_band);
+            assert!(cav.has_dual);
+            let err = cola_max_err(&mut cav, sr);
+            assert!(err < 1e-10, "CHCV0004 identity COLA error at {sr} Hz too large: {err}");
+            assert!(err.is_finite());
+        }
+
+        let hot = CavityWeights::from_bytes(&v4_blob(0.0)).unwrap();
+        assert!(hot.out_dual.as_ref().unwrap().b.iter().all(|&b| b == 0.0));
+        let sr = 48000.0;
+        let input: Vec<f64> = (0..9600).map(|i| 0.3 * sin(2.0 * PI * 240.0 * (i as f64) / sr)).collect();
+        let render = |weights: &Arc<CavityWeights>, chunk: usize| -> Vec<f64> {
+            let mut c = CausalWolaCavity::new(sr, Arc::clone(weights), true, 175.0);
+            let mut y = Vec::with_capacity(input.len());
+            for ch in input.chunks(chunk) {
+                for &x in ch {
+                    y.push(c.step(x));
+                }
+            }
+            y
+        };
+        let y1 = render(&hot, 1);
+        let y37 = render(&hot, 37);
+        let y128 = render(&hot, 128);
+        let y512 = render(&hot, 512);
+        assert_eq!(y1, y37, "CHCV0004 dual path must match across 1- and 37-sample blocks");
+        assert_eq!(y1, y128, "CHCV0004 dual path must match across 1- and 128-sample blocks");
+        assert_eq!(y1, y512, "CHCV0004 dual path must match across 1- and 512-sample blocks");
+        assert!(y1.iter().all(|v| v.is_finite()), "CHCV0004 dual path must stay finite");
+        let y_id = render(&w, 1);
+        assert_ne!(y1, y_id, "out_dual.b = 0 must differ from the identity dual head");
+
+        let mut again = CausalWolaCavity::new(sr, Arc::clone(&hot), true, 175.0);
+        let first: Vec<f64> = input.iter().map(|&x| again.step(x)).collect();
+        again.reset();
+        let second: Vec<f64> = input.iter().map(|&x| again.step(x)).collect();
+        assert_eq!(first, second, "reset must restore the CHCV0004 dual-path sequence");
+        assert_eq!(first, y1);
+
+        for &sr in &[16000.0, 44100.0, 96000.0] {
+            let mut c = CausalWolaCavity::new(sr, Arc::clone(&hot), true, 175.0);
+            let n = (sr as usize) / 5;
+            let mut finite = true;
+            for i in 0..n {
+                let x = 0.25 * sin(2.0 * PI * 180.0 * (i as f64) / sr);
+                if !c.step(x).is_finite() {
+                    finite = false;
+                    break;
+                }
+            }
+            assert!(finite, "CHCV0004 dual path must stay finite at {sr} Hz");
+        }
     }
 }

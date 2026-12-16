@@ -153,7 +153,11 @@ export class EnglishG2P {
     call("enProsodyLoad", { b64: bytesToB64(bytes) });
     this.isProsodyLoaded = true;
     const cavLen = call<number>("enCavityLen");
-    this._cavityBytes = cavLen > 0 && cavLen <= bytes.length ? bytes.slice(bytes.length - cavLen) : null;
+    const cavOff = cavLen > 0 ? call<number>("enCavityOffset") : 0;
+    this._cavityBytes =
+      cavLen > 0 && cavOff >= 0 && cavOff + cavLen <= bytes.length
+        ? bytes.slice(cavOff, cavOff + cavLen)
+        : null;
   }
 
   clearProsody(): void {

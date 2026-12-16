@@ -193,6 +193,10 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             let n = st.en_prosody.as_ref().and_then(|m| m.cavity()).map(|c| c.as_bytes().len()).unwrap_or(0);
             Ok(json!(n))
         }
+        "enCavityOffset" => {
+            let off = st.en_prosody.as_ref().map(|m| m.cavity_offset()).unwrap_or(0);
+            Ok(json!(off))
+        }
         // Pure-Rust CHCF0002 zero-auto-cut neural phrasing (returns null if HeadPause isn't loaded)
         "enRephraseRaw" => {
             let Some(ref model) = st.en_prosody else { return Ok(json!(null)); };
