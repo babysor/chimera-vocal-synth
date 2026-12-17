@@ -903,17 +903,16 @@ impl CausalWolaCavity {
 
     pub fn latency_samples(&self) -> usize {
         let base = self.win - 1 + self.lookahead_hops * self.hop;
-        if self.voice_cond_vec[0] > 0.0 {
-            if let Some(ref v5) = self.v5_state {
-                return base + v5.latency_samples_48k();
-            }
+        if let Some(ref v5) = self.v5_state {
+            base + v5.latency_samples_48k()
+        } else {
+            base
         }
-        base
     }
 
     /// True when the `CHCV0005` 48 kHz causal Vocos stage is actively running (not delegated to `CHCV0004`).
     pub fn is_v5_active(&self) -> bool {
-        self.v5_state.is_some() && self.voice_cond_vec[0] > 0.0
+        self.v5_state.is_some()
     }
 
     pub fn reset(&mut self) {
@@ -989,19 +988,17 @@ impl CausalWolaCavity {
         if self.out_pos == self.win {
             self.out_pos = 0;
         }
-        if self.voice_cond_vec[0] > 0.0 {
-            if let Some(ref mut v5) = self.v5_state {
-                if let Some(ref w5) = self.weights.v5 {
-                    let v4_lat_s = ((self.win.saturating_sub(1) + self.lookahead_hops * self.hop) as f64) / self.fs_out;
-                    return v5.step_48k(
-                        w5,
-                        y,
-                        (t_sec - v4_lat_s).max(0.0),
-                        &self.voice_cond_vec,
-                        self.emo_id,
-                        &self.text_spans,
-                    );
-                }
+        if let Some(ref mut v5) = self.v5_state {
+            if let Some(ref w5) = self.weights.v5 {
+                let v4_lat_s = ((self.win.saturating_sub(1) + self.lookahead_hops * self.hop) as f64) / self.fs_out;
+                return v5.step_48k(
+                    w5,
+                    y,
+                    (t_sec - v4_lat_s).max(0.0),
+                    &self.voice_cond_vec,
+                    self.emo_id,
+                    &self.text_spans,
+                );
             }
         }
         y

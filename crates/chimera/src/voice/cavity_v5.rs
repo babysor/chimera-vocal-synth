@@ -24,15 +24,18 @@ use crate::math::{PI, cos, exp, js_round, ln, sin, sqrt};
 pub const CAVITY_MAGIC_V5: &[u8; 8] = b"CHCV0005";
 
 const N_FFT_24: usize = 1024;
+const OUT24_RING: usize = 2048;
 const HOP_24: usize = 256;
 const N_BINS_24: usize = 513;
 const N_MELS: usize = 100;
 const KAISER_TAPS: usize = 49;
 const KAISER_HALF: usize = 24;
 
-/// `CHCV0004` outputs ~`0.0403` RMS while `CausalMelV5` was trained on `0.0708` RMS (`p9`).
-const V5_IN_GAIN: f64 = 1.756;
-const V5_OUT_GAIN: f64 = 1.0 / V5_IN_GAIN;
+/// `CHCV0004` outputs ~`0.0403` RMS on female and ~`0.0516` RMS on male, while `CausalMelV5`
+/// was trained on `0.0708` RMS (`p9`). Per-gender input gain avoids +2.2 dB overdrive on male
+/// while keeping female bit-identical to the calibrated `1.756` operating point.
+const V5_IN_GAIN_FEMALE: f64 = 1.756;
+const V5_IN_GAIN_MALE: f64 = 1.371;
 /// Restore natural emotional loudness contrast that neutral-normalized `CausalMelV5` levels out:
 /// `[Neutral, Happy, Angry, Sad, Surprise]` (`Neutral = 1.0` keeps neutral speech bit-identical).
 const V5_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.32, 1.24, 0.78, 1.40];
@@ -656,6 +659,8 @@ pub(crate) struct Chcv5State {
     s2_pw2_out: Vec<f32>,
     s2_blocks: Vec<ConvNeXtBlockState>,
     s2_head_out: Vec<f32>,
+    /// True when Stage 1 emitted a frame at `hop24_count == 0` waiting for Stage 2's spread quanta.
+    pending_s2: bool,
 }
 
 impl Chcv5State {
@@ -666,7 +671,8 @@ impl Chcv5State {
         }
 
         let la_tot = w.la_s1 + w.la_s2;
-        let d_24 = 511 + la_tot * HOP_24 + 512;
+        // +HOP_24 matches the 1-hop (4-quantum) pipeline spread across AudioWorklet 128-sample blocks.
+        let d_24 = 511 + la_tot * HOP_24 + 512 + HOP_24;
         let d_hi_48 = 2 * d_24 + KAISER_HALF;
 
         let s1_blocks = w.s1_blocks.iter().map(|b| ConvNeXtBlockState::new(w.d1, b.dil)).collect();
@@ -687,7 +693,7 @@ impl Chcv5State {
             hann24,
             in24_ring: vec![0.0; N_FFT_24],
             in24_pos: 0,
-            out24_ring: vec![0.0; N_FFT_24],
+            out24_ring: vec![0.0; OUT24_RING],
             out24_pos: 0,
             hop24_count: 0,
             fft24_re: vec![0.0; N_FFT_24],
@@ -730,6 +736,7 @@ impl Chcv5State {
             s2_pw2_out: vec![0.0; w.d2],
             s2_blocks,
             s2_head_out: vec![0.0; N_BINS_24 * 2],
+            pending_s2: false,
         }
     }
 
@@ -770,6 +777,7 @@ impl Chcv5State {
         for b in &mut self.s2_blocks {
             b.reset();
         }
+        self.pending_s2 = false;
     }
 
     pub(crate) fn reset_span_cursor(&mut self) {
@@ -786,7 +794,8 @@ impl Chcv5State {
         emo_id: u8,
         text_spans: &[[f64; 17]],
     ) -> f64 {
-        let x_in = y_v4 * V5_IN_GAIN;
+        let in_gain = if voice_cond[0] > 0.0 { V5_IN_GAIN_FEMALE } else { V5_IN_GAIN_MALE };
+        let x_in = y_v4 * in_gain;
 
         // 1. 49-tap Kaiser halfband lowpass + exact complementary highpass
         let lp_pos = self.lp_in_pos;
@@ -837,7 +846,7 @@ impl Chcv5State {
         self.up_pos = (up_pos + 1) % KAISER_TAPS;
 
         let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
-        (y_lp + x_hi_del) * (V5_OUT_GAIN * emo_gain)
+        (y_lp + x_hi_del) * (emo_gain / in_gain)
     }
 
     fn step_24k(
@@ -852,25 +861,42 @@ impl Chcv5State {
         self.in24_ring[self.in24_pos] = x24;
         self.in24_pos = (self.in24_pos + 1) % N_FFT_24;
         self.hop24_count += 1;
+        // Spread the 6.37M-MAC hop evenly across 4 WebAudio 128-sample (64 @ 24 kHz) quanta:
+        //   Q0 (hop=256->0): FFT + Mel + Stage 1 (CausalMelV5, ~2.1M MACs)
+        //   Q1 (hop=64):     Stage 2 embed + blocks 0..2 (~1.5M MACs)
+        //   Q2 (hop=128):    Stage 2 blocks 2..4 (~1.3M MACs)
+        //   Q3 (hop=192):    Stage 2 blocks 4..6 + head + iSTFT + OLA (~1.5M MACs)
         if self.hop24_count == HOP_24 {
             self.hop24_count = 0;
             let t_frame = (t_x24_sec - 511.0 / 24_000.0).max(0.0);
-            self.process_frame_24k(w, t_frame, voice_cond, emo_id, text_spans);
+            self.pending_s2 = self.run_stage1_24k(w, t_frame, voice_cond, emo_id, text_spans);
+        } else if self.pending_s2 {
+            let n_blk = w.s2_blocks.len();
+            let s1_end = n_blk / 3;
+            let s2_end = (2 * n_blk) / 3;
+            if self.hop24_count == 64 {
+                self.pending_s2 = self.run_stage2_part1(w, s1_end);
+            } else if self.hop24_count == 128 {
+                self.pending_s2 = self.run_stage2_blocks(w, s1_end, s2_end);
+            } else if self.hop24_count == 192 {
+                self.run_stage2_finish_and_ola(w, s2_end);
+                self.pending_s2 = false;
+            }
         }
         let y = self.out24_ring[self.out24_pos];
         self.out24_ring[self.out24_pos] = 0.0;
-        self.out24_pos = (self.out24_pos + 1) % N_FFT_24;
+        self.out24_pos = (self.out24_pos + 1) % OUT24_RING;
         y
     }
 
-    fn process_frame_24k(
+    fn run_stage1_24k(
         &mut self,
         w: &Chcv5Weights,
         t_frame: f64,
         voice_cond: &[f32; 6],
         emo_id: u8,
         text_spans: &[[f64; 17]],
-    ) {
+    ) -> bool {
         // 1. Centered 1024-pt periodic-Hann FFT + magnitude
         for i in 0..N_FFT_24 {
             let idx = (self.in24_pos + i) % N_FFT_24;
@@ -967,7 +993,7 @@ impl Chcv5State {
         self.s1_u_pos = (u_slot + 1) % 5;
         self.s1_u_seen += 1;
         if self.s1_u_seen < 3 {
-            return;
+            return false;
         }
 
         for t in 0..5 {
@@ -1008,7 +1034,7 @@ impl Chcv5State {
                 &mut self.s1_pw_buf,
                 &mut self.s1_pw2_out,
             ) {
-                return;
+                return false;
             }
         }
 
@@ -1019,8 +1045,10 @@ impl Chcv5State {
         for m in 0..N_MELS {
             self.s1_mc[m] = (mc_base[m] + self.s1_delta[m] * 4.0).clamp(w.mel_min, 5.0);
         }
+        true
+    }
 
-        // 5. Stage 2 (`ColdStartCausalVocosS2`)
+    fn run_stage2_part1(&mut self, w: &Chcv5Weights, blk_end: usize) -> bool {
         let e_slot = self.s2_emb_pos;
         self.s2_emb_ring[e_slot * N_MELS..(e_slot + 1) * N_MELS].copy_from_slice(&self.s1_mc);
         self.s2_emb_pos = (e_slot + 1) % 7;
@@ -1031,8 +1059,12 @@ impl Chcv5State {
         }
         w.s2_embed.apply(&self.s2_emb_flat, &mut self.q_scratch, &mut self.s2_dw_out);
         layer_norm_eps6(&w.s2_norm_in, &self.s2_dw_out, &mut self.s2_h);
+        self.run_stage2_blocks(w, 0, blk_end)
+    }
 
-        for (bi, blk) in w.s2_blocks.iter().enumerate() {
+    fn run_stage2_blocks(&mut self, w: &Chcv5Weights, start: usize, end: usize) -> bool {
+        for bi in start..end {
+            let blk = &w.s2_blocks[bi];
             if !self.s2_blocks[bi].step(
                 blk,
                 &mut self.s2_h,
@@ -1042,14 +1074,21 @@ impl Chcv5State {
                 &mut self.s2_pw_buf,
                 &mut self.s2_pw2_out,
             ) {
-                return;
+                return false;
             }
         }
+        true
+    }
 
+    fn run_stage2_finish_and_ola(&mut self, w: &Chcv5Weights, start: usize) {
+        if !self.run_stage2_blocks(w, start, w.s2_blocks.len()) {
+            return;
+        }
         layer_norm_eps6(&w.s2_norm_out, &self.s2_h, &mut self.s2_ln_out);
         w.s2_head.apply(&self.s2_ln_out, &mut self.q_scratch, &mut self.s2_head_out);
 
-        // 6. Complex STFT -> 1024-pt inverse FFT -> periodic-Hann OLA (/ 1.5)
+        // Complex STFT -> 1024-pt inverse FFT -> periodic-Hann OLA (/ 1.5),
+        // written at +64 samples (start of next hop = exact +HOP_24 pipeline latency).
         for b in 0..N_BINS_24 {
             let m_raw = self.s2_head_out[b].clamp(-14.0, 4.60517) as f64;
             let p_raw = self.s2_head_out[N_BINS_24 + b] as f64;
@@ -1064,8 +1103,9 @@ impl Chcv5State {
         }
         self.fft24.transform(&mut self.fft24_re, &mut self.fft24_im);
         let scale = 1.0 / ((N_FFT_24 as f64) * 1.5);
+        let write_base = (self.out24_pos + (HOP_24 - 192)) % OUT24_RING;
         for i in 0..N_FFT_24 {
-            let idx = (self.out24_pos + i) % N_FFT_24;
+            let idx = (write_base + i) % OUT24_RING;
             self.out24_ring[idx] += self.fft24_re[i] * self.hann24[i] * scale;
         }
     }
