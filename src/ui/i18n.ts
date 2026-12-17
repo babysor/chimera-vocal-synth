@@ -90,36 +90,17 @@ export interface StudioStrings {
   preparing: string;
   stop: string;
   speak: string;
-  voiceDefault: string;
-  customClonedGroup: string;
   mandarinVoicesGroup: string;
   builtinClonesGroup: string;
-  cloneBtn: string;
-  cloningBtn: string;
-  cloneBtnTitle: string;
   examplesPlaceholder: string;
   emotionLabel: string;
   emotions: Record<"neutral" | "happy" | "angry" | "sad" | "surprise", string>;
   rate: string;
-  uploadAudio: string;
-  micStart: string;
-  micStop: (sec: string) => string;
-  modeFast: string;
-  modeRefine: string;
-  sexAuto: string;
-  sexFemale: string;
-  sexMale: string;
-  exportJson: string;
-  deleteCustomTitle: string;
-  cloneHint: string;
   readyHint: string;
   physicsTitle: string;
   nasalOn: string;
   nasalOff: string;
   nasalTitle: string;
-  profileOn: string;
-  profileOff: string;
-  profileTitle: string;
   reset: string;
   groupGlottis: string;
   groupTract: string;
@@ -148,25 +129,8 @@ export interface StudioStrings {
   copied: string;
   areaTube: string;
   vocalFolds: string;
-  // Clone status / errors / A-B & live tweaks
-  importedProfile: (label: string) => string;
-  invalidProfileJson: string;
-  cloningFile: (filename: string, refine: boolean, count?: number) => string;
-  clonedSummary: (label: string, dur: string, elapsed: string, count?: number) => string;
-  cloneFailed: string;
-  micUnsupported: string;
-  micRecording: string;
-  micDenied: string;
-  removedCustom: string;
-  abOriginal: string;
-  abStopOriginal: string;
-  abCloned: string;
-  tweakTitle: string;
-  tweakReset: string;
-  tweakVtl: string;
-  tweakBright: string;
-  tweakBreath: string;
-  tweakRate: string;
+  audioStartError: (msg: string) => string;
+  audioOverloaded: string;
   // TopBar (Wall / Plugin)
   tagline: string;
   modes: Record<"speak" | "play" | "sing" | "beatbox" | "bestiary", string>;
@@ -231,13 +195,8 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     preparing: "准备中…",
     stop: "■ 停止",
     speak: "▶ 朗读",
-    voiceDefault: "音色：默认",
-    customClonedGroup: "自定义克隆音色",
     mandarinVoicesGroup: "中文精选音色",
-    builtinClonesGroup: "内置克隆音色",
-    cloneBtn: "+ 克隆音色",
-    cloningBtn: "克隆中…",
-    cloneBtnTitle: "从参考音频文件或麦克风录音反演纯物理声道音色",
+    builtinClonesGroup: "英文音色",
     examplesPlaceholder: "示例句子…",
     emotionLabel: "情绪",
     emotions: {
@@ -248,25 +207,11 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       surprise: "情绪：惊讶",
     },
     rate: "语速",
-    uploadAudio: "上传音频",
-    micStart: "● 录音",
-    micStop: (sec) => `■ 停止 (${sec}s)`,
-    modeFast: "快速 (~2s)",
-    modeRefine: "精修 (~20s)",
-    sexAuto: "性别：自动",
-    sexFemale: "女声",
-    sexMale: "男声",
-    exportJson: "↓ 导出 JSON",
-    deleteCustomTitle: "删除当前自定义音色",
-    cloneHint: "上传 / 拖入 1–6 条干声音频（共 3–30 秒，多条联合入库更稳）或 .voice.json — 100% 纯物理参数反演。",
     readyHint: "就绪 — 点击朗读或按 Ctrl+Enter",
     physicsTitle: "声道物理 · 参数调节",
     nasalOn: "鼻腔 开",
     nasalOff: "鼻腔 关",
     nasalTitle: "开启或关闭腭咽鼻腔耦合",
-    profileOn: "物理精修",
-    profileOff: "基础声道",
-    profileTitle: "切换完整物理口语声学模型与基础声道模式",
     reset: "重置",
     groupGlottis: "01 · 声门与声源",
     groupTract: "02 · 声道、管壁与湍流",
@@ -295,26 +240,8 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     copied: "已复制",
     areaTube: "声道面积管",
     vocalFolds: "声带频闪 (100×)",
-    importedProfile: (label) => `已导入物理音色配置：${label}`,
-    invalidProfileJson: "无效的 .voice.json 配置文件",
-    cloningFile: (filename, _refine, count = 1) =>
-      `正在纯物理反演 ${count > 1 ? `${count} 条音频 (${filename} 等)` : filename}（114D 在线闭环 ~40s）…`,
-    clonedSummary: (label, dur, elapsed, count = 1) =>
-      `已克隆 ${label} · ${count > 1 ? `${count} 条共 ` : ""}${dur}s 音频，耗时 ${elapsed}s`,
-    cloneFailed: "音色克隆失败",
-    micUnsupported: "当前浏览器不支持麦克风录音，请改用上传音频文件。",
-    micRecording: "正在录音… 请朗读 5–15 秒后点击停止",
-    micDenied: "麦克风权限被拒绝",
-    removedCustom: "已删除自定义音色",
-    abOriginal: "▶ 原声 (A)",
-    abStopOriginal: "■ 停原声",
-    abCloned: "▶ 克隆朗读 (B)",
-    tweakTitle: "实时物理微调",
-    tweakReset: "归零",
-    tweakVtl: "声道长度",
-    tweakBright: "音色明暗",
-    tweakBreath: "气声厚薄",
-    tweakRate: "语速",
+    audioStartError: (msg) => `音频引擎未能启动：${msg}`,
+    audioOverloaded: "当前设备实时负载过高，声音可能卡顿或中断。",
     tagline: "第一性原理声道物理引擎",
     modes: { speak: "朗读", play: "演奏", sing: "歌唱", beatbox: "口技", bestiary: "生物声道" },
     volumeFull: "音量",
@@ -375,13 +302,8 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     preparing: "Preparing…",
     stop: "■ Stop",
     speak: "▶ Speak",
-    voiceDefault: "Voice: Default",
-    customClonedGroup: "Custom Cloned",
     mandarinVoicesGroup: "Mandarin Voices",
-    builtinClonesGroup: "Built-in Clones",
-    cloneBtn: "+ Clone",
-    cloningBtn: "Cloning…",
-    cloneBtnTitle: "Clone a speaker timbre from a reference audio file or microphone",
+    builtinClonesGroup: "English Voices",
     examplesPlaceholder: "Examples…",
     emotionLabel: "Emotion",
     emotions: {
@@ -392,25 +314,11 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       surprise: "Emotion: Surprise",
     },
     rate: "Rate",
-    uploadAudio: "Upload Audio",
-    micStart: "● Mic",
-    micStop: (sec) => `■ Stop (${sec}s)`,
-    modeFast: "Fast (~2s)",
-    modeRefine: "Refine (~20s)",
-    sexAuto: "Sex: Auto",
-    sexFemale: "Female",
-    sexMale: "Male",
-    exportJson: "↓ JSON",
-    deleteCustomTitle: "Remove custom voice",
-    cloneHint: "Upload / drop 1–6 speech clips (3–30 s total; multi-clip pooling boosts similarity) or .voice.json — 100% pure-physical inversion.",
     readyHint: "Ready — press Speak or Ctrl+Enter",
     physicsTitle: "Airway Physics · Variables",
     nasalOn: "Nasal ON",
     nasalOff: "Nasal OFF",
     nasalTitle: "Open or close velopharyngeal nasal-cavity coupling",
-    profileOn: "Spoken EN",
-    profileOff: "Base Tract",
-    profileTitle: "Toggle full spoken physical acoustics vs base vocal tract",
     reset: "Reset",
     groupGlottis: "01 · Glottis & Source",
     groupTract: "02 · Tract, Walls & Turbulence",
@@ -439,26 +347,8 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     copied: "Copied",
     areaTube: "Area Tube",
     vocalFolds: "Vocal Folds (100×)",
-    importedProfile: (label) => `Imported physical profile: ${label}`,
-    invalidProfileJson: "Invalid .voice.json file",
-    cloningFile: (filename, _refine, count = 1) =>
-      `Inverting ${count > 1 ? `${count} clips (${filename}…)` : filename} (114D pure-physical, ~40s)…`,
-    clonedSummary: (label, dur, elapsed, count = 1) =>
-      `Cloned ${label} · ${count > 1 ? `${count} clips, ` : ""}${dur}s audio in ${elapsed}s`,
-    cloneFailed: "Voice cloning failed",
-    micUnsupported: "Microphone recording is not supported in this browser; upload an audio file instead.",
-    micRecording: "Recording… speak 5–15 s then press Stop",
-    micDenied: "Microphone permission denied",
-    removedCustom: "Removed custom voice",
-    abOriginal: "▶ Original (A)",
-    abStopOriginal: "■ Stop Ref",
-    abCloned: "▶ Cloned (B)",
-    tweakTitle: "Live Timbre Tweak",
-    tweakReset: "Reset",
-    tweakVtl: "Tract VTL",
-    tweakBright: "Bright",
-    tweakBreath: "Breathy",
-    tweakRate: "Rate",
+    audioStartError: (msg) => `Audio could not start: ${msg}`,
+    audioOverloaded: "This device can't keep up in real time — audio may break up.",
     tagline: "First-principles vocal physics engine",
     modes: { speak: "Speak", play: "Play", sing: "Sing", beatbox: "Beatbox", bestiary: "Bestiary" },
     volumeFull: "Volume",

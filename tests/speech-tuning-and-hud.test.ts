@@ -718,4 +718,92 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
       (engine as any).setSpeechTuning = origSetTuning;
     }
   });
+
+  test("user physics slider edits override active VoiceProfile on Speak, survive setBody, and clear on Reset", async () => {
+    await initChimera(bytes);
+    const { useStore } = await import("../src/ui/store.ts");
+    const { speakPhrases, useSpeech } = await import("../src/ui/speech.ts");
+    const { engine } = await import("../src/audio/AudioEngine.ts");
+    const { CLONED_VOICE_PRESETS } = await import("../src/ui/voicePresets.ts");
+    const { tokenizeIpa } = await import("../src/wasm/engine.ts");
+
+    const origSetBody = engine.setBody;
+    const origSetSpoken = engine.setSpokenEnglish;
+    const origSetProf = engine.setVoiceProfile;
+    const origClearProf = engine.clearVoiceProfile;
+    const origSetSource = engine.setSource;
+    const origSetTuning = engine.setSpeechTuning;
+
+    const prevPresetId = useSpeech.getState().voicePresetId;
+    const prevBody = useStore.getState().body;
+    const prevMode = useStore.getState().mode;
+
+    const events: { kind: string; val?: unknown }[] = [];
+    (engine as any).setBody = () => events.push({ kind: "body" });
+    (engine as any).setSpokenEnglish = (on: boolean) => events.push({ kind: "spoken", val: on });
+    (engine as any).setVoiceProfile = () => events.push({ kind: "profile" });
+    (engine as any).clearVoiceProfile = () => events.push({ kind: "clearProfile" });
+    (engine as any).setSource = () => {};
+    (engine as any).setSpeechTuning = (v: unknown) => events.push({ kind: "tuning", val: v });
+
+    try {
+      useStore.setState({ mode: "speak" });
+      const preset = CLONED_VOICE_PRESETS[1]; // MF
+      useSpeech.getState().setVoicePreset(preset.id);
+      useSpeech.getState().resetTuning({ female: 0.179, child: 0 });
+
+      const segs = [{ segments: tokenizeIpa("ˈhɛloʊ"), intonation: "statement" as const, pause: 0.2 }];
+
+      // 1. Unmodified preset: setVoiceProfile runs before setSpeechTuning, and only nasalOpen is overlaid
+      events.length = 0;
+      speakPhrases(segs, { body: { female: 0.179, child: 0 }, rate: 1.02, f0: preset.f0Hz, englishSpeech: true });
+      const profIdx1 = events.findIndex((e) => e.kind === "profile");
+      const tunIdx1 = events.findIndex((e) => e.kind === "tuning");
+      expect(profIdx1).toBeGreaterThanOrEqual(0);
+      expect(tunIdx1).toBeGreaterThan(profIdx1);
+      expect(events[tunIdx1].val).toEqual({ nasalOpen: 1 });
+
+      // 2. User drags wallDamping & chinkScale: both are sent AFTER setVoiceProfile on Speak and after setBody
+      useSpeech.getState().setTuning({ wallDamping: 1.75, chinkScale: 0.65 });
+      events.length = 0;
+      speakPhrases(segs, { body: { female: 0.179, child: 0 }, rate: 1.02, f0: preset.f0Hz, englishSpeech: true });
+      const profIdx2 = events.findIndex((e) => e.kind === "profile");
+      const tunIdx2 = events.findIndex((e) => e.kind === "tuning");
+      expect(tunIdx2).toBeGreaterThan(profIdx2);
+      expect(events[tunIdx2].val).toEqual({ nasalOpen: 1, wallDamping: 1.75, chinkScale: 0.65 });
+
+      events.length = 0;
+      useStore.getState().setBody({ female: 1, child: 0 });
+      const profIdx3 = events.findIndex((e) => e.kind === "profile");
+      const tunIdx3 = events.findIndex((e) => e.kind === "tuning");
+      expect(tunIdx3).toBeGreaterThan(profIdx3);
+      expect(events[tunIdx3].val).toEqual({ nasalOpen: 1, wallDamping: 1.75, chinkScale: 0.65 });
+
+      // 3. Reset clears user overrides back to calibrated preset defaults
+      useSpeech.getState().resetTuning({ female: 1, child: 0 });
+      events.length = 0;
+      speakPhrases(segs, { body: { female: 1, child: 0 }, rate: 1.02, f0: preset.f0Hz, englishSpeech: true });
+      const tunIdx4 = events.findIndex((e) => e.kind === "tuning");
+      expect(events[tunIdx4].val).toEqual({ nasalOpen: 1 });
+    } finally {
+      useSpeech.getState().setVoicePreset(prevPresetId);
+      useSpeech.getState().resetTuning(prevBody);
+      useStore.setState({ body: prevBody, mode: prevMode });
+      (engine as any).setBody = origSetBody;
+      (engine as any).setSpokenEnglish = origSetSpoken;
+      (engine as any).setVoiceProfile = origSetProf;
+      (engine as any).clearVoiceProfile = origClearProf;
+      (engine as any).setSource = origSetSource;
+      (engine as any).setSpeechTuning = origSetTuning;
+    }
+  });
+
+  test("SpeakStudio formats blended BodyMix cleanly (never \"null\") and scales BodyPad SVG to fit its container", async () => {
+    const { readFileSync } = await import("node:fs");
+    const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
+    const studioCss = readFileSync(new URL("../src/ui/speakStudio.css", import.meta.url), "utf8");
+    expect(studioSrc).not.toContain('body: "${bodyKey}"');
+    expect(studioSrc).toContain("morphedPresetF0");
+    expect(studioCss).toContain(".st-body-group .body-pad svg");
+  });
 });

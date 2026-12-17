@@ -576,9 +576,22 @@ export function drawPartsOverlay(
     ctx.font = '600 11px "Archivo", system-ui, sans-serif';
     const legW = Math.ceil(ctx.measureText(titleText).width) + 28;
     const legH = 22;
-    const fitsTopCenter = !opts.hudVisible || w >= 660;
-    const lx = fitsTopCenter ? Math.round((w - legW) * 0.5) : pad;
-    const ly = fitsTopCenter ? 14 : Math.max(14, topSafe - 26);
+    // Match realisticHud.ts top-left MUSCLE LOAD and top-right NERVES panel widths so the badge never collides
+    const hudPad = 14;
+    const hudCompact = w < 440;
+    const leftEnd = opts.hudVisible ? hudPad + (hudCompact ? Math.min(188, w * 0.52) : Math.min(254, w * 0.44)) : hudPad;
+    const nerveW = opts.hudVisible
+      ? (hudCompact ? Math.min(132, w - (leftEnd - hudPad) - hudPad * 3) : Math.min(176, w - (leftEnd - hudPad) - hudPad * 3))
+      : 0;
+    const rightStart = opts.hudVisible && nerveW >= 116 ? w - hudPad - nerveW : w - hudPad;
+    const gap = rightStart - leftEnd;
+    const fitsTopGap = !opts.hudVisible || gap >= legW + 16;
+    const lx = !opts.hudVisible
+      ? Math.round((w - legW) * 0.5)
+      : fitsTopGap
+        ? Math.round(leftEnd + (gap - legW) * 0.5)
+        : pad;
+    const ly = fitsTopGap ? 14 : Math.max(14, topSafe - 26);
 
     if (lx >= 4 && lx + legW <= w - 4) {
       ctx.fillStyle = "rgba(6, 10, 13, 0.84)";

@@ -61,6 +61,22 @@ export const DEFAULT_PLANNER_TUNING = {
   phraseTaper: 0.025,
 };
 
+/**
+ * Extract only the user-modified SpeechTuning fields (plus nasalOpen, which always applies on top of
+ * any VoiceProfile). Applying this patch *after* `setVoiceProfile` preserves calibrated preset values
+ * while ensuring every Airway Physics slider actually takes effect on Speak.
+ */
+export function userTuningOverrides(
+  tuning: SpeechTuning,
+  modified: Partial<Record<keyof SpeechTuning, true>>,
+): Partial<SpeechTuning> {
+  const out: Partial<SpeechTuning> = { nasalOpen: tuning.nasalOpen };
+  for (const k of Object.keys(modified) as (keyof SpeechTuning)[]) {
+    if (modified[k]) out[k] = tuning[k];
+  }
+  return out;
+}
+
 interface SpeechState {
   text: string;
   /** the text is IPA */
@@ -76,6 +92,8 @@ interface SpeechState {
   emotion: Emotion;
   /** live engine tuning variables */
   tuning: SpeechTuning;
+  /** keys explicitly modified by the user via setTuning (override active VoiceProfile on speak) */
+  modifiedTuning: Partial<Record<keyof SpeechTuning, true>>;
   /** whether the user manually customized oqOffset (otherwise tracks Male -0.10 / Female -0.08) */
   customOq: boolean;
   /** planner prosody variables: pitch excursion, gesture overlap, phrase-final taper (cm²) */
@@ -105,6 +123,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   voicePresetId: "default",
   emotion: "neutral",
   tuning: spokenDefaultsFor({ female: 0, child: 0 }),
+  modifiedTuning: {},
   customOq: false,
   accent: DEFAULT_PLANNER_TUNING.accent,
   overlap: DEFAULT_PLANNER_TUNING.overlap,
@@ -123,6 +142,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
       spokenProfile: on,
       emotion: "neutral",
       tuning: next,
+      modifiedTuning: {},
       customOq: false,
       accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
       overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
@@ -130,22 +150,36 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     });
     engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
-    engine.setSpeechTuning?.(next);
-    if (preset) engine.setVoiceProfile?.(preset.profile);
+    if (preset) {
+      engine.setVoiceProfile?.(preset.profile);
+      engine.setSpeechTuning?.({ nasalOpen: next.nasalOpen });
+    } else {
+      engine.setSpeechTuning?.(next);
+    }
   },
   setVoicePreset: (id) => {
     set({ voicePresetId: id });
+    const st = get();
     if (id === "default") {
       engine.clearVoiceProfile?.();
+      engine.setSpeechTuning?.(st.tuning);
     } else {
       const preset = voicePresetById(id);
-      if (preset) engine.setVoiceProfile?.(preset.profile);
+      if (preset) {
+        engine.setVoiceProfile?.(preset.profile);
+        const overrides = userTuningOverrides(st.tuning, st.modifiedTuning);
+        if (overrides) engine.setSpeechTuning?.(overrides);
+      }
     }
   },
   setEmotion: (emotion) => set({ emotion }),
   setTuning: (v) => {
     const next = { ...get().tuning, ...v };
-    set({ tuning: next, customOq: get().customOq || v.oqOffset !== undefined });
+    const mod = { ...get().modifiedTuning };
+    for (const k of Object.keys(v) as (keyof SpeechTuning)[]) {
+      if (v[k] !== undefined) mod[k] = true;
+    }
+    set({ tuning: next, modifiedTuning: mod, customOq: get().customOq || v.oqOffset !== undefined });
     engine.setSpeechTuning?.(v);
   },
   setPlanner: (v) => set(v),
@@ -164,15 +198,20 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     set({
       emotion: "neutral",
       tuning: next,
+      modifiedTuning: {},
       customOq: false,
-      accent: on ? DEFAULT_PLANNER_TUNING.accent : 0.14,
+      accent: on ? (preset?.accent ?? DEFAULT_PLANNER_TUNING.accent) : 0.14,
       overlap: on ? DEFAULT_PLANNER_TUNING.overlap : 1.0,
       phraseTaper: on ? DEFAULT_PLANNER_TUNING.phraseTaper : 0.0,
     });
     engine.clearVoiceProfile?.();
     engine.setSpokenEnglish(on);
-    engine.setSpeechTuning?.(next);
-    if (preset) engine.setVoiceProfile?.(preset.profile);
+    if (preset) {
+      engine.setVoiceProfile?.(preset.profile);
+      engine.setSpeechTuning?.({ nasalOpen: next.nasalOpen });
+    } else {
+      engine.setSpeechTuning?.(next);
+    }
   },
   setCursor: (i) => {
     set({ cursor: i });
@@ -272,7 +311,6 @@ export function speakPhrases(
   engine.setSpokenEnglish(useSpokenVoice);
   engine.setCavityWeights?.(applyWordTuning ? g2p.cavityBytes : null);
   engine.setCavityEmotion?.(applyWordTuning && o.emotion ? EMO_IDS[o.emotion] : 0);
-  engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
   if (preset) baseProfile = o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile;
@@ -285,8 +323,15 @@ export function speakPhrases(
   if (activeProfile) {
     if (o.profilePatch || (o.emotion && o.emotion !== "neutral")) engine.clearVoiceProfile?.();
     engine.setVoiceProfile?.(activeProfile);
+    if (o.tuning) {
+      engine.setSpeechTuning?.(o.tuning);
+    } else {
+      const overrides = userTuningOverrides(st.tuning, st.modifiedTuning);
+      if (overrides) engine.setSpeechTuning?.(overrides);
+    }
   } else {
     engine.clearVoiceProfile?.();
+    engine.setSpeechTuning?.(o.tuning ?? st.tuning);
   }
   const readingDefaults = applyWordTuning
     ? { f0Decl: 0.20932, vowelDurScale: 0.99, breathDyn: 0.05598, breathSpan: 1.09243 }

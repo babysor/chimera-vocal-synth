@@ -7,7 +7,7 @@ import { defaultF0, speakingF0, PRESETS, sameBody, type BodyMix } from "./body.t
 import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
-import { stopSpeaking, useSpeech } from "./speech.ts";
+import { stopSpeaking, useSpeech, userTuningOverrides } from "./speech.ts";
 import { morphedPresetF0, voicePresetById } from "./voicePresets.ts";
 import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";
 
@@ -144,10 +144,14 @@ function sendState(s: State) {
   engine.setSource(s.source);
   engine.setArtic(s.artic, s.tipFree);
   if (s.mode === "speak") {
-    const pid = useSpeech.getState().voicePresetId;
-    if (pid !== "default") {
-      const pr = voicePresetById(pid);
-      if (pr) engine.setVoiceProfile?.(pr.profile);
+    const sp = useSpeech.getState();
+    engine.setSpokenEnglish(sp.spokenProfile);
+    const pr = sp.voicePresetId !== "default" ? voicePresetById(sp.voicePresetId) : undefined;
+    if (pr) {
+      engine.setVoiceProfile?.(pr.profile);
+      engine.setSpeechTuning?.(userTuningOverrides(sp.tuning, sp.modifiedTuning));
+    } else {
+      engine.setSpeechTuning?.(sp.tuning);
     }
   }
   if (s.mode === "bestiary") engine.setCreature(s.creature, s.cparams[s.creature]);
@@ -372,9 +376,12 @@ export const useStore = create<State>((set, get) => ({
     engine.setBody(b);
     // Rebuild keeps the active voice preset morphed across the Male/Female/Child triangle.
     if (speak && sp) {
+      engine.setSpokenEnglish(sp.spokenProfile);
       if (preset) {
-        engine.setSpokenEnglish(sp.spokenProfile);
         engine.setVoiceProfile?.(preset.profile);
+        engine.setSpeechTuning?.(userTuningOverrides(sp.tuning, sp.modifiedTuning));
+      } else {
+        engine.setSpeechTuning?.(sp.tuning);
       }
       engine.setSource({ f0 });
     }
