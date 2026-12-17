@@ -11,7 +11,8 @@ compares the training sentences' word error rate: BETTER if it fell by at least 
 WORSE if it rose by more than SLACK, and NO CLEAR CHANGE between. The held-out sentences are
 reported but never decide.
 
-Set up once with tools/asr/setup.sh (a Python env and the model in ~/.cache/chimera-asr).
+Set up once with tools/asr/setup.sh (a Python env in ~/.cache/chimera-asr). Model weights
+come from the Hugging Face hub cache, ~/.cache/huggingface/hub.
 The sentences are in sentences.tsv (kind, text, set): Harvard sentences (IEEE 1969) and
 semantically unpredictable ones, which Whisper can't guess from context. "train" sentences are
 the ones a tuning loop may listen to; "held" ones (Harvard list 2, and unpredictable sentences
@@ -33,7 +34,6 @@ from faster_whisper import WhisperModel
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-CACHE = os.path.expanduser("~/.cache/chimera-asr/models")
 BODIES = ("male", "female")
 # word error rate (points) a change may add before it counts as a speech regression
 SLACK = 3.0
@@ -94,7 +94,7 @@ def main():
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         list(pool.map(render, jobs))
 
-    kwargs = {"device": device, "compute_type": compute, "download_root": CACHE}
+    kwargs = {"device": device, "compute_type": compute}
     if device == "cpu":
         kwargs["cpu_threads"] = os.cpu_count()
     model = WhisperModel(args.model, **kwargs)

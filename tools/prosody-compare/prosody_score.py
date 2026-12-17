@@ -518,7 +518,7 @@ def load16k(path):
     x = x.reshape(-1, ch).mean(axis=1)
     n = int(round(len(x)*16000/rate))
     return (np.fft.irfft(np.fft.rfft(x)[:n//2+1], n)*(n/len(x))).astype(np.float32)
-m = WhisperModel('medium.en', device='cuda', compute_type='float16', download_root=os.path.expanduser('~/.cache/chimera-asr/models'))
+m = WhisperModel('medium.en', device='cuda', compute_type='float16')
 jobs = {json.dumps([(f"{s}:{t}-{b}", stem + ".wav") for s, t, _, _, b, stem in all_meta])}
 out = {{}}
 for key, wav in jobs:

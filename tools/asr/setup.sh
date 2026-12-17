@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup for the ASR judges, in ~/.cache/chimera-asr:
-# - tools/asr/speech_wer.py: faster-whisper in .venv (the small.en model, ~0.5 GB, downloads on
-#   first use). The hill-climb judges with it, so nothing else is installed there.
+# - tools/asr/speech_wer.py: faster-whisper in .venv. Weights download into the shared
+#   Hugging Face hub cache (~/.cache/huggingface/hub), not a private directory.
 # - tools/asr/scramble.py: its own pinned env in scramble/.venv: SenseVoice-Small through
 #   sherpa-onnx, with pypinyin and zhconv to score Chinese. The model archive (1.05 GB; the int8
 #   model inside is 0.23 GB) is checked against its sha256 before it's unpacked.

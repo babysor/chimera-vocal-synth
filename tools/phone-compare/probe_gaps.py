@@ -33,7 +33,6 @@ DEFAULT_PROBES = os.path.join(HERE, "probes", "en_gaps.tsv")
 DEFAULT_BIN = os.path.join(REPO, "target", "release", "chimera")
 ASR_PYTHON = os.path.expanduser("~/.cache/chimera-asr/.venv/bin/python")
 SYS_PYTHON = "/usr/bin/python3"
-WHISPER_CACHE = os.path.expanduser("~/.cache/chimera-asr/models")
 META_MODEL_ID = "facebook/wav2vec2-lv-60-espeak-cv-ft"
 BODIES = ("male", "female")
 
@@ -92,7 +91,7 @@ def run_worker_hubert_whisper(out_dir, skip_hubert, skip_whisper, whisper_model,
 
         device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
         compute = "float16" if device == "cuda" else "int8"
-        kwargs = {"device": device, "compute_type": compute, "download_root": WHISPER_CACHE}
+        kwargs = {"device": device, "compute_type": compute}
         if device == "cpu":
             kwargs["cpu_threads"] = os.cpu_count()
         model = WhisperModel(whisper_model, **kwargs)
