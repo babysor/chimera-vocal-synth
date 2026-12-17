@@ -903,11 +903,17 @@ impl CausalWolaCavity {
 
     pub fn latency_samples(&self) -> usize {
         let base = self.win - 1 + self.lookahead_hops * self.hop;
-        if let Some(ref v5) = self.v5_state {
-            base + v5.latency_samples_48k()
-        } else {
-            base
+        if self.voice_cond_vec[0] > 0.0 {
+            if let Some(ref v5) = self.v5_state {
+                return base + v5.latency_samples_48k();
+            }
         }
+        base
+    }
+
+    /// True when the `CHCV0005` 48 kHz causal Vocos stage is actively running (not delegated to `CHCV0004`).
+    pub fn is_v5_active(&self) -> bool {
+        self.v5_state.is_some() && self.voice_cond_vec[0] > 0.0
     }
 
     pub fn reset(&mut self) {
@@ -983,17 +989,19 @@ impl CausalWolaCavity {
         if self.out_pos == self.win {
             self.out_pos = 0;
         }
-        if let Some(ref mut v5) = self.v5_state {
-            if let Some(ref w5) = self.weights.v5 {
-                let v4_lat_s = ((self.win.saturating_sub(1) + self.lookahead_hops * self.hop) as f64) / self.fs_out;
-                return v5.step_48k(
-                    w5,
-                    y,
-                    (t_sec - v4_lat_s).max(0.0),
-                    &self.voice_cond_vec,
-                    self.emo_id,
-                    &self.text_spans,
-                );
+        if self.voice_cond_vec[0] > 0.0 {
+            if let Some(ref mut v5) = self.v5_state {
+                if let Some(ref w5) = self.weights.v5 {
+                    let v4_lat_s = ((self.win.saturating_sub(1) + self.lookahead_hops * self.hop) as f64) / self.fs_out;
+                    return v5.step_48k(
+                        w5,
+                        y,
+                        (t_sec - v4_lat_s).max(0.0),
+                        &self.voice_cond_vec,
+                        self.emo_id,
+                        &self.text_spans,
+                    );
+                }
             }
         }
         y
@@ -2065,10 +2073,62 @@ mod tests {
 
         for &sr_alt in &[16_000.0, 24_000.0, 44_100.0, 96_000.0] {
             let mut ca = CausalWolaCavity::new(sr_alt, Arc::clone(&w), true, 180.0);
+            assert!(!ca.is_v5_active(), "non-48 kHz {sr_alt} Hz must delegate to CHCV0004");
             for i in 0..((sr_alt as usize) / 5) {
                 let y = ca.step(0.2 * sin(2.0 * PI * 180.0 * (i as f64) / sr_alt));
                 assert!(y.is_finite(), "CHCV0005 must stay finite at {sr_alt} Hz");
             }
         }
+
+        // Regression: emotion output gain preserves Happy > Neutral > Sad loudness without OOD collapse.
+        let rms_emo = |eid: u8| -> f64 {
+            let mut ce = CausalWolaCavity::new(sr, Arc::clone(&w), true, 220.0);
+            ce.set_emotion_id(eid);
+            let mut sum2 = 0.0;
+            for &x in &input {
+                let y = ce.step(x);
+                sum2 += y * y;
+            }
+            sqrt(sum2 / (input.len() as f64))
+        };
+        let r_neut = rms_emo(0);
+        let r_happy = rms_emo(1);
+        let r_sad = rms_emo(3);
+        let r_surp = rms_emo(4);
+        assert!(r_happy > r_neut * 1.25 && r_surp > r_happy && r_sad < r_neut * 0.85,
+            "CHCV0005 emotion loudness hierarchy broken: neut={r_neut} happy={r_happy} sad={r_sad} surp={r_surp}");
+
+        // Regression: CHCV0005 at 48 kHz switches spoken female to matched p9 glottis regardless
+        // of call order, while 16 kHz fallback / clearing restores Plan A Velvet Glottis.
+        use crate::anatomy::human::{BODY_FEMALE, BODY_MALE};
+        use crate::voice::human_voice::HumanVoice;
+        let mut vf_a = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+        vf_a.set_spoken_english(true);
+        assert!((vf_a.glottis.params.open_skew - 1.34).abs() < 1e-12);
+        assert!((vf_a.glottis.params.posterior_gap - 0.050).abs() < 1e-12);
+        vf_a.set_cavity_weights(Some(Arc::clone(&w)));
+        assert!((vf_a.glottis.params.open_skew - 1.50).abs() < 1e-12);
+        assert!((vf_a.glottis.params.posterior_gap - 0.025).abs() < 1e-12);
+        assert!((vf_a.glottis.params.zipper_wedge - 0.22).abs() < 1e-12);
+
+        let mut vf_b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+        vf_b.set_cavity_weights(Some(Arc::clone(&w)));
+        vf_b.set_spoken_english(true);
+        assert!((vf_b.glottis.params.open_skew - 1.50).abs() < 1e-12);
+        assert!((vf_b.glottis.params.posterior_gap - 0.025).abs() < 1e-12);
+        vf_b.set_cavity_weights(None);
+        assert!((vf_b.glottis.params.open_skew - 1.34).abs() < 1e-12);
+        assert!((vf_b.glottis.params.posterior_gap - 0.050).abs() < 1e-12);
+
+        let mut vf_16 = HumanVoice::new(16_000.0, BODY_FEMALE, 4);
+        vf_16.set_spoken_english(true);
+        vf_16.set_cavity_weights(Some(Arc::clone(&w)));
+        assert!((vf_16.glottis.params.open_skew - 1.34).abs() < 1e-12, "16 kHz CHCV0004 fallback keeps Velvet Glottis");
+
+        let mut vm = HumanVoice::new(48_000.0, BODY_MALE, 2);
+        vm.set_spoken_english(true);
+        vm.set_cavity_weights(Some(Arc::clone(&w)));
+        assert!((vm.glottis.params.open_skew - 1.50).abs() < 1e-12);
+        assert_eq!(vm.glottis.params.posterior_gap, 0.0);
     }
 }

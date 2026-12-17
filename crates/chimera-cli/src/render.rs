@@ -256,7 +256,7 @@ pub struct Spoken {
 }
 
 /// Calibrated English connected reading rate (UTMOS22 + UTMOST + Clean/Noise WER Pareto optimum).
-const READING_RATE: f64 = 1.055;
+const READING_RATE: f64 = 1.02;
 
 /// Fields of `CHIMERA_SPEECH_STYLE` that go to the plan; the rest (`VOICE_STYLE`) to the voice.
 /// Experiment 200's three levers are the airway, so `noiseScaleK`, `noLatTeeth`, `noLatConstr`

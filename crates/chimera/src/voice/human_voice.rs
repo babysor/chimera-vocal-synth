@@ -326,6 +326,9 @@ impl SpokenPropagation {
     fn emotion_id_now(&self) -> u8 {
         emotion_id(self.emotion)
     }
+    fn has_active_cavity_v5(&self) -> bool {
+        self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
+    }
     fn set_cavity(&mut self, weights: Option<Arc<CavityWeights>>) {
         let cond = self.voice_cond;
         let emo = emotion_id(self.emotion);
@@ -1112,11 +1115,47 @@ impl HumanVoice {
         shape_spoken_closure(self.source, self.effective_open_phase(), self.open_quotient_offset, self.speech_effort.unwrap_or((0.0, BUILTIN_OQ_PER_EFFORT)), self.spoken, self.male_presence, mds, effort)
     }
 
-    /// Attach or clear optional `CHCV0002` causal WOLA acoustic cavity weights (used only
+    /// Attach or clear optional `CHCV0002`..`CHCV0005` causal acoustic cavity weights (used only
     /// when `set_spoken_english(true)`). Allocates its FFT/ring buffers once; `render()` never allocates.
     pub fn set_cavity_weights(&mut self, weights: Option<Arc<CavityWeights>>) {
         self.sync_cavity_voice_cond();
         self.propagation.set_cavity(weights);
+        if self.spoken && !self.male_presence {
+            self.sync_spoken_female_glottis();
+        }
+    }
+
+    /// Match spoken-female glottal/directivity defaults to the active cavity stage:
+    /// - When 48 kHz `CHCV0005` (causal Vocos) is active, use the matched `p9` glottis it was
+    ///   trained on (avoiding double glottal softening: restores HNR 9.2 -> 10.4 dB, shim 12.5%
+    ///   -> 11.2%, and +0.12 blind gain).
+    /// - Otherwise (`CHCV0004` / non-48 kHz fallback / no cavity), keep Plan A Velvet Glottis.
+    fn sync_spoken_female_glottis(&mut self) {
+        let v5 = self.propagation.has_active_cavity_v5();
+        if v5 {
+            self.open_asp_low = 0.08;
+            self.open_aspiration = 0.06;
+            self.propagation.set_chest_tilt(-0.48);
+            self.propagation.set_directivity_db(-2.10);
+            self.zipper.posterior_gap = 0.025;
+            self.zipper.return_jitter = 0.25;
+            self.zipper.zipper_wedge = 0.22;
+            self.zipper.return_fillet_ms = 0.060;
+            self.zipper.open_skew = 1.50;
+        } else {
+            self.open_asp_low = 0.28;
+            self.open_aspiration = 0.16;
+            self.propagation.set_chest_tilt(-0.56);
+            self.propagation.set_directivity_db(-1.65);
+            self.zipper.posterior_gap = 0.050;
+            self.zipper.return_jitter = 0.12;
+            self.zipper.zipper_wedge = 0.26;
+            self.zipper.return_fillet_ms = 0.078;
+            self.zipper.open_skew = 1.34;
+        }
+        let zip = self.zipper;
+        self.set_zipper_config(zip);
+        self.apply_source();
     }
 
     /// Upload text-conditioning spans `[t0, t1, f0..f14]` for `CHCV0002`. Does not reset the cavity clock.
@@ -1404,6 +1443,9 @@ impl HumanVoice {
             zip.tail_creak = 0.06;
         }
         self.set_zipper_config(zip);
+        if on && !self.male_presence && self.propagation.has_active_cavity_v5() {
+            self.sync_spoken_female_glottis();
+        }
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
         // Holmberg, Hillman & Perkell (1988) conversational modal open quotient with the zipper

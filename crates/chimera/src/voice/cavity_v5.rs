@@ -33,6 +33,9 @@ const KAISER_HALF: usize = 24;
 /// `CHCV0004` outputs ~`0.0403` RMS while `CausalMelV5` was trained on `0.0708` RMS (`p9`).
 const V5_IN_GAIN: f64 = 1.756;
 const V5_OUT_GAIN: f64 = 1.0 / V5_IN_GAIN;
+/// Restore natural emotional loudness contrast that neutral-normalized `CausalMelV5` levels out:
+/// `[Neutral, Happy, Angry, Sad, Surprise]` (`Neutral = 1.0` keeps neutral speech bit-identical).
+const V5_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.32, 1.24, 0.78, 1.40];
 
 #[inline(always)]
 fn gelu_tanh_f32(x: f32) -> f32 {
@@ -833,7 +836,8 @@ impl Chcv5State {
         }
         self.up_pos = (up_pos + 1) % KAISER_TAPS;
 
-        (y_lp + x_hi_del) * V5_OUT_GAIN
+        let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
+        (y_lp + x_hi_del) * (V5_OUT_GAIN * emo_gain)
     }
 
     fn step_24k(
@@ -892,11 +896,15 @@ impl Chcv5State {
             self.mel_in[m] = if val < w.mel_min { w.mel_min } else { val };
         }
 
-        // 3. Pack 27-ch conditioning (`voice[6] + emo[5] + span[16]`)
+        // 3. Pack 27-ch conditioning (`voice[6] + emo[5] + span[16]`).
+        // `CausalMelV5` was trained strictly on neutral-conditioned clips (`cond_27[6] = 1.0`);
+        // lighting up untrained emotion slots `cond_27[7..10]` hits OOD weights and crushes
+        // Happy/Surprise loudness by 6-7 dB. Keep `CausalMelV5` on its trained neutral slot
+        // while `HumanVoice` + `CHCV0004` carry the full physical emotional F0, effort, and timbre.
+        let _ = emo_id;
         self.cond_27.fill(0.0);
         self.cond_27[0..6].copy_from_slice(voice_cond);
-        let eid = (emo_id as usize).min(4);
-        self.cond_27[6 + eid] = 1.0;
+        self.cond_27[6] = 1.0;
         while self.span_cursor_24 < text_spans.len() && text_spans[self.span_cursor_24][1] <= t_frame {
             self.span_cursor_24 += 1;
         }
