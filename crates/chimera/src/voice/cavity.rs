@@ -17,6 +17,11 @@ use crate::analysis::fft::Fft;
 use crate::math::{PI, cos, exp, js_round, ln, log2, log10, pow, sin, sqrt, tanh, Rng};
 use std::sync::Arc;
 
+#[path = "cavity_v5.rs"]
+mod cavity_v5;
+pub use cavity_v5::CAVITY_MAGIC_V5;
+use cavity_v5::{Chcv5State, Chcv5Weights};
+
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
 pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
 pub const CAVITY_MAGIC_V4: &[u8; 8] = b"CHCV0004";
@@ -195,6 +200,8 @@ pub struct CavityWeights {
     /// `CHCV0004` dual head: `Linear(n_noise_bands + n_phase_bands, d)`. `None` for V2/V3 and for
     /// V4 blobs that declare no noise or phase bands.
     out_dual: Option<Linear>,
+    /// Optional `CHCV0005` causal streaming Vocos-24k post-stage (`None` for V2/V3/V4).
+    v5: Option<Box<Chcv5Weights>>,
     raw_bytes: Vec<u8>,
 }
 
@@ -260,10 +267,23 @@ impl<'a> Reader<'a> {
 }
 
 impl CavityWeights {
-    /// Parse a `CHCV0002`, `CHCV0003`, or `CHCV0004` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
+    /// Parse a `CHCV0002`, `CHCV0003`, `CHCV0004`, or `CHCV0005` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
+        if magic == CAVITY_MAGIC_V5 {
+            let v4_len = r.u32()? as usize;
+            let v4_slice = r.take(v4_len)?;
+            let v4 = Self::from_bytes(v4_slice)?;
+            if v4.v5.is_some() {
+                return Err("CHCV0005 cannot nest another CHCV0005".into());
+            }
+            let v5 = Chcv5Weights::parse_after_v4(&mut r)?;
+            let mut inner = (*v4).clone();
+            inner.v5 = Some(Box::new(v5));
+            inner.raw_bytes = bytes[..r.pos].to_vec();
+            return Ok(Arc::new(inner));
+        }
         let version = if magic == CAVITY_MAGIC {
             2u8
         } else if magic == CAVITY_MAGIC_V3 {
@@ -271,7 +291,7 @@ impl CavityWeights {
         } else if magic == CAVITY_MAGIC_V4 {
             4
         } else {
-            return Err("Invalid CHCV0002/CHCV0003/CHCV0004 header".into());
+            return Err("Invalid CHCV0002/CHCV0003/CHCV0004/CHCV0005 header".into());
         };
         let in_ch = r.u16()? as usize;
         let d = r.u16()? as usize;
@@ -345,6 +365,7 @@ impl CavityWeights {
             out_ln,
             out,
             out_dual,
+            v5: None,
             raw_bytes: bytes[..r.pos].to_vec(),
         }))
     }
@@ -394,6 +415,7 @@ impl CavityWeights {
             out_ln: zln(d),
             out: zlin(n_bands, d),
             out_dual: None,
+            v5: None,
             raw_bytes: Vec::new(),
         })
     }
@@ -445,6 +467,7 @@ impl CavityWeights {
             out_ln: zln(d),
             out: zlin(n_bands, d),
             out_dual: Some(out_dual),
+            v5: None,
             raw_bytes: Vec::new(),
         })
     }
@@ -552,6 +575,8 @@ pub struct CausalWolaCavity {
     phi_tmp: Vec<f64>,
     mag_buf: Vec<f64>,
     env_buf: Vec<f64>,
+    /// Optional `CHCV0005` streaming Vocos-24k state (active at 48 kHz when `weights.v5` is present).
+    v5_state: Option<Box<Chcv5State>>,
 }
 
 /// Band edges used by tilt / voicing summaries across `n_bands` log-spaced bands.
@@ -832,6 +857,11 @@ impl CausalWolaCavity {
             emo_id: 0,
             text_spans: Vec::new(),
             span_cursor: 0,
+            v5_state: if (fs_out - 48_000.0).abs() <= 1.0 {
+                weights.v5.as_ref().map(|w5| Box::new(Chcv5State::new(w5)))
+            } else {
+                None
+            },
             weights,
         }
     }
@@ -858,15 +888,26 @@ impl CausalWolaCavity {
         self.text_spans.clear();
         self.text_spans.extend_from_slice(spans);
         self.span_cursor = 0;
+        if let Some(ref mut v5) = self.v5_state {
+            v5.reset_span_cursor();
+        }
     }
 
     pub fn clear_text_spans(&mut self) {
         self.text_spans.clear();
         self.span_cursor = 0;
+        if let Some(ref mut v5) = self.v5_state {
+            v5.reset_span_cursor();
+        }
     }
 
     pub fn latency_samples(&self) -> usize {
-        self.win - 1 + self.lookahead_hops * self.hop
+        let base = self.win - 1 + self.lookahead_hops * self.hop;
+        if let Some(ref v5) = self.v5_state {
+            base + v5.latency_samples_48k()
+        } else {
+            base
+        }
     }
 
     pub fn reset(&mut self) {
@@ -897,6 +938,9 @@ impl CausalWolaCavity {
         self.dual_sm.fill(0.0);
         self.prev_phi.fill(0.0);
         self.rng = Rng::new(DUAL_RNG_SEED);
+        if let Some(ref mut v5) = self.v5_state {
+            v5.reset();
+        }
     }
 
     #[inline]
@@ -938,6 +982,19 @@ impl CausalWolaCavity {
         self.out_pos += 1;
         if self.out_pos == self.win {
             self.out_pos = 0;
+        }
+        if let Some(ref mut v5) = self.v5_state {
+            if let Some(ref w5) = self.weights.v5 {
+                let v4_lat_s = ((self.win.saturating_sub(1) + self.lookahead_hops * self.hop) as f64) / self.fs_out;
+                return v5.step_48k(
+                    w5,
+                    y,
+                    (t_sec - v4_lat_s).max(0.0),
+                    &self.voice_cond_vec,
+                    self.emo_id,
+                    &self.text_spans,
+                );
+            }
         }
         y
     }
@@ -1840,6 +1897,178 @@ mod tests {
                 }
             }
             assert!(finite, "CHCV0004 dual path must stay finite at {sr} Hz");
+        }
+    }
+
+    #[test]
+    fn chcv0005_roundtrip_streaming_block_invariance_reset_and_sample_rates() {
+        let mut v4_buf = Vec::new();
+        let d4 = 8usize;
+        let nb = 64usize;
+        let in_ch = 2 * nb + 4 + 6 + 5 + 16;
+        v4_buf.extend_from_slice(CAVITY_MAGIC_V4);
+        v4_buf.extend_from_slice(&(in_ch as u16).to_le_bytes());
+        v4_buf.extend_from_slice(&(d4 as u16).to_le_bytes());
+        v4_buf.extend_from_slice(&(nb as u16).to_le_bytes());
+        v4_buf.extend_from_slice(&1u16.to_le_bytes());
+        v4_buf.extend_from_slice(&24.0f32.to_le_bytes());
+        v4_buf.extend_from_slice(&0.005f32.to_le_bytes());
+        v4_buf.extend_from_slice(&5u16.to_le_bytes());
+        v4_buf.extend_from_slice(&65.0f32.to_le_bytes());
+        v4_buf.extend_from_slice(&18000.0f32.to_le_bytes());
+        v4_buf.extend_from_slice(&6u16.to_le_bytes());
+        v4_buf.extend_from_slice(&5u16.to_le_bytes());
+        v4_buf.extend_from_slice(&16u16.to_le_bytes());
+        v4_buf.extend_from_slice(&1u16.to_le_bytes());
+        v4_buf.extend_from_slice(&8.0f32.to_le_bytes());
+        v4_buf.extend_from_slice(&8u16.to_le_bytes());
+        v4_buf.extend_from_slice(&8u16.to_le_bytes());
+        v4_buf.extend_from_slice(&1u16.to_le_bytes());
+        let push_qlin = |b: &mut Vec<u8>, rows: usize, cols: usize, bias: f32| {
+            b.extend_from_slice(&(rows as u32).to_le_bytes());
+            b.extend_from_slice(&(cols as u32).to_le_bytes());
+            for _ in 0..rows {
+                b.extend_from_slice(&0.01f32.to_le_bytes());
+            }
+            for _ in 0..(rows * cols) {
+                b.push(0u8);
+            }
+            for _ in 0..rows {
+                b.extend_from_slice(&bias.to_le_bytes());
+            }
+        };
+        let push_ln = |b: &mut Vec<u8>, n: usize| {
+            for _ in 0..n {
+                b.extend_from_slice(&1.0f32.to_le_bytes());
+            }
+            for _ in 0..n {
+                b.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+        };
+        push_qlin(&mut v4_buf, d4, in_ch, 0.0);
+        for _ in 0..(d4 * 5 + d4) {
+            v4_buf.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        push_ln(&mut v4_buf, d4);
+        push_qlin(&mut v4_buf, 2 * d4, d4, 0.0);
+        push_qlin(&mut v4_buf, d4, d4, 0.0);
+        push_qlin(&mut v4_buf, 3 * d4, d4, 0.0);
+        push_qlin(&mut v4_buf, 3 * d4, d4, 0.0);
+        push_ln(&mut v4_buf, d4);
+        push_qlin(&mut v4_buf, nb, d4, 0.0);
+        push_qlin(&mut v4_buf, 16, d4, -30.0);
+
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_V5);
+        buf.extend_from_slice(&(v4_buf.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&v4_buf);
+        // 49-tap delta LP (1.0 at center tap 24)
+        buf.extend_from_slice(&49u16.to_le_bytes());
+        for i in 0..49 {
+            buf.extend_from_slice(&(if i == 24 { 1.0f32 } else { 0.0f32 }).to_le_bytes());
+        }
+        buf.extend_from_slice(&100u16.to_le_bytes());
+        buf.extend_from_slice(&513u16.to_le_bytes());
+        for m in 0..100 {
+            for k in 0..513 {
+                let v = if k == (m * 5).min(512) { 1.0f32 } else { 0.0f32 };
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        // Compact Stage 1 (d1=8, h1=16, 2 blocks: dil=1,ftap=0 and dil=1,ftap=1, la_s1=3)
+        let (d1, h1) = (8usize, 16usize);
+        buf.extend_from_slice(&(d1 as u16).to_le_bytes());
+        buf.extend_from_slice(&(h1 as u16).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&27u16.to_le_bytes());
+        buf.extend_from_slice(&3u16.to_le_bytes());
+        buf.extend_from_slice(&(-12.5f32).to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        for _ in 0..(12 * 5 + 12 + 2 * 12 * 5 + 2) {
+            buf.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        push_qlin(&mut buf, d1, 5 * 327, 0.0);
+        push_ln(&mut buf, d1);
+        push_qlin(&mut buf, 3 * d1, d1, 0.0);
+        push_qlin(&mut buf, 3 * d1, d1, 0.0);
+        push_qlin(&mut buf, 3 * d1, d1, 0.0);
+        push_qlin(&mut buf, 3 * d1, d1, 0.0);
+        for _ in 0..2 {
+            for _ in 0..(d1 * 7 + d1) {
+                buf.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            push_ln(&mut buf, d1);
+            push_qlin(&mut buf, h1, d1, 0.0);
+            push_qlin(&mut buf, d1, h1, 0.0);
+            for _ in 0..d1 {
+                buf.extend_from_slice(&0.1f32.to_le_bytes());
+            }
+        }
+        push_ln(&mut buf, d1);
+        push_qlin(&mut buf, 100, d1, 0.0);
+
+        // Compact Stage 2 (d2=8, h2=16, 2 blocks: ftap=0 and ftap=1, la_s2=1)
+        let (d2, h2) = (8usize, 16usize);
+        buf.extend_from_slice(&(d2 as u16).to_le_bytes());
+        buf.extend_from_slice(&(h2 as u16).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        push_qlin(&mut buf, d2, 7 * 100, 0.0);
+        push_ln(&mut buf, d2);
+        for _ in 0..2 {
+            for _ in 0..(d2 * 7 + d2) {
+                buf.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            push_ln(&mut buf, d2);
+            push_qlin(&mut buf, h2, d2, 0.0);
+            push_qlin(&mut buf, d2, h2, 0.0);
+            for _ in 0..d2 {
+                buf.extend_from_slice(&0.1f32.to_le_bytes());
+            }
+        }
+        push_ln(&mut buf, d2);
+        push_qlin(&mut buf, 1026, d2, -3.0);
+
+        let w = CavityWeights::from_bytes(&buf).expect("parse CHCV0005");
+        assert!(w.as_bytes().starts_with(CAVITY_MAGIC_V5));
+        assert!(w.v5.is_some());
+
+        let sr = 48_000.0;
+        let input: Vec<f64> = (0..12000).map(|i| 0.25 * sin(2.0 * PI * 220.0 * (i as f64) / sr)).collect();
+        let render = |chunk: usize| -> Vec<f64> {
+            let mut c = CausalWolaCavity::new(sr, Arc::clone(&w), true, 220.0);
+            let mut y = Vec::with_capacity(input.len());
+            for ch in input.chunks(chunk) {
+                for &x in ch {
+                    y.push(c.step(x));
+                }
+            }
+            y
+        };
+        let y1 = render(1);
+        let y37 = render(37);
+        let y256 = render(256);
+        assert_eq!(y1, y37, "CHCV0005 must be block-size invariant (1 vs 37)");
+        assert_eq!(y1, y256, "CHCV0005 must be block-size invariant (1 vs 256)");
+        assert!(y1.iter().all(|v| v.is_finite()), "CHCV0005 output must stay finite");
+
+        let mut c = CausalWolaCavity::new(sr, Arc::clone(&w), true, 220.0);
+        let first: Vec<f64> = input.iter().map(|&x| c.step(x)).collect();
+        c.reset();
+        let second: Vec<f64> = input.iter().map(|&x| c.step(x)).collect();
+        assert_eq!(first, second, "CHCV0005 reset must be bit-deterministic");
+
+        for &sr_alt in &[16_000.0, 24_000.0, 44_100.0, 96_000.0] {
+            let mut ca = CausalWolaCavity::new(sr_alt, Arc::clone(&w), true, 180.0);
+            for i in 0..((sr_alt as usize) / 5) {
+                let y = ca.step(0.2 * sin(2.0 * PI * 180.0 * (i as f64) / sr_alt));
+                assert!(y.is_finite(), "CHCV0005 must stay finite at {sr_alt} Hz");
+            }
         }
     }
 }
