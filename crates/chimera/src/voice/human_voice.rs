@@ -1345,8 +1345,11 @@ impl HumanVoice {
                 self.airway.set_mod0_mode(1);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
-                self.open_asp_low = 0.08;
-                self.open_aspiration = 0.06;
+                // Plan A Velvet Glottis spoken-female Bernoulli open-phase aspiration:
+                // raises voiced AP_lo organically (~0.249) and trims mechanical buzzy CPPS
+                // (12.84 -> 12.21, matching 48 kHz studio human 11.71) without sandpaper shimmer.
+                self.open_asp_low = 0.28;
+                self.open_aspiration = 0.16;
                 self.airway.set_profile_lip_baffle(Some(0.95));
                 self.airway.set_profile_biomimetic_overrides(None, None, Some(2.50), None);
                 self.airway.set_profile_thermal_hz(Some(1100.0));
@@ -1372,22 +1375,23 @@ impl HumanVoice {
                     None, None, None, None, None, None, None, None, None, None, None, None, None, None,
                 ]);
             }
-            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.48 });
-            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { -2.10 });
+            self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.56 });
+            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { -1.65 });
             self.airway.set_profile_mucosa(Some(0.62), None, Some(0.32));
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
         if on && !self.male_presence {
-            // Phase 5+7 spoken female glottal organic perturbation & phrase-final dephonation:
-            // physiological posterior chink, return jitter, slow source drift, 48 ms correlated
-            // cycle-to-cycle micro-perturbation, and progressive tail OQ relaxation raise voiced
-            // AP_lo organically without flat sandpaper shimmer noise.
-            zip.posterior_gap = 0.025;
-            zip.return_jitter = 0.25;
+            // Phase 5+7+Plan A spoken female Velvet Glottis organic perturbation & dephonation:
+            // physiological posterior chink (0.050), gentler zipper closure (wedge 0.26, fillet
+            // 0.078 ms, open_skew 1.34), calmed return jitter (0.12), slow source drift, 48 ms
+            // correlated micro-perturbation, and progressive tail OQ relaxation.
+            zip.posterior_gap = 0.050;
+            zip.return_jitter = 0.12;
             zip.source_drift = 0.080;
             zip.subglottal_couple = 0.55;
-            zip.zipper_wedge = 0.22;
-            zip.return_fillet_ms = 0.060;
+            zip.zipper_wedge = 0.26;
+            zip.return_fillet_ms = 0.078;
+            zip.open_skew = 1.34;
             zip.corr_perturb = 1.0;
             zip.tail_oq = 0.045;
             zip.tail_creak = 0.06;

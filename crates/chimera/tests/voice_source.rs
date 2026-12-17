@@ -496,20 +496,21 @@ fn spoken_3d_propagation_ct_high_f0_oq_and_female_duct_hold() {
     assert!(vf.airway.net.port_length(vf.airway.glottis_port) < base_len * 0.75, "female spoken glottal duct shortens anatomically");
     assert!(vf.airway.net.port_slit(vf.airway.glottis_port) < base_slit * 0.85, "female spoken glottal slit narrows anatomically");
     assert!((vf.glottis.params.high_f0_oq - 0.36).abs() < 1e-12);
-    assert!((vf.glottis.params.open_skew - 1.50).abs() < 1e-12);
+    assert!((vf.glottis.params.open_skew - 1.34).abs() < 1e-12);
     vf.set_spoken_english(false);
     assert!((vf.airway.net.port_length(vf.airway.glottis_port) - base_len).abs() < 1e-12);
     assert!((vf.airway.net.port_slit(vf.airway.glottis_port) - base_slit).abs() < 1e-12);
     assert_eq!(vf.glottis.params.high_f0_oq, 0.0);
     assert_eq!(vf.glottis.params.open_skew, 1.0);
 
-    // 2. Verify male glottal duct stays at male anatomical length/slit while spoken.
+    // 2. Verify male glottal duct and open_skew stay at male anatomical defaults while spoken.
     let mut vm = HumanVoice::new(48_000.0, BODY_MALE, 2);
     let m_len = vm.airway.net.port_length(vm.airway.glottis_port);
     let m_slit = vm.airway.net.port_slit(vm.airway.glottis_port);
     vm.set_spoken_english(true);
     assert!((vm.airway.net.port_length(vm.airway.glottis_port) - m_len).abs() < 1e-12);
     assert!((vm.airway.net.port_slit(vm.airway.glottis_port) - m_slit).abs() < 1e-12);
+    assert!((vm.glottis.params.open_skew - 1.50).abs() < 1e-12);
 
     // 3. Verify 3D propagation stage is finite and block-size independent on spoken English at 16 kHz & 48 kHz.
     for fs_out in [16_000.0, 48_000.0] {
