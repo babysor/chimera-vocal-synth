@@ -1378,7 +1378,8 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 }
                                 voice.schedule(&plan_ref.gestures);
                                 voice.set_src_spans(&plan_ref.src_spans);
-                                let total = js_round(fs_out * (plan_ref.end + cached.tail)) as usize;
+                                let cav_lat_s = voice.cavity_latency_samples() as f64 / fs_out;
+                                let total = js_round(fs_out * (plan_ref.end + cached.tail + cav_lat_s)) as usize;
                                 let mut buf = vec![0f32; total];
                                 render_blocks(&mut voice, &mut buf);
                                 let file = format!("{out_dir}/{stem}.wav");

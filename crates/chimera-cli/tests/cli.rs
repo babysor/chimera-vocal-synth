@@ -628,3 +628,74 @@ fn render_daemon_skips_english_cavity_for_non_english_and_supports_float_wav() {
     let bits = u16::from_le_bytes([fwav[34], fwav[35]]);
     assert_eq!((fmt_tag, bits), (3, 32), "expected 32-bit IEEE float WAV");
 }
+
+#[test]
+fn render_daemon_flushes_cavity_latency_at_48k() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let conformer = concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/data/prosody-en.chcf.gz");
+    let out_dir = tmp("daemon-cavity-latency-48k");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chimera"))
+        .args(["render", "daemon", "--jobs", "1", "--fs", "48000", "--conformer", conformer])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn chimera render daemon");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ready\":true"), "daemon ready: {line}");
+
+    let mut rpc = |payload: &serde_json::Value| -> serde_json::Value {
+        writeln!(stdin, "{payload}").unwrap();
+        stdin.flush().unwrap();
+        let mut resp = String::new();
+        reader.read_line(&mut resp).unwrap();
+        serde_json::from_str(&resp).unwrap_or_else(|e| panic!("bad json {resp:?}: {e}"))
+    };
+
+    let plan_resp = rpc(&serde_json::json!({
+        "cmd": "plan",
+        "plans": [{
+            "id": "en48",
+            "text": "The birch canoe slid on the smooth planks.",
+            "body": {"female": 1.0, "child": 0.0}
+        }]
+    }));
+    assert_eq!(plan_resp["ok"], true, "{plan_resp}");
+
+    for (stem, disable_cavity) in [("with_cav", false), ("no_cav", true)] {
+        let r = rpc(&serde_json::json!({
+            "cmd": "render",
+            "out_dir": out_dir,
+            "disable_cavity": disable_cavity,
+            "jobs": [{"stem": stem, "plan_id": "en48"}]
+        }));
+        assert_eq!(r["ok"], true, "{stem}: {r}");
+    }
+
+    let q = rpc(&serde_json::json!({"cmd": "quit"}));
+    assert_eq!(q["ok"], true, "{q}");
+    assert!(child.wait().unwrap().success());
+
+    let wav_samples = |name: &str| -> usize {
+        let b = std::fs::read(format!("{out_dir}/{name}.wav")).unwrap();
+        let data_bytes = u32::from_le_bytes([b[40], b[41], b[42], b[43]]) as usize;
+        data_bytes / 2
+    };
+    let n_with = wav_samples("with_cav");
+    let n_no = wav_samples("no_cav");
+    // CHCV0007 lookahead at 48 kHz (S1 + S2 + Kaiser FIR) adds > 15,000 samples (~312+ ms)
+    // that must be flushed by `render daemon` just like `render text`, never truncating final words.
+    assert!(
+        n_with >= n_no + 15_000,
+        "daemon must flush CHCV0007 cavity latency: with_cav={n_with}, no_cav={n_no}"
+    );
+}
