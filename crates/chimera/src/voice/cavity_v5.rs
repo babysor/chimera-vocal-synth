@@ -22,6 +22,7 @@ use crate::analysis::fft::Fft;
 use crate::math::{PI, cos, exp, js_round, ln, sin, sqrt};
 
 pub const CAVITY_MAGIC_V5: &[u8; 8] = b"CHCV0005";
+pub const CAVITY_MAGIC_V6: &[u8; 8] = b"CHCV0006";
 
 const N_FFT_24: usize = 1024;
 const OUT24_RING: usize = 2048;
@@ -36,6 +37,14 @@ const KAISER_HALF: usize = 24;
 /// while keeping female bit-identical to the calibrated `1.756` operating point.
 const V5_IN_GAIN_FEMALE: f64 = 1.756;
 const V5_IN_GAIN_MALE: f64 = 1.371;
+/// Single-stage `CHCV0006` (`raw FDTD -> DirectCausalMelV6 -> CausalVocosS2_V8`, bypassing
+/// `CHCV0004` at 48 kHz): raw FDTD RMS is ~`0.0403` female / ~`0.0540` male -> `0.0708` target,
+/// and calibrated `12–24 kHz` air gains match `CHCV0004`'s studio air balance (female crispness,
+/// male HF hiss taming).
+const V6_IN_GAIN_FEMALE: f64 = 1.756;
+const V6_IN_GAIN_MALE: f64 = 1.311;
+const V6_AIR_GAIN_FEMALE: f64 = 1.35;
+const V6_AIR_GAIN_MALE: f64 = 0.52;
 /// Restore natural emotional loudness contrast that neutral-normalized `CausalMelV5` levels out:
 /// `[Neutral, Happy, Angry, Sad, Surprise]` (`Neutral = 1.0` keeps neutral speech bit-identical).
 const V5_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.32, 1.24, 0.78, 1.40];
@@ -330,6 +339,9 @@ struct ConvNeXtBlockWeights {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Chcv5Weights {
+    /// True for `CHCV0006`: bypasses embedded `CHCV0004` WOLA at 48 kHz (`raw FDTD -> S1 -> S2`),
+    /// keeping embedded `CHCV0004` strictly as the non-48 kHz (`16..96 kHz`) fallback.
+    pub(crate) direct_48k: bool,
     pub(crate) kaiser_lp: [f32; KAISER_TAPS],
     mel_fb: Vec<f32>, // [100 * 513]
     mel_ranges: [(usize, usize); N_MELS],
@@ -364,7 +376,7 @@ pub(crate) struct Chcv5Weights {
 }
 
 impl Chcv5Weights {
-    pub(crate) fn parse_after_v4(r: &mut Reader<'_>) -> Result<Self, String> {
+    pub(crate) fn parse_after_v4(r: &mut Reader<'_>, direct_48k: bool) -> Result<Self, String> {
         let k_len = r.u16()? as usize;
         if k_len != KAISER_TAPS {
             return Err(format!("CHCV0005 unsupported kaiser_len={k_len} (want {KAISER_TAPS})"));
@@ -491,6 +503,7 @@ impl Chcv5Weights {
         let s2_head = QLinearI8::parse(r, N_BINS_24 * 2, d2)?;
 
         Ok(Self {
+            direct_48k,
             kaiser_lp,
             mel_fb,
             mel_ranges,
@@ -794,7 +807,14 @@ impl Chcv5State {
         emo_id: u8,
         text_spans: &[[f64; 17]],
     ) -> f64 {
-        let in_gain = if voice_cond[0] > 0.0 { V5_IN_GAIN_FEMALE } else { V5_IN_GAIN_MALE };
+        let is_fem = voice_cond[0] > 0.0;
+        let (in_gain, air_gain) = if w.direct_48k {
+            if is_fem { (V6_IN_GAIN_FEMALE, V6_AIR_GAIN_FEMALE) } else { (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE) }
+        } else if is_fem {
+            (V5_IN_GAIN_FEMALE, 1.0)
+        } else {
+            (V5_IN_GAIN_MALE, 1.0)
+        };
         let x_in = y_v4 * in_gain;
 
         // 1. 49-tap Kaiser halfband lowpass + exact complementary highpass
@@ -846,7 +866,7 @@ impl Chcv5State {
         self.up_pos = (up_pos + 1) % KAISER_TAPS;
 
         let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
-        (y_lp + x_hi_del) * (emo_gain / in_gain)
+        (y_lp + x_hi_del * air_gain) * (emo_gain / in_gain)
     }
 
     fn step_24k(

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 #[path = "cavity_v5.rs"]
 mod cavity_v5;
-pub use cavity_v5::CAVITY_MAGIC_V5;
+pub use cavity_v5::{CAVITY_MAGIC_V5, CAVITY_MAGIC_V6};
 use cavity_v5::{Chcv5State, Chcv5Weights};
 
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
@@ -267,18 +267,19 @@ impl<'a> Reader<'a> {
 }
 
 impl CavityWeights {
-    /// Parse a `CHCV0002`, `CHCV0003`, `CHCV0004`, or `CHCV0005` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
+    /// Parse a `CHCV0002`..`CHCV0006` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
-        if magic == CAVITY_MAGIC_V5 {
+        if magic == CAVITY_MAGIC_V5 || magic == CAVITY_MAGIC_V6 {
+            let direct_48k = magic == CAVITY_MAGIC_V6;
             let v4_len = r.u32()? as usize;
             let v4_slice = r.take(v4_len)?;
             let v4 = Self::from_bytes(v4_slice)?;
             if v4.v5.is_some() {
-                return Err("CHCV0005 cannot nest another CHCV0005".into());
+                return Err("CHCV0005/CHCV0006 cannot nest another CHCV0005/CHCV0006".into());
             }
-            let v5 = Chcv5Weights::parse_after_v4(&mut r)?;
+            let v5 = Chcv5Weights::parse_after_v4(&mut r, direct_48k)?;
             let mut inner = (*v4).clone();
             inner.v5 = Some(Box::new(v5));
             inner.raw_bytes = bytes[..r.pos].to_vec();
@@ -291,7 +292,7 @@ impl CavityWeights {
         } else if magic == CAVITY_MAGIC_V4 {
             4
         } else {
-            return Err("Invalid CHCV0002/CHCV0003/CHCV0004/CHCV0005 header".into());
+            return Err("Invalid CHCV0002..CHCV0006 header".into());
         };
         let in_ch = r.u16()? as usize;
         let d = r.u16()? as usize;
@@ -904,15 +905,23 @@ impl CausalWolaCavity {
     pub fn latency_samples(&self) -> usize {
         let base = self.win - 1 + self.lookahead_hops * self.hop;
         if let Some(ref v5) = self.v5_state {
+            if self.weights.v5.as_ref().is_some_and(|w5| w5.direct_48k) {
+                return v5.latency_samples_48k();
+            }
             base + v5.latency_samples_48k()
         } else {
             base
         }
     }
 
-    /// True when the `CHCV0005` 48 kHz causal Vocos stage is actively running (not delegated to `CHCV0004`).
+    /// True when the `CHCV0005`/`CHCV0006` 48 kHz causal Vocos stage is actively running (not delegated to `CHCV0004`).
     pub fn is_v5_active(&self) -> bool {
         self.v5_state.is_some()
+    }
+
+    /// True when single-stage `CHCV0006` is bypassing the embedded `CHCV0004` WOLA at 48 kHz.
+    pub fn is_direct_48k(&self) -> bool {
+        self.v5_state.is_some() && self.weights.v5.as_ref().is_some_and(|w5| w5.direct_48k)
     }
 
     pub fn reset(&mut self) {
@@ -959,6 +968,23 @@ impl CausalWolaCavity {
     /// are loaded late or `spoken_english` is toggled during a long session.
     #[inline]
     pub fn step_at(&mut self, x: f64, t_sec: f64) -> f64 {
+        // Single-stage `CHCV0006` at 48 kHz bypasses embedded `CHCV0004` WOLA completely,
+        // feeding raw FDTD audio straight into DirectCausalMelV6 -> CausalVocosS2_V8.
+        if let Some(ref mut v5) = self.v5_state {
+            if let Some(ref w5) = self.weights.v5 {
+                if w5.direct_48k {
+                    self.sample_count += 1;
+                    return v5.step_48k(
+                        w5,
+                        x,
+                        t_sec,
+                        &self.voice_cond_vec,
+                        self.emo_id,
+                        &self.text_spans,
+                    );
+                }
+            }
+        }
         // Write current sample into causal input ring
         let write_idx = self.in_pos;
         self.in_ring[write_idx] = x;
@@ -1905,8 +1931,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn chcv0005_roundtrip_streaming_block_invariance_reset_and_sample_rates() {
+    fn build_tiny_chcv0005_blob() -> Vec<u8> {
         let mut v4_buf = Vec::new();
         let d4 = 8usize;
         let nb = 64usize;
@@ -2038,7 +2063,12 @@ mod tests {
         }
         push_ln(&mut buf, d2);
         push_qlin(&mut buf, 1026, d2, -3.0);
+        buf
+    }
 
+    #[test]
+    fn chcv0005_roundtrip_streaming_block_invariance_reset_and_sample_rates() {
+        let buf = build_tiny_chcv0005_blob();
         let w = CavityWeights::from_bytes(&buf).expect("parse CHCV0005");
         assert!(w.as_bytes().starts_with(CAVITY_MAGIC_V5));
         assert!(w.v5.is_some());
@@ -2127,5 +2157,65 @@ mod tests {
         vm.set_cavity_weights(Some(Arc::clone(&w)));
         assert!((vm.glottis.params.open_skew - 1.50).abs() < 1e-12);
         assert_eq!(vm.glottis.params.posterior_gap, 0.0);
+    }
+
+    #[test]
+    fn chcv0006_single_stage_direct_48k_and_fallback_work() {
+        let mut blob_v6 = build_tiny_chcv0005_blob();
+        blob_v6[0..8].copy_from_slice(CAVITY_MAGIC_V6);
+        // Set a 3-tap halfband LP `[0.25, 0.5, 0.25]` at taps 23..25 so the 14.5 kHz air path is nonzero.
+        let v4_len = u32::from_le_bytes(blob_v6[8..12].try_into().unwrap()) as usize;
+        let lp_off = 12 + v4_len + 2;
+        blob_v6[lp_off + 23 * 4..lp_off + 24 * 4].copy_from_slice(&0.25f32.to_le_bytes());
+        blob_v6[lp_off + 24 * 4..lp_off + 25 * 4].copy_from_slice(&0.50f32.to_le_bytes());
+        blob_v6[lp_off + 25 * 4..lp_off + 26 * 4].copy_from_slice(&0.25f32.to_le_bytes());
+        let w5 = CavityWeights::from_bytes(&build_tiny_chcv0005_blob()).expect("parse CHCV0005");
+        let w6 = CavityWeights::from_bytes(&blob_v6).expect("parse CHCV0006");
+
+        let sr = 48_000.0;
+        let c5 = CausalWolaCavity::new(sr, Arc::clone(&w5), true, 180.0);
+        let mut c6 = CausalWolaCavity::new(sr, Arc::clone(&w6), true, 180.0);
+        assert!(c5.is_v5_active() && !c5.is_direct_48k());
+        assert!(c6.is_v5_active() && c6.is_direct_48k());
+        assert!(
+            c6.latency_samples() < c5.latency_samples(),
+            "CHCV0006 bypass must drop embedded CHCV0004 WOLA latency: v6={} v5={}",
+            c6.latency_samples(),
+            c5.latency_samples()
+        );
+
+        let n = 16_000usize;
+        let input: Vec<f64> = (0..n)
+            .map(|i| 0.25 * sin(2.0 * PI * 180.0 * (i as f64) / sr) + 0.04 * sin(2.0 * PI * 14_500.0 * (i as f64) / sr))
+            .collect();
+        let mut out_a = Vec::with_capacity(n);
+        for &x in &input {
+            let y = c6.step(x);
+            assert!(y.is_finite(), "CHCV0006 output must be finite");
+            out_a.push(y);
+        }
+        let max_abs = out_a[c6.latency_samples()..].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        assert!(max_abs > 1e-6, "CHCV0006 must emit audio (max_abs={max_abs}, lat={})", c6.latency_samples());
+        assert!(c6.in_ring.iter().all(|&v| v == 0.0), "CHCV0006 at 48 kHz must bypass embedded CHCV0004 WOLA");
+
+        // Block-size & reset determinism
+        c6.reset();
+        let mut out_b = Vec::with_capacity(n);
+        for chunk in input.chunks(128) {
+            for &x in chunk {
+                out_b.push(c6.step(x));
+            }
+        }
+        assert_eq!(out_a, out_b, "CHCV0006 reset + chunked rendering must be bit-identical");
+
+        // Non-48 kHz sample rates delegate cleanly to embedded CHCV0004
+        for &sr_alt in &[16_000.0, 24_000.0, 44_100.0, 96_000.0] {
+            let mut ca = CausalWolaCavity::new(sr_alt, Arc::clone(&w6), false, 115.0);
+            assert!(!ca.is_v5_active() && !ca.is_direct_48k(), "non-48 kHz {sr_alt} must delegate to CHCV0004");
+            for i in 0..((sr_alt as usize) / 5) {
+                let y = ca.step(0.2 * sin(2.0 * PI * 115.0 * (i as f64) / sr_alt));
+                assert!(y.is_finite(), "CHCV0006 fallback must stay finite at {sr_alt} Hz");
+            }
+        }
     }
 }

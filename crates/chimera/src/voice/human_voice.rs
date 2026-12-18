@@ -1827,7 +1827,7 @@ impl HumanVoice {
         let default_epi = self.epilarynx_rest;
         let cav_f0 = p.f0_hz.unwrap_or_else(|| self.cavity_f0_hz());
         self.propagation.set_cavity_voice_cond_full(CavityVoiceCond {
-            is_female: !self.male_presence,
+            is_female: !self.male_presence && cav_f0 >= 155.0,
             f0_hz: cav_f0,
             pharynx_scale: p.pharynx_scale.unwrap_or(1.0),
             oral_scale: p.oral_scale.unwrap_or(1.0),

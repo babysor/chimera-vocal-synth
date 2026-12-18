@@ -411,6 +411,7 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V3)
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V4)
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V5)
+            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V6)
     );
 
     // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
