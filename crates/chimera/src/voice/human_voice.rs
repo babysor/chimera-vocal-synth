@@ -329,6 +329,9 @@ impl SpokenPropagation {
     fn has_active_cavity_v5(&self) -> bool {
         self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
     }
+    fn cavity_latency_samples(&self) -> usize {
+        self.cavity.as_ref().map_or(0, |c| c.latency_samples())
+    }
     fn set_cavity(&mut self, weights: Option<Arc<CavityWeights>>) {
         let cond = self.voice_cond;
         let emo = emotion_id(self.emotion);
@@ -1123,6 +1126,11 @@ impl HumanVoice {
         if self.spoken && !self.male_presence {
             self.sync_spoken_female_glottis();
         }
+    }
+
+    /// Algorithmic streaming latency of the active acoustic cavity in output samples (0 when inactive).
+    pub fn cavity_latency_samples(&self) -> usize {
+        if self.spoken { self.propagation.cavity_latency_samples() } else { 0 }
     }
 
     /// Match spoken-female glottal/directivity defaults to the active cavity stage:

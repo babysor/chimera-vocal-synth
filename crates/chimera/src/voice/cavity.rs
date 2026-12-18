@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 #[path = "cavity_v5.rs"]
 mod cavity_v5;
-pub use cavity_v5::{CAVITY_MAGIC_V5, CAVITY_MAGIC_V6};
+pub use cavity_v5::{CAVITY_MAGIC_V5, CAVITY_MAGIC_V6, CAVITY_MAGIC_V7};
 use cavity_v5::{Chcv5State, Chcv5Weights};
 
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
@@ -271,15 +271,16 @@ impl CavityWeights {
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
-        if magic == CAVITY_MAGIC_V5 || magic == CAVITY_MAGIC_V6 {
-            let direct_48k = magic == CAVITY_MAGIC_V6;
+        if magic == CAVITY_MAGIC_V5 || magic == CAVITY_MAGIC_V6 || magic == CAVITY_MAGIC_V7 {
+            let direct_48k = magic == CAVITY_MAGIC_V6 || magic == CAVITY_MAGIC_V7;
+            let is_v7 = magic == CAVITY_MAGIC_V7;
             let v4_len = r.u32()? as usize;
             let v4_slice = r.take(v4_len)?;
             let v4 = Self::from_bytes(v4_slice)?;
             if v4.v5.is_some() {
-                return Err("CHCV0005/CHCV0006 cannot nest another CHCV0005/CHCV0006".into());
+                return Err("CHCV0005..CHCV0007 cannot nest another CHCV0005..CHCV0007".into());
             }
-            let v5 = Chcv5Weights::parse_after_v4(&mut r, direct_48k)?;
+            let v5 = Chcv5Weights::parse_after_v4(&mut r, direct_48k, is_v7)?;
             let mut inner = (*v4).clone();
             inner.v5 = Some(Box::new(v5));
             inner.raw_bytes = bytes[..r.pos].to_vec();
@@ -2217,5 +2218,104 @@ mod tests {
                 assert!(y.is_finite(), "CHCV0006 fallback must stay finite at {sr_alt} Hz");
             }
         }
+    }
+
+    #[test]
+    fn chcv0007_symmetric_ft3_and_dct_sharp_roundtrip_and_determinism() {
+        // Transform tiny CHCV0005 blob into CHCV0007 (magic, ft_embed=3, ft_block=3, la_s2=6, DCT/dt trailer).
+        let base = build_tiny_chcv0005_blob();
+        // Locate S2 header: tiny V5 has 1 S2 block with ftaps2=[1], la_s2=1 -> scan from end of S1.
+        // Instead parse tiny V5 layout cleanly:
+        let mut r = Reader { buf: &base, pos: 8 };
+        let v4_len = r.u32().unwrap() as usize;
+        r.pos += v4_len;
+        let _k = r.u16().unwrap();
+        r.pos += 49 * 4;
+        let _nm = r.u16().unwrap();
+        let _nb = r.u16().unwrap();
+        r.pos += 100 * 513 * 4;
+        let d1 = r.u16().unwrap() as usize;
+        let h1 = r.u16().unwrap() as usize;
+        let n_b1 = r.u16().unwrap() as usize;
+        let n_cond = r.u16().unwrap() as usize;
+        let _la1 = r.u16().unwrap();
+        let _mmin = r.f32().unwrap();
+        r.pos += (n_b1 * 2) * 2;
+        r.pos += (12 * 5 + 12 + 2 * 12 * 5 + 2) * 4;
+        let skip_ql = |r: &mut Reader<'_>| {
+            let rows = r.u32().unwrap() as usize;
+            let cols = r.u32().unwrap() as usize;
+            r.pos += rows * 4 + rows * cols + rows * 4;
+        };
+        skip_ql(&mut r); // s1_in_conv
+        r.pos += d1 * 8; // s1_in_ln
+        for _ in 0..4 {
+            skip_ql(&mut r); // gru0/1 ih/hh
+        }
+        for _ in 0..n_b1 {
+            r.pos += (d1 * 7 + d1) * 4 + d1 * 8;
+            skip_ql(&mut r);
+            skip_ql(&mut r);
+            r.pos += d1 * 4;
+        }
+        r.pos += d1 * 8; // s1_out_ln
+        skip_ql(&mut r); // s1_out_proj
+        let s2_off = r.pos;
+        let d2 = r.u16().unwrap();
+        let h2 = r.u16().unwrap();
+        let n_b2 = r.u16().unwrap();
+        let _old_la2 = r.u16().unwrap();
+        r.pos += (n_b2 as usize) * 2;
+        let s2_weights_off = r.pos;
+        let _ = (h1, n_cond);
+
+        let mut blob_v7 = Vec::with_capacity(base.len() + 14);
+        blob_v7.extend_from_slice(CAVITY_MAGIC_V7);
+        blob_v7.extend_from_slice(&base[8..s2_off]);
+        // Set a 3-tap halfband LP `[0.25, 0.5, 0.25]` at taps 23..25 so the 14.5 kHz air path is nonzero.
+        let lp_off = 12 + v4_len + 2;
+        blob_v7[lp_off + 23 * 4..lp_off + 24 * 4].copy_from_slice(&0.25f32.to_le_bytes());
+        blob_v7[lp_off + 24 * 4..lp_off + 25 * 4].copy_from_slice(&0.50f32.to_le_bytes());
+        blob_v7[lp_off + 25 * 4..lp_off + 26 * 4].copy_from_slice(&0.25f32.to_le_bytes());
+        let ft_embed: u16 = 3;
+        let ft_blk: u16 = 3;
+        let la_s2: u16 = ft_embed + n_b2 * ft_blk;
+        blob_v7.extend_from_slice(&d2.to_le_bytes());
+        blob_v7.extend_from_slice(&h2.to_le_bytes());
+        blob_v7.extend_from_slice(&n_b2.to_le_bytes());
+        blob_v7.extend_from_slice(&la_s2.to_le_bytes());
+        blob_v7.extend_from_slice(&ft_embed.to_le_bytes());
+        for _ in 0..n_b2 {
+            blob_v7.extend_from_slice(&ft_blk.to_le_bytes());
+        }
+        blob_v7.extend_from_slice(&base[s2_weights_off..]);
+        blob_v7.extend_from_slice(&1.14f32.to_le_bytes());
+        blob_v7.extend_from_slice(&1.20f32.to_le_bytes());
+        blob_v7.extend_from_slice(&0.08f32.to_le_bytes());
+
+        let w7 = CavityWeights::from_bytes(&blob_v7).expect("parse CHCV0007");
+        let sr = 48_000.0;
+        let mut c7 = CausalWolaCavity::new(sr, Arc::clone(&w7), true, 190.0);
+        assert!(c7.is_v5_active() && c7.is_direct_48k());
+        let n = 24_000usize;
+        let input: Vec<f64> = (0..n)
+            .map(|i| 0.25 * sin(2.0 * PI * 190.0 * (i as f64) / sr) + 0.04 * sin(2.0 * PI * 14_500.0 * (i as f64) / sr))
+            .collect();
+        let mut out_a = Vec::with_capacity(n);
+        for &x in &input {
+            let y = c7.step(x);
+            assert!(y.is_finite(), "CHCV0007 output must be finite");
+            out_a.push(y);
+        }
+        let max_abs = out_a[c7.latency_samples()..].iter().fold(0.0f64, |a, &b| a.max(b.abs()));
+        assert!(max_abs > 1e-6, "CHCV0007 must emit audio (max_abs={max_abs}, lat={})", c7.latency_samples());
+        c7.reset();
+        let mut out_b = Vec::with_capacity(n);
+        for chunk in input.chunks(128) {
+            for &x in chunk {
+                out_b.push(c7.step(x));
+            }
+        }
+        assert_eq!(out_a, out_b, "CHCV0007 reset + chunked rendering must be bit-identical");
     }
 }

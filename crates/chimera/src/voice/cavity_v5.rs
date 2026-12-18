@@ -23,6 +23,7 @@ use crate::math::{PI, cos, exp, js_round, ln, sin, sqrt};
 
 pub const CAVITY_MAGIC_V5: &[u8; 8] = b"CHCV0005";
 pub const CAVITY_MAGIC_V6: &[u8; 8] = b"CHCV0006";
+pub const CAVITY_MAGIC_V7: &[u8; 8] = b"CHCV0007";
 
 const N_FFT_24: usize = 1024;
 const OUT24_RING: usize = 2048;
@@ -265,6 +266,77 @@ impl QLinearI8 {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn apply_avx2(&self, xq: &[i16], x_sc: f32, out: &mut [f32]) {
+        use core::arch::x86_64::*;
+        unsafe {
+            let cols = self.cols;
+            let px = xq.as_ptr();
+            let mut r = 0usize;
+            #[inline(always)]
+            unsafe fn hsum256(v: __m256i) -> i32 {
+                unsafe {
+                    let lo = _mm256_castsi256_si128(v);
+                    let hi = _mm256_extracti128_si256(v, 1);
+                    let s = _mm_add_epi32(lo, hi);
+                    let t = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0b01_00_11_10));
+                    let t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0b10_11_00_01));
+                    _mm_cvtsi128_si32(t)
+                }
+            }
+            while r + 4 <= self.rows {
+                let p0 = self.q.as_ptr().add(r * cols);
+                let p1 = self.q.as_ptr().add((r + 1) * cols);
+                let p2 = self.q.as_ptr().add((r + 2) * cols);
+                let p3 = self.q.as_ptr().add((r + 3) * cols);
+                let mut a0 = _mm256_setzero_si256();
+                let mut a1 = _mm256_setzero_si256();
+                let mut a2 = _mm256_setzero_si256();
+                let mut a3 = _mm256_setzero_si256();
+                let mut c = 0usize;
+                while c + 16 <= cols {
+                    let xv = _mm256_loadu_si256(px.add(c) as *const __m256i);
+                    let w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p0.add(c) as *const __m128i));
+                    let w1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p1.add(c) as *const __m128i));
+                    let w2 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p2.add(c) as *const __m128i));
+                    let w3 = _mm256_cvtepi8_epi16(_mm_loadu_si128(p3.add(c) as *const __m128i));
+                    a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(w0, xv));
+                    a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(w1, xv));
+                    a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(w2, xv));
+                    a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(w3, xv));
+                    c += 16;
+                }
+                let mut s0 = hsum256(a0);
+                let mut s1 = hsum256(a1);
+                let mut s2 = hsum256(a2);
+                let mut s3 = hsum256(a3);
+                while c < cols {
+                    let xv = *px.add(c) as i32;
+                    s0 += (*p0.add(c) as i32) * xv;
+                    s1 += (*p1.add(c) as i32) * xv;
+                    s2 += (*p2.add(c) as i32) * xv;
+                    s3 += (*p3.add(c) as i32) * xv;
+                    c += 1;
+                }
+                out[r] = self.b[r] + (s0 as f32) * (self.scales[r] * x_sc);
+                out[r + 1] = self.b[r + 1] + (s1 as f32) * (self.scales[r + 1] * x_sc);
+                out[r + 2] = self.b[r + 2] + (s2 as f32) * (self.scales[r + 2] * x_sc);
+                out[r + 3] = self.b[r + 3] + (s3 as f32) * (self.scales[r + 3] * x_sc);
+                r += 4;
+            }
+            while r < self.rows {
+                let wr = &self.q[r * cols..(r + 1) * cols];
+                let mut a = 0i32;
+                for c in 0..cols {
+                    a += (wr[c] as i32) * (xq[c] as i32);
+                }
+                out[r] = self.b[r] + (a as f32) * (self.scales[r] * x_sc);
+                r += 1;
+            }
+        }
+    }
+
     #[inline]
     fn apply(&self, x: &[f32], x_q: &mut [i16], out: &mut [f32]) {
         let cols = self.cols;
@@ -274,6 +346,13 @@ impl QLinearI8 {
             return;
         }
         let xq = &x_q[..cols];
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                self.apply_avx2(xq, x_sc, out);
+            }
+            return;
+        }
         let mut r = 0usize;
         while r + 4 <= self.rows {
             let w0 = &self.q[r * cols..(r + 1) * cols];
@@ -364,19 +443,61 @@ pub(crate) struct Chcv5Weights {
     s1_out_ln: LayerNorm,
     s1_out_proj: QLinearI8, // 100 x d1
 
-    // Stage 2: ColdStartCausalVocosS2
+    // Stage 2: ColdStartCausalVocosS2 / StreamingSymVocosS2
     pub(crate) d2: usize,
     pub(crate) h2: usize,
     pub(crate) la_s2: usize,
+    pub(crate) ft_embed: usize,
     s2_embed: QLinearI8, // d2 x (7 * 100)
     s2_norm_in: LayerNorm,
     s2_blocks: Vec<ConvNeXtBlockWeights>,
     s2_norm_out: LayerNorm,
     s2_head: QLinearI8, // 1026 x d2
+
+    // Optional CHCV0007 causal Mel DCT formant/harmonic & 1-frame dt sharpening
+    mel_sharp_enabled: bool,
+    dct_mat: Vec<f32>, // [100 * 100] when enabled, empty otherwise
+    dt_sharp: f32,
+}
+
+fn build_dct_boost_matrix(bf: f32, bh: f32) -> Vec<f32> {
+    let n = N_MELS;
+    let s0 = sqrt(1.0 / (n as f64));
+    let sk = sqrt(2.0 / (n as f64));
+    let mut d = vec![0.0f64; n * n];
+    for k in 0..n {
+        let sc = if k == 0 { s0 } else { sk };
+        for i in 0..n {
+            d[k * n + i] = sc * cos(PI * (k as f64) * ((i as f64) + 0.5) / (n as f64));
+        }
+    }
+    let mut g = [1.0f64; N_MELS];
+    for v in &mut g[14..28] {
+        *v = bf as f64;
+    }
+    for v in &mut g[28..] {
+        *v = bh as f64;
+    }
+    // M = D^T * diag(g) * D
+    let mut m = vec![0.0f32; n * n];
+    for r in 0..n {
+        for c in 0..n {
+            let mut acc = 0.0f64;
+            for k in 0..n {
+                acc += d[k * n + r] * g[k] * d[k * n + c];
+            }
+            m[r * n + c] = acc as f32;
+        }
+    }
+    m
 }
 
 impl Chcv5Weights {
-    pub(crate) fn parse_after_v4(r: &mut Reader<'_>, direct_48k: bool) -> Result<Self, String> {
+    pub(crate) fn parse_after_v4(
+        r: &mut Reader<'_>,
+        direct_48k: bool,
+        is_v7: bool,
+    ) -> Result<Self, String> {
         let k_len = r.u16()? as usize;
         if k_len != KAISER_TAPS {
             return Err(format!("CHCV0005 unsupported kaiser_len={k_len} (want {KAISER_TAPS})"));
@@ -471,12 +592,13 @@ impl Chcv5Weights {
         let h2 = r.u16()? as usize;
         let n_b2 = r.u16()? as usize;
         let la_s2 = r.u16()? as usize;
+        let ft_embed = if is_v7 { r.u16()? as usize } else { 0 };
         let mut ftaps2 = Vec::with_capacity(n_b2);
         for _ in 0..n_b2 {
             ftaps2.push(r.u16()? as usize);
         }
-        if d2 == 0 || h2 == 0 {
-            return Err(format!("CHCV0005 invalid S2 dims d2={d2} h2={h2}"));
+        if d2 == 0 || h2 == 0 || ft_embed > 3 {
+            return Err(format!("CHCV0005 invalid S2 dims d2={d2} h2={h2} ft_embed={ft_embed}"));
         }
         let s2_embed = QLinearI8::parse(r, d2, 7 * N_MELS)?;
         let s2_norm_in = r.layer_norm(d2)?;
@@ -502,6 +624,17 @@ impl Chcv5Weights {
         let s2_norm_out = r.layer_norm(d2)?;
         let s2_head = QLinearI8::parse(r, N_BINS_24 * 2, d2)?;
 
+        let (mel_sharp_enabled, dct_mat, dt_sharp) = if is_v7 {
+            let bf = r.f32()?;
+            let bh = r.f32()?;
+            let dt = r.f32()?;
+            let on = (bf - 1.0).abs() > 1e-4 || (bh - 1.0).abs() > 1e-4 || dt.abs() > 1e-4;
+            let mat = if on { build_dct_boost_matrix(bf, bh) } else { Vec::new() };
+            (on, mat, dt)
+        } else {
+            (false, Vec::new(), 0.0)
+        };
+
         Ok(Self {
             direct_48k,
             kaiser_lp,
@@ -526,11 +659,15 @@ impl Chcv5Weights {
             d2,
             h2,
             la_s2,
+            ft_embed,
             s2_embed,
             s2_norm_in,
             s2_blocks,
             s2_norm_out,
             s2_head,
+            mel_sharp_enabled,
+            dct_mat,
+            dt_sharp,
         })
     }
 }
@@ -572,7 +709,8 @@ impl ConvNeXtBlockState {
         self.pos = (cur_slot + 1) % slots;
         self.seen += 1;
 
-        if blk.future_tap == 1 && self.seen < 2 {
+        let ft = blk.future_tap;
+        if ft > 0 && self.seen <= ft {
             return false;
         }
 
@@ -594,8 +732,8 @@ impl ConvNeXtBlockState {
         }
         blk.pw2.apply(pw_buf, x_q, pw2_out);
 
-        if blk.future_tap == 1 {
-            let prev_slot = (cur_slot + slots - 1) % slots;
+        if ft > 0 {
+            let prev_slot = (cur_slot + slots - ft) % slots;
             let res = &self.hist[prev_slot * d..(prev_slot + 1) * d];
             for c in 0..d {
                 x[c] = res[c] + pw2_out[c] * blk.gamma[c];
@@ -647,6 +785,7 @@ pub(crate) struct Chcv5State {
     s1_in_flat: Vec<f32>,   // [5 * 327]
     s1_mel_delay: Vec<f32>, // [(la_s1 + 1) * 100]
     s1_mel_dpos: usize,
+    s1_md_cur: usize,
     s1_h0: Vec<f32>,
     s1_h: Vec<f32>,
     s1_gru_h0: Vec<f32>,
@@ -660,10 +799,14 @@ pub(crate) struct Chcv5State {
     s1_blocks: Vec<ConvNeXtBlockState>,
     s1_delta: Vec<f32>,
     s1_mc: Vec<f32>,
+    s1_mc_sharp: Vec<f32>,
+    s1_mc_prev: Vec<f32>,
+    s1_mc_has_prev: bool,
 
     // Stage 2 state & scratch
     s2_emb_ring: Vec<f32>, // [7 * 100]
     s2_emb_pos: usize,
+    s2_emb_seen: usize,
     s2_emb_flat: Vec<f32>, // [7 * 100]
     s2_h: Vec<f32>,
     s2_dw_out: Vec<f32>,
@@ -725,6 +868,7 @@ impl Chcv5State {
             s1_in_flat: vec![0.0; 5 * (300 + w.n_cond)],
             s1_mel_delay: vec![0.0; (w.la_s1 + 1) * N_MELS],
             s1_mel_dpos: 0,
+            s1_md_cur: 0,
             s1_h0: vec![0.0; w.d1],
             s1_h: vec![0.0; w.d1],
             s1_gru_h0: vec![0.0; w.d1],
@@ -738,9 +882,13 @@ impl Chcv5State {
             s1_blocks,
             s1_delta: vec![0.0; N_MELS],
             s1_mc: vec![0.0; N_MELS],
+            s1_mc_sharp: vec![0.0; N_MELS],
+            s1_mc_prev: vec![0.0; N_MELS],
+            s1_mc_has_prev: false,
 
             s2_emb_ring: vec![0.0; 7 * N_MELS],
             s2_emb_pos: 0,
+            s2_emb_seen: 0,
             s2_emb_flat: vec![0.0; 7 * N_MELS],
             s2_h: vec![0.0; w.d2],
             s2_dw_out: vec![0.0; w.d2],
@@ -779,14 +927,20 @@ impl Chcv5State {
         self.s1_u_seen = 0;
         self.s1_mel_delay.fill(0.0);
         self.s1_mel_dpos = 0;
+        self.s1_md_cur = 0;
         self.s1_gru_h0.fill(0.0);
         self.s1_gru_h1.fill(0.0);
         for b in &mut self.s1_blocks {
             b.reset();
         }
 
+        self.s1_mc_sharp.fill(0.0);
+        self.s1_mc_prev.fill(0.0);
+        self.s1_mc_has_prev = false;
+
         self.s2_emb_ring.fill(0.0);
         self.s2_emb_pos = 0;
+        self.s2_emb_seen = 0;
         for b in &mut self.s2_blocks {
             b.reset();
         }
@@ -881,21 +1035,26 @@ impl Chcv5State {
         self.in24_ring[self.in24_pos] = x24;
         self.in24_pos = (self.in24_pos + 1) % N_FFT_24;
         self.hop24_count += 1;
-        // Spread the 6.37M-MAC hop evenly across 4 WebAudio 128-sample (64 @ 24 kHz) quanta:
-        //   Q0 (hop=256->0): FFT + Mel + Stage 1 (CausalMelV5, ~2.1M MACs)
-        //   Q1 (hop=64):     Stage 2 embed + blocks 0..2 (~1.5M MACs)
-        //   Q2 (hop=128):    Stage 2 blocks 2..4 (~1.3M MACs)
-        //   Q3 (hop=192):    Stage 2 blocks 4..6 + head + iSTFT + OLA (~1.5M MACs)
+        // Spread the full Stage 1 + Stage 2 hop evenly across all 4 WebAudio 128-sample
+        // (64 @ 24 kHz) quanta so every single quantum stays well below the 2.667 ms deadline:
+        //   hop=256->0: FFT + Mel + FStem + s1_in_conv + 2*GRU + s1_blocks[0..s1_mid]
+        //   hop=64:     s1_blocks[s1_mid..] + s1_out_proj + DCT + s2_embed + s2_blocks[0..s1_end]
+        //   hop=128:    s2_blocks[s1_end..s2_end]
+        //   hop=192:    s2_blocks[s2_end..] + s2_head + iSTFT + OLA
+        let s1_mid = w.s1_blocks.len() / 2;
         if self.hop24_count == HOP_24 {
             self.hop24_count = 0;
             let t_frame = (t_x24_sec - 511.0 / 24_000.0).max(0.0);
-            self.pending_s2 = self.run_stage1_24k(w, t_frame, voice_cond, emo_id, text_spans);
+            self.pending_s2 = self.run_stage1_part1(w, t_frame, voice_cond, emo_id, text_spans, s1_mid);
         } else if self.pending_s2 {
             let n_blk = w.s2_blocks.len();
-            let s1_end = n_blk / 3;
-            let s2_end = (2 * n_blk) / 3;
+            let (s1_end, s2_end) = if w.d2 >= 448 && n_blk == 8 {
+                (1, 5)
+            } else {
+                (n_blk / 3, (2 * n_blk) / 3)
+            };
             if self.hop24_count == 64 {
-                self.pending_s2 = self.run_stage2_part1(w, s1_end);
+                self.pending_s2 = self.run_stage1_part2(w, s1_mid) && self.run_stage2_part1(w, s1_end);
             } else if self.hop24_count == 128 {
                 self.pending_s2 = self.run_stage2_blocks(w, s1_end, s2_end);
             } else if self.hop24_count == 192 {
@@ -909,13 +1068,14 @@ impl Chcv5State {
         y
     }
 
-    fn run_stage1_24k(
+    fn run_stage1_part1(
         &mut self,
         w: &Chcv5Weights,
         t_frame: f64,
         voice_cond: &[f32; 6],
         emo_id: u8,
         text_spans: &[[f64; 17]],
+        s1_mid: usize,
     ) -> bool {
         // 1. Centered 1024-pt periodic-Hann FFT + magnitude
         for i in 0..N_FFT_24 {
@@ -1009,6 +1169,7 @@ impl Chcv5State {
         let md_cur = self.s1_mel_dpos;
         self.s1_mel_delay[md_cur * N_MELS..(md_cur + 1) * N_MELS].copy_from_slice(&self.mel_in);
         self.s1_mel_dpos = (md_cur + 1) % md_slots;
+        self.s1_md_cur = md_cur;
 
         self.s1_u_pos = (u_slot + 1) % 5;
         self.s1_u_seen += 1;
@@ -1044,7 +1205,26 @@ impl Chcv5State {
             self.s1_h[c] = self.s1_h0[c] + self.s1_gru_h1[c];
         }
 
-        for (bi, blk) in w.s1_blocks.iter().enumerate() {
+        for bi in 0..s1_mid {
+            let blk = &w.s1_blocks[bi];
+            if !self.s1_blocks[bi].step(
+                blk,
+                &mut self.s1_h,
+                &mut self.q_scratch,
+                &mut self.s1_dw_out,
+                &mut self.s1_ln_out,
+                &mut self.s1_pw_buf,
+                &mut self.s1_pw2_out,
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn run_stage1_part2(&mut self, w: &Chcv5Weights, s1_mid: usize) -> bool {
+        for bi in s1_mid..w.s1_blocks.len() {
+            let blk = &w.s1_blocks[bi];
             if !self.s1_blocks[bi].step(
                 blk,
                 &mut self.s1_h,
@@ -1060,10 +1240,37 @@ impl Chcv5State {
 
         layer_norm_eps6(&w.s1_out_ln, &self.s1_h, &mut self.s1_ln_out);
         w.s1_out_proj.apply(&self.s1_ln_out, &mut self.q_scratch, &mut self.s1_delta);
-        let md_old = (md_cur + md_slots - w.la_s1) % md_slots;
+        let md_slots = w.la_s1 + 1;
+        let md_old = (self.s1_md_cur + md_slots - w.la_s1) % md_slots;
         let mc_base = &self.s1_mel_delay[md_old * N_MELS..(md_old + 1) * N_MELS];
         for m in 0..N_MELS {
             self.s1_mc[m] = (mc_base[m] + self.s1_delta[m] * 4.0).clamp(w.mel_min, 5.0);
+        }
+        if w.mel_sharp_enabled {
+            for r in 0..N_MELS {
+                let row = &w.dct_mat[r * N_MELS..(r + 1) * N_MELS];
+                let mut acc = 0.0f32;
+                for c in 0..N_MELS {
+                    acc += row[c] * self.s1_mc[c];
+                }
+                self.s1_mc_sharp[r] = acc;
+            }
+            let dt_a = w.dt_sharp;
+            if self.s1_mc_has_prev {
+                for m in 0..N_MELS {
+                    let y = self.s1_mc_sharp[m];
+                    let out = y + dt_a * (y - self.s1_mc_prev[m]);
+                    self.s1_mc_prev[m] = y;
+                    self.s1_mc[m] = out.clamp(w.mel_min, 4.8);
+                }
+            } else {
+                for m in 0..N_MELS {
+                    let y = self.s1_mc_sharp[m];
+                    self.s1_mc_prev[m] = y;
+                    self.s1_mc[m] = y.clamp(w.mel_min, 4.8);
+                }
+                self.s1_mc_has_prev = true;
+            }
         }
         true
     }
@@ -1072,6 +1279,10 @@ impl Chcv5State {
         let e_slot = self.s2_emb_pos;
         self.s2_emb_ring[e_slot * N_MELS..(e_slot + 1) * N_MELS].copy_from_slice(&self.s1_mc);
         self.s2_emb_pos = (e_slot + 1) % 7;
+        self.s2_emb_seen += 1;
+        if w.ft_embed > 0 && self.s2_emb_seen <= w.ft_embed {
+            return false;
+        }
         for t in 0..7 {
             let slot = (e_slot + 1 + t) % 7;
             let src = &self.s2_emb_ring[slot * N_MELS..(slot + 1) * N_MELS];

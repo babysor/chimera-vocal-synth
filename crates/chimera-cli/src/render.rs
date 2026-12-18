@@ -612,7 +612,8 @@ fn say_phrases_with_profile_and_conformer(
     voice.schedule(&plan.gestures);
     voice.set_src_spans(&plan.src_spans);
     let tail = align.and_then(|a| a.tail).unwrap_or(0.3);
-    let total = js_round(FS * (plan.end + tail)) as usize;
+    let cav_lat_s = voice.cavity_latency_samples() as f64 / FS;
+    let total = js_round(FS * (plan.end + tail + cav_lat_s)) as usize;
     let mut out = vec![0f32; total];
     render_blocks(&mut voice, &mut out);
     Ok(Spoken { out, plan, shown: shown.join(" | ") })

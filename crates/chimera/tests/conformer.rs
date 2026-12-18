@@ -412,6 +412,7 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V4)
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V5)
             || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V6)
+            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V7)
     );
 
     // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
@@ -442,7 +443,6 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
 
     for &fs in &[16_000.0, 48_000.0] {
         let os = chimera::voice::human_voice::oversample_for(fs);
-        let n = (fs * 0.45) as usize;
         let mut v_big = HumanVoice::new(fs, BODY_FEMALE, os);
         let mut v_small = HumanVoice::new(fs, BODY_FEMALE, os);
         for v in [&mut v_big, &mut v_small] {
@@ -451,6 +451,7 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
             v.schedule(&plan.gestures);
             v.set_src_spans(&plan.src_spans);
         }
+        let n = (fs * 0.45) as usize + v_big.cavity_latency_samples();
         let mut out_big = vec![0.0f32; n];
         v_big.render(&mut out_big);
         let mut out_small = vec![0.0f32; n];
