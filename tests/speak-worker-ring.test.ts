@@ -122,7 +122,10 @@ describe("chimera-wasm speak worker exports", () => {
 
       x.engine_set_spoken_english(h, 1);
       const raw = gunzipSync(readFileSync(CHCF_GZ));
-      const idx = raw.indexOf(Buffer.from("CHCV0007"));
+      const idx8 = raw.indexOf(Buffer.from("CHCV0008"));
+      const idx7 = raw.indexOf(Buffer.from("CHCV0007"));
+      const isV8 = idx8 > 0;
+      const idx = isV8 ? idx8 : idx7;
       expect(idx).toBeGreaterThan(0);
       const cav = raw.subarray(idx);
       const pCav = x.chimera_alloc(cav.length);
@@ -131,9 +134,14 @@ describe("chimera-wasm speak worker exports", () => {
       x.chimera_free(pCav, cav.length);
 
       const lat = x.engine_cavity_latency_samples(h);
-      expect(lat).toBeGreaterThan(15_000);
-      expect(lat).toBeLessThan(24_000);
-      expect(x.engine_has_noncausal_cavity(h)).toBe(0);
+      if (isV8) {
+        expect(lat).toBe(0);
+        expect(x.engine_has_noncausal_cavity(h)).toBe(1);
+      } else {
+        expect(lat).toBeGreaterThan(15_000);
+        expect(lat).toBeLessThan(24_000);
+        expect(x.engine_has_noncausal_cavity(h)).toBe(0);
+      }
 
       // Simulate worker chunking with latency trimming & telemetry capture at rawRendered.
       x.engine_set_gate(h, 1.0);
@@ -145,6 +153,7 @@ describe("chimera-wasm speak worker exports", () => {
       const tele: { sampleIdx: number; clock: number }[] = [];
       let peakPre = 0;
       let peakPost = 0;
+      const rawBuf = new Float32Array(totalSamples);
 
       while (rawRendered < rawTotal) {
         const n = Math.min(SPEAK_CHUNK_SAMPLES, rawTotal - rawRendered);
@@ -165,7 +174,10 @@ describe("chimera-wasm speak worker exports", () => {
           latencyToSkip -= n;
         } else {
           for (let i = 0; i < latencyToSkip; i++) peakPre = Math.max(peakPre, Math.abs(block[i]));
-          for (let i = latencyToSkip; i < n; i++) peakPost = Math.max(peakPost, Math.abs(block[i]));
+          for (let i = latencyToSkip; i < n; i++) {
+            peakPost = Math.max(peakPost, Math.abs(block[i]));
+            rawBuf[emitted + i - latencyToSkip] = block[i];
+          }
           emitted += n - latencyToSkip;
           latencyToSkip = 0;
         }
@@ -174,17 +186,34 @@ describe("chimera-wasm speak worker exports", () => {
       expect(emitted).toBe(totalSamples);
       expect(peakPre).toBeLessThan(1e-3);
       expect(peakPost).toBeGreaterThan(0.01);
+      if (isV8) {
+        const pBuf = x.chimera_alloc(totalSamples * 4);
+        new Float32Array(mem(), pBuf, totalSamples).set(rawBuf);
+        expect(x.engine_process_noncausal_phrase(h, pBuf, totalSamples, 0.0, 1234)).toBe(1);
+        const proc = new Float32Array(mem(), pBuf, totalSamples);
+        let peakNc = 0;
+        let maxDiff = 0;
+        for (let i = 0; i < totalSamples; i++) {
+          expect(Number.isFinite(proc[i])).toBe(true);
+          peakNc = Math.max(peakNc, Math.abs(proc[i]));
+          maxDiff = Math.max(maxDiff, Math.abs(proc[i] - rawBuf[i]));
+        }
+        x.chimera_free(pBuf, totalSamples * 4);
+        expect(peakNc).toBeGreaterThan(0.01);
+        expect(maxDiff).toBeGreaterThan(0.01);
+      }
       expect(tele[0].sampleIdx).toBe(0);
       expect(tele[0].clock).toBe(0);
       for (const f of tele) {
         expect(Math.abs(f.clock - f.sampleIdx / 48_000)).toBeLessThan(1e-6);
       }
 
-      // Resetting via engine_set_body clears state without re-parsing CHCV0007 weights.
+      // Resetting via engine_set_body clears state without re-parsing cavity weights.
       x.engine_set_body(h, 0, 0);
       x.engine_set_spoken_english(h, 1);
       expect(x.engine_clock(h)).toBe(0);
       expect(x.engine_cavity_latency_samples(h)).toBe(lat);
+      expect(x.engine_has_noncausal_cavity(h)).toBe(isV8 ? 1 : 0);
       x.engine_free(h);
     },
     30_000,

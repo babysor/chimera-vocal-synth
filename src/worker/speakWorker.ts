@@ -81,6 +81,7 @@ interface ActiveJob {
   phraseChunks: Float32Array[];
   phraseTele: SpeakTeleFrame[];
   phraseCursor: number;
+  phraseProcessed: boolean;
   body: BodyMix;
   startWallMs: number;
   firstChunkMs: number;
@@ -332,6 +333,7 @@ function startSpeak(req: SpeakRequestPayload): void {
     phraseChunks: [],
     phraseTele: [],
     phraseCursor: 0,
+    phraseProcessed: false,
     body,
     startWallMs: t0,
     firstChunkMs: -1,
@@ -455,8 +457,9 @@ function tick(): void {
 
   try {
     if (job.renderMode === "phrase") {
-      // Whole-phrase non-causal path (ready for CHCV0008's bidirectional/offline pass).
-      // Buffers the utterance first, then streams chunks through the identical ring buffer.
+      // Whole-phrase non-causal path (`CHCV0008` bidirectional S1 + RFM + Vocos-24k).
+      // Buffers raw 48 kHz FDTD chunks first, runs the sample-0 aligned non-causal pass once,
+      // then streams chunks through the identical AudioWorklet ring buffer.
       if (job.rawRendered < job.rawTotal) {
         const { pcm, done } = renderOneChunk(job);
         if (pcm) {
@@ -468,6 +471,46 @@ function tick(): void {
           scheduleTick();
           return;
         }
+      }
+      if (!job.phraseProcessed) {
+        job.phraseProcessed = true;
+        if (
+          hasNoncausalCavity() &&
+          typeof x.engine_process_noncausal_phrase === "function" &&
+          job.phraseChunks.length > 0
+        ) {
+          const totalLen = job.phraseChunks.reduce((s, c) => s + c.length, 0);
+          if (totalLen > 0) {
+            const bytes = totalLen * 4;
+            const p = x.chimera_alloc(bytes);
+            try {
+              const view = new Float32Array(mem(), p, totalLen);
+              let off = 0;
+              for (const c of job.phraseChunks) {
+                view.set(c, off);
+                off += c.length;
+              }
+              const tc0 = performance.now();
+              const applied = x.engine_process_noncausal_phrase(h, p, totalLen, 0.0, 1234) !== 0;
+              job.renderCpuMs += performance.now() - tc0;
+              if (applied) {
+                // Re-acquire view because WASM memory may have grown inside non-causal inference.
+                const outView = new Float32Array(mem(), p, totalLen);
+                const nextChunks: Float32Array[] = [];
+                for (let s = 0; s < totalLen; s += SPEAK_CHUNK_SAMPLES) {
+                  const len = Math.min(SPEAK_CHUNK_SAMPLES, totalLen - s);
+                  const chunk = new Float32Array(len);
+                  chunk.set(outView.subarray(s, s + len));
+                  nextChunks.push(chunk);
+                }
+                job.phraseChunks = nextChunks;
+              }
+            } finally {
+              x.chimera_free(p, bytes);
+            }
+          }
+        }
+        if (job.streamId < minStreamId || active !== job) return;
       }
       if (job.waitingForCredit) return;
       if (job.phraseCursor < job.phraseChunks.length) {

@@ -305,13 +305,43 @@ pub unsafe extern "C" fn engine_cavity_latency_samples(h: *mut Handle) -> u32 {
 }
 
 /// Returns 1 when the loaded acoustic cavity expects whole-phrase non-causal rendering
-/// (extension hook for future `CHCV0008`), or 0 for streaming causal/lookahead rendering.
+/// (`CHCV0008` active at 48 kHz in spoken-English mode), or 0 for streaming rendering.
 ///
 /// # Safety
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn engine_has_noncausal_cavity(_h: *mut Handle) -> u32 {
-    0
+pub unsafe extern "C" fn engine_has_noncausal_cavity(h: *mut Handle) -> u32 {
+    u32::from(handle!(h).engine.voice().has_noncausal_cavity())
+}
+
+/// Apply whole-phrase non-causal `CHCV0008` processing in-place to a raw 48 kHz FDTD buffer
+/// `ptr[..len]` (`sample-0` aligned starting at engine clock `t0_sec`).
+/// Returns 1 if `CHCV0008` processed the buffer, or 0 if inactive (buffer left untouched).
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid mutable `f32` memory when `len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_process_noncausal_phrase(
+    h: *mut Handle,
+    ptr: *mut f32,
+    len: usize,
+    t0_sec: f64,
+    seed: u32,
+) -> u32 {
+    if ptr.is_null() || len == 0 {
+        return 0;
+    }
+    let slice = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+    if let Some(out) = handle!(h).engine.voice().process_noncausal_phrase(slice, t0_sec, seed) {
+        let n = out.len().min(len);
+        slice[..n].copy_from_slice(&out[..n]);
+        if n < len {
+            slice[n..].fill(0.0);
+        }
+        1
+    } else {
+        0
+    }
 }
 
 /// Upload per-syllable glottal source dynamics spans (`count` rows of 5 f64: `[t0, t1, d_oq, d_asym, d_asp]`)
