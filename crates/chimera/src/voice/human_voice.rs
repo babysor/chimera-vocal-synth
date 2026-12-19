@@ -329,8 +329,14 @@ impl SpokenPropagation {
     fn has_active_cavity_v5(&self) -> bool {
         self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
     }
+    fn has_active_noncausal_cavity(&self) -> bool {
+        self.cavity.as_ref().is_some_and(|c| c.is_noncausal_active())
+    }
+    fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
+        self.cavity.as_ref().and_then(|c| c.process_phrase_noncausal(x48, t0_sec, seed))
+    }
     fn cavity_latency_samples(&self) -> usize {
-        self.cavity.as_ref().map_or(0, |c| c.latency_samples())
+        self.cavity.as_ref().map_or(0, |c| if c.is_noncausal_active() { 0 } else { c.latency_samples() })
     }
     fn set_cavity(&mut self, weights: Option<Arc<CavityWeights>>) {
         let cond = self.voice_cond;
@@ -388,7 +394,7 @@ impl SpokenPropagation {
         self.pos = (self.pos + 1) & mask;
         let out = y + self.air_lp.step(refl);
         if let Some(cav) = self.cavity.as_mut() {
-            cav.step_at(out, t_sec)
+            if cav.is_noncausal_active() { out } else { cav.step_at(out, t_sec) }
         } else {
             out
         }
@@ -1128,9 +1134,23 @@ impl HumanVoice {
         }
     }
 
-    /// Algorithmic streaming latency of the active acoustic cavity in output samples (0 when inactive).
+    /// Algorithmic streaming latency of the active acoustic cavity in output samples (0 when inactive or `CHCV0008`).
     pub fn cavity_latency_samples(&self) -> usize {
         if self.spoken { self.propagation.cavity_latency_samples() } else { 0 }
+    }
+
+    /// True when a `CHCV0008` whole-phrase non-causal acoustic cavity is loaded and active at 48 kHz.
+    pub fn has_noncausal_cavity(&self) -> bool {
+        self.spoken && self.propagation.has_active_noncausal_cavity()
+    }
+
+    /// Apply `CHCV0008` whole-phrase non-causal processing to raw 48 kHz FDTD audio (`sample-0` aligned).
+    /// Returns `None` when `CHCV0008` is inactive (non-48 kHz, streaming V2..V7, or non-spoken mode).
+    pub fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
+        if !self.spoken {
+            return None;
+        }
+        self.propagation.process_noncausal_phrase(x48, t0_sec, seed)
     }
 
     /// Match spoken-female glottal/directivity defaults to the active cavity stage:
@@ -1139,7 +1159,7 @@ impl HumanVoice {
     ///   -> 11.2%, and +0.12 blind gain).
     /// - Otherwise (`CHCV0004` / non-48 kHz fallback / no cavity), keep Plan A Velvet Glottis.
     fn sync_spoken_female_glottis(&mut self) {
-        let v5 = self.propagation.has_active_cavity_v5();
+        let v5 = self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity();
         if v5 {
             self.open_asp_low = 0.08;
             self.open_aspiration = 0.06;
@@ -1451,7 +1471,7 @@ impl HumanVoice {
             zip.tail_creak = 0.06;
         }
         self.set_zipper_config(zip);
-        if on && !self.male_presence && self.propagation.has_active_cavity_v5() {
+        if on && !self.male_presence && (self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity()) {
             self.sync_spoken_female_glottis();
         }
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };

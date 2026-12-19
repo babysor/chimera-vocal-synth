@@ -685,17 +685,52 @@ fn render_daemon_flushes_cavity_latency_at_48k() {
     assert_eq!(q["ok"], true, "{q}");
     assert!(child.wait().unwrap().success());
 
-    let wav_samples = |name: &str| -> usize {
+    let wav_i16 = |name: &str| -> Vec<i16> {
         let b = std::fs::read(format!("{out_dir}/{name}.wav")).unwrap();
         let data_bytes = u32::from_le_bytes([b[40], b[41], b[42], b[43]]) as usize;
-        data_bytes / 2
+        b[44..44 + data_bytes]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect()
     };
-    let n_with = wav_samples("with_cav");
-    let n_no = wav_samples("no_cav");
-    // CHCV0007 lookahead at 48 kHz (S1 + S2 + Kaiser FIR) adds > 15,000 samples (~312+ ms)
-    // that must be flushed by `render daemon` just like `render text`, never truncating final words.
-    assert!(
-        n_with >= n_no + 15_000,
-        "daemon must flush CHCV0007 cavity latency: with_cav={n_with}, no_cav={n_no}"
-    );
+    let s_with = wav_i16("with_cav");
+    let s_no = wav_i16("no_cav");
+    let n_with = s_with.len();
+    let n_no = s_no.len();
+
+    let raw_gz = std::fs::read(conformer).unwrap();
+    let mut dec = flate2::read::GzDecoder::new(&raw_gz[..]);
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut dec, &mut raw).expect("gunzip conformer");
+    let model = chimera::phonetics::conformer::ConformerModel::from_bytes(&raw)
+        .expect("load shipped conformer");
+    let is_noncausal_v8 = model
+        .cavity()
+        .is_some_and(|c| c.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V8));
+    if is_noncausal_v8 {
+        // CHCV0008 is whole-phrase sample-0 aligned (`cavity_latency_samples() == 0`):
+        // output length matches `no_cav` with zero leading silence or utterance-final truncation,
+        // while the cavity waveform differs clearly from raw FDTD.
+        assert_eq!(
+            n_with, n_no,
+            "daemon CHCV0008 non-causal render must stay sample-0 aligned: with_cav={n_with}, no_cav={n_no}"
+        );
+        let max_diff = s_with
+            .iter()
+            .zip(s_no.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff > 500,
+            "daemon CHCV0008 render must apply non-causal cavity (max_diff={max_diff})"
+        );
+    } else {
+        // Streaming CHCV0002..CHCV0007 lookahead at 48 kHz adds > 15,000 samples (~312+ ms)
+        // that must be flushed by `render daemon` just like `render text`, never truncating final words.
+        assert!(
+            n_with >= n_no + 15_000,
+            "daemon must flush streaming cavity latency: with_cav={n_with}, no_cav={n_no}"
+        );
+    }
 }
