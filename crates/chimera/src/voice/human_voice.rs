@@ -1456,16 +1456,16 @@ impl HumanVoice {
             self.airway.net.set_tube_wall_radiation(or, super::human_airway::SPOKEN_WALL_RADIATION);
             if !self.male_presence {
                 // Phase 4 spoken-female tract spectral balance:
-                // - Keep anatomical 2800 Hz / 1.0x viscothermal loss, balanced 0.50 Flanagan baffle,
-                //   and mod0_mode = 0 so non-sibilant female speech retains crisp 4-12 kHz air and
-                //   clear B2/B3 without hollow-tube 350-1000 Hz F1 boom (-2.5 dB mid scoop).
+                // Keep passive RLC B2/B3 wall damping (mod0_mode = 1) with anatomical 2800 Hz / 1.0x
+                // viscothermal loss, balanced 0.72 Flanagan baffle, and -0.60 dB directivity so female
+                // speech lifts the 8-12 kHz air band cleanly without +8 dB 1.5-7 kHz harshness on stops.
                 self.propagation.set_v2_filters(0.0, 950.0, -2.5, 0.13);
-                self.airway.set_mod0_mode(0);
+                self.airway.set_mod0_mode(1);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
                 self.open_asp_low = 0.28;
                 self.open_aspiration = 0.16;
-                self.airway.set_profile_lip_baffle(Some(0.50));
+                self.airway.set_profile_lip_baffle(Some(0.72));
                 self.airway.set_profile_biomimetic_overrides(None, None, Some(1.0), None);
                 self.airway.set_profile_thermal_hz(Some(2800.0));
                 self.airway.set_profile_fossa(Some(0.94), Some(1.45), Some(1.12));
@@ -1487,7 +1487,7 @@ impl HumanVoice {
                 ]);
             }
             self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.56 });
-            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { 0.50 });
+            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { -0.60 });
             self.airway.set_profile_mucosa(Some(0.62), None, Some(0.32));
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };

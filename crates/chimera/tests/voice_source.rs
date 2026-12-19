@@ -629,14 +629,14 @@ fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
     for bi in 2..428 {
         if mag[bi] > mag[bi - 1] && mag[bi] >= mag[bi + 1] && mag[bi] > mag[bi - 2] && mag[bi] > mag[bi + 2] && mag[bi] > max_m * 0.015 {
             let half = mag[bi] * std::f64::consts::FRAC_1_SQRT_2;
-            let mut lo = bi as f64;
+            let mut lo = 0.0_f64;
             for k in (0..bi).rev() {
                 if mag[k] <= half {
                     lo = k as f64 + (half - mag[k]) / (mag[k + 1] - mag[k]).max(1e-18);
                     break;
                 }
             }
-            let mut hi = bi as f64;
+            let mut hi = 429.0_f64;
             for k in (bi + 1)..430 {
                 if mag[k] <= half {
                     hi = k as f64 - (half - mag[k]) / (mag[k - 1] - mag[k]).max(1e-18);
@@ -650,20 +650,20 @@ fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
     if peaks.len() >= 3 {
         let (_f2, b2) = peaks[1];
         let (_f3, b3) = peaks[2];
-        // Phase 4 balanced spoken-female tract (2800 Hz thermal / 0.50 lip baffle / mod0_mode = 0)
-        // preserves crisp 4–12 kHz air while still widening closed-tract B2/B3 above undamped poles.
-        assert!(b2 >= 35.0, "expected finite closed-tract female /i/ B2 >= 35 Hz, got {b2:.1}");
-        assert!(b3 >= 40.0, "expected finite closed-tract female /i/ B3 >= 40 Hz, got {b3:.1}");
+        // Passive RLC B2/B3 wall admittance (mod0_mode = 1) with Phase 4 balanced spoken-female
+        // tract (2800 Hz thermal / 0.72 lip baffle) widens closed-tract B2/B3 cleanly.
+        assert!(b2 >= 75.0, "expected widened closed-tract female /i/ B2 >= 75 Hz, got {b2:.1} ({peaks:?})");
+        assert!(b3 >= 120.0, "expected widened closed-tract female /i/ B3 >= 120 Hz, got {b3:.1} ({peaks:?})");
     } else {
         let (f_hi, b_hi) = peaks[1];
-        assert!(f_hi >= 2200.0 && b_hi >= 120.0, "expected widened high-front pole on female /i/, got {peaks:?}");
+        assert!(f_hi >= 2200.0 && b_hi >= 150.0, "expected widened high-front pole on female /i/, got {peaks:?}");
     }
 
     // Turning spoken English back off must disable all spoken-only tract features cleanly.
     let mut b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
     b.set_spoken_english(true);
     assert!(b.airway.net.branch_active(b.airway.fossa2_port));
-    assert_eq!(b.airway.mod0_mode, 0);
+    assert_eq!(b.airway.mod0_mode, 1);
     b.set_spoken_english(false);
     assert!(!b.airway.net.branch_active(b.airway.fossa2_port));
     assert_eq!(b.airway.mod0_mode, 0);

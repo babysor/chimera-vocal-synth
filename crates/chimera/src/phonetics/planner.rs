@@ -1290,9 +1290,15 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     if let Some(d) = s.def.as_mut() {
                         d.targets.set(ArticKey::TtCurl, 0.0);
                         d.dominant = DH_CURL_DOM;
-                        // Keep calibrated /ð/ height (removing the legacy -0.12 opening offset)
-                        // so spoken /ð/ produces an audible dental constriction dip instead of
-                        // leaking full vowel voicing into FA03_05 / connected speech.
+                        // The old +0.20 tip raise, on a 9.5 kHz slit cap, parked /θ/ above 8 kHz
+                        // (heard as /s/). The flat-slit band carries that energy now, so /θ/
+                        // keeps its calibrated height. /ð/ is closed by the following vowel
+                        // down to a leak; a slightly lower tip leaves a fricative slit.
+                        if s.ipa == "ð" {
+                            if let Some(y) = d.targets.get(ArticKey::TtY) {
+                                d.targets.set(ArticKey::TtY, y - 0.12);
+                            }
+                        }
                     }
                 } else if s.ipa == "dʒ" {
                     // Spoken English /dʒ/: 0.75 lip protrusion over-rounded the postalveolar release

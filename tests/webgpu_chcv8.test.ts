@@ -33,6 +33,12 @@ describe("CHCV0008 WebGPU binary parser", () => {
     expect(p.s1!.d).toBe(256);
     expect(p.s1!.h).toBe(640);
     expect(p.s1!.baseBlocks.length).toBe(8);
+    if ((p.flags & 8) === 0) {
+      expect(p.s1!.ext).not.toBeNull();
+      expect(p.s1!.ext!.symBlocks.length).toBeGreaterThan(0);
+    } else {
+      expect(p.s1!.ext).toBeNull();
+    }
     expect(p.rfm).not.toBeNull();
     expect(p.rfm!.dim).toBe(384);
     expect(p.rfm!.hidden).toBe(1024);

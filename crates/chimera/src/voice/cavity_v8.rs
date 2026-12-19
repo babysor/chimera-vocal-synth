@@ -1579,10 +1579,23 @@ impl Chcv8Weights {
             for t in 0..t_len {
                 hi_in[t * self.n_hi..(t + 1) * self.n_hi].copy_from_slice(&m_s1[t * N_MELS + self.n_lo..(t + 1) * N_MELS]);
             }
-            let lo = rfm.sample_low(
+            let mut lo = rfm.sample_low(
                 &env, &hi_in, &f0_vec, &harm3, t_len,
                 self.n_steps_default, self.temp_default, self.cfg_default, seed,
             );
+            // Apply matching causal temporal transient sharpening to RFM lowband [0..n_lo]
+            // (previously only m_s1_sh[n_lo..100] received dt_sharp, leaving dtL smeared).
+            if self.dt_sharp > 0.0 && t_len > 1 {
+                let mut prev = lo[0..self.n_lo].to_vec();
+                for t in 1..t_len {
+                    let row = &mut lo[t * self.n_lo..(t + 1) * self.n_lo];
+                    for f in 0..self.n_lo {
+                        let cur = row[f];
+                        row[f] = (cur + self.dt_sharp * (cur - prev[f])).clamp(MEL_MIN, 5.0);
+                        prev[f] = cur;
+                    }
+                }
+            }
             let mut merged = m_s1_sh.clone();
             for t in 0..t_len {
                 for f in 0..self.n_lo {

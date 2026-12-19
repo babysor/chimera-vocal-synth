@@ -613,6 +613,7 @@ fn main(
   let outOff = u.p2.z;
   let addRes = u.p2.w;
   let uniDir = u.p3.x;
+  let uniRev = u.p3.y;
 
   st[lid] = 0.0;
   workgroupBarrier();
@@ -630,10 +631,11 @@ fn main(
   }
   let dim = select(2u * H, H, uniDir != 0u);
   let dirOff = select(dir * H, 0u, uniDir != 0u);
+  let isRev = (dir == 1u) || (uniDir != 0u && uniRev != 0u);
   let H2Pair = H2 & ~1u;
 
   for (var step = 0u; step < T; step = step + 1u) {
-    let t = select(step, T - 1u - step, dir == 1u);
+    let t = select(step, T - 1u - step, isRev);
     var newSt = 0.0;
     if (lid < H) {
       var ghR = br;
@@ -704,13 +706,36 @@ struct U {
 @group(0) @binding(5) var<storage, read_write> OUT0: array<f32>;
 @group(0) @binding(6) var<storage, read_write> OUT1: array<f32>;
 
-// S1-V9 residual mel output: OUT0 = clamp(max(melRaw, -12.5) + 4.0 * delta, -12.5, 5.0)
+// S1-V9 / WarmNonCausalS1Max residual mel output:
+// OUT0 = clamp(max(melRaw, -12.5) + 4.0 * baseDelta (+ 4.0 * symDelta), -12.5, 5.0)
 @compute @workgroup_size(256, 1, 1)
 fn s1_mel_delta(@builtin(global_invocation_id) gid: vec3<u32>) {
   let total = u.p0.x;
+  let hasSym = u.p0.y;
   let idx = gid.x;
   if (idx >= total) { return; }
-  OUT0[idx] = clamp(max(A[idx], -12.5) + 4.0 * B[idx], -12.5, 5.0);
+  var d = 4.0 * B[idx];
+  if (hasSym != 0u) {
+    d = d + 4.0 * C[idx];
+  }
+  OUT0[idx] = clamp(max(A[idx], -12.5) + d, -12.5, 5.0);
+}
+
+// Add replicate-padded backward GRU output scaled by bwd_gamma onto h [tH, d] in-place.
+// A = gb1 [tLen, d], P32[gammaOff..], OUT0 = h [tH, d].
+@compute @workgroup_size(256, 1, 1)
+fn s1_add_bwd_gamma(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tH = u.p0.x;
+  let tLen = u.p0.y;
+  let d = u.p0.z;
+  let gammaOff = u.p0.w;
+  let total = tH * d;
+  let idx = gid.x;
+  if (idx >= total) { return; }
+  let t = idx / d;
+  let c = idx - t * d;
+  let tSrc = min(t, tLen - 1u);
+  OUT0[idx] = OUT0[idx] + A[tSrc * d + c] * P32[gammaOff + c];
 }
 
 // Apply 100x100 M_dct -> OUT0 (yDct) and L_env -> OUT1 (envMel, clamped [-12.5, 5.0]).
@@ -894,6 +919,7 @@ fn cfg_heun_update(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn merge_final_mel(@builtin(global_invocation_id) gid: vec3<u32>) {
   let T = u.p0.x;
   let nLo = u.p0.y;
+  let dtSharp = bitcast<f32>(u.p0.z);
   let nMels = 100u;
   let total = T * nMels;
   let idx = gid.x;
@@ -906,7 +932,12 @@ fn merge_final_mel(@builtin(global_invocation_id) gid: vec3<u32>) {
     OUT0[idx] = hiVal;
     return;
   }
-  let loVal = clamp(max(B[idx], -12.5) + A[t * nLo + f], -12.5, 5.0);
+  let curLo = clamp(max(B[idx], -12.5) + A[t * nLo + f], -12.5, 5.0);
+  var loVal = curLo;
+  if (t > 0u && dtSharp > 0.0) {
+    let prevLo = clamp(max(B[(t - 1u) * nMels + f], -12.5) + A[(t - 1u) * nLo + f], -12.5, 5.0);
+    loVal = clamp(curLo + dtSharp * (curLo - prevLo), -12.5, 5.0);
+  }
   if (f + 4u >= nLo) {
     let k = f - (nLo - 4u);
     let alpha = 0.75 - 0.5 * f32(k) / 3.0;

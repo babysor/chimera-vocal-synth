@@ -124,6 +124,17 @@ export interface SymVocosGpuDesc {
   head: DenseDesc;
 }
 
+export interface NcS1ExtGpuDesc {
+  hSym: number;
+  bwdLn: LayerNormDesc;
+  bwdGru0: GruLayerDesc;
+  bwdGru1: GruLayerDesc;
+  bwdGammaOff: number; // f32 offset in p32 [d]
+  symBlocks: ConvNeXtBlkDesc[];
+  symOutLn: LayerNormDesc;
+  symOutProj: DenseDesc;
+}
+
 export interface S1GpuDesc {
   d: number;
   h: number;
@@ -136,6 +147,7 @@ export interface S1GpuDesc {
   baseBlocks: ConvNeXtBlkDesc[];
   outLn: LayerNormDesc; // eps = 1e-6
   outProj: DenseDesc; // d -> 100
+  ext: NcS1ExtGpuDesc | null;
   mDctOff: number; // f32 offset in p32 [100 * 100]
   lEnvOff: number; // f32 offset in p32 [100 * 100]
   dtSharp: number;
@@ -148,6 +160,7 @@ export interface ParsedChcv8Gpu {
   nStepsDefault: number;
   tempDefault: number;
   cfgDefault: number;
+  dtSharp: number;
   s1: S1GpuDesc | null;
   rfm: RfmGpuDesc | null;
   s2: SymVocosGpuDesc;
@@ -612,15 +625,16 @@ function parseOrSkipWarmS1(
   for (let i = 0; i < nBBase; i++) dilsB.push(r.u16());
   const ftapsB: number[] = [];
   for (let i = 0; i < nBBase; i++) ftapsB.push(r.u16());
-  r.skip(nBSym * 2); // dils_s
+  const dilsS: number[] = [];
+  for (let i = 0; i < nBSym; i++) dilsS.push(r.u16());
   r.skipTensor(12 * 5);
   r.skip(12 * 4);
   r.skipTensor(2 * 12 * 5);
   r.skip(2 * 4);
 
   const uDim = 300 + nCond;
-  if (!skipNcS1 || d > 256) {
-    // Non-causal S1 extension or >256 GRU dim: keep S1 on WASM CPU cleanly.
+  if (d > 256) {
+    // >256 GRU dim exceeds single-workgroup GRU kernel: keep S1 on WASM CPU cleanly.
     r.skipDense(d, 5 * uDim);
     skipLn(r, d);
     skipGru(r, d, d);
@@ -653,9 +667,27 @@ function parseOrSkipWarmS1(
   }
   const outLn = parseLn(r, d, p32);
   const outProj = r.readDenseGpu(N_MELS, d, w16, p32);
+
+  let ext: NcS1ExtGpuDesc | null = null;
+  if (!skipNcS1) {
+    const bwdLn = parseLn(r, d, p32);
+    const bwdGru0 = parseGru(r, d, d, w16, p32);
+    const bwdGru1 = parseGru(r, d, d, w16, p32);
+    const bwdGammaOff = p32.push(r.readTensorF32(d));
+    const symBlocks: ConvNeXtBlkDesc[] = [];
+    for (let i = 0; i < nBSym; i++) {
+      const dil = dilsS[i];
+      const pad = 3 * dil;
+      symBlocks.push(parseConvNeXt(r, d, hSym, 7, dil, pad, pad, false, w16, p32).blk);
+    }
+    const symOutLn = parseLn(r, d, p32);
+    const symOutProj = r.readDenseGpu(N_MELS, d, w16, p32);
+    ext = { hSym, bwdLn, bwdGru0, bwdGru1, bwdGammaOff, symBlocks, symOutLn, symOutProj };
+  }
+
   const mDctOff = p32.push(makeRustDctMat(dctBf, dctBh, N_MELS));
   const lEnvOff = p32.push(makeEnvFilterMat(envC0, envC1, N_MELS));
-  return { d, h, nCond, uDim, inConv, inLn, fwdGru0, fwdGru1, baseBlocks, outLn, outProj, mDctOff, lEnvOff, dtSharp };
+  return { d, h, nCond, uDim, inConv, inLn, fwdGru0, fwdGru1, baseBlocks, outLn, outProj, ext, mDctOff, lEnvOff, dtSharp };
 }
 
 function parseLn(r: BinReader, dim: number, p32: F32Arena): LayerNormDesc {
@@ -785,7 +817,7 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
   r.skip(nLo * 4 * 2); // mel_hz_lo, df_hz_lo
 
   // Pre-size arenas close to production size (~17.2M u32, ~524K f32) to minimize reallocs.
-  const w16 = new U32Arena(Math.min(18_000_000, Math.max(65536, bytes.length >> 2)));
+  const w16 = new U32Arena(Math.min(20_000_000, Math.max(65536, bytes.length >> 2)));
   const p32 = new F32Arena(524_288);
 
   const s1 = parseOrSkipWarmS1(r, (flags & FLAG_SKIP_NC_S1) !== 0, dctBf, dctBh, dtSharp, envC0, envC1, w16, p32);
@@ -916,6 +948,7 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
     nStepsDefault,
     tempDefault,
     cfgDefault,
+    dtSharp,
     s1,
     rfm,
     s2: { d: s2D, h: s2H, embed, normIn, blocks, normOut, head },

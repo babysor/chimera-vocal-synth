@@ -140,6 +140,7 @@ export class Chcv8WebGpuEngine {
   private readonly pipeGru: GPUComputePipelineLike;
 
   private readonly pipeS1MelDelta: GPUComputePipelineLike;
+  private readonly pipeS1AddBwdGamma: GPUComputePipelineLike;
   private readonly pipeS1DctEnv: GPUComputePipelineLike;
   private readonly pipeS1DtSharp: GPUComputePipelineLike;
   private readonly pipePackCondMels: GPUComputePipelineLike;
@@ -253,6 +254,7 @@ export class Chcv8WebGpuEngine {
       device.createComputePipeline({ layout: auxLayout, compute: { module: auxMod, entryPoint }, label });
 
     this.pipeS1MelDelta = mkAux("s1_mel_delta", "pipe.s1MelDelta");
+    this.pipeS1AddBwdGamma = mkAux("s1_add_bwd_gamma", "pipe.s1AddBwdGamma");
     this.pipeS1DctEnv = mkAux("s1_dct_and_env", "pipe.s1DctEnv");
     this.pipeS1DtSharp = mkAux("s1_dt_sharp", "pipe.s1DtSharp");
     this.pipePackCondMels = mkAux("pack_cond_mels_harm", "pipe.packCondMels");
@@ -367,7 +369,7 @@ export class Chcv8WebGpuEngine {
     const tPadCap = tCap + 6;
     const { s1, s2, rfm, nLo } = this.parsed;
     const maxD = Math.max(s2.d, rfm?.dim ?? 0, s1?.d ?? 0);
-    const maxH = Math.max(s2.h, rfm?.hidden ?? 0, s1?.h ?? 0);
+    const maxH = Math.max(s2.h, rfm?.hidden ?? 0, s1?.h ?? 0, s1?.ext?.hSym ?? 0);
     const maxIm2Col = Math.max(
       7 * N_MELS,
       s1 ? 5 * s1.uDim : 0,
@@ -658,6 +660,7 @@ export class Chcv8WebGpuEngine {
     giBuf: GPUBufferLike,
     outBuf: GPUBufferLike,
     addRes: boolean,
+    reverse = false,
   ): void {
     const H = gru.hidDim;
     const H2 = (H + 1) >> 1;
@@ -676,6 +679,7 @@ export class Chcv8WebGpuEngine {
       0,
       addRes ? 1 : 0,
       1, // uniDir = 1
+      reverse ? 1 : 0,
     ]);
     pass.setPipeline(this.pipeGru);
     pass.setBindGroup(0, this.bgGemm(giBuf, outBuf), [u]);
@@ -833,23 +837,50 @@ export class Chcv8WebGpuEngine {
     const enc = this.device.createCommandEncoder({ label: "chcv8.s1DraftVocos" });
     const pass = enc.beginComputePass({ label: "pass.s1DraftVocos" });
 
-    // 1. S1-V9 forward
+    // 1. S1-V9 / WarmNonCausalS1Max forward
     this.encConv1d(pass, s1.inConv, 1, tPad, s.uPadded, s.bufB, s.bufD, tH);
     this.encLn(pass, s1.inLn, 1, tH, s.bufD, s.bufA, NO_TMOD, EPS_1E5_BITS); // eps = 1e-5!
-    this.encUniGru(pass, s1.fwdGru0, tH, s.bufA, s.bufC, s.bufD, false);
-    this.encUniGru(pass, s1.fwdGru1, tH, s.bufD, s.bufC, s.bufA, true); // h = h0 + gf1
+
+    if (s1.ext) {
+      // Run backward 2-layer GRU on h0[0..tLen] before fwdGru1 mutates bufA (h0) in-place.
+      this.encLn(pass, s1.ext.bwdLn, 1, tLen, s.bufA, s.bufB); // eps = 1e-6
+      this.encUniGru(pass, s1.ext.bwdGru0, tLen, s.bufB, s.bufC, s.bufD, false, true);
+      this.encUniGru(pass, s1.ext.bwdGru1, tLen, s.bufD, s.bufC, s.bufE, false, true); // bufE = gb1
+    }
+
+    this.encUniGru(pass, s1.fwdGru0, tH, s.bufA, s.bufC, s.bufD, false, false);
+    this.encUniGru(pass, s1.fwdGru1, tH, s.bufD, s.bufC, s.bufA, true, false); // bufA = h0 + gf1
+
+    if (s1.ext) {
+      // h[t] += gb1[min(t, tLen-1)] * bwd_gamma
+      const uBwd = this.pushU([tH, tLen, s1.d, s1.ext.bwdGammaOff]);
+      pass.setPipeline(this.pipeS1AddBwdGamma);
+      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufC, s.bufA, s.bufD), [uBwd]);
+      pass.dispatchWorkgroups(ceilDiv(tH * s1.d, 256), 1, 1);
+    }
+
     for (const blk of s1.baseBlocks) {
       this.encConvNeXt(pass, blk, 1, tH, s.bufA, s.bufB, s.bufC);
     }
     this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB); // first tLen frames, eps = 1e-6
-    this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufC, 0, 0);
+    this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufE, 0, 0); // bufE = base_deltas
 
-    // 2. Residual mel + DCT sharpening + L_env (all on GPU!)
+    // 2. Optional symmetric ConvNeXt refinement + residual mel + DCT sharpening + L_env
     const nMelEl = tLen * N_MELS;
-    {
+    if (s1.ext) {
+      for (const sb of s1.ext.symBlocks) {
+        this.encConvNeXt(pass, sb, 1, tH, s.bufA, s.bufB, s.bufC);
+      }
+      this.encLn(pass, s1.ext.symOutLn, 1, tLen, s.bufA, s.bufB);
+      this.encGemm(pass, s1.ext.symOutProj, tLen, s.bufB, s.bufC, 0, 0); // bufC = d_sym
+      const uDelta = this.pushU([nMelEl, 1, 0, 0]);
+      pass.setPipeline(this.pipeS1MelDelta);
+      pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
+      pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+    } else {
       const uDelta = this.pushU([nMelEl, 0, 0, 0]);
       pass.setPipeline(this.pipeS1MelDelta);
-      pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufC, s.bufA, s.mS1, s.bufE), [uDelta]);
+      pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
       pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
     }
     {
@@ -1020,7 +1051,7 @@ export class Chcv8WebGpuEngine {
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: "chcv8.finalVocos" });
       const pass = enc.beginComputePass({ label: "pass.finalVocos" });
-      const uMerge = this.pushU([tLen, nLo, 0, 0]);
+      const uMerge = this.pushU([tLen, nLo, f32Bits(this.parsed.dtSharp), 0]);
       pass.setPipeline(this.pipeMergeMel);
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);
