@@ -12,6 +12,7 @@
 import { writeGestures, CONTROL_KEYS } from "../wasm/wire.ts";
 import { TELE_HEADER, TELE_LABELS, decodeTelemetry, telemetryLength } from "../worklet/telemetry.ts";
 import { VOICE_PROFILE_KEYS, type BodyMix } from "../wasm/types.ts";
+import { Chcv8WebGpuEngine } from "../webgpu/chcv8Engine.ts";
 import {
   SPEAK_CHUNK_SAMPLES,
   SPEAK_LEAD_S,
@@ -82,6 +83,7 @@ interface ActiveJob {
   phraseTele: SpeakTeleFrame[];
   phraseCursor: number;
   phraseProcessed: boolean;
+  phraseProcessing: boolean;
   body: BodyMix;
   startWallMs: number;
   firstChunkMs: number;
@@ -108,6 +110,201 @@ let loadedCavityVersion = 0;
 let minStreamId = 0;
 let active: ActiveJob | null = null;
 let tickQueued = false;
+
+// Optional WebGPU accelerator for `CHCV0008` (RFM + Vocos-24k). Transparently falls back to
+// WASM SIMD128 if WebGPU is unavailable, software-only, lost, or errors during execution.
+let gpuEngine: Chcv8WebGpuEngine | null = null;
+let gpuInitPromise: Promise<void> | null = null;
+let gpuInitSeq = 0;
+let gpuInFlight: Promise<void> = Promise.resolve();
+
+function disposeGpuEngine(): void {
+  gpuInitSeq++;
+  gpuInitPromise = null;
+  if (gpuEngine) {
+    try {
+      gpuEngine.dispose();
+    } catch {
+      // Ignore cleanup errors on already-lost GPU devices.
+    }
+    gpuEngine = null;
+  }
+}
+
+function startGpuEngineInit(bytes: Uint8Array): void {
+  disposeGpuEngine();
+  const seq = gpuInitSeq;
+  // Copy slice so subsequent WASM work cannot disturb GPU upload.
+  const copy = bytes.slice();
+  gpuInitPromise = Chcv8WebGpuEngine.create(copy)
+    .then((eng) => {
+      if (seq !== gpuInitSeq) {
+        eng?.dispose();
+        return;
+      }
+      gpuEngine = eng;
+      if (eng) {
+        eng.device.lost.then(() => {
+          if (gpuEngine === eng) gpuEngine = null;
+        });
+      }
+    })
+    .catch(() => {
+      if (seq === gpuInitSeq) gpuEngine = null;
+    });
+}
+
+function readWasmF32Copy(ptr: number, len: number): Float32Array {
+  const out = new Float32Array(len);
+  if (len > 0 && ptr !== 0) {
+    out.set(new Float32Array(mem(), ptr, len));
+  }
+  return out;
+}
+
+function writeWasmF32(arr: Float32Array): { ptr: number; bytes: number } {
+  const bytes = arr.length * 4;
+  const ptr = x!.chimera_alloc(bytes);
+  new Float32Array(mem(), ptr, arr.length).set(arr);
+  return { ptr, bytes };
+}
+
+function splitIntoChunks(outView: Float32Array): Float32Array[] {
+  const totalLen = outView.length;
+  const nextChunks: Float32Array[] = [];
+  for (let s = 0; s < totalLen; s += SPEAK_CHUNK_SAMPLES) {
+    const len = Math.min(SPEAK_CHUNK_SAMPLES, totalLen - s);
+    const chunk = new Float32Array(len);
+    chunk.set(outView.subarray(s, s + len));
+    nextChunks.push(chunk);
+  }
+  return nextChunks;
+}
+
+async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
+  const isStale = () => job.streamId < minStreamId || active !== job || !x || !h;
+  const prevInFlight = gpuInFlight;
+  let releaseInFlight!: () => void;
+  gpuInFlight = new Promise<void>((resolve) => {
+    releaseInFlight = resolve;
+  });
+
+  try {
+    // Serialize against any prior async GPU work & wait for pending GPU init.
+    await prevInFlight;
+    if (gpuInitPromise) await gpuInitPromise;
+    if (isStale()) return;
+
+    const ex = x!;
+    if (
+      hasNoncausalCavity() &&
+      typeof ex.engine_process_noncausal_phrase === "function" &&
+      job.phraseChunks.length > 0
+    ) {
+      const totalLen = job.phraseChunks.reduce((s, c) => s + c.length, 0);
+      if (totalLen > 0) {
+        const bytes = totalLen * 4;
+        const p = ex.chimera_alloc(bytes);
+        let applied = false;
+        try {
+          const view = new Float32Array(mem(), p, totalLen);
+          let off = 0;
+          for (const c of job.phraseChunks) {
+            view.set(c, off);
+            off += c.length;
+          }
+          const tc0 = performance.now();
+
+          // Try hardware WebGPU path (99.4% of neural FLOPs on GPU, exact DSP/S1 in WASM).
+          const eng = gpuEngine;
+          if (eng && typeof ex.engine_chcv8_gpu_begin === "function") {
+            try {
+              const tLen = ex.engine_chcv8_gpu_begin(h, p, totalLen, 0.0, 1234) >>> 0;
+              if (tLen > 0) {
+                const hasRfm = (ex.engine_chcv8_gpu_has_rfm(h) | 0) !== 0;
+                const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
+                const envMel = hasRfm
+                  ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 1), ex.engine_chcv8_gpu_buf_len(h, 1))
+                  : null;
+                const r0 = hasRfm
+                  ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 2), ex.engine_chcv8_gpu_buf_len(h, 2))
+                  : null;
+
+                let finalHead = await eng.decodeVocosHead(mS1Sh, tLen);
+                if (isStale()) {
+                  if (x && h) x.engine_chcv8_gpu_clear(h);
+                  return;
+                }
+
+                if (hasRfm) {
+                  const dBuf = writeWasmF32(finalHead);
+                  let s2Ok = false;
+                  try {
+                    s2Ok = (ex.engine_chcv8_gpu_after_draft(h, dBuf.ptr, finalHead.length) | 0) !== 0;
+                  } finally {
+                    ex.chimera_free(dBuf.ptr, dBuf.bytes);
+                  }
+                  if (!s2Ok) throw new Error("CHCV0008 stage2 failed");
+                  const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
+                  const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
+                  finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen);
+                  if (isStale()) {
+                    if (x && h) x.engine_chcv8_gpu_clear(h);
+                    return;
+                  }
+                }
+
+                const fBuf = writeWasmF32(finalHead);
+                try {
+                  applied = (ex.engine_chcv8_gpu_finish(h, fBuf.ptr, finalHead.length, p, totalLen) | 0) !== 0;
+                } finally {
+                  ex.chimera_free(fBuf.ptr, fBuf.bytes);
+                }
+              }
+            } catch {
+              // Transparent fallback to WASM CPU on any GPU error / device loss.
+              if (x && h && typeof x.engine_chcv8_gpu_clear === "function") {
+                x.engine_chcv8_gpu_clear(h);
+              }
+              if (gpuEngine === eng) disposeGpuEngine();
+              applied = false;
+            }
+          }
+
+          if (!applied) {
+            if (isStale()) return;
+            applied = ex.engine_process_noncausal_phrase(h, p, totalLen, 0.0, 1234) !== 0;
+          }
+
+          job.renderCpuMs += performance.now() - tc0;
+          if (applied) {
+            // Re-acquire view because WASM memory may have grown inside inference.
+            job.phraseChunks = splitIntoChunks(new Float32Array(mem(), p, totalLen));
+          }
+        } finally {
+          if (x) x.chimera_free(p, bytes);
+        }
+      }
+    }
+
+    if (isStale()) return;
+    job.phraseProcessed = true;
+    job.phraseProcessing = false;
+    scheduleTick();
+  } catch (err) {
+    if (!isStale()) {
+      active = null;
+      postMain({
+        type: "error",
+        streamId: job.streamId,
+        planId: job.planId,
+        message: `speak worker render failed: ${String(err)}`,
+      });
+    }
+  } finally {
+    releaseInFlight();
+  }
+}
 
 // Low-overhead event-loop yield (avoids setTimeout's 4 ms clamp after nesting in Chromium).
 const yieldCh = new MessageChannel();
@@ -334,6 +531,7 @@ function startSpeak(req: SpeakRequestPayload): void {
     phraseTele: [],
     phraseCursor: 0,
     phraseProcessed: false,
+    phraseProcessing: false,
     body,
     startWallMs: t0,
     firstChunkMs: -1,
@@ -473,44 +671,11 @@ function tick(): void {
         }
       }
       if (!job.phraseProcessed) {
-        job.phraseProcessed = true;
-        if (
-          hasNoncausalCavity() &&
-          typeof x.engine_process_noncausal_phrase === "function" &&
-          job.phraseChunks.length > 0
-        ) {
-          const totalLen = job.phraseChunks.reduce((s, c) => s + c.length, 0);
-          if (totalLen > 0) {
-            const bytes = totalLen * 4;
-            const p = x.chimera_alloc(bytes);
-            try {
-              const view = new Float32Array(mem(), p, totalLen);
-              let off = 0;
-              for (const c of job.phraseChunks) {
-                view.set(c, off);
-                off += c.length;
-              }
-              const tc0 = performance.now();
-              const applied = x.engine_process_noncausal_phrase(h, p, totalLen, 0.0, 1234) !== 0;
-              job.renderCpuMs += performance.now() - tc0;
-              if (applied) {
-                // Re-acquire view because WASM memory may have grown inside non-causal inference.
-                const outView = new Float32Array(mem(), p, totalLen);
-                const nextChunks: Float32Array[] = [];
-                for (let s = 0; s < totalLen; s += SPEAK_CHUNK_SAMPLES) {
-                  const len = Math.min(SPEAK_CHUNK_SAMPLES, totalLen - s);
-                  const chunk = new Float32Array(len);
-                  chunk.set(outView.subarray(s, s + len));
-                  nextChunks.push(chunk);
-                }
-                job.phraseChunks = nextChunks;
-              }
-            } finally {
-              x.chimera_free(p, bytes);
-            }
-          }
+        if (!job.phraseProcessing) {
+          job.phraseProcessing = true;
+          void runPhraseNoncausalAsync(job);
         }
-        if (job.streamId < minStreamId || active !== job) return;
+        return;
       }
       if (job.waitingForCredit) return;
       if (job.phraseCursor < job.phraseChunks.length) {
@@ -582,6 +747,7 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
   try {
     switch (m.type) {
       case "init": {
+        disposeGpuEngine();
         if (x && h) x.engine_free(h);
         workerRate = m.sampleRate || SPEAK_SAMPLE_RATE;
         x = new WebAssembly.Instance(m.module, {}).exports as unknown as Exports;
@@ -602,6 +768,7 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         if (!x || !h) break;
         if (m.version === loadedCavityVersion) break;
         if (!m.bytes || m.bytes.length === 0) {
+          disposeGpuEngine();
           x.engine_set_cavity_weights(h, 0, 0);
           loadedCavityVersion = m.version;
           postMain({ type: "cavityLoaded", version: m.version, ok: true, latencySamples: cavityLatency() });
@@ -610,7 +777,10 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
           new Uint8Array(mem(), p, m.bytes.length).set(m.bytes);
           const ok = x.engine_set_cavity_weights(h, p, m.bytes.length) !== 0;
           x.chimera_free(p, m.bytes.length);
-          if (ok) loadedCavityVersion = m.version;
+          if (ok) {
+            loadedCavityVersion = m.version;
+            startGpuEngineInit(m.bytes);
+          }
           postMain({ type: "cavityLoaded", version: m.version, ok, latencySamples: cavityLatency() });
         }
         break;

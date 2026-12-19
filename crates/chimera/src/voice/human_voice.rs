@@ -335,6 +335,15 @@ impl SpokenPropagation {
     fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
         self.cavity.as_ref().and_then(|c| c.process_phrase_noncausal(x48, t0_sec, seed))
     }
+    fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<super::cavity::Chcv8GpuSession> {
+        self.cavity.as_ref().and_then(|c| c.chcv8_gpu_stage1(x48, t0_sec, seed))
+    }
+    fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
+        self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage2(sess, draft_raw_head)
+    }
+    fn chcv8_gpu_stage3(&self, sess: &super::cavity::Chcv8GpuSession, final_raw_head: &[f32]) -> Result<Vec<f32>, String> {
+        self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage3(sess, final_raw_head)
+    }
     fn cavity_latency_samples(&self) -> usize {
         self.cavity.as_ref().map_or(0, |c| if c.is_noncausal_active() { 0 } else { c.latency_samples() })
     }
@@ -1153,6 +1162,30 @@ impl HumanVoice {
             return None;
         }
         self.propagation.process_noncausal_phrase(x48, t0_sec, seed)
+    }
+
+    /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<super::cavity::Chcv8GpuSession> {
+        if !self.spoken {
+            return None;
+        }
+        self.propagation.chcv8_gpu_stage1(x48, t0_sec, seed)
+    }
+
+    /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
+        if !self.spoken {
+            return Err("CHCV0008 inactive".to_string());
+        }
+        self.propagation.chcv8_gpu_stage2(sess, draft_raw_head)
+    }
+
+    /// Stage 3 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage3(&self, sess: &super::cavity::Chcv8GpuSession, final_raw_head: &[f32]) -> Result<Vec<f32>, String> {
+        if !self.spoken {
+            return Err("CHCV0008 inactive".to_string());
+        }
+        self.propagation.chcv8_gpu_stage3(sess, final_raw_head)
     }
 
     /// Match spoken-female glottal/directivity defaults to the active cavity stage:

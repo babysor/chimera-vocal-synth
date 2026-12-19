@@ -133,6 +133,8 @@ pub struct Handle {
     /// the creature's telemetry (sized when it is chosen) and its flat block
     ctele: Option<chimera::creatures::voice::CreatureTelemetry>,
     ctele_block: Vec<f64>,
+    /// Active hybrid WASM-DSP + WebGPU-Neural `CHCV0008` phrase session.
+    chcv8_gpu: Option<chimera::voice::cavity::Chcv8GpuSession>,
 }
 
 #[unsafe(no_mangle)]
@@ -148,6 +150,7 @@ pub extern "C" fn engine_new(sample_rate: f64) -> *mut Handle {
         tele_labels: vec![0u8; TELE_LABELS],
         ctele: None,
         ctele_block: Vec::new(),
+        chcv8_gpu: None,
     });
     // size every telemetry buffer once, so later snapshots reuse them
     h.engine.telemetry(&mut h.tele);
@@ -342,6 +345,142 @@ pub unsafe extern "C" fn engine_process_noncausal_phrase(
     } else {
         0
     }
+}
+
+/// Begin hybrid WASM-DSP + WebGPU-Neural `CHCV0008` processing on raw 48 kHz FDTD audio `ptr[..len]`.
+/// Returns `t_len` (> 0) when ready for WebGPU, or 0 if `CHCV0008` is inactive / NSF-only.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid readable `f32` memory when `len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_begin(
+    h: *mut Handle,
+    ptr: *const f32,
+    len: usize,
+    t0_sec: f64,
+    seed: u32,
+) -> u32 {
+    let h = handle!(h);
+    h.chcv8_gpu = None;
+    if ptr.is_null() || len == 0 {
+        return 0;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    if let Some(sess) = h.engine.voice().chcv8_gpu_stage1(slice, t0_sec, seed) {
+        let t_len = sess.t_len() as u32;
+        h.chcv8_gpu = Some(sess);
+        t_len
+    } else {
+        0
+    }
+}
+
+/// Returns 1 if the active `CHCV0008` GPU session includes an RFM stage.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_has_rfm(h: *mut Handle) -> u32 {
+    u32::from(handle!(h).chcv8_gpu.as_ref().is_some_and(|s| s.has_rfm()))
+}
+
+fn chcv8_gpu_slice(h: &Handle, which: u32) -> &[f32] {
+    let Some(s) = h.chcv8_gpu.as_ref() else {
+        return &[];
+    };
+    match which {
+        0 => s.m_s1_sh(),
+        1 => s.env_mel(),
+        2 => s.r0(),
+        3 => s.cond_in(),
+        4 => s.harm3(),
+        _ => &[],
+    }
+}
+
+/// Pointer to staged `CHCV0008` `f32` buffer (`0=m_s1_sh, 1=env_mel, 2=r0, 3=cond_in, 4=harm3`).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_buf_ptr(h: *mut Handle, which: u32) -> *const f32 {
+    chcv8_gpu_slice(handle!(h), which).as_ptr()
+}
+
+/// Length (in `f32` elements) of staged `CHCV0008` buffer `which`.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_buf_len(h: *mut Handle, which: u32) -> u32 {
+    chcv8_gpu_slice(handle!(h), which).len() as u32
+}
+
+/// Feed WebGPU draft Vocos head `[t_len, 1026]` into Stage 2 (`istft + viterbi_yin + harm3 + cond_in`).
+/// Returns 1 on success, 0 on failure.
+///
+/// # Safety
+/// `h` must be a live handle and `head_ptr[..head_len]` must be valid readable `f32` memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_after_draft(
+    h: *mut Handle,
+    head_ptr: *const f32,
+    head_len: usize,
+) -> u32 {
+    let h = handle!(h);
+    if head_ptr.is_null() || head_len == 0 {
+        return 0;
+    }
+    let Some(mut sess) = h.chcv8_gpu.take() else {
+        return 0;
+    };
+    let slice = unsafe { core::slice::from_raw_parts(head_ptr, head_len) };
+    let ok = h.engine.voice().chcv8_gpu_stage2(&mut sess, slice).is_ok();
+    h.chcv8_gpu = Some(sess);
+    u32::from(ok)
+}
+
+/// Feed WebGPU final Vocos head `[t_len, 1026]` into Stage 3 (`istft + Kaiser merge + gain`) and
+/// write the 48 kHz PCM result into `out_ptr[..out_len]`. Clears the active session.
+/// Returns 1 on success, 0 on failure.
+///
+/// # Safety
+/// `h` must be a live handle; `head_ptr` and `out_ptr` must be valid for their respective lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_finish(
+    h: *mut Handle,
+    head_ptr: *const f32,
+    head_len: usize,
+    out_ptr: *mut f32,
+    out_len: usize,
+) -> u32 {
+    let h = handle!(h);
+    let Some(sess) = h.chcv8_gpu.take() else {
+        return 0;
+    };
+    if head_ptr.is_null() || out_ptr.is_null() || head_len == 0 || out_len == 0 {
+        return 0;
+    }
+    let head = unsafe { core::slice::from_raw_parts(head_ptr, head_len) };
+    let Ok(pcm) = h.engine.voice().chcv8_gpu_stage3(&sess, head) else {
+        return 0;
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_len) };
+    let n = pcm.len().min(out_len);
+    out[..n].copy_from_slice(&pcm[..n]);
+    if n < out_len {
+        out[n..].fill(0.0);
+    }
+    1
+}
+
+/// Clear any in-flight `CHCV0008` GPU session.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_chcv8_gpu_clear(h: *mut Handle) {
+    handle!(h).chcv8_gpu = None;
 }
 
 /// Upload per-syllable glottal source dynamics spans (`count` rows of 5 f64: `[t0, t1, d_oq, d_asym, d_asp]`)

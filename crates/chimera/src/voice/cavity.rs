@@ -24,6 +24,7 @@ use cavity_v5::{Chcv5State, Chcv5Weights};
 
 #[path = "cavity_v8.rs"]
 mod cavity_v8;
+pub use cavity_v8::Chcv8GpuSession;
 pub use cavity_v8::CAVITY_MAGIC_V8;
 use cavity_v8::Chcv8Weights;
 
@@ -962,6 +963,40 @@ impl CausalWolaCavity {
         }
         let w8 = self.weights.v8.as_ref()?;
         Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed))
+    }
+
+    /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage1(
+        &self,
+        x48: &[f32],
+        t0_sec: f64,
+        seed: u32,
+    ) -> Option<Chcv8GpuSession> {
+        if !self.is_noncausal_active() {
+            return None;
+        }
+        let w8 = self.weights.v8.as_ref()?;
+        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed)
+    }
+
+    /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage2(
+        &self,
+        sess: &mut Chcv8GpuSession,
+        draft_raw_head: &[f32],
+    ) -> Result<(), String> {
+        let w8 = self.weights.v8.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?;
+        w8.gpu_stage2_from_draft_head(sess, draft_raw_head)
+    }
+
+    /// Stage 3 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
+    pub fn chcv8_gpu_stage3(
+        &self,
+        sess: &Chcv8GpuSession,
+        final_raw_head: &[f32],
+    ) -> Result<Vec<f32>, String> {
+        let w8 = self.weights.v8.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?;
+        w8.gpu_stage3_finish(sess, final_raw_head)
     }
 
     pub fn reset(&mut self) {

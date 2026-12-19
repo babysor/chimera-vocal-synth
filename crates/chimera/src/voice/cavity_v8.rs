@@ -1615,6 +1615,183 @@ impl Chcv8Weights {
         y48.truncate(x48.len());
         y48
     }
+
+    /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline:
+    /// runs exact Kaiser split, 100-bin Mel extraction, `S1-V9` forward, DCT sharpening,
+    /// `L_env` envelope, and deterministic `Rng::new(seed)` Box-Muller noise `r0`.
+    /// Returns `None` when `x48` is empty, `t_len == 0`, or NSF is active (caller falls back to CPU).
+    pub fn gpu_stage1_prep(
+        &self,
+        x48: &[f32],
+        t0_sec: f64,
+        voice_cond: &[f32; 6],
+        emo_id: u8,
+        text_spans: &[[f64; 17]],
+        seed: u32,
+    ) -> Option<Chcv8GpuSession> {
+        if x48.is_empty() || self.s2.nsf.is_some() {
+            return None;
+        }
+        let fem = voice_cond[0] > 0.0;
+        let (in_gain, air_gain) = if fem {
+            (V6_IN_GAIN_FEMALE, V6_AIR_GAIN_FEMALE)
+        } else {
+            (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE)
+        };
+        let (x24, x_hi) = kaiser_split_48(x48, in_gain as f32, &self.kaiser_lp);
+        let (mel_raw, t_len) = mel_24k_vocos(&x24, &self.mel_fb, &self.mel_ranges);
+        if t_len == 0 {
+            return None;
+        }
+        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.s1.n_cond);
+        let m_s1 = self.s1.forward(&mel_raw, &cond_tc, t_len);
+        let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
+        let has_rfm = self.rfm.is_some();
+        let (env_mel, hi_in, r0) = if has_rfm {
+            let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
+            let mut hi = vec![0.0f32; t_len * self.n_hi];
+            for t in 0..t_len {
+                hi[t * self.n_hi..(t + 1) * self.n_hi]
+                    .copy_from_slice(&m_s1[t * N_MELS + self.n_lo..(t + 1) * N_MELS]);
+            }
+            let mut rng = Rng::new(seed);
+            let n_el = t_len * self.n_lo;
+            let mut r = vec![0.0f32; n_el];
+            let mut i = 0usize;
+            while i < n_el {
+                let u1 = rng.next().max(1e-12);
+                let u2 = rng.next();
+                let mag = sqrt(-2.0 * ln(u1));
+                let ang = TAU * u2;
+                r[i] = (mag * cos(ang)) as f32 * self.temp_default;
+                if i + 1 < n_el {
+                    r[i + 1] = (mag * sin(ang)) as f32 * self.temp_default;
+                }
+                i += 2;
+            }
+            (env, hi, r)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
+        Some(Chcv8GpuSession {
+            orig_len: x48.len(),
+            x24_len: x24.len(),
+            t_len,
+            has_rfm,
+            air_gain: air_gain as f32,
+            scale: (emo_gain / in_gain) as f32,
+            x_hi,
+            m_s1_sh,
+            env_mel,
+            hi_in,
+            r0,
+            cond_in: Vec::new(),
+            harm3: Vec::new(),
+        })
+    }
+
+    /// Stage 2: consume WebGPU draft Vocos head `[t_len, 1026]`, run exact Rust `istft_24k_ola`,
+    /// `viterbi_yin_24k`, `build_multiscale_harm_guide`, and pack `cond_in` for WebGPU RFM.
+    pub fn gpu_stage2_from_draft_head(
+        &self,
+        sess: &mut Chcv8GpuSession,
+        draft_raw_head: &[f32],
+    ) -> Result<(), String> {
+        let need = sess.t_len * 2 * N_BINS_24;
+        if draft_raw_head.len() != need {
+            return Err(format!("CHCV0008 draft_raw_head len {} != expected {need}", draft_raw_head.len()));
+        }
+        let y_draft = raw_head_to_pcm24(draft_raw_head, sess.t_len, sess.x24_len);
+        let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, sess.t_len);
+        let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
+        let t_len = sess.t_len;
+        let n_lo = self.n_lo;
+        let n_hi = self.n_hi;
+        let c_in = N_MELS + n_hi + 4 + 3 * n_lo;
+        let mut cond_in = vec![0.0f32; t_len * c_in];
+        for t in 0..t_len {
+            let d = &mut cond_in[t * c_in..(t + 1) * c_in];
+            for m in 0..N_MELS {
+                d[m] = norm_mel_val(sess.env_mel[t * N_MELS + m]);
+            }
+            let o1 = N_MELS;
+            for h in 0..n_hi {
+                d[o1 + h] = norm_mel_val(sess.hi_in[t * n_hi + h]);
+            }
+            let o2 = o1 + n_hi;
+            d[o2..o2 + 4].copy_from_slice(&f0_vec[t * 4..(t + 1) * 4]);
+            let o3 = o2 + 4;
+            d[o3..o3 + 3 * n_lo].copy_from_slice(&harm3[t * 3 * n_lo..(t + 1) * 3 * n_lo]);
+        }
+        sess.cond_in = cond_in;
+        sess.harm3 = harm3;
+        Ok(())
+    }
+
+    /// Stage 3: consume WebGPU final Vocos head `[t_len, 1026]`, run exact Rust `istft_24k_ola`,
+    /// 49-tap Kaiser 24->48 kHz merge with calibrated air, and emotion/loudness scaling.
+    pub fn gpu_stage3_finish(
+        &self,
+        sess: &Chcv8GpuSession,
+        final_raw_head: &[f32],
+    ) -> Result<Vec<f32>, String> {
+        let need = sess.t_len * 2 * N_BINS_24;
+        if final_raw_head.len() != need {
+            return Err(format!("CHCV0008 final_raw_head len {} != expected {need}", final_raw_head.len()));
+        }
+        let y24 = raw_head_to_pcm24(final_raw_head, sess.t_len, sess.x24_len);
+        let mut y48 = kaiser_merge_48(&y24, &sess.x_hi, sess.air_gain, &self.kaiser_lp);
+        for v in y48.iter_mut() {
+            *v *= sess.scale;
+        }
+        y48.truncate(sess.orig_len);
+        Ok(y48)
+    }
+}
+
+/// Session state bridging WASM exact DSP/S1 and WebGPU RFM + Vocos compute shaders.
+#[derive(Clone, Debug)]
+pub struct Chcv8GpuSession {
+    orig_len: usize,
+    x24_len: usize,
+    t_len: usize,
+    has_rfm: bool,
+    air_gain: f32,
+    scale: f32,
+    x_hi: Vec<f32>,
+    m_s1_sh: Vec<f32>,
+    env_mel: Vec<f32>,
+    hi_in: Vec<f32>,
+    r0: Vec<f32>,
+    cond_in: Vec<f32>,
+    harm3: Vec<f32>,
+}
+
+impl Chcv8GpuSession {
+    pub fn t_len(&self) -> usize { self.t_len }
+    pub fn has_rfm(&self) -> bool { self.has_rfm }
+    pub fn m_s1_sh(&self) -> &[f32] { &self.m_s1_sh }
+    pub fn env_mel(&self) -> &[f32] { &self.env_mel }
+    pub fn r0(&self) -> &[f32] { &self.r0 }
+    pub fn cond_in(&self) -> &[f32] { &self.cond_in }
+    pub fn harm3(&self) -> &[f32] { &self.harm3 }
+}
+
+fn raw_head_to_pcm24(raw_head: &[f32], t_len: usize, out_len: usize) -> Vec<f32> {
+    let stride = 2 * N_BINS_24;
+    let mut stft_re = vec![0.0f32; t_len * N_BINS_24];
+    let mut stft_im = vec![0.0f32; t_len * N_BINS_24];
+    for t in 0..t_len {
+        let raw = &raw_head[t * stride..(t + 1) * stride];
+        for b in 0..N_BINS_24 {
+            let mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
+            let p = raw[N_BINS_24 + b] as f64;
+            stft_re[t * N_BINS_24 + b] = mag * (cos(p) as f32);
+            stft_im[t * N_BINS_24 + b] = if b == 0 || b == N_BINS_24 - 1 { 0.0 } else { mag * (sin(p) as f32) };
+        }
+    }
+    istft_24k_ola(&stft_re, &stft_im, t_len, out_len)
 }
 
 /// Pure-math DCT-II orthonormal basis `[n, n]`.
@@ -2397,5 +2574,147 @@ mod tests {
         assert_eq!(y1.len(), x48.len());
         assert_eq!(y1, y2, "deterministic seed must be bit-identical");
         assert!(y1.iter().all(|v| v.is_finite()), "no NaN/Inf allowed");
+    }
+
+    #[test]
+    fn chcv8_gpu_staged_pipeline_matches_full_cpu_bit_for_bit() {
+        // Build a synthetic non-NSF CHCV0008 (flags = RFM | CFG_NULL | SKIP_NC_S1)
+        let n_lo = 12usize;
+        let n_hi = N_MELS - n_lo;
+        let d1 = 8usize;
+        let h1 = 16usize;
+        let dr = 8usize;
+        let hr = 16usize;
+        let d2 = 8usize;
+        let h2 = 16usize;
+        let n_cond = 27usize;
+        let mut buf = Vec::new();
+        let flags: u16 = FLAG_HAS_RFM | FLAG_HAS_CFG_NULL | FLAG_SKIP_NC_S1;
+        buf.extend_from_slice(&flags.to_le_bytes());
+        for x in [n_lo, n_hi, 2] { buf.extend_from_slice(&(x as u16).to_le_bytes()); }
+        for f in [0.55f32, 1.25, 1.16, 1.22, 0.08] { buf.extend_from_slice(&f.to_le_bytes()); }
+        for x in [12u16, 20u16, KAISER_TAPS as u16] { buf.extend_from_slice(&x.to_le_bytes()); }
+        let mut klp = vec![0.0f32; KAISER_TAPS];
+        klp[KAISER_HALF] = 0.5;
+        for f in &klp { buf.extend_from_slice(&f.to_le_bytes()); }
+        buf.extend_from_slice(&(N_MELS as u16).to_le_bytes());
+        buf.extend_from_slice(&(N_BINS_24 as u16).to_le_bytes());
+        let mut fb = vec![0.0f32; N_MELS * N_BINS_24];
+        for m in 0..N_MELS { fb[m * N_BINS_24 + (m + 2).min(N_BINS_24 - 1)] = 1.0; }
+        for f in &fb { buf.extend_from_slice(&f.to_le_bytes()); }
+        for i in 0..n_lo { buf.extend_from_slice(&(80.0f32 + i as f32 * 45.0).to_le_bytes()); }
+        for _ in 0..n_lo { buf.extend_from_slice(&45.0f32.to_le_bytes()); }
+
+        // S1 (skip_nc_s1=true)
+        for x in [d1, h1, 1, 0, n_cond, 0] { buf.extend_from_slice(&(x as u16).to_le_bytes()); }
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        push_f32_tensor(&mut buf, &vec![0.01f32; 12 * 5]);
+        buf.extend(std::iter::repeat_n(0u8, 12 * 4));
+        push_f32_tensor(&mut buf, &vec![0.01f32; 2 * 12 * 5]);
+        buf.extend(std::iter::repeat_n(0u8, 2 * 4));
+        push_f16_mat(&mut buf, d1, 5 * (300 + n_cond), 0.005);
+        push_ln(&mut buf, d1);
+        push_gru(&mut buf, d1, d1);
+        push_gru(&mut buf, d1, d1);
+        push_blk(&mut buf, d1, h1, false);
+        push_ln(&mut buf, d1);
+        push_f16_mat(&mut buf, N_MELS, d1, 0.01);
+
+        // RFM
+        for x in [dr, hr, 1, 1] { buf.extend_from_slice(&(x as u16).to_le_bytes()); }
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        push_f16_mat(&mut buf, dr, 5 * (N_MELS + n_hi + 4 + 3 * n_lo), 0.004);
+        push_ln(&mut buf, dr);
+        for _ in 0..2 { push_gru(&mut buf, dr, dr / 2); push_gru(&mut buf, dr, dr / 2); }
+        push_blk(&mut buf, dr, hr, false);
+        push_ln(&mut buf, dr);
+        push_f32_tensor(&mut buf, &vec![0.02f32; dr]);
+        push_f16_mat(&mut buf, 256, 128, 0.005);
+        push_f16_mat(&mut buf, 128, 256, 0.005);
+        push_f32_tensor(&mut buf, &vec![0.005f32; 32 * 3 * 25]);
+        buf.extend(std::iter::repeat_n(0u8, 32 * 4));
+        push_f32_tensor(&mut buf, &vec![0.003f32; 32 * 32 * 25]);
+        buf.extend(std::iter::repeat_n(0u8, 32 * 4));
+        push_f32_tensor(&mut buf, &vec![0.005f32; 4 * 32 * 9]);
+        buf.extend(std::iter::repeat_n(0u8, 4 * 4));
+        push_f16_mat(&mut buf, dr, 3 * (5 * n_lo + dr), 0.004);
+        push_ln(&mut buf, dr);
+        push_f16_mat(&mut buf, 2 * dr, 128, 0.005);
+        for _ in 0..2 { push_gru(&mut buf, dr, dr / 2); push_gru(&mut buf, dr, dr / 2); }
+        push_blk(&mut buf, dr, hr, true);
+        push_ln(&mut buf, dr);
+        push_f16_mat(&mut buf, n_lo, dr, 0.01);
+
+        // S2 (no NSF)
+        for x in [d2, h2, 2] { buf.extend_from_slice(&(x as u16).to_le_bytes()); }
+        push_f16_mat(&mut buf, d2, 7 * N_MELS, 0.005);
+        push_ln(&mut buf, d2);
+        for _ in 0..2 { push_blk(&mut buf, d2, h2, false); }
+        push_ln(&mut buf, d2);
+        push_f16_mat(&mut buf, N_BINS_24 * 2, d2, 0.01);
+
+        let mut r = Reader { buf: &buf, pos: 0 };
+        let w8 = Chcv8Weights::parse_after_v4(&mut r).expect("parse CHCV0008");
+        assert_eq!(r.pos, buf.len());
+
+        let x48: Vec<f32> = (0..4096).map(|i| (sin(TAU * 140.0 * (i as f64) / 48_000.0) * 0.08) as f32).collect();
+        let vc = [-1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let y_ref = w8.process_phrase_48k(&x48, 0.0, &vc, 0, &[], 1234);
+
+        // Emulate the exact 3-stage GPU handshake using CPU SymVocosW & RFM
+        let decode_head = |s2: &SymVocosW, mel: &[f32], t_len: usize| -> Vec<f32> {
+            let d = s2.d;
+            let mut h_raw = vec![0.0f32; t_len * d];
+            s2.embed.apply_seq(mel, t_len, &mut h_raw);
+            let mut h = vec![0.0f32; t_len * d];
+            for t in 0..t_len {
+                layer_norm_eps6(&s2.norm_in, &h_raw[t * d..(t + 1) * d], &mut h[t * d..(t + 1) * d]);
+            }
+            for blk in &s2.blocks { blk.apply_seq(&mut h, t_len, None); }
+            let mut out = vec![0.0f32; t_len * 2 * N_BINS_24];
+            let mut h_out = vec![0.0f32; d];
+            for t in 0..t_len {
+                layer_norm_eps6(&s2.norm_out, &h[t * d..(t + 1) * d], &mut h_out);
+                s2.head.apply(&h_out, &mut out[t * 2 * N_BINS_24..(t + 1) * 2 * N_BINS_24]);
+            }
+            out
+        };
+        let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234).expect("stage1");
+        let t_len = sess.t_len();
+        let draft_head = decode_head(&w8.s2, sess.m_s1_sh(), t_len);
+        w8.gpu_stage2_from_draft_head(&mut sess, &draft_head).expect("stage2");
+        let rfm = w8.rfm.as_ref().unwrap();
+        let lo = rfm.sample_low(
+            sess.env_mel(),
+            &sess.hi_in,
+            &{
+                let mut fv = vec![0.0f32; t_len * 4];
+                let c_in = N_MELS + w8.n_hi + 4 + 3 * w8.n_lo;
+                for t in 0..t_len {
+                    fv[t * 4..(t + 1) * 4].copy_from_slice(&sess.cond_in()[t * c_in + N_MELS + w8.n_hi..t * c_in + N_MELS + w8.n_hi + 4]);
+                }
+                fv
+            },
+            sess.harm3(),
+            t_len,
+            w8.n_steps_default,
+            w8.temp_default,
+            w8.cfg_default,
+            1234,
+        );
+        let mut merged = sess.m_s1_sh().to_vec();
+        for t in 0..t_len {
+            for f in 0..w8.n_lo { merged[t * N_MELS + f] = lo[t * w8.n_lo + f]; }
+            for k in 0..4 {
+                let f = w8.n_lo - 4 + k;
+                let alpha = 0.75 - 0.5 * (k as f32) / 3.0;
+                merged[t * N_MELS + f] = alpha * lo[t * w8.n_lo + f] + (1.0 - alpha) * sess.m_s1_sh()[t * N_MELS + f];
+            }
+        }
+        let final_head = decode_head(&w8.s2, &merged, t_len);
+        let y_staged = w8.gpu_stage3_finish(&sess, &final_head).expect("stage3");
+        assert_eq!(y_ref, y_staged, "staged GPU pipeline must match full CPU bit-for-bit");
     }
 }
