@@ -616,6 +616,9 @@ fn say_phrases_with_profile_and_conformer(
     let total = js_round(FS * (plan.end + tail + cav_lat_s)) as usize;
     let mut out = vec![0f32; total];
     render_blocks(&mut voice, &mut out);
+    if let Some(nc) = voice.process_noncausal_phrase(&out, 0.0, 1234) {
+        out = nc;
+    }
     Ok(Spoken { out, plan, shown: shown.join(" | ") })
 }
 
@@ -1382,6 +1385,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let total = js_round(fs_out * (plan_ref.end + cached.tail + cav_lat_s)) as usize;
                                 let mut buf = vec![0f32; total];
                                 render_blocks(&mut voice, &mut buf);
+                                if let Some(nc) = voice.process_noncausal_phrase(&buf, 0.0, 1234) {
+                                    buf = nc;
+                                }
                                 let file = format!("{out_dir}/{stem}.wav");
                                 if let Err(e) = crate::wav::write(&file, &buf, fs_out as u32, use_float).map_err(|e| format!("{file}: {e}")) {
                                     errors.lock().unwrap().push(e);

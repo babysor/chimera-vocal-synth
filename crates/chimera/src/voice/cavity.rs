@@ -22,6 +22,11 @@ mod cavity_v5;
 pub use cavity_v5::{CAVITY_MAGIC_V5, CAVITY_MAGIC_V6, CAVITY_MAGIC_V7};
 use cavity_v5::{Chcv5State, Chcv5Weights};
 
+#[path = "cavity_v8.rs"]
+mod cavity_v8;
+pub use cavity_v8::CAVITY_MAGIC_V8;
+use cavity_v8::Chcv8Weights;
+
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
 pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
 pub const CAVITY_MAGIC_V4: &[u8; 8] = b"CHCV0004";
@@ -200,8 +205,10 @@ pub struct CavityWeights {
     /// `CHCV0004` dual head: `Linear(n_noise_bands + n_phase_bands, d)`. `None` for V2/V3 and for
     /// V4 blobs that declare no noise or phase bands.
     out_dual: Option<Linear>,
-    /// Optional `CHCV0005` causal streaming Vocos-24k post-stage (`None` for V2/V3/V4).
+    /// Optional `CHCV0005` causal streaming Vocos-24k post-stage (`None` for V2/V3/V4/V8).
     v5: Option<Box<Chcv5Weights>>,
+    /// Optional `CHCV0008` full non-causal whole-phrase stage (`None` for V2..V7).
+    v8: Option<Box<Chcv8Weights>>,
     raw_bytes: Vec<u8>,
 }
 
@@ -271,14 +278,27 @@ impl CavityWeights {
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
+        if magic == CAVITY_MAGIC_V8 {
+            let v4_len = r.u32()? as usize;
+            let v4_slice = r.take(v4_len)?;
+            let v4 = Self::from_bytes(v4_slice)?;
+            if v4.v5.is_some() || v4.v8.is_some() {
+                return Err("CHCV0008 cannot nest another CHCV0005..CHCV0008".into());
+            }
+            let v8 = Chcv8Weights::parse_after_v4(&mut r)?;
+            let mut inner = (*v4).clone();
+            inner.v8 = Some(Box::new(v8));
+            inner.raw_bytes = bytes[..r.pos].to_vec();
+            return Ok(Arc::new(inner));
+        }
         if magic == CAVITY_MAGIC_V5 || magic == CAVITY_MAGIC_V6 || magic == CAVITY_MAGIC_V7 {
             let direct_48k = magic == CAVITY_MAGIC_V6 || magic == CAVITY_MAGIC_V7;
             let is_v7 = magic == CAVITY_MAGIC_V7;
             let v4_len = r.u32()? as usize;
             let v4_slice = r.take(v4_len)?;
             let v4 = Self::from_bytes(v4_slice)?;
-            if v4.v5.is_some() {
-                return Err("CHCV0005..CHCV0007 cannot nest another CHCV0005..CHCV0007".into());
+            if v4.v5.is_some() || v4.v8.is_some() {
+                return Err("CHCV0005..CHCV0007 cannot nest another CHCV0005..CHCV0008".into());
             }
             let v5 = Chcv5Weights::parse_after_v4(&mut r, direct_48k, is_v7)?;
             let mut inner = (*v4).clone();
@@ -368,6 +388,7 @@ impl CavityWeights {
             out,
             out_dual,
             v5: None,
+            v8: None,
             raw_bytes: bytes[..r.pos].to_vec(),
         }))
     }
@@ -418,6 +439,7 @@ impl CavityWeights {
             out: zlin(n_bands, d),
             out_dual: None,
             v5: None,
+            v8: None,
             raw_bytes: Vec::new(),
         })
     }
@@ -470,6 +492,7 @@ impl CavityWeights {
             out: zlin(n_bands, d),
             out_dual: Some(out_dual),
             v5: None,
+            v8: None,
             raw_bytes: Vec::new(),
         })
     }
@@ -923,6 +946,22 @@ impl CausalWolaCavity {
     /// True when single-stage `CHCV0006` is bypassing the embedded `CHCV0004` WOLA at 48 kHz.
     pub fn is_direct_48k(&self) -> bool {
         self.v5_state.is_some() && self.weights.v5.as_ref().is_some_and(|w5| w5.direct_48k)
+    }
+
+    /// True when `CHCV0008` whole-phrase non-causal cavity is loaded and active at 48 kHz.
+    /// Non-48 kHz output rates (e.g. 16 kHz Bluetooth) delegate cleanly to embedded `CHCV0004`.
+    pub fn is_noncausal_active(&self) -> bool {
+        (self.fs_out - 48_000.0).abs() <= 1.0 && self.weights.v8.is_some()
+    }
+
+    /// Run `CHCV0008` whole-phrase non-causal processing on raw 48 kHz FDTD audio (`sample-0` aligned).
+    /// Returns `None` if `CHCV0008` is inactive (non-48 kHz or V2..V7 weights).
+    pub fn process_phrase_noncausal(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
+        if !self.is_noncausal_active() {
+            return None;
+        }
+        let w8 = self.weights.v8.as_ref()?;
+        Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed))
     }
 
     pub fn reset(&mut self) {
