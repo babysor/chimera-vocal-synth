@@ -706,7 +706,7 @@ fn render_daemon_flushes_cavity_latency_at_48k() {
         .expect("load shipped conformer");
     let is_noncausal_v8 = model
         .cavity()
-        .is_some_and(|c| c.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V8));
+        .is_some_and(|c| c.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V8);
     if is_noncausal_v8 {
         // CHCV0008 is whole-phrase sample-0 aligned (`cavity_latency_samples() == 0`):
         // output length matches `no_cav` with zero leading silence or utterance-final truncation,

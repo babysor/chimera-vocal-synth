@@ -61,6 +61,11 @@ export class SpeakClient {
     this.worker.postMessage({ type: "cavityWeights", version, bytes: copy } satisfies ToSpeakWorker, [copy.buffer]);
   }
 
+  sendCpuCavityWeights(version: number, bytes: Uint8Array): void {
+    const copy = bytes.slice();
+    this.worker.postMessage({ type: "cavityWeightsCpu", version, bytes: copy } satisfies ToSpeakWorker, [copy.buffer]);
+  }
+
   speak(req: SpeakRequestPayload): void {
     this.worker.postMessage({ type: "speak", ...req } satisfies ToSpeakWorker);
   }

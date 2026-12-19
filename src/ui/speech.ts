@@ -331,7 +331,8 @@ export function speakPhrases(
     activeBodyOverride = null;
   }
   engine.setSpokenEnglish(useSpokenVoice);
-  engine.setCavityWeights?.(applyWordTuning ? g2p.cavityBytes : null);
+  if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+  engine.setCavityEnabled?.(applyWordTuning && g2p.cavityBytes !== null);
   engine.setCavityEmotion?.(applyWordTuning && o.emotion ? EMO_IDS[o.emotion] : 0);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;

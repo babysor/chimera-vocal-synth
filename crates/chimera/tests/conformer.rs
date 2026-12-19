@@ -407,13 +407,13 @@ fn chcf0002_chcv0002_cavity_loads_holds_at_16khz_and_bypasses_when_spoken_off() 
     assert!(model.has_cavity(), "expected CHCF0002 model to carry CHCV0002 cavity weights (flags & 8)");
     let cav = model.cavity().expect("cavity weights");
     assert!(
-        cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V3)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V4)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V5)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V6)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V7)
-            || cav.as_bytes().starts_with(chimera::voice::cavity::CAVITY_MAGIC_V8)
+        cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V3
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V4
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V5
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V6
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V7
+            || cav.raw_magic() == chimera::voice::cavity::CAVITY_MAGIC_V8
     );
 
     // 1. When set_spoken_english(false), cavity weights must be a 100% bit-identical no-op (singing/creatures safe!)
@@ -894,5 +894,82 @@ fn push_gru_zero(buf: &mut Vec<u8>, in_dim: usize, hid: usize) {
     push_qmat(buf, 3 * hid, hid, |_, _| 0);
     for _ in 0..(6 * hid) {
         push_f32(buf, 0.0);
+    }
+}
+
+#[test]
+fn chcf0002_probe_and_split_load_match_full_load_bit_for_bit() {
+    use chimera::phonetics::conformer::CavitySpanProbe;
+
+    let raw = load_gzip("public/data/prosody-en.chcf.gz");
+    let full = ConformerModel::from_bytes(&raw).expect("full parse");
+    let off = full.cavity_offset();
+    let len = full.cavity_len();
+    assert!(off > 0 && len > 0);
+    assert_eq!(full.cavity().unwrap().raw_len(), len);
+
+    // Probe must report NeedMore when truncated before the cavity header, and exact Cavity once reached.
+    assert_eq!(ConformerModel::probe_cavity_span(&raw[..off - 1]), CavitySpanProbe::NeedMore);
+    assert_eq!(ConformerModel::probe_cavity_span(&raw[..off]), CavitySpanProbe::Cavity { offset: off, len });
+    assert_eq!(ConformerModel::probe_cavity_span(&raw), CavitySpanProbe::Cavity { offset: off, len });
+
+    let split = ConformerModel::from_bytes_split(&raw[..off], len, &raw[off + len..]).expect("split parse");
+    assert!(!split.has_cavity(), "split load must skip cavity weights");
+    assert_eq!(split.cavity_offset(), off);
+    assert_eq!(split.cavity_len(), len);
+    assert_eq!(split.has_prosody_v5(), full.has_prosody_v5());
+
+    // Planning output (gestures + src_spans + cavity_spans) must be 100% bit-identical.
+    let dict = String::from_utf8(load_gzip("public/data/cmudict.txt.gz")).expect("utf8 dict");
+    let mut g2p = EnglishG2P::new();
+    g2p.load_dict(&dict);
+    let phrases = g2p.to_phrases("The morning light fell softly across the wooden desk.");
+    let inputs: Vec<PhraseInput> = phrases
+        .iter()
+        .map(|p| PhraseInput { segments: p.segments.clone(), intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let base_plan = plan_phrases(
+        &inputs,
+        &PlanOptions { body: BodyMix::FEMALE, t0: 0.05, f0: Some(210.0), rate: Some(1.02), english_speech: true, ..Default::default() },
+    );
+    let cfg = ProsodyConfig::default();
+    let mut p_full = base_plan.clone();
+    let mut p_split = base_plan;
+    assert!(full.apply_english_prosody(&phrases, &mut p_full, true, 210.0, false, &cfg));
+    assert!(split.apply_english_prosody(&phrases, &mut p_split, true, 210.0, false, &cfg));
+    assert_eq!(p_full.gestures.len(), p_split.gestures.len());
+    assert_eq!(p_full.src_spans, p_split.src_spans);
+    assert_eq!(p_full.cavity_spans, p_split.cavity_spans);
+    for (a, b) in p_full.gestures.iter().zip(p_split.gestures.iter()) {
+        assert_eq!(a.t0.to_bits(), b.t0.to_bits());
+        assert_eq!(a.t1.to_bits(), b.t1.to_bits());
+        for k in 0..a.targets.0.len() {
+            assert_eq!(a.targets.0[k].to_bits(), b.targets.0[k].to_bits());
+        }
+    }
+}
+
+#[test]
+fn cavity_enabled_toggle_is_bit_identical_to_clearing_and_reloading_weights() {
+    let (model, _) = load_model_and_g2p();
+    let cav = model.cavity().expect("cavity weights");
+    for (body, fs) in [(BODY_FEMALE, 48_000.0), (BODY_MALE, 48_000.0), (BODY_FEMALE, 16_000.0)] {
+        let mut v_none = HumanVoice::new(fs, body, 2);
+        v_none.set_spoken_english(true);
+        v_none.set_gate(1.0);
+
+        let mut v_bypass = HumanVoice::new(fs, body, 2);
+        v_bypass.set_cavity_weights(Some(cav.clone()));
+        v_bypass.set_cavity_enabled(false);
+        v_bypass.set_spoken_english(true);
+        v_bypass.set_gate(1.0);
+
+        let mut y_none = vec![0.0f32; 2400];
+        let mut y_bypass = vec![0.0f32; 2400];
+        v_none.render(&mut y_none);
+        v_bypass.render(&mut y_bypass);
+        assert_eq!(y_none, y_bypass, "cavity_enabled=false must match no-cavity bit-for-bit (fs={fs})");
+        assert!(!v_bypass.has_noncausal_cavity());
+        assert_eq!(v_bypass.cavity_latency_samples(), 0);
     }
 }

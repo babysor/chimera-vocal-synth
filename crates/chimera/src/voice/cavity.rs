@@ -210,7 +210,8 @@ pub struct CavityWeights {
     v5: Option<Box<Chcv5Weights>>,
     /// Optional `CHCV0008` full non-causal whole-phrase stage (`None` for V2..V7).
     v8: Option<Box<Chcv8Weights>>,
-    raw_bytes: Vec<u8>,
+    raw_magic: [u8; 8],
+    raw_len: usize,
 }
 
 struct Reader<'a> {
@@ -289,7 +290,8 @@ impl CavityWeights {
             let v8 = Chcv8Weights::parse_after_v4(&mut r)?;
             let mut inner = (*v4).clone();
             inner.v8 = Some(Box::new(v8));
-            inner.raw_bytes = bytes[..r.pos].to_vec();
+            inner.raw_magic = *CAVITY_MAGIC_V8;
+            inner.raw_len = r.pos;
             return Ok(Arc::new(inner));
         }
         if magic == CAVITY_MAGIC_V5 || magic == CAVITY_MAGIC_V6 || magic == CAVITY_MAGIC_V7 {
@@ -304,7 +306,8 @@ impl CavityWeights {
             let v5 = Chcv5Weights::parse_after_v4(&mut r, direct_48k, is_v7)?;
             let mut inner = (*v4).clone();
             inner.v5 = Some(Box::new(v5));
-            inner.raw_bytes = bytes[..r.pos].to_vec();
+            inner.raw_magic = magic.try_into().unwrap();
+            inner.raw_len = r.pos;
             return Ok(Arc::new(inner));
         }
         let version = if magic == CAVITY_MAGIC {
@@ -390,13 +393,41 @@ impl CavityWeights {
             out_dual,
             v5: None,
             v8: None,
-            raw_bytes: bytes[..r.pos].to_vec(),
+            raw_magic: magic.try_into().unwrap(),
+            raw_len: r.pos,
         }))
     }
 
-    /// Raw `CHCV0002` bytes (useful for sending weights from main thread to WASM AudioWorklet).
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.raw_bytes
+    /// Parse `CHCV0008` in DSP-only mode (embedded `CHCV0004` fallback + ~207 KB `CHCV0008` DSP
+    /// tables and `S1FstemW`, skipping the ~165 MB CPU neural matrices when WebGPU runs Stage 1/RFM/Vocos).
+    /// Non-`CHCV0008` blobs delegate directly to [`Self::from_bytes`].
+    pub fn from_bytes_dsp_only(bytes: &[u8]) -> Result<Arc<Self>, String> {
+        if bytes.len() >= 8 && &bytes[0..8] == CAVITY_MAGIC_V8 {
+            let mut r = Reader { buf: bytes, pos: 8 };
+            let v4_len = r.u32()? as usize;
+            let v4_slice = r.take(v4_len)?;
+            let v4 = Self::from_bytes(v4_slice)?;
+            if v4.v5.is_some() || v4.v8.is_some() {
+                return Err("CHCV0008 cannot nest another CHCV0005..CHCV0008".into());
+            }
+            let v8 = Chcv8Weights::parse_dsp_only_after_v4(&mut r)?;
+            let mut inner = (*v4).clone();
+            inner.v8 = Some(Box::new(v8));
+            inner.raw_magic = *CAVITY_MAGIC_V8;
+            inner.raw_len = bytes.len();
+            return Ok(Arc::new(inner));
+        }
+        Self::from_bytes(bytes)
+    }
+
+    /// 8-byte format header magic (`CAVITY_MAGIC`..`CAVITY_MAGIC_V8`).
+    pub fn raw_magic(&self) -> &[u8; 8] {
+        &self.raw_magic
+    }
+
+    /// Original encoded byte length of the parsed blob (without retaining the raw bytes in RAM).
+    pub fn raw_len(&self) -> usize {
+        self.raw_len
     }
 
     /// Construct zero-initialized `CHCV0002` identity weights for unit testing (outputs exact 0 dB gain).
@@ -441,7 +472,8 @@ impl CavityWeights {
             out_dual: None,
             v5: None,
             v8: None,
-            raw_bytes: Vec::new(),
+            raw_magic: *CAVITY_MAGIC,
+            raw_len: 0,
         })
     }
 
@@ -494,7 +526,8 @@ impl CavityWeights {
             out_dual: Some(out_dual),
             v5: None,
             v8: None,
-            raw_bytes: Vec::new(),
+            raw_magic: *CAVITY_MAGIC_V4,
+            raw_len: 0,
         })
     }
 }
@@ -956,12 +989,15 @@ impl CausalWolaCavity {
     }
 
     /// Run `CHCV0008` whole-phrase non-causal processing on raw 48 kHz FDTD audio (`sample-0` aligned).
-    /// Returns `None` if `CHCV0008` is inactive (non-48 kHz or V2..V7 weights).
+    /// Returns `None` if `CHCV0008` is inactive (non-48 kHz, V2..V7 weights, or `dsp_only` weights).
     pub fn process_phrase_noncausal(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
         if !self.is_noncausal_active() {
             return None;
         }
         let w8 = self.weights.v8.as_ref()?;
+        if !w8.has_cpu_weights() {
+            return None;
+        }
         Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed))
     }
 
@@ -1674,8 +1710,8 @@ mod tests {
     fn chcv0002_binary_roundtrip_keeps_band_edges_and_channel_counts() {
         let blob = zero_blob(32, 6, 5, 16, 65.0, 7600.0);
         let w = CavityWeights::from_bytes(&blob).unwrap();
-        assert!(w.as_bytes().starts_with(CAVITY_MAGIC));
-        assert_eq!(w.as_bytes(), blob.as_slice());
+        assert_eq!(w.raw_magic(), CAVITY_MAGIC);
+        assert_eq!(w.raw_len(), blob.len());
         assert_eq!(w.n_bands, 32);
         assert_eq!(w.in_ch, 2 * 32 + 4 + 6 + 5 + 16);
         assert_eq!(w.band_f_lo, 65.0);
@@ -1855,7 +1891,8 @@ mod tests {
 
         let w = CavityWeights::from_bytes(&buf).unwrap();
         assert_eq!(w.lookahead_hops, 4);
-        assert_eq!(w.as_bytes(), buf.as_slice());
+        assert_eq!(w.raw_magic(), CAVITY_MAGIC_V3);
+        assert_eq!(w.raw_len(), buf.len());
         for sr in [16000.0, 44100.0, 48000.0, 96000.0] {
             let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 175.0);
             assert!(cav.full_band);
@@ -1930,8 +1967,8 @@ mod tests {
     fn chcv0004_roundtrip_cola_and_block_invariance_at_all_rates() {
         let blob = v4_blob(-30.0);
         let w = CavityWeights::from_bytes(&blob).unwrap();
-        assert!(w.as_bytes().starts_with(CAVITY_MAGIC_V4));
-        assert_eq!(w.as_bytes(), blob.as_slice());
+        assert_eq!(w.raw_magic(), CAVITY_MAGIC_V4);
+        assert_eq!(w.raw_len(), blob.len());
         assert_eq!(w.hop_ms, 4.0);
         assert_eq!(w.lookahead_hops, 12);
         assert_eq!(w.n_noise_bands, 8);
@@ -2146,7 +2183,8 @@ mod tests {
     fn chcv0005_roundtrip_streaming_block_invariance_reset_and_sample_rates() {
         let buf = build_tiny_chcv0005_blob();
         let w = CavityWeights::from_bytes(&buf).expect("parse CHCV0005");
-        assert!(w.as_bytes().starts_with(CAVITY_MAGIC_V5));
+        assert_eq!(w.raw_magic(), CAVITY_MAGIC_V5);
+        assert_eq!(w.raw_len(), buf.len());
         assert!(w.v5.is_some());
 
         let sr = 48_000.0;

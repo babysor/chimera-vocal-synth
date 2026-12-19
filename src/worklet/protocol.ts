@@ -22,6 +22,8 @@ export type ToWorklet =
   | { type: "spokenEnglish"; on: boolean }
   /** optional spoken-English CHCV0002 causal WOLA acoustic cavity weights */
   | { type: "cavityWeights"; bytes: Uint8Array | null }
+  /** fast zero-allocation bypass toggle for loaded cavity weights */
+  | { type: "cavityEnabled"; on: boolean }
   /** optional spoken-English cavity emotion id (0=neutral,1=happy,2=angry,3=sad,4=surprise) */
   | { type: "cavityEmotion"; emoId: number }
   /** live overrides for the spoken-English physics & voice-quality stack */

@@ -111,12 +111,88 @@ let minStreamId = 0;
 let active: ActiveJob | null = null;
 let tickQueued = false;
 
-// Optional WebGPU accelerator for `CHCV0008` (RFM + Vocos-24k). Transparently falls back to
+// Optional WebGPU accelerator for `CHCV0008` (S1 + RFM + Vocos-24k). Transparently falls back to
 // WASM SIMD128 if WebGPU is unavailable, software-only, lost, or errors during execution.
 let gpuEngine: Chcv8WebGpuEngine | null = null;
 let gpuInitPromise: Promise<void> | null = null;
 let gpuInitSeq = 0;
 let gpuInFlight: Promise<void> = Promise.resolve();
+let wasmHasCpuCavity = false;
+let pendingCpuWeights: Array<{ version: number; resolve: (ok: boolean) => void }> = [];
+
+function resolvePendingCpuWeights(ok: boolean): void {
+  if (pendingCpuWeights.length === 0) return;
+  const list = pendingCpuWeights;
+  pendingCpuWeights = [];
+  for (const p of list) p.resolve(ok);
+}
+
+function isChcv8Blob(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 12 &&
+    bytes[0] === 0x43 && // C
+    bytes[1] === 0x48 && // H
+    bytes[2] === 0x43 && // C
+    bytes[3] === 0x56 && // V
+    bytes[4] === 0x30 && // 0
+    bytes[5] === 0x30 && // 0
+    bytes[6] === 0x30 && // 0
+    bytes[7] === 0x38 // 8
+  );
+}
+
+function loadWasmCavityFull(bytes: Uint8Array): boolean {
+  if (!x || !h) return false;
+  const p = x.chimera_alloc(bytes.length);
+  new Uint8Array(mem(), p, bytes.length).set(bytes);
+  const ok = x.engine_set_cavity_weights(h, p, bytes.length) !== 0;
+  x.chimera_free(p, bytes.length);
+  wasmHasCpuCavity = ok;
+  return ok;
+}
+
+function loadWasmCavityDspOnly(bytes: Uint8Array): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_weights_dsp_only !== "function") {
+    return loadWasmCavityFull(bytes);
+  }
+  const v4Len = new DataView(bytes.buffer, bytes.byteOffset + 8, 4).getUint32(0, true);
+  // Copy only the leading prefix (header + embedded CHCV0004 + ~207 KB DSP tables/fstem) so
+  // Worker WASM linear memory never grows by the 80 MB blob or ~165 MB CPU neural matrices.
+  const prefixLen = Math.min(bytes.length, 12 + v4Len + 512 * 1024);
+  const p = x.chimera_alloc(prefixLen);
+  new Uint8Array(mem(), p, prefixLen).set(bytes.subarray(0, prefixLen));
+  const ok = x.engine_set_cavity_weights_dsp_only(h, p, prefixLen) !== 0;
+  x.chimera_free(p, prefixLen);
+  if (!ok) {
+    return loadWasmCavityFull(bytes);
+  }
+  wasmHasCpuCavity = false;
+  return true;
+}
+
+function requestCpuCavityWeights(version: number): Promise<boolean> {
+  if (wasmHasCpuCavity) return Promise.resolve(true);
+  if (version <= 0 || version !== loadedCavityVersion) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const first = pendingCpuWeights.length === 0;
+    const entry = {
+      version,
+      resolve: (ok: boolean) => {
+        clearTimeout(timer);
+        resolve(ok);
+      },
+    };
+    const timer = setTimeout(() => {
+      const idx = pendingCpuWeights.indexOf(entry);
+      if (idx >= 0) pendingCpuWeights.splice(idx, 1);
+      resolve(false);
+    }, 5000);
+    pendingCpuWeights.push(entry);
+    if (first) {
+      postMain({ type: "needCpuCavityWeights", version });
+    }
+  });
+}
 
 function disposeGpuEngine(): void {
   gpuInitSeq++;
@@ -131,12 +207,10 @@ function disposeGpuEngine(): void {
   }
 }
 
-function startGpuEngineInit(bytes: Uint8Array): void {
+function startGpuEngineInit(bytes: Uint8Array, fallbackToCpuOnFail: boolean): void {
   disposeGpuEngine();
   const seq = gpuInitSeq;
-  // Copy slice so subsequent WASM work cannot disturb GPU upload.
-  const copy = bytes.slice();
-  gpuInitPromise = Chcv8WebGpuEngine.create(copy)
+  gpuInitPromise = Chcv8WebGpuEngine.create(bytes)
     .then((eng) => {
       if (seq !== gpuInitSeq) {
         eng?.dispose();
@@ -148,9 +222,17 @@ function startGpuEngineInit(bytes: Uint8Array): void {
           if (gpuEngine === eng) gpuEngine = null;
         });
       }
+      if (fallbackToCpuOnFail && (!eng || !eng.hasS1) && !wasmHasCpuCavity) {
+        loadWasmCavityFull(bytes);
+      }
     })
     .catch(() => {
-      if (seq === gpuInitSeq) gpuEngine = null;
+      if (seq === gpuInitSeq) {
+        gpuEngine = null;
+        if (fallbackToCpuOnFail && !wasmHasCpuCavity) {
+          loadWasmCavityFull(bytes);
+        }
+      }
     });
 }
 
@@ -287,6 +369,10 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
 
           if (!applied) {
             if (isStale()) return;
+            if (!wasmHasCpuCavity) {
+              await requestCpuCavityWeights(loadedCavityVersion);
+              if (isStale()) return;
+            }
             applied = ex.engine_process_noncausal_phrase(h, p, totalLen, 0.0, 1234) !== 0;
           }
 
@@ -408,6 +494,9 @@ function applyState(state: SpeakEngineState): void {
   if (hasArtic) ex.engine_set_artic(h, state.tipFree ? 1 : 0);
 
   setSourceFields(state.source, false);
+  if (typeof ex.engine_set_cavity_enabled === "function") {
+    ex.engine_set_cavity_enabled(h, state.useCavity ? 1 : 0);
+  }
   ex.engine_set_spoken_english(h, state.spokenEnglish ? 1 : 0);
   if (state.spokenEnglish) {
     setSourceFields(state.source, true);
@@ -768,6 +857,8 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
     switch (m.type) {
       case "init": {
         disposeGpuEngine();
+        resolvePendingCpuWeights(false);
+        wasmHasCpuCavity = false;
         if (x && h) x.engine_free(h);
         workerRate = m.sampleRate || SPEAK_SAMPLE_RATE;
         x = new WebAssembly.Instance(m.module, {}).exports as unknown as Exports;
@@ -787,22 +878,44 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
       case "cavityWeights": {
         if (!x || !h) break;
         if (m.version === loadedCavityVersion) break;
+        resolvePendingCpuWeights(false);
         if (!m.bytes || m.bytes.length === 0) {
           disposeGpuEngine();
           x.engine_set_cavity_weights(h, 0, 0);
+          wasmHasCpuCavity = false;
           loadedCavityVersion = m.version;
           postMain({ type: "cavityLoaded", version: m.version, ok: true, latencySamples: cavityLatency() });
-        } else {
-          const p = x.chimera_alloc(m.bytes.length);
-          new Uint8Array(mem(), p, m.bytes.length).set(m.bytes);
-          const ok = x.engine_set_cavity_weights(h, p, m.bytes.length) !== 0;
-          x.chimera_free(p, m.bytes.length);
+        } else if (
+          isChcv8Blob(m.bytes) &&
+          typeof navigator !== "undefined" &&
+          "gpu" in navigator &&
+          typeof x.engine_set_cavity_weights_dsp_only === "function"
+        ) {
+          const ok = loadWasmCavityDspOnly(m.bytes);
           if (ok) {
             loadedCavityVersion = m.version;
-            startGpuEngineInit(m.bytes);
+            startGpuEngineInit(m.bytes, !wasmHasCpuCavity);
+          }
+          postMain({ type: "cavityLoaded", version: m.version, ok, latencySamples: cavityLatency() });
+        } else {
+          disposeGpuEngine();
+          const ok = loadWasmCavityFull(m.bytes);
+          if (ok) {
+            loadedCavityVersion = m.version;
+            if (isChcv8Blob(m.bytes)) startGpuEngineInit(m.bytes, false);
           }
           postMain({ type: "cavityLoaded", version: m.version, ok, latencySamples: cavityLatency() });
         }
+        break;
+      }
+      case "cavityWeightsCpu": {
+        if (!x || !h) break;
+        if (m.version !== loadedCavityVersion || m.bytes.length === 0) {
+          resolvePendingCpuWeights(false);
+          break;
+        }
+        const ok = wasmHasCpuCavity ? true : loadWasmCavityFull(m.bytes);
+        resolvePendingCpuWeights(ok);
         break;
       }
       case "speak":

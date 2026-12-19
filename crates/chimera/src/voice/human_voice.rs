@@ -257,6 +257,7 @@ struct SpokenPropagation {
     pos: usize,
     taps: [(usize, f64); 12],
     cavity: Option<CausalWolaCavity>,
+    cavity_enabled: bool,
     voice_cond: CavityVoiceCond,
     emotion: Emotion,
     text_spans: Vec<[f64; 17]>,
@@ -315,6 +316,7 @@ impl SpokenPropagation {
             pos: 0,
             taps,
             cavity: None,
+            cavity_enabled: true,
             voice_cond: CavityVoiceCond::default(),
             emotion: Emotion::Neutral,
             text_spans: Vec::new(),
@@ -326,16 +328,25 @@ impl SpokenPropagation {
     fn emotion_id_now(&self) -> u8 {
         emotion_id(self.emotion)
     }
+    fn set_cavity_enabled(&mut self, on: bool) {
+        self.cavity_enabled = on;
+    }
     fn has_active_cavity_v5(&self) -> bool {
-        self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
+        self.cavity_enabled && self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
     }
     fn has_active_noncausal_cavity(&self) -> bool {
-        self.cavity.as_ref().is_some_and(|c| c.is_noncausal_active())
+        self.cavity_enabled && self.cavity.as_ref().is_some_and(|c| c.is_noncausal_active())
     }
     fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
+        if !self.cavity_enabled {
+            return None;
+        }
         self.cavity.as_ref().and_then(|c| c.process_phrase_noncausal(x48, t0_sec, seed))
     }
     fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32, skip_s1: bool) -> Option<super::cavity::Chcv8GpuSession> {
+        if !self.cavity_enabled {
+            return None;
+        }
         self.cavity.as_ref().and_then(|c| c.chcv8_gpu_stage1(x48, t0_sec, seed, skip_s1))
     }
     fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
@@ -345,6 +356,9 @@ impl SpokenPropagation {
         self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage3(sess, final_raw_head)
     }
     fn cavity_latency_samples(&self) -> usize {
+        if !self.cavity_enabled {
+            return 0;
+        }
         self.cavity.as_ref().map_or(0, |c| if c.is_noncausal_active() { 0 } else { c.latency_samples() })
     }
     fn set_cavity(&mut self, weights: Option<Arc<CavityWeights>>) {
@@ -402,8 +416,12 @@ impl SpokenPropagation {
         }
         self.pos = (self.pos + 1) & mask;
         let out = y + self.air_lp.step(refl);
-        if let Some(cav) = self.cavity.as_mut() {
-            if cav.is_noncausal_active() { out } else { cav.step_at(out, t_sec) }
+        if self.cavity_enabled {
+            if let Some(cav) = self.cavity.as_mut() {
+                if cav.is_noncausal_active() { out } else { cav.step_at(out, t_sec) }
+            } else {
+                out
+            }
         } else {
             out
         }
@@ -1135,11 +1153,19 @@ impl HumanVoice {
         shape_spoken_closure(self.source, self.effective_open_phase(), self.open_quotient_offset, self.speech_effort.unwrap_or((0.0, BUILTIN_OQ_PER_EFFORT)), self.spoken, self.male_presence, mds, effort)
     }
 
-    /// Attach or clear optional `CHCV0002`..`CHCV0005` causal acoustic cavity weights (used only
-    /// when `set_spoken_english(true)`). Allocates its FFT/ring buffers once; `render()` never allocates.
+    /// Attach or clear optional `CHCV0002`..`CHCV0008` causal acoustic cavity weights (used only
+    /// when `set_spoken_english(true)` and `cavity_enabled`). Allocates its FFT/ring buffers once; `render()` never allocates.
     pub fn set_cavity_weights(&mut self, weights: Option<Arc<CavityWeights>>) {
         self.sync_cavity_voice_cond();
         self.propagation.set_cavity(weights);
+        if self.spoken && !self.male_presence {
+            self.sync_spoken_female_glottis();
+        }
+    }
+
+    /// Enable or bypass the loaded acoustic cavity without dropping its weights or GPU state.
+    pub fn set_cavity_enabled(&mut self, on: bool) {
+        self.propagation.set_cavity_enabled(on);
         if self.spoken && !self.male_presence {
             self.sync_spoken_female_glottis();
         }

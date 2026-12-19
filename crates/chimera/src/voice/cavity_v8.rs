@@ -825,82 +825,18 @@ struct NcS1ExtW {
     sym_out_proj: DenseW,
 }
 
-/// Stage 1 (`DirectCausalMelV6` `S1-V9`, or `WarmNonCausalS1Max` with `ext = Some(...)`).
+/// Tiny front-end spectral stem (`~1 KB`) of `WarmS1MaxW`, also parsed in `dsp_only` mode so
+/// WASM can prepare `u_padded` for WebGPU without allocating the ~165 MB CPU neural matrices.
 #[derive(Clone, Debug)]
-struct WarmS1MaxW {
-    d: usize,
-    _h: usize,
+struct S1FstemW {
     n_cond: usize,
     fstem_c1_w: Vec<f32>, // [12 * 5]
     fstem_c1_b: Vec<f32>, // [12]
     fstem_c2_w: Vec<f32>, // [2 * 12 * 5]
     fstem_c2_b: Vec<f32>, // [2]
-    in_conv: Conv1dW,     // (300 + n_cond) -> d, k=5
-    in_ln: LayerNorm,
-    fwd_gru0: GruLayerW,
-    fwd_gru1: GruLayerW,
-    base_blocks: Vec<ConvNeXtBlkW>,
-    out_ln: LayerNorm,
-    out_proj: DenseW,     // d -> 100
-    ext: Option<NcS1ExtW>,
 }
 
-impl WarmS1MaxW {
-    fn parse(r: &mut Reader<'_>, skip_nc_s1: bool) -> Result<Self, String> {
-        let d = r.u16()? as usize;
-        let h = r.u16()? as usize;
-        let n_b_base = r.u16()? as usize;
-        let n_b_sym = r.u16()? as usize;
-        let n_cond = r.u16()? as usize;
-        let h_sym = r.u16()? as usize;
-        let mut dils_b = Vec::with_capacity(n_b_base);
-        for _ in 0..n_b_base { dils_b.push(r.u16()? as usize); }
-        let mut ftaps_b = Vec::with_capacity(n_b_base);
-        for _ in 0..n_b_base { ftaps_b.push(r.u16()? as usize); }
-        let mut dils_s = Vec::with_capacity(n_b_sym);
-        for _ in 0..n_b_sym { dils_s.push(r.u16()? as usize); }
-
-        let fstem_c1_w = read_tensor_f32(r, 12 * 5)?;
-        let fstem_c1_b = r.f32_vec(12)?;
-        let fstem_c2_w = read_tensor_f32(r, 2 * 12 * 5)?;
-        let fstem_c2_b = r.f32_vec(2)?;
-        let in_conv = Conv1dW::parse(r, 300 + n_cond, d, 5, 0, 0)?;
-        let in_ln = parse_ln(r, d)?;
-        let fwd_gru0 = GruLayerW::parse(r, d, d)?;
-        let fwd_gru1 = GruLayerW::parse(r, d, d)?;
-        let mut base_blocks = Vec::with_capacity(n_b_base);
-        for i in 0..n_b_base {
-            let dil = dils_b[i];
-            let ft = ftaps_b[i];
-            let past = 6 - ft;
-            base_blocks.push(ConvNeXtBlkW::parse(r, d, h, 7, dil, past * dil, ft * dil, false)?);
-        }
-        let out_ln = parse_ln(r, d)?;
-        let out_proj = DenseW::parse(r, N_MELS, d)?;
-
-        let ext = if skip_nc_s1 {
-            None
-        } else {
-            let bwd_ln = parse_ln(r, d)?;
-            let bwd_gru0 = GruLayerW::parse(r, d, d)?;
-            let bwd_gru1 = GruLayerW::parse(r, d, d)?;
-            let bwd_gamma = read_tensor_f32(r, d)?;
-            let mut sym_blocks = Vec::with_capacity(n_b_sym);
-            for i in 0..n_b_sym {
-                let dil = dils_s[i];
-                let pad = 3 * dil;
-                sym_blocks.push(ConvNeXtBlkW::parse(r, d, h_sym, 7, dil, pad, pad, false)?);
-            }
-            let sym_out_ln = parse_ln(r, d)?;
-            let sym_out_proj = DenseW::parse(r, N_MELS, d)?;
-            Some(NcS1ExtW { bwd_ln, bwd_gru0, bwd_gru1, bwd_gamma, sym_blocks, sym_out_ln, sym_out_proj })
-        };
-        Ok(Self {
-            d, _h: h, n_cond, fstem_c1_w, fstem_c1_b, fstem_c2_w, fstem_c2_b,
-            in_conv, in_ln, fwd_gru0, fwd_gru1, base_blocks, out_ln, out_proj, ext,
-        })
-    }
-
+impl S1FstemW {
     fn build_u_padded(&self, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
         let u_dim = 300 + self.n_cond;
         let t_pad = t_len + 6; // F.pad(..., (2, 4))
@@ -947,11 +883,103 @@ impl WarmS1MaxW {
         }
         u_padded
     }
+}
 
-    fn forward(&self, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
+struct S1HeaderAndFstem {
+    d: usize,
+    h: usize,
+    n_b_base: usize,
+    n_b_sym: usize,
+    h_sym: usize,
+    dils_b: Vec<usize>,
+    ftaps_b: Vec<usize>,
+    dils_s: Vec<usize>,
+    fstem: S1FstemW,
+}
+
+fn parse_s1_header_and_fstem(r: &mut Reader<'_>) -> Result<S1HeaderAndFstem, String> {
+    let d = r.u16()? as usize;
+    let h = r.u16()? as usize;
+    let n_b_base = r.u16()? as usize;
+    let n_b_sym = r.u16()? as usize;
+    let n_cond = r.u16()? as usize;
+    let h_sym = r.u16()? as usize;
+    let mut dils_b = Vec::with_capacity(n_b_base);
+    for _ in 0..n_b_base { dils_b.push(r.u16()? as usize); }
+    let mut ftaps_b = Vec::with_capacity(n_b_base);
+    for _ in 0..n_b_base { ftaps_b.push(r.u16()? as usize); }
+    let mut dils_s = Vec::with_capacity(n_b_sym);
+    for _ in 0..n_b_sym { dils_s.push(r.u16()? as usize); }
+
+    let fstem_c1_w = read_tensor_f32(r, 12 * 5)?;
+    let fstem_c1_b = r.f32_vec(12)?;
+    let fstem_c2_w = read_tensor_f32(r, 2 * 12 * 5)?;
+    let fstem_c2_b = r.f32_vec(2)?;
+    Ok(S1HeaderAndFstem {
+        d, h, n_b_base, n_b_sym, h_sym, dils_b, ftaps_b, dils_s,
+        fstem: S1FstemW { n_cond, fstem_c1_w, fstem_c1_b, fstem_c2_w, fstem_c2_b },
+    })
+}
+
+/// Stage 1 (`DirectCausalMelV6` `S1-V9`, or `WarmNonCausalS1Max` with `ext = Some(...)`).
+#[derive(Clone, Debug)]
+struct WarmS1MaxW {
+    d: usize,
+    _h: usize,
+    in_conv: Conv1dW,     // (300 + n_cond) -> d, k=5
+    in_ln: LayerNorm,
+    fwd_gru0: GruLayerW,
+    fwd_gru1: GruLayerW,
+    base_blocks: Vec<ConvNeXtBlkW>,
+    out_ln: LayerNorm,
+    out_proj: DenseW,     // d -> 100
+    ext: Option<NcS1ExtW>,
+}
+
+impl WarmS1MaxW {
+    fn parse_after_fstem(r: &mut Reader<'_>, hdr: &S1HeaderAndFstem, skip_nc_s1: bool) -> Result<Self, String> {
+        let d = hdr.d;
+        let h = hdr.h;
+        let in_conv = Conv1dW::parse(r, 300 + hdr.fstem.n_cond, d, 5, 0, 0)?;
+        let in_ln = parse_ln(r, d)?;
+        let fwd_gru0 = GruLayerW::parse(r, d, d)?;
+        let fwd_gru1 = GruLayerW::parse(r, d, d)?;
+        let mut base_blocks = Vec::with_capacity(hdr.n_b_base);
+        for i in 0..hdr.n_b_base {
+            let dil = hdr.dils_b[i];
+            let ft = hdr.ftaps_b[i];
+            let past = 6 - ft;
+            base_blocks.push(ConvNeXtBlkW::parse(r, d, h, 7, dil, past * dil, ft * dil, false)?);
+        }
+        let out_ln = parse_ln(r, d)?;
+        let out_proj = DenseW::parse(r, N_MELS, d)?;
+
+        let ext = if skip_nc_s1 {
+            None
+        } else {
+            let bwd_ln = parse_ln(r, d)?;
+            let bwd_gru0 = GruLayerW::parse(r, d, d)?;
+            let bwd_gru1 = GruLayerW::parse(r, d, d)?;
+            let bwd_gamma = read_tensor_f32(r, d)?;
+            let mut sym_blocks = Vec::with_capacity(hdr.n_b_sym);
+            for i in 0..hdr.n_b_sym {
+                let dil = hdr.dils_s[i];
+                let pad = 3 * dil;
+                sym_blocks.push(ConvNeXtBlkW::parse(r, d, hdr.h_sym, 7, dil, pad, pad, false)?);
+            }
+            let sym_out_ln = parse_ln(r, d)?;
+            let sym_out_proj = DenseW::parse(r, N_MELS, d)?;
+            Some(NcS1ExtW { bwd_ln, bwd_gru0, bwd_gru1, bwd_gamma, sym_blocks, sym_out_ln, sym_out_proj })
+        };
+        Ok(Self {
+            d, _h: h, in_conv, in_ln, fwd_gru0, fwd_gru1, base_blocks, out_ln, out_proj, ext,
+        })
+    }
+
+    fn forward(&self, fstem: &S1FstemW, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
         let d = self.d;
         let t_pad = t_len + 6; // F.pad(..., (2, 4))
-        let u_padded = self.build_u_padded(mel_tm, cond_tc, t_len);
+        let u_padded = fstem.build_u_padded(mel_tm, cond_tc, t_len);
 
         let t_h = t_pad - 4; // == t_len + 2
         let mut h0_raw = vec![0.0f32; t_h * d];
@@ -1471,14 +1499,27 @@ pub struct Chcv8Weights {
     df_hz_lo: Vec<f32>,
     l_env: Vec<f32>, // [100 * 100]
     m_dct: Vec<f32>, // [100 * 100]
-    s1: WarmS1MaxW,
+    has_rfm: bool,
+    has_nsf: bool,
+    fstem: S1FstemW,
+    s1: Option<WarmS1MaxW>,
     rfm: Option<RfmV3MaxW>,
-    s2: SymVocosW,
+    s2: Option<SymVocosW>,
 }
 
 impl Chcv8Weights {
     /// Parse `CHCV0008` payload AFTER the 8-byte magic and embedded `CHCV0004` blob.
     pub(crate) fn parse_after_v4(r: &mut Reader<'_>) -> Result<Self, String> {
+        Self::parse_after_v4_inner(r, false)
+    }
+
+    /// Parse only the ~207 KB DSP tables and 1 KB spectral stem (`S1FstemW`), skipping the
+    /// ~165 MB CPU neural matrices when WebGPU executes `S1 + RFM + SymVocosW`.
+    pub(crate) fn parse_dsp_only_after_v4(r: &mut Reader<'_>) -> Result<Self, String> {
+        Self::parse_after_v4_inner(r, true)
+    }
+
+    fn parse_after_v4_inner(r: &mut Reader<'_>, dsp_only: bool) -> Result<Self, String> {
         let flags = r.u16()?;
         let n_lo = r.u16()? as usize;
         let n_hi = r.u16()? as usize;
@@ -1521,25 +1562,35 @@ impl Chcv8Weights {
         let df_hz_lo = r.f32_vec(n_lo)?;
         let l_env = make_env_filter_mat(env_c0, env_c1, N_MELS);
         let m_dct = make_rust_dct_mat(dct_bf, dct_bh, N_MELS);
-        let s1 = WarmS1MaxW::parse(r, (flags & FLAG_SKIP_NC_S1) != 0)?;
-        let rfm = if (flags & FLAG_HAS_RFM) != 0 {
-            Some(RfmV3MaxW::parse(r, n_lo, n_hi)?)
+        let has_rfm = (flags & FLAG_HAS_RFM) != 0;
+        let has_nsf = (flags & FLAG_HAS_NSF_S2) != 0;
+        let s1_hdr = parse_s1_header_and_fstem(r)?;
+        let (s1, rfm, s2) = if dsp_only {
+            (None, None, None)
         } else {
-            None
+            let s1 = WarmS1MaxW::parse_after_fstem(r, &s1_hdr, (flags & FLAG_SKIP_NC_S1) != 0)?;
+            let rfm = if has_rfm {
+                Some(RfmV3MaxW::parse(r, n_lo, n_hi)?)
+            } else {
+                None
+            };
+            let s2 = SymVocosW::parse(r, has_nsf)?;
+            (Some(s1), rfm, Some(s2))
         };
-        let s2 = SymVocosW::parse(r, (flags & FLAG_HAS_NSF_S2) != 0)?;
         let _ = flags & FLAG_HAS_CFG_NULL;
         Ok(Self {
             flags, n_lo, n_hi, n_steps_default, temp_default, cfg_default,
             dct_bf, dct_bh, dt_sharp, env_c0, env_c1,
-            kaiser_lp, mel_fb, mel_ranges, mel_hz_lo, df_hz_lo, l_env, m_dct, s1, rfm, s2,
+            kaiser_lp, mel_fb, mel_ranges, mel_hz_lo, df_hz_lo, l_env, m_dct,
+            has_rfm, has_nsf, fstem: s1_hdr.fstem, s1, rfm, s2,
         })
     }
 
+    pub fn has_cpu_weights(&self) -> bool { self.s1.is_some() && self.s2.is_some() }
     #[allow(dead_code)]
-    pub fn has_rfm(&self) -> bool { self.rfm.is_some() }
+    pub fn has_rfm(&self) -> bool { self.has_rfm }
     #[allow(dead_code)]
-    pub fn has_nsf(&self) -> bool { self.s2.nsf.is_some() }
+    pub fn has_nsf(&self) -> bool { self.has_nsf }
 
     /// Full non-causal 48 kHz phrase synthesis (`sample-0` aligned, zero 384 ms lead-in!).
     pub fn process_phrase_48k(
@@ -1554,6 +1605,9 @@ impl Chcv8Weights {
         if x48.is_empty() {
             return Vec::new();
         }
+        let (Some(s1), Some(s2)) = (&self.s1, &self.s2) else {
+            return x48.to_vec();
+        };
         // Exact match with cavity_v5.rs: voice_cond[0] > 0.0 encodes female / >=155 Hz!
         let fem = voice_cond[0] > 0.0;
         let (in_gain, air_gain) = if fem {
@@ -1566,12 +1620,12 @@ impl Chcv8Weights {
         if t_len == 0 {
             return x48.to_vec();
         }
-        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.s1.n_cond);
-        let m_s1 = self.s1.forward(&mel_raw, &cond_tc, t_len);
+        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.fstem.n_cond);
+        let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len);
         let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
 
         let (m_final, f0_vo_opt) = if let Some(ref rfm) = self.rfm {
-            let y_draft = self.s2.decode(&m_s1_sh, t_len, x24.len(), None);
+            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None);
             let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, t_len);
             let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
             let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
@@ -1609,22 +1663,22 @@ impl Chcv8Weights {
                 }
             }
             (merged, Some((f0_vy, vo_vy)))
-        } else if self.s2.nsf.is_some() {
-            let y_draft = self.s2.decode(&m_s1_sh, t_len, x24.len(), None);
+        } else if s2.nsf.is_some() {
+            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None);
             let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, t_len);
             (m_s1_sh, Some((f0_vy, vo_vy)))
         } else {
             (m_s1_sh, None)
         };
 
-        let y24 = if self.s2.nsf.is_some() {
+        let y24 = if s2.nsf.is_some() {
             if let Some((ref f0_vy, ref vo_vy)) = f0_vo_opt {
-                self.s2.decode(&m_final, t_len, x24.len(), Some((f0_vy, vo_vy, seed)))
+                s2.decode(&m_final, t_len, x24.len(), Some((f0_vy, vo_vy, seed)))
             } else {
-                self.s2.decode(&m_final, t_len, x24.len(), None)
+                s2.decode(&m_final, t_len, x24.len(), None)
             }
         } else {
-            self.s2.decode(&m_final, t_len, x24.len(), None)
+            s2.decode(&m_final, t_len, x24.len(), None)
         };
 
         let mut y48 = kaiser_merge_48(&y24, &x_hi, air_gain as f32, &self.kaiser_lp);
@@ -1636,9 +1690,9 @@ impl Chcv8Weights {
     }
 
     /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline:
-    /// runs exact Kaiser split, 100-bin Mel extraction, `S1-V9` forward, DCT sharpening,
-    /// `L_env` envelope, and deterministic `Rng::new(seed)` Box-Muller noise `r0`.
-    /// Returns `None` when `x48` is empty, `t_len == 0`, or NSF is active (caller falls back to CPU).
+    /// runs exact Kaiser split, 100-bin Mel extraction, `S1-V9` forward (unless `skip_s1`),
+    /// DCT sharpening, `L_env` envelope, and deterministic `Rng::new(seed)` Box-Muller noise `r0`.
+    /// Returns `None` when `x48` is empty, `t_len == 0`, NSF is active, or `!skip_s1` on `dsp_only` weights.
     pub fn gpu_stage1_prep(
         &self,
         x48: &[f32],
@@ -1649,7 +1703,7 @@ impl Chcv8Weights {
         seed: u32,
         skip_s1: bool,
     ) -> Option<Chcv8GpuSession> {
-        if x48.is_empty() || self.s2.nsf.is_some() {
+        if x48.is_empty() || self.has_nsf {
             return None;
         }
         let fem = voice_cond[0] > 0.0;
@@ -1663,8 +1717,8 @@ impl Chcv8Weights {
         if t_len == 0 {
             return None;
         }
-        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.s1.n_cond);
-        let has_rfm = self.rfm.is_some();
+        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.fstem.n_cond);
+        let has_rfm = self.has_rfm;
         let r0 = if has_rfm {
             let mut rng = Rng::new(seed);
             let n_el = t_len * self.n_lo;
@@ -1687,10 +1741,11 @@ impl Chcv8Weights {
         };
 
         let (u_padded, m_s1_sh, env_mel, hi_in) = if skip_s1 {
-            let u_pad = self.s1.build_u_padded(&mel_raw, &cond_tc, t_len);
+            let u_pad = self.fstem.build_u_padded(&mel_raw, &cond_tc, t_len);
             (u_pad, Vec::new(), Vec::new(), Vec::new())
         } else {
-            let m_s1 = self.s1.forward(&mel_raw, &cond_tc, t_len);
+            let s1 = self.s1.as_ref()?;
+            let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len);
             let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
             let (env, hi) = if has_rfm {
                 let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
@@ -2728,9 +2783,10 @@ mod tests {
             }
             out
         };
+        let s2 = w8.s2.as_ref().unwrap();
         let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, false).expect("stage1");
         let t_len = sess.t_len();
-        let draft_head = decode_head(&w8.s2, sess.m_s1_sh(), t_len);
+        let draft_head = decode_head(s2, sess.m_s1_sh(), t_len);
         w8.gpu_stage2_from_draft_head(&mut sess, &draft_head).expect("stage2");
         let rfm = w8.rfm.as_ref().unwrap();
         let lo = rfm.sample_low(
@@ -2760,8 +2816,26 @@ mod tests {
                 merged[t * N_MELS + f] = alpha * lo[t * w8.n_lo + f] + (1.0 - alpha) * sess.m_s1_sh()[t * N_MELS + f];
             }
         }
-        let final_head = decode_head(&w8.s2, &merged, t_len);
+        let final_head = decode_head(s2, &merged, t_len);
         let y_staged = w8.gpu_stage3_finish(&sess, &final_head).expect("stage3");
         assert_eq!(y_ref, y_staged, "staged GPU pipeline must match full CPU bit-for-bit");
+
+        // Verify `parse_dsp_only_after_v4` produces bit-identical stage1(skip_s1=true)/stage2/stage3
+        // without allocating S1/RFM/S2 neural matrices.
+        let mut r_dsp = Reader { buf: &buf, pos: 0 };
+        let w8_dsp = Chcv8Weights::parse_dsp_only_after_v4(&mut r_dsp).expect("parse dsp_only");
+        assert!(!w8_dsp.has_cpu_weights());
+        assert_eq!(w8_dsp.has_rfm(), w8.has_rfm());
+        assert_eq!(w8_dsp.has_nsf(), w8.has_nsf());
+        assert!(w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, false).is_none());
+        let sess_full_skip = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, true).expect("full skip_s1");
+        let mut sess_dsp = w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, true).expect("dsp skip_s1");
+        assert_eq!(sess_dsp.u_padded(), sess_full_skip.u_padded());
+        assert_eq!(sess_dsp.mel_raw(), sess_full_skip.mel_raw());
+        assert_eq!(sess_dsp.r0(), sess_full_skip.r0());
+        w8_dsp.gpu_stage2_from_draft_head(&mut sess_dsp, &draft_head).expect("dsp stage2");
+        assert_eq!(sess_dsp.harm3(), sess.harm3());
+        let y_dsp = w8_dsp.gpu_stage3_finish(&sess_dsp, &final_head).expect("dsp stage3");
+        assert_eq!(y_ref, y_dsp, "dsp_only GPU pipeline must match full CPU bit-for-bit");
     }
 }

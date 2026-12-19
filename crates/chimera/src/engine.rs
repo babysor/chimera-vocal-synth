@@ -61,13 +61,15 @@ pub struct Engine {
     creature: Option<CreatureVoice>,
     /// optional spoken-English causal WOLA acoustic cavity weights (carried across body switches)
     cavity_weights: Option<Arc<CavityWeights>>,
+    /// fast bypass switch for `cavity_weights` (default `true`; carried across body switches)
+    cavity_enabled: bool,
 }
 
 impl Engine {
     pub fn new(sample_rate: f64) -> Engine {
         crate::init();
         let body = BodyMix::MALE;
-        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, cavity_weights: None }
+        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, cavity_weights: None, cavity_enabled: true }
     }
 
     fn make_voice(fs: f64, body: BodyMix) -> HumanVoice {
@@ -93,6 +95,7 @@ impl Engine {
     pub fn set_body(&mut self, body: impl Into<BodyMix>) -> VoiceInfo {
         let body: BodyMix = body.into();
         let mut next = Self::make_voice(self.sample_rate, BodyMix::new(body.female, body.child));
+        next.set_cavity_enabled(self.cavity_enabled);
         if let Some(w) = self.cavity_weights.clone() {
             next.set_cavity_weights(Some(w));
         }
@@ -103,6 +106,12 @@ impl Engine {
     pub fn set_cavity_weights(&mut self, weights: Option<Arc<CavityWeights>>) {
         self.cavity_weights = weights.clone();
         self.voice.set_cavity_weights(weights);
+    }
+
+    /// Enable or bypass the loaded acoustic cavity without dropping weights.
+    pub fn set_cavity_enabled(&mut self, on: bool) {
+        self.cavity_enabled = on;
+        self.voice.set_cavity_enabled(on);
     }
 
     /// A voice ready for [`Engine::install_voice`] on an audio thread. Allocates, so build it

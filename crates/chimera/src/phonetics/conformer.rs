@@ -210,8 +210,22 @@ pub struct ConformerModel {
     head_src: Option<MlpHead>,
     cavity: Option<Arc<CavityWeights>>,
     cavity_offset: usize,
+    cavity_len: usize,
     has_full_prosody: bool,
     prosody_v5: Option<ProsodyBrainV5>,
+}
+
+/// Result of probing a prefix of a `CHCF0001`/`CHCF0002` blob for an embedded `CHCV*` cavity block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CavitySpanProbe {
+    /// Prefix ended before the cavity header was reached; supply more leading bytes.
+    NeedMore,
+    /// Valid header with no embedded cavity (`CHCF0001` or `CHCF0002` without `flags & 8`).
+    NoCavity,
+    /// Embedded cavity block starts at `offset` (relative to file start) and spans `len` bytes.
+    Cavity { offset: usize, len: usize },
+    /// Malformed header.
+    Invalid(String),
 }
 
 struct Reader<'a> {
@@ -297,7 +311,159 @@ impl<'a> Reader<'a> {
 }
 
 impl ConformerModel {
+    /// Inspect the leading bytes of a `CHCF0001`/`CHCF0002` blob to locate the embedded cavity
+    /// block `(offset, len)` without decoding or allocating any weight matrices.
+    pub fn probe_cavity_span(prefix: &[u8]) -> CavitySpanProbe {
+        if prefix.len() < 8 {
+            return CavitySpanProbe::NeedMore;
+        }
+        match &prefix[0..8] {
+            b"CHCF0001" => return CavitySpanProbe::NoCavity,
+            b"CHCF0002" => {}
+            _ => return CavitySpanProbe::Invalid("Invalid CHCF0001/CHCF0002 header".into()),
+        }
+        let body = &prefix[8..];
+        let mut pos = 0usize;
+        let read_u32 = |pos: &mut usize| -> Option<u32> {
+            let end = pos.checked_add(4)?;
+            if end > body.len() {
+                return None;
+            }
+            let v = u32::from_le_bytes(body[*pos..end].try_into().unwrap());
+            *pos = end;
+            Some(v)
+        };
+        let skip = |pos: &mut usize, n: usize| -> Option<()> {
+            let end = pos.checked_add(n)?;
+            if end > body.len() {
+                return None;
+            }
+            *pos = end;
+            Some(())
+        };
+        let skip_fmat = |pos: &mut usize, r: usize, c: usize| -> Option<()> {
+            skip(pos, r.checked_mul(c)?.checked_mul(4)?)
+        };
+        let skip_qmat = |pos: &mut usize, r: usize, c: usize| -> Option<()> {
+            let scales = r.checked_mul(4)?;
+            let data = r.checked_mul(c)?;
+            skip(pos, scales.checked_add(data)?)
+        };
+        let skip_linear = |pos: &mut usize, out_d: usize, in_d: usize| -> Option<()> {
+            skip_qmat(pos, out_d, in_d)?;
+            skip(pos, out_d.checked_mul(4)?)
+        };
+        let skip_ln = |pos: &mut usize, d: usize| -> Option<()> {
+            skip(pos, d.checked_mul(8)?)
+        };
+        let skip_gru = |pos: &mut usize, in_d: usize, hid: usize| -> Option<()> {
+            let h3 = hid.checked_mul(3)?;
+            skip_qmat(pos, h3, in_d)?;
+            skip_qmat(pos, h3, hid)?;
+            skip(pos, h3.checked_mul(8)?)
+        };
+        let probe = (|| -> Option<CavitySpanProbe> {
+            let d_model = read_u32(&mut pos)? as usize;
+            let n_blocks = read_u32(&mut pos)? as usize;
+            let _n_heads = read_u32(&mut pos)? as usize;
+            let kernel = read_u32(&mut pos)? as usize;
+            let n_base = read_u32(&mut pos)? as usize;
+            let n_man = read_u32(&mut pos)? as usize;
+            let n_tone = read_u32(&mut pos)? as usize;
+            let n_stress = read_u32(&mut pos)? as usize;
+            let n_pr = read_u32(&mut pos)? as usize;
+            let n_pos = read_u32(&mut pos)? as usize;
+
+            skip_fmat(&mut pos, n_base, 32)?;
+            skip_fmat(&mut pos, n_man, 12)?;
+            skip_fmat(&mut pos, n_tone, 12)?;
+            skip_fmat(&mut pos, n_stress, 8)?;
+            skip_fmat(&mut pos, n_pr, 12)?;
+            skip_fmat(&mut pos, n_pos, 20)?;
+            let in_dim = 32 + 12 + 12 + 8 + 12 + 20 + 24;
+            skip_linear(&mut pos, d_model, in_dim)?;
+            skip_ln(&mut pos, d_model)?;
+
+            for _ in 0..n_blocks {
+                skip_ln(&mut pos, d_model)?;
+                skip_linear(&mut pos, d_model.checked_mul(2)?, d_model)?;
+                skip_linear(&mut pos, d_model, d_model.checked_mul(2)?)?;
+                skip_ln(&mut pos, d_model)?;
+                skip_linear(&mut pos, d_model.checked_mul(3)?, d_model)?;
+                skip_linear(&mut pos, d_model, d_model)?;
+                skip_ln(&mut pos, d_model)?;
+                skip_linear(&mut pos, d_model.checked_mul(2)?, d_model)?;
+                skip_fmat(&mut pos, d_model, kernel)?;
+                skip(&mut pos, d_model.checked_mul(12)?)?; // conv_dw_b + conv_gn_w + conv_gn_b
+                skip_linear(&mut pos, d_model, d_model)?;
+                skip_ln(&mut pos, d_model)?;
+                skip_linear(&mut pos, d_model.checked_mul(2)?, d_model)?;
+                skip_linear(&mut pos, d_model, d_model.checked_mul(2)?)?;
+                skip_ln(&mut pos, d_model)?;
+            }
+
+            let hid = d_model / 2;
+            for _ in 0..4 {
+                skip_gru(&mut pos, d_model, hid)?;
+            }
+            skip_ln(&mut pos, d_model)?;
+
+            skip_linear(&mut pos, 128, d_model)?;
+            skip_linear(&mut pos, 3, 128)?;
+            skip_linear(&mut pos, 128, d_model)?;
+            skip_linear(&mut pos, 1, 128)?;
+            skip_linear(&mut pos, 64, d_model)?;
+            skip_linear(&mut pos, 1, 64)?;
+            skip_linear(&mut pos, 128, d_model)?;
+            skip_linear(&mut pos, 12, 128)?;
+
+            let flags = read_u32(&mut pos)?;
+            if (flags & 1) != 0 {
+                skip_linear(&mut pos, 128, d_model)?;
+                skip_linear(&mut pos, 12, 128)?;
+            }
+            if (flags & 2) != 0 {
+                skip_linear(&mut pos, 160, d_model)?;
+                skip_linear(&mut pos, 80, 160)?;
+                skip_linear(&mut pos, 2, 80)?;
+            }
+            if (flags & 4) != 0 {
+                skip_linear(&mut pos, 64, d_model)?;
+                skip_linear(&mut pos, 3, 64)?;
+            }
+            if (flags & 8) != 0 {
+                let n_bytes = read_u32(&mut pos)? as usize;
+                let offset = 8 + pos;
+                Some(CavitySpanProbe::Cavity { offset, len: n_bytes })
+            } else {
+                Some(CavitySpanProbe::NoCavity)
+            }
+        })();
+        probe.unwrap_or(CavitySpanProbe::NeedMore)
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_bytes_inner(bytes, None, true)
+    }
+
+    /// Parse `CHCF0001`/`CHCF0002` prosody weights (including trailing `ProsodyBrainV5`) without
+    /// parsing the embedded `CHCV*` cavity block, recording only `(cavity_offset, cavity_len)`.
+    pub fn from_bytes_without_cavity(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_bytes_inner(bytes, None, false)
+    }
+
+    /// Parse `CHCF0002` from disjoint `head` (`bytes[..cavity_offset]`) and `tail`
+    /// (`bytes[cavity_offset + cav_len..]`) slices so the caller never has to copy the large
+    /// embedded `CHCV*` cavity payload into the planner's address space.
+    pub fn from_bytes_split(head: &[u8], cav_len: usize, tail: &[u8]) -> Result<Self, String> {
+        Self::from_bytes_inner(head, Some((cav_len, tail)), false)
+    }
+
+    fn from_bytes_inner(
+        bytes: &[u8],
+        split_tail: Option<(usize, &[u8])>,
+        parse_cavity: bool,
+    ) -> Result<Self, String> {
         if bytes.len() < 8 {
             return Err("Invalid CHCF header".into());
         }
@@ -366,7 +532,7 @@ impl ConformerModel {
         let head_br = MlpHead { l1: rd.linear(64, d_model)?, l2: rd.linear(1, 64)? };
         let head_art = MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? };
 
-        let (head_art4_extra, head_pause, head_src, cavity, cavity_offset, has_full_prosody, prosody_v5) = if is_v2 {
+        let (head_art4_extra, head_pause, head_src, cavity, cavity_offset, cavity_len, has_full_prosody, prosody_v5) = if is_v2 {
             let flags = rd.u32()?;
             let ex = if (flags & 1) != 0 {
                 Some(MlpHead { l1: rd.linear(128, d_model)?, l2: rd.linear(12, 128)? })
@@ -387,13 +553,32 @@ impl ConformerModel {
             } else {
                 None
             };
-            let (cav, cav_off) = if (flags & 8) != 0 {
+            let (cav, cav_off, cav_len) = if (flags & 8) != 0 {
                 let n_bytes = rd.u32()? as usize;
                 let off = 8 + rd.pos;
-                let slice = rd.take(n_bytes)?;
-                (Some(CavityWeights::from_bytes(slice)?), off)
+                if let Some((expected_len, tail)) = split_tail {
+                    if n_bytes != expected_len {
+                        return Err(format!("CHCF0002 split cavity length mismatch: header={n_bytes}, arg={expected_len}"));
+                    }
+                    if rd.pos != rd.buf.len() {
+                        return Err(format!("CHCF0002 split head length mismatch: pos={}, buf={}", rd.pos, rd.buf.len()));
+                    }
+                    rd = Reader::new(tail);
+                    (None, off, n_bytes)
+                } else {
+                    let slice = rd.take(n_bytes)?;
+                    let cav = if parse_cavity {
+                        Some(CavityWeights::from_bytes(slice)?)
+                    } else {
+                        if slice.len() < 8 {
+                            return Err("CHCF0002 truncated cavity header".into());
+                        }
+                        None
+                    };
+                    (cav, off, n_bytes)
+                }
             } else {
-                (None, 0)
+                (None, 0, 0)
             };
             // `flags & 16` is CHCF0004 full prosody: no extra payload.
             let full_pros = (flags & 16) != 0;
@@ -422,9 +607,9 @@ impl ConformerModel {
             } else {
                 None
             };
-            (ex, hp, hs, cav, cav_off, full_pros, v5)
+            (ex, hp, hs, cav, cav_off, cav_len, full_pros, v5)
         } else {
-            (None, None, None, None, 0, false, None)
+            (None, None, None, None, 0, 0, false, None)
         };
 
         Ok(Self {
@@ -433,7 +618,7 @@ impl ConformerModel {
             in_l, in_ln, blocks,
             gru_l0_f, gru_l0_r, gru_l1_f, gru_l1_r, post_ln,
             head_f0, head_dur, head_br, head_art,
-            head_art4_extra, head_pause, head_src, cavity, cavity_offset, has_full_prosody,
+            head_art4_extra, head_pause, head_src, cavity, cavity_offset, cavity_len, has_full_prosody,
             prosody_v5,
         })
     }
@@ -455,6 +640,9 @@ impl ConformerModel {
     }
     pub fn cavity_offset(&self) -> usize {
         self.cavity_offset
+    }
+    pub fn cavity_len(&self) -> usize {
+        self.cavity_len
     }
     pub fn has_full_prosody(&self) -> bool {
         self.has_full_prosody

@@ -186,10 +186,12 @@ export class AudioEngine {
         this.speakClient = null;
         if (this.cavityWeightsSent) {
           node.port.postMessage({ type: "cavityWeights", bytes: this.cavityWeightsSent } satisfies ToWorklet);
+          node.port.postMessage({ type: "cavityEnabled", on: this.cachedUseCavity } satisfies ToWorklet);
         }
       }
     } else if (this.cavityWeightsSent && !inPlugin) {
       node.port.postMessage({ type: "cavityWeights", bytes: this.cavityWeightsSent } satisfies ToWorklet);
+      node.port.postMessage({ type: "cavityEnabled", on: this.cachedUseCavity } satisfies ToWorklet);
     }
     const master = ctx.createGain();
     master.gain.value = 0.8;
@@ -321,6 +323,10 @@ export class AudioEngine {
   private receiveSpeakWorker(m: FromSpeakWorker): void {
     if (m.type === "stats") {
       if (m.streamId === this.speakStreamId) this.speakWorkerStats = m;
+    } else if (m.type === "needCpuCavityWeights") {
+      if (this.speakClient && m.version === this.cavityVersion && this.cavityWeightsSent) {
+        this.speakClient.sendCpuCavityWeights(m.version, this.cavityWeightsSent);
+      }
     } else if (m.type === "error") {
       if (m.streamId !== undefined && m.streamId < this.speakStreamId) return;
       this.error = m.message;
@@ -417,6 +423,7 @@ export class AudioEngine {
         artic: { ...this.cachedArtic },
         tipFree: this.cachedTipFree,
         spokenEnglish: this.cachedSpokenEnglish,
+        useCavity: this.cachedUseCavity && this.cavityWeightsSent !== null,
         cavityEmotion: this.cachedCavityEmotion,
         voiceProfile: this.cachedVoiceProfile ? { ...this.cachedVoiceProfile } : null,
         speechTuning: this.cachedSpeechTuning ? { ...this.cachedSpeechTuning } : null,
@@ -619,6 +626,7 @@ export class AudioEngine {
   }
 
   private cavityWeightsSent: Uint8Array | null = null;
+  private cachedUseCavity = true;
 
   /**
    * Spoken-English voice profile (CLI `say_phrases`). Off restores the constructor voice.
@@ -643,6 +651,17 @@ export class AudioEngine {
     } else if (this.node) {
       // Fallback only when no Speak Worker could be created.
       this.send({ type: "cavityWeights", bytes });
+    }
+  }
+
+  /** Enable or bypass the loaded acoustic cavity without dropping weights or WebGPU state. */
+  setCavityEnabled(on: boolean): void {
+    if (inPlugin) return;
+    if (on === this.cachedUseCavity) return;
+    this.cachedUseCavity = on;
+    this.flushPending();
+    if (!this.speakClient && this.node) {
+      this.send({ type: "cavityEnabled", on });
     }
   }
 

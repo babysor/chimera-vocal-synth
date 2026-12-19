@@ -4,7 +4,7 @@
  * after `initChimera()` has resolved (main.tsx does this before loading any UI module): the
  * constants below are read from the engine when this module loads.
  */
-import { call } from "./chimera.ts";
+import { call, loadEnProsodyBytes } from "./chimera.ts";
 import { CREATURE_VISUALS } from "../ui/creatureVisuals.ts";
 import type {
   ArticKey, ArticSpec, BeatPreset, BodyMix, BeatSound, BeatStep, CreatureDef, CreatureTelemetry, DemoSong, Gesture, HumanArtic, HumanBody,
@@ -150,10 +150,8 @@ export class EnglishG2P {
   }
 
   setProsodyBytes(bytes: Uint8Array): void {
-    call("enProsodyLoad", { b64: bytesToB64(bytes) });
+    const { cavityOffset: cavOff, cavityLen: cavLen } = loadEnProsodyBytes(bytes);
     this.isProsodyLoaded = true;
-    const cavLen = call<number>("enCavityLen");
-    const cavOff = cavLen > 0 ? call<number>("enCavityOffset") : 0;
     this._cavityBytes =
       cavLen > 0 && cavOff >= 0 && cavOff + cavLen <= bytes.length
         ? bytes.slice(cavOff, cavOff + cavLen)

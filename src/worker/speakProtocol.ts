@@ -42,6 +42,7 @@ export interface SpeakEngineState {
   artic: Partial<HumanArtic>;
   tipFree: boolean;
   spokenEnglish: boolean;
+  useCavity: boolean;
   cavityEmotion: number;
   voiceProfile: VoiceProfile | null;
   speechTuning: Partial<SpeechTuning> | null;
@@ -66,6 +67,7 @@ export type ToSpeakWorker =
   | { type: "init"; module: WebAssembly.Module; sampleRate: number }
   | { type: "attachPort"; port: MessagePort }
   | { type: "cavityWeights"; version: number; bytes: Uint8Array | null }
+  | { type: "cavityWeightsCpu"; version: number; bytes: Uint8Array }
   | ({ type: "speak" } & SpeakRequestPayload)
   | { type: "stop"; streamId: number };
 
@@ -84,6 +86,7 @@ export interface SpeakStats {
 export type FromSpeakWorker =
   | { type: "ready"; sampleRate: number; noncausal: boolean }
   | { type: "cavityLoaded"; version: number; ok: boolean; latencySamples: number }
+  | { type: "needCpuCavityWeights"; version: number }
   | { type: "started"; streamId: number; planId: number; latencySamples: number; renderMode: "stream" | "phrase"; setupMs: number }
   | ({ type: "stats" } & SpeakStats)
   | { type: "error"; streamId?: number; planId?: number; message: string };
