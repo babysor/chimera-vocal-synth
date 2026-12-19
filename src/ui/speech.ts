@@ -223,7 +223,14 @@ export const useSpeech = create<SpeechState>((set, get) => ({
 export function preloadEnglishDict(): void {
   if (inPlugin || g2p.loaded) return;
   const run = () => {
-    if (!g2p.loaded) void g2p.load().catch(() => {});
+    if (!g2p.loaded) {
+      void g2p
+        .load()
+        .then(() => {
+          if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+        })
+        .catch(() => {});
+    }
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1500 });
   else setTimeout(run, 300);
@@ -356,13 +363,14 @@ export function speakPhrases(
     ...(applyWordTuning && o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
     t0: 0,
   });
-  const id = engine.schedule({
+  const payload = {
     gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })),
     segments: plan.segments,
     end: plan.end,
     srcSpans: plan.srcSpans,
     cavitySpans: plan.cavitySpans,
-  });
+  };
+  const id = engine.scheduleSpeech ? engine.scheduleSpeech(payload) : engine.schedule(payload);
   const intonations = phrases.map((p) => p.intonation ?? "statement");
   const hasFocus = phrases.some((p) => p.segments.some((s) => s.pitchRole === 1));
   current = { plan, offset: null, id, transcription: transcribe(phrases), intonations, hasFocus, words: wordSpans(phrases, plan) };

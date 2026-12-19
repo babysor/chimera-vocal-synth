@@ -1,0 +1,587 @@
+/**
+ * Dedicated Web Worker for Speak-mode neural rendering (`raw FDTD + CHCV0007`, with an extension
+ * hook for whole-phrase non-causal `CHCV0008`).
+ *
+ * Keeps heavy neural synthesis completely off the 2.667 ms AudioWorklet callback thread:
+ * - Renders 48 kHz Float32Array PCM in 768-sample chunks (aligned to CHCV0007's 256-sample hop).
+ * - Trims algorithmic cavity pre-roll silence (`engine_cavity_latency_samples`) so acoustic
+ *   playback sample 0 aligns 1:1 with vocal-tract telemetry `clock = 0.0` (0 ms lip-sync drift).
+ * - Streams transferable PCM chunks + telemetry frames directly to the AudioWorklet over a
+ *   dedicated `MessageChannel`, honoring ring-buffer backpressure and instant generation-id cancel.
+ */
+import { writeGestures, CONTROL_KEYS } from "../wasm/wire.ts";
+import { TELE_HEADER, TELE_LABELS, decodeTelemetry, telemetryLength } from "../worklet/telemetry.ts";
+import { VOICE_PROFILE_KEYS, type BodyMix } from "../wasm/types.ts";
+import {
+  SPEAK_CHUNK_SAMPLES,
+  SPEAK_LEAD_S,
+  SPEAK_LOW_WATER_SAMPLES,
+  SPEAK_MAX_BUFFERED_SAMPLES,
+  SPEAK_PREBUFFER_SAMPLES,
+  SPEAK_SAMPLE_RATE,
+  SPEAK_TAIL_S,
+  type FromSpeakWorker,
+  type SpeakEngineState,
+  type SpeakRequestPayload,
+  type SpeakTeleFrame,
+  type ToSpeakWorker,
+  type WorkletToWorker,
+  type WorkerToWorklet,
+} from "./speakProtocol.ts";
+
+type Fn = (...a: number[]) => number;
+type Exports = { memory: WebAssembly.Memory } & Record<string, Fn>;
+
+const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
+const SOURCE_KEYS = [
+  "f0",
+  "glide",
+  "pressure",
+  "breathiness",
+  "tension",
+  "fry",
+  "roughness",
+  "vibratoDepth",
+  "vibratoRate",
+  "drift",
+  "voiced",
+  "brightness",
+];
+/** Fields preserved from `set_spoken_english(true)` unless overridden by profile/tuning. */
+const SPOKEN_PROTECTED_SOURCE = new Set(["breathiness", "tension", "brightness"]);
+const SPEECH_TUNING_KEYS = [
+  "chinkScale",
+  "oqOffset",
+  "f0PerCm",
+  "effortSharp",
+  "sheenScale",
+  "phraseRough",
+  "articZeta",
+  "lipRad",
+  "wallDamping",
+  "turbScale",
+  "nasalOpen",
+];
+const MAX_GESTURES = 4000;
+const STATS_INTERVAL_CHUNKS = 8;
+
+interface ActiveJob {
+  streamId: number;
+  planId: number;
+  renderMode: "stream" | "phrase";
+  planOffset: number;
+  planEnd: number;
+  latencySamples: number;
+  latencyToSkip: number;
+  totalSamples: number;
+  rawTotal: number;
+  rawRendered: number;
+  emittedSamples: number;
+  pendingTele: SpeakTeleFrame[];
+  phraseChunks: Float32Array[];
+  phraseTele: SpeakTeleFrame[];
+  phraseCursor: number;
+  body: BodyMix;
+  startWallMs: number;
+  firstChunkMs: number;
+  renderCpuMs: number;
+  chunkCount: number;
+  waitingForCredit: boolean;
+  bufferedEstimate: number;
+}
+
+// Minimal worker global scope typing (tsconfig uses DOM lib without WebWorker).
+interface WorkerGlobal {
+  onmessage: ((ev: MessageEvent<ToSpeakWorker>) => void) | null;
+  postMessage: (msg: FromSpeakWorker, transfer?: Transferable[]) => void;
+}
+declare const self: WorkerGlobal;
+
+let x: Exports | null = null;
+let h = 0;
+let workerRate = SPEAK_SAMPLE_RATE;
+let workletPort: MessagePort | null = null;
+let dirty = false;
+let currentBody: BodyMix = { female: 0, child: 0 };
+let loadedCavityVersion = 0;
+let minStreamId = 0;
+let active: ActiveJob | null = null;
+let tickQueued = false;
+
+// Low-overhead event-loop yield (avoids setTimeout's 4 ms clamp after nesting in Chromium).
+const yieldCh = new MessageChannel();
+yieldCh.port1.onmessage = () => {
+  tickQueued = false;
+  tick();
+};
+
+function scheduleTick(): void {
+  if (tickQueued || !active) return;
+  tickQueued = true;
+  yieldCh.port2.postMessage(0);
+}
+
+function postMain(msg: FromSpeakWorker): void {
+  self.postMessage(msg);
+}
+
+function postWorklet(msg: WorkerToWorklet, transfer?: Transferable[]): void {
+  if (!workletPort) return;
+  if (transfer && transfer.length) workletPort.postMessage(msg, transfer);
+  else workletPort.postMessage(msg);
+}
+
+function mem(): ArrayBuffer {
+  return x!.memory.buffer;
+}
+
+function values(): Float64Array {
+  return new Float64Array(mem(), x!.engine_values(h), 128).fill(NaN);
+}
+
+function bodyNow(): BodyMix {
+  return {
+    female: x!.engine_body_female(h),
+    child: x!.engine_body_child(h),
+  };
+}
+
+function cavityLatency(): number {
+  if (!x || typeof x.engine_cavity_latency_samples !== "function") return 0;
+  return x.engine_cavity_latency_samples(h) | 0;
+}
+
+function hasNoncausalCavity(): boolean {
+  if (!x || typeof x.engine_has_noncausal_cavity !== "function") return false;
+  return (x.engine_has_noncausal_cavity(h) | 0) !== 0;
+}
+
+function setSourceFields(source: SpeakEngineState["source"], skipSpokenProtected: boolean): void {
+  const v = values();
+  let any = false;
+  for (const [k, val] of Object.entries(source)) {
+    if (skipSpokenProtected && SPOKEN_PROTECTED_SOURCE.has(k)) continue;
+    const i = SOURCE_KEYS.indexOf(k);
+    if (i >= 0 && val !== undefined) {
+      v[i] = typeof val === "boolean" ? (val ? 1 : 0) : (val as number);
+      any = true;
+    }
+  }
+  if (any) x!.engine_set_source(h);
+}
+
+function applyState(state: SpeakEngineState): void {
+  const ex = x!;
+  const bodyChanged = state.body.female !== currentBody.female || state.body.child !== currentBody.child;
+  // Resetting via set_body wipes residual FDTD pressure, cavity ring buffers, GRU state, and
+  // resets the clock to 0.0 while keeping the already-parsed Arc<CavityWeights> (O(1) clone).
+  if (dirty || bodyChanged) {
+    ex.engine_set_body(h, state.body.female, state.body.child);
+    currentBody = { female: state.body.female, child: state.body.child };
+    dirty = false;
+  }
+
+  // Match store.ts / speech.ts application order:
+  // artic -> baseline source -> spokenEnglish (calibrates glottis & female p9 switch) ->
+  // non-protected source (notably f0 for CHCV0007 gender conditioning) -> emotion -> profile -> tuning.
+  const av = values();
+  let hasArtic = false;
+  for (const [k, val] of Object.entries(state.artic)) {
+    const i = ARTIC_KEYS.indexOf(k as never);
+    if (i >= 0 && typeof val === "number") {
+      av[i] = val;
+      hasArtic = true;
+    }
+  }
+  if (hasArtic) ex.engine_set_artic(h, state.tipFree ? 1 : 0);
+
+  setSourceFields(state.source, false);
+  ex.engine_set_spoken_english(h, state.spokenEnglish ? 1 : 0);
+  if (state.spokenEnglish) {
+    setSourceFields(state.source, true);
+  }
+
+  if (typeof ex.engine_set_cavity_emotion === "function") {
+    ex.engine_set_cavity_emotion(h, state.cavityEmotion | 0);
+  }
+  if (state.voiceProfile) {
+    ex.engine_clear_voice_profile(h);
+    const pv = values();
+    for (const [k, val] of Object.entries(state.voiceProfile)) {
+      const i = VOICE_PROFILE_KEYS.indexOf(k);
+      if (i >= 0 && typeof val === "number") pv[i] = val;
+    }
+    ex.engine_set_voice_profile(h);
+  } else {
+    ex.engine_clear_voice_profile(h);
+  }
+  if (state.speechTuning) {
+    const tv = values();
+    let hasTuning = false;
+    for (const [k, val] of Object.entries(state.speechTuning)) {
+      const i = SPEECH_TUNING_KEYS.indexOf(k);
+      if (i >= 0 && typeof val === "number") {
+        tv[i] = val;
+        hasTuning = true;
+      }
+    }
+    if (hasTuning) ex.engine_set_speech_tuning(h);
+  }
+}
+
+function captureTele(sampleIdx: number, body: BodyMix): SpeakTeleFrame {
+  const ex = x!;
+  const p = ex.engine_telemetry(h);
+  const len = telemetryLength(new Float64Array(mem(), p, TELE_HEADER));
+  const block = new Float64Array(mem(), p, len);
+  const labels = new Uint8Array(mem(), ex.engine_tele_labels(h), TELE_LABELS);
+  const { t, nPh, nOr } = decodeTelemetry(block, labels);
+  return { sampleIdx, t, body, nPh, nOr };
+}
+
+function drainTeleForRange(queue: SpeakTeleFrame[], endSample: number): SpeakTeleFrame[] {
+  let take = 0;
+  while (take < queue.length && queue[take].sampleIdx < endSample) take++;
+  if (take === 0) return [];
+  return queue.splice(0, take);
+}
+
+function emitStats(job: ActiveJob, done: boolean): void {
+  const audioMs = job.rawRendered > 0 ? (job.rawRendered / workerRate) * 1000 : 1;
+  postMain({
+    type: "stats",
+    streamId: job.streamId,
+    planId: job.planId,
+    firstChunkMs: job.firstChunkMs,
+    rtf: job.renderCpuMs / audioMs,
+    latencySamples: job.latencySamples,
+    renderMode: job.renderMode,
+    renderedSamples: job.emittedSamples,
+    totalSamples: job.totalSamples,
+    done,
+  });
+}
+
+function startSpeak(req: SpeakRequestPayload): void {
+  if (!x || !h) {
+    postMain({ type: "error", streamId: req.streamId, planId: req.planId, message: "speak worker not initialized" });
+    return;
+  }
+  if (req.streamId < minStreamId) return;
+
+  const t0 = performance.now();
+  // Cancel any prior job immediately.
+  active = null;
+
+  applyState(req.state);
+
+  const lead = req.lead ?? SPEAK_LEAD_S;
+  const tail = req.tail ?? SPEAK_TAIL_S;
+  const n = writeGestures(mem(), x.engine_records(h), req.gestures, MAX_GESTURES);
+  const planOffset = x.engine_schedule(h, n, lead, 1);
+
+  if (req.srcSpans && req.srcSpans.length > 0 && typeof x.engine_set_src_spans === "function") {
+    const count = req.srcSpans.length;
+    const bytes = count * 5 * 8;
+    const p = x.chimera_alloc(bytes);
+    const f64 = new Float64Array(mem(), p, count * 5);
+    for (let i = 0; i < count; i++) {
+      const sp = req.srcSpans[i];
+      const base = i * 5;
+      for (let j = 0; j < 5; j++) f64[base + j] = sp[j] ?? 0;
+    }
+    x.engine_set_src_spans(h, p, count, planOffset);
+    x.chimera_free(p, bytes);
+  }
+  if (req.cavitySpans && req.cavitySpans.length > 0 && typeof x.engine_set_cavity_spans === "function") {
+    const count = req.cavitySpans.length;
+    const bytes = count * 17 * 8;
+    const p = x.chimera_alloc(bytes);
+    const f64 = new Float64Array(mem(), p, count * 17);
+    for (let i = 0; i < count; i++) {
+      const sp = req.cavitySpans[i];
+      const base = i * 17;
+      for (let j = 0; j < 17; j++) f64[base + j] = sp[j] ?? 0;
+    }
+    x.engine_set_cavity_spans(h, p, count, planOffset);
+    x.chimera_free(p, bytes);
+  }
+
+  const latencySamples = cavityLatency();
+  const mode: "stream" | "phrase" =
+    req.renderMode === "phrase" || (req.renderMode !== "stream" && hasNoncausalCavity())
+      ? "phrase"
+      : "stream";
+  const totalSamples = Math.max(1, Math.round(workerRate * (planOffset + req.end + tail)));
+  const rawTotal = totalSamples + latencySamples;
+  const body = bodyNow();
+
+  const job: ActiveJob = {
+    streamId: req.streamId,
+    planId: req.planId,
+    renderMode: mode,
+    planOffset,
+    planEnd: req.end,
+    latencySamples,
+    latencyToSkip: latencySamples,
+    totalSamples,
+    rawTotal,
+    rawRendered: 0,
+    emittedSamples: 0,
+    pendingTele: [],
+    phraseChunks: [],
+    phraseTele: [],
+    phraseCursor: 0,
+    body,
+    startWallMs: t0,
+    firstChunkMs: -1,
+    renderCpuMs: 0,
+    chunkCount: 0,
+    waitingForCredit: false,
+    bufferedEstimate: 0,
+  };
+  active = job;
+
+  const setupMs = performance.now() - t0;
+  postMain({
+    type: "started",
+    streamId: req.streamId,
+    planId: req.planId,
+    latencySamples,
+    renderMode: mode,
+    setupMs,
+  });
+
+  postWorklet({
+    type: "speakStart",
+    streamId: req.streamId,
+    planId: req.planId,
+    sampleRate: workerRate,
+    planOffset,
+    planEnd: req.end,
+    segments: req.segments,
+    totalSamples,
+    prebufferSamples: SPEAK_PREBUFFER_SAMPLES,
+  });
+
+  scheduleTick();
+}
+
+function renderOneChunk(job: ActiveJob): { pcm: Float32Array | null; done: boolean } {
+  const ex = x!;
+  const rem = job.rawTotal - job.rawRendered;
+  if (rem <= 0) return { pcm: null, done: true };
+  const n = Math.min(SPEAK_CHUNK_SAMPLES, rem);
+
+  // Capture vocal-tract telemetry at the start of this slice (`rawRendered`), which aligns
+  // 1:1 with acoustic playback sample `rawRendered` after trimming `latencySamples` of pre-roll.
+  if (job.rawRendered < job.totalSamples) {
+    job.pendingTele.push(captureTele(job.rawRendered, job.body));
+  }
+
+  const tc0 = performance.now();
+  const ptr = ex.engine_render(h, n);
+  job.renderCpuMs += performance.now() - tc0;
+  dirty = true;
+  job.rawRendered += n;
+  job.chunkCount++;
+
+  let pcm: Float32Array | null = null;
+  if (job.latencyToSkip >= n) {
+    job.latencyToSkip -= n;
+  } else {
+    const start = job.latencyToSkip;
+    job.latencyToSkip = 0;
+    const len = n - start;
+    pcm = new Float32Array(len);
+    pcm.set(new Float32Array(mem(), ptr + start * 4, len));
+  }
+
+  return { pcm, done: job.rawRendered >= job.rawTotal };
+}
+
+function emitChunk(job: ActiveJob, pcm: Float32Array): void {
+  const chunkEnd = job.emittedSamples + pcm.length;
+  const tele = drainTeleForRange(job.pendingTele, chunkEnd);
+  job.emittedSamples = chunkEnd;
+  job.bufferedEstimate += pcm.length;
+
+  if (job.firstChunkMs < 0) {
+    job.firstChunkMs = performance.now() - job.startWallMs;
+    emitStats(job, false);
+  } else if (job.chunkCount % STATS_INTERVAL_CHUNKS === 0) {
+    emitStats(job, false);
+  }
+
+  postWorklet(
+    {
+      type: "speakChunk",
+      streamId: job.streamId,
+      planId: job.planId,
+      pcm,
+      tele,
+    },
+    [pcm.buffer],
+  );
+}
+
+function finishJob(job: ActiveJob): void {
+  if (job.pendingTele.length > 0) {
+    const tailTele = job.pendingTele.splice(0);
+    postWorklet({
+      type: "speakChunk",
+      streamId: job.streamId,
+      planId: job.planId,
+      pcm: new Float32Array(0),
+      tele: tailTele,
+    });
+  }
+  postWorklet({
+    type: "speakEnd",
+    streamId: job.streamId,
+    planId: job.planId,
+  });
+  emitStats(job, true);
+  if (active === job) active = null;
+}
+
+function tick(): void {
+  const job = active;
+  if (!job || !x || !h) return;
+  if (job.streamId < minStreamId) {
+    active = null;
+    return;
+  }
+
+  try {
+    if (job.renderMode === "phrase") {
+      // Whole-phrase non-causal path (ready for CHCV0008's bidirectional/offline pass).
+      // Buffers the utterance first, then streams chunks through the identical ring buffer.
+      if (job.rawRendered < job.rawTotal) {
+        const { pcm, done } = renderOneChunk(job);
+        if (pcm) {
+          job.phraseChunks.push(pcm);
+          const endSample = job.phraseChunks.reduce((s, c) => s + c.length, 0);
+          job.phraseTele.push(...drainTeleForRange(job.pendingTele, endSample));
+        }
+        if (!done) {
+          scheduleTick();
+          return;
+        }
+      }
+      if (job.waitingForCredit) return;
+      if (job.phraseCursor < job.phraseChunks.length) {
+        const pcm = job.phraseChunks[job.phraseCursor++];
+        const chunkEnd = job.emittedSamples + pcm.length;
+        const tele = drainTeleForRange(job.phraseTele, chunkEnd);
+        job.emittedSamples = chunkEnd;
+        job.bufferedEstimate += pcm.length;
+        if (job.firstChunkMs < 0) {
+          job.firstChunkMs = performance.now() - job.startWallMs;
+          emitStats(job, false);
+        }
+        postWorklet(
+          { type: "speakChunk", streamId: job.streamId, planId: job.planId, pcm, tele },
+          [pcm.buffer],
+        );
+        if (job.bufferedEstimate >= SPEAK_MAX_BUFFERED_SAMPLES && job.phraseCursor < job.phraseChunks.length) {
+          job.waitingForCredit = true;
+          return;
+        }
+        if (job.phraseCursor < job.phraseChunks.length) {
+          scheduleTick();
+          return;
+        }
+      }
+      finishJob(job);
+      return;
+    }
+
+    // Streaming mode (`raw FDTD + CHCV0007` or no cavity).
+    if (job.waitingForCredit) return;
+    const { pcm, done } = renderOneChunk(job);
+    if (pcm) {
+      emitChunk(job, pcm);
+    }
+    if (done) {
+      finishJob(job);
+      return;
+    }
+    if (job.bufferedEstimate >= SPEAK_MAX_BUFFERED_SAMPLES) {
+      job.waitingForCredit = true;
+      return;
+    }
+    scheduleTick();
+  } catch (err) {
+    active = null;
+    postMain({
+      type: "error",
+      streamId: job.streamId,
+      planId: job.planId,
+      message: `speak worker render failed: ${String(err)}`,
+    });
+  }
+}
+
+function handleWorkletMsg(msg: WorkletToWorker): void {
+  if (msg.type === "credit") {
+    if (!active || msg.streamId !== active.streamId) return;
+    active.bufferedEstimate = msg.bufferedSamples;
+    if (active.waitingForCredit && active.bufferedEstimate < SPEAK_LOW_WATER_SAMPLES) {
+      active.waitingForCredit = false;
+      scheduleTick();
+    }
+  }
+}
+
+self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
+  const m = e.data;
+  try {
+    switch (m.type) {
+      case "init": {
+        if (x && h) x.engine_free(h);
+        workerRate = m.sampleRate || SPEAK_SAMPLE_RATE;
+        x = new WebAssembly.Instance(m.module, {}).exports as unknown as Exports;
+        h = x.engine_new(workerRate);
+        dirty = false;
+        currentBody = bodyNow();
+        loadedCavityVersion = 0;
+        postMain({ type: "ready", sampleRate: workerRate, noncausal: hasNoncausalCavity() });
+        break;
+      }
+      case "attachPort": {
+        if (workletPort) workletPort.onmessage = null;
+        workletPort = m.port;
+        workletPort.onmessage = (ev: MessageEvent<WorkletToWorker>) => handleWorkletMsg(ev.data);
+        break;
+      }
+      case "cavityWeights": {
+        if (!x || !h) break;
+        if (m.version === loadedCavityVersion) break;
+        if (!m.bytes || m.bytes.length === 0) {
+          x.engine_set_cavity_weights(h, 0, 0);
+          loadedCavityVersion = m.version;
+          postMain({ type: "cavityLoaded", version: m.version, ok: true, latencySamples: cavityLatency() });
+        } else {
+          const p = x.chimera_alloc(m.bytes.length);
+          new Uint8Array(mem(), p, m.bytes.length).set(m.bytes);
+          const ok = x.engine_set_cavity_weights(h, p, m.bytes.length) !== 0;
+          x.chimera_free(p, m.bytes.length);
+          if (ok) loadedCavityVersion = m.version;
+          postMain({ type: "cavityLoaded", version: m.version, ok, latencySamples: cavityLatency() });
+        }
+        break;
+      }
+      case "speak":
+        startSpeak(m);
+        break;
+      case "stop":
+        minStreamId = Math.max(minStreamId, m.streamId);
+        if (active && active.streamId < minStreamId) active = null;
+        break;
+    }
+  } catch (err) {
+    active = null;
+    postMain({ type: "error", message: `speak worker error: ${String(err)}` });
+  }
+};

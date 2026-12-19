@@ -293,6 +293,27 @@ pub unsafe extern "C" fn engine_set_cavity_weights(h: *mut Handle, ptr: *const u
     }
 }
 
+/// Algorithmic lookahead latency (samples at the engine's output rate) of the active acoustic
+/// cavity (0 when inactive). Used by the Speak Web Worker to trim pre-roll silence and align
+/// telemetry/lip-sync to acoustic playback sample 0.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_cavity_latency_samples(h: *mut Handle) -> u32 {
+    handle!(h).engine.voice().cavity_latency_samples() as u32
+}
+
+/// Returns 1 when the loaded acoustic cavity expects whole-phrase non-causal rendering
+/// (extension hook for future `CHCV0008`), or 0 for streaming causal/lookahead rendering.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_has_noncausal_cavity(_h: *mut Handle) -> u32 {
+    0
+}
+
 /// Upload per-syllable glottal source dynamics spans (`count` rows of 5 f64: `[t0, t1, d_oq, d_asym, d_asp]`)
 /// shifted by `t0_offset` (from `engine_schedule`). Pass `ptr = null` or `count = 0` to clear.
 ///
