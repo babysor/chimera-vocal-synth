@@ -971,12 +971,13 @@ impl CausalWolaCavity {
         x48: &[f32],
         t0_sec: f64,
         seed: u32,
+        skip_s1: bool,
     ) -> Option<Chcv8GpuSession> {
         if !self.is_noncausal_active() {
             return None;
         }
         let w8 = self.weights.v8.as_ref()?;
-        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed)
+        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed, skip_s1)
     }
 
     /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.

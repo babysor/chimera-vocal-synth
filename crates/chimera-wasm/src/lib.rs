@@ -359,6 +359,7 @@ pub unsafe extern "C" fn engine_chcv8_gpu_begin(
     len: usize,
     t0_sec: f64,
     seed: u32,
+    skip_s1: u32,
 ) -> u32 {
     let h = handle!(h);
     h.chcv8_gpu = None;
@@ -366,7 +367,7 @@ pub unsafe extern "C" fn engine_chcv8_gpu_begin(
         return 0;
     }
     let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
-    if let Some(sess) = h.engine.voice().chcv8_gpu_stage1(slice, t0_sec, seed) {
+    if let Some(sess) = h.engine.voice().chcv8_gpu_stage1(slice, t0_sec, seed, skip_s1 != 0) {
         let t_len = sess.t_len() as u32;
         h.chcv8_gpu = Some(sess);
         t_len
@@ -394,6 +395,9 @@ fn chcv8_gpu_slice(h: &Handle, which: u32) -> &[f32] {
         2 => s.r0(),
         3 => s.cond_in(),
         4 => s.harm3(),
+        5 => s.u_padded(),
+        6 => s.mel_raw(),
+        7 => s.f0_vec(),
         _ => &[],
     }
 }

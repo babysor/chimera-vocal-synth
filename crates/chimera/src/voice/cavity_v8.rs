@@ -901,8 +901,7 @@ impl WarmS1MaxW {
         })
     }
 
-    fn forward(&self, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
-        let d = self.d;
+    fn build_u_padded(&self, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
         let u_dim = 300 + self.n_cond;
         let t_pad = t_len + 6; // F.pad(..., (2, 4))
         let mut u_padded = vec![0.0f32; t_pad * u_dim];
@@ -946,6 +945,13 @@ impl WarmS1MaxW {
             dst[200..300].copy_from_slice(&m_n);
             dst[300..u_dim].copy_from_slice(&cond_tc[t * self.n_cond..(t + 1) * self.n_cond]);
         }
+        u_padded
+    }
+
+    fn forward(&self, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
+        let d = self.d;
+        let t_pad = t_len + 6; // F.pad(..., (2, 4))
+        let u_padded = self.build_u_padded(mel_tm, cond_tc, t_len);
 
         let t_h = t_pad - 4; // == t_len + 2
         let mut h0_raw = vec![0.0f32; t_h * d];
@@ -1628,6 +1634,7 @@ impl Chcv8Weights {
         emo_id: u8,
         text_spans: &[[f64; 17]],
         seed: u32,
+        skip_s1: bool,
     ) -> Option<Chcv8GpuSession> {
         if x48.is_empty() || self.s2.nsf.is_some() {
             return None;
@@ -1644,16 +1651,8 @@ impl Chcv8Weights {
             return None;
         }
         let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.s1.n_cond);
-        let m_s1 = self.s1.forward(&mel_raw, &cond_tc, t_len);
-        let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
         let has_rfm = self.rfm.is_some();
-        let (env_mel, hi_in, r0) = if has_rfm {
-            let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
-            let mut hi = vec![0.0f32; t_len * self.n_hi];
-            for t in 0..t_len {
-                hi[t * self.n_hi..(t + 1) * self.n_hi]
-                    .copy_from_slice(&m_s1[t * N_MELS + self.n_lo..(t + 1) * N_MELS]);
-            }
+        let r0 = if has_rfm {
             let mut rng = Rng::new(seed);
             let n_el = t_len * self.n_lo;
             let mut r = vec![0.0f32; n_el];
@@ -1669,9 +1668,29 @@ impl Chcv8Weights {
                 }
                 i += 2;
             }
-            (env, hi, r)
+            r
         } else {
-            (Vec::new(), Vec::new(), Vec::new())
+            Vec::new()
+        };
+
+        let (u_padded, m_s1_sh, env_mel, hi_in) = if skip_s1 {
+            let u_pad = self.s1.build_u_padded(&mel_raw, &cond_tc, t_len);
+            (u_pad, Vec::new(), Vec::new(), Vec::new())
+        } else {
+            let m_s1 = self.s1.forward(&mel_raw, &cond_tc, t_len);
+            let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
+            let (env, hi) = if has_rfm {
+                let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
+                let mut hi = vec![0.0f32; t_len * self.n_hi];
+                for t in 0..t_len {
+                    hi[t * self.n_hi..(t + 1) * self.n_hi]
+                        .copy_from_slice(&m_s1[t * N_MELS + self.n_lo..(t + 1) * N_MELS]);
+                }
+                (env, hi)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (Vec::new(), m_s1_sh, env, hi)
         };
         let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
         Some(Chcv8GpuSession {
@@ -1679,20 +1698,25 @@ impl Chcv8Weights {
             x24_len: x24.len(),
             t_len,
             has_rfm,
+            skip_s1,
             air_gain: air_gain as f32,
             scale: (emo_gain / in_gain) as f32,
             x_hi,
+            mel_raw,
+            u_padded,
             m_s1_sh,
             env_mel,
             hi_in,
             r0,
             cond_in: Vec::new(),
+            f0_vec: Vec::new(),
             harm3: Vec::new(),
         })
     }
 
     /// Stage 2: consume WebGPU draft Vocos head `[t_len, 1026]`, run exact Rust `istft_24k_ola`,
-    /// `viterbi_yin_24k`, `build_multiscale_harm_guide`, and pack `cond_in` for WebGPU RFM.
+    /// `viterbi_yin_24k`, `build_multiscale_harm_guide`, and pack `cond_in` (when `!skip_s1`) or
+    /// `f0_vec` + `harm3` (when `skip_s1`, so WebGPU packs `cond_in` from GPU-resident `env_mel` + `m_s1`).
     pub fn gpu_stage2_from_draft_head(
         &self,
         sess: &mut Chcv8GpuSession,
@@ -1705,26 +1729,29 @@ impl Chcv8Weights {
         let y_draft = raw_head_to_pcm24(draft_raw_head, sess.t_len, sess.x24_len);
         let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, sess.t_len);
         let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
-        let t_len = sess.t_len;
-        let n_lo = self.n_lo;
-        let n_hi = self.n_hi;
-        let c_in = N_MELS + n_hi + 4 + 3 * n_lo;
-        let mut cond_in = vec![0.0f32; t_len * c_in];
-        for t in 0..t_len {
-            let d = &mut cond_in[t * c_in..(t + 1) * c_in];
-            for m in 0..N_MELS {
-                d[m] = norm_mel_val(sess.env_mel[t * N_MELS + m]);
+        if !sess.skip_s1 {
+            let t_len = sess.t_len;
+            let n_lo = self.n_lo;
+            let n_hi = self.n_hi;
+            let c_in = N_MELS + n_hi + 4 + 3 * n_lo;
+            let mut cond_in = vec![0.0f32; t_len * c_in];
+            for t in 0..t_len {
+                let d = &mut cond_in[t * c_in..(t + 1) * c_in];
+                for m in 0..N_MELS {
+                    d[m] = norm_mel_val(sess.env_mel[t * N_MELS + m]);
+                }
+                let o1 = N_MELS;
+                for h in 0..n_hi {
+                    d[o1 + h] = norm_mel_val(sess.hi_in[t * n_hi + h]);
+                }
+                let o2 = o1 + n_hi;
+                d[o2..o2 + 4].copy_from_slice(&f0_vec[t * 4..(t + 1) * 4]);
+                let o3 = o2 + 4;
+                d[o3..o3 + 3 * n_lo].copy_from_slice(&harm3[t * 3 * n_lo..(t + 1) * 3 * n_lo]);
             }
-            let o1 = N_MELS;
-            for h in 0..n_hi {
-                d[o1 + h] = norm_mel_val(sess.hi_in[t * n_hi + h]);
-            }
-            let o2 = o1 + n_hi;
-            d[o2..o2 + 4].copy_from_slice(&f0_vec[t * 4..(t + 1) * 4]);
-            let o3 = o2 + 4;
-            d[o3..o3 + 3 * n_lo].copy_from_slice(&harm3[t * 3 * n_lo..(t + 1) * 3 * n_lo]);
+            sess.cond_in = cond_in;
         }
-        sess.cond_in = cond_in;
+        sess.f0_vec = f0_vec;
         sess.harm3 = harm3;
         Ok(())
     }
@@ -1757,14 +1784,18 @@ pub struct Chcv8GpuSession {
     x24_len: usize,
     t_len: usize,
     has_rfm: bool,
+    skip_s1: bool,
     air_gain: f32,
     scale: f32,
     x_hi: Vec<f32>,
+    mel_raw: Vec<f32>,
+    u_padded: Vec<f32>,
     m_s1_sh: Vec<f32>,
     env_mel: Vec<f32>,
     hi_in: Vec<f32>,
     r0: Vec<f32>,
     cond_in: Vec<f32>,
+    f0_vec: Vec<f32>,
     harm3: Vec<f32>,
 }
 
@@ -1776,6 +1807,9 @@ impl Chcv8GpuSession {
     pub fn r0(&self) -> &[f32] { &self.r0 }
     pub fn cond_in(&self) -> &[f32] { &self.cond_in }
     pub fn harm3(&self) -> &[f32] { &self.harm3 }
+    pub fn u_padded(&self) -> &[f32] { &self.u_padded }
+    pub fn mel_raw(&self) -> &[f32] { &self.mel_raw }
+    pub fn f0_vec(&self) -> &[f32] { &self.f0_vec }
 }
 
 fn raw_head_to_pcm24(raw_head: &[f32], t_len: usize, out_len: usize) -> Vec<f32> {
@@ -2681,7 +2715,7 @@ mod tests {
             }
             out
         };
-        let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234).expect("stage1");
+        let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, false).expect("stage1");
         let t_len = sess.t_len();
         let draft_head = decode_head(&w8.s2, sess.m_s1_sh(), t_len);
         w8.gpu_stage2_from_draft_head(&mut sess, &draft_head).expect("stage2");

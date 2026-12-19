@@ -215,22 +215,31 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
           }
           const tc0 = performance.now();
 
-          // Try hardware WebGPU path (99.4% of neural FLOPs on GPU, exact DSP/S1 in WASM).
+          // Try hardware WebGPU path (100% of neural FLOPs on GPU when S1-V9 is eligible, exact DSP in WASM).
           const eng = gpuEngine;
           if (eng && typeof ex.engine_chcv8_gpu_begin === "function") {
             try {
-              const tLen = ex.engine_chcv8_gpu_begin(h, p, totalLen, 0.0, 1234) >>> 0;
+              const useGpuS1 = eng.hasS1;
+              const tLen = ex.engine_chcv8_gpu_begin(h, p, totalLen, 0.0, 1234, useGpuS1 ? 1 : 0) >>> 0;
               if (tLen > 0) {
                 const hasRfm = (ex.engine_chcv8_gpu_has_rfm(h) | 0) !== 0;
-                const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
-                const envMel = hasRfm
-                  ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 1), ex.engine_chcv8_gpu_buf_len(h, 1))
-                  : null;
                 const r0 = hasRfm
                   ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 2), ex.engine_chcv8_gpu_buf_len(h, 2))
                   : null;
 
-                let finalHead = await eng.decodeVocosHead(mS1Sh, tLen);
+                let finalHead: Float32Array;
+                let envMel: Float32Array | null = null;
+                if (useGpuS1) {
+                  const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
+                  const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
+                  finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen);
+                } else {
+                  const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
+                  envMel = hasRfm
+                    ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 1), ex.engine_chcv8_gpu_buf_len(h, 1))
+                    : null;
+                  finalHead = await eng.decodeVocosHead(mS1Sh, tLen);
+                }
                 if (isStale()) {
                   if (x && h) x.engine_chcv8_gpu_clear(h);
                   return;
@@ -245,9 +254,14 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                     ex.chimera_free(dBuf.ptr, dBuf.bytes);
                   }
                   if (!s2Ok) throw new Error("CHCV0008 stage2 failed");
-                  const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
                   const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
-                  finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen);
+                  if (useGpuS1) {
+                    const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
+                    finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen);
+                  } else {
+                    const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
+                    finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen);
+                  }
                   if (isStale()) {
                     if (x && h) x.engine_chcv8_gpu_clear(h);
                     return;
@@ -659,11 +673,17 @@ function tick(): void {
       // Buffers raw 48 kHz FDTD chunks first, runs the sample-0 aligned non-causal pass once,
       // then streams chunks through the identical AudioWorklet ring buffer.
       if (job.rawRendered < job.rawTotal) {
-        const { pcm, done } = renderOneChunk(job);
-        if (pcm) {
-          job.phraseChunks.push(pcm);
-          const endSample = job.phraseChunks.reduce((s, c) => s + c.length, 0);
-          job.phraseTele.push(...drainTeleForRange(job.pendingTele, endSample));
+        let done = false;
+        let buffered = job.phraseChunks.reduce((s, c) => s + c.length, 0);
+        // Batch up to 4 chunks (3072 samples) per event-loop turn while preserving 768-sample telemetry.
+        for (let b = 0; b < 4 && !done; b++) {
+          const res = renderOneChunk(job);
+          done = res.done;
+          if (res.pcm) {
+            job.phraseChunks.push(res.pcm);
+            buffered += res.pcm.length;
+            job.phraseTele.push(...drainTeleForRange(job.pendingTele, buffered));
+          }
         }
         if (!done) {
           scheduleTick();

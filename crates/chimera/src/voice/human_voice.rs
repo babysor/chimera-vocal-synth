@@ -335,8 +335,8 @@ impl SpokenPropagation {
     fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
         self.cavity.as_ref().and_then(|c| c.process_phrase_noncausal(x48, t0_sec, seed))
     }
-    fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<super::cavity::Chcv8GpuSession> {
-        self.cavity.as_ref().and_then(|c| c.chcv8_gpu_stage1(x48, t0_sec, seed))
+    fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32, skip_s1: bool) -> Option<super::cavity::Chcv8GpuSession> {
+        self.cavity.as_ref().and_then(|c| c.chcv8_gpu_stage1(x48, t0_sec, seed, skip_s1))
     }
     fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
         self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage2(sess, draft_raw_head)
@@ -1165,11 +1165,11 @@ impl HumanVoice {
     }
 
     /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
-    pub fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<super::cavity::Chcv8GpuSession> {
+    pub fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32, skip_s1: bool) -> Option<super::cavity::Chcv8GpuSession> {
         if !self.spoken {
             return None;
         }
-        self.propagation.chcv8_gpu_stage1(x48, t0_sec, seed)
+        self.propagation.chcv8_gpu_stage1(x48, t0_sec, seed, skip_s1)
     }
 
     /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.

@@ -1,9 +1,14 @@
 /**
- * WebGPU compute engine for `CHCV0008` (`SymVocosW` + `RfmV3MaxW`).
+ * WebGPU compute engine for `CHCV0008` (`WarmS1MaxW` + `RfmV3MaxW` + `SymVocosW`).
  *
- * Offloads 99.4% of neural FLOPs (~328 / 330 GFLOPs per 3 s phrase) to the browser GPU while
- * keeping delicate DSP (`Kaiser 48<->24`, `mel_24k_vocos`, `S1-V9`, `viterbi_yin_24k`,
- * `build_multiscale_harm_guide`, `Rng::new(seed)`, `istft_24k_ola`) in exact Rust/WASM.
+ * Offloads 100% of neural FLOPs (~330.4 GFLOPs per 3 s phrase: S1-V9, Draft Vocos-24k,
+ * RFM encode_cond, 12-step CFG-batched Heun RFM, and Final Vocos-24k) to the browser GPU while
+ * keeping physical FDTD synthesis and exact DSP (`Kaiser 48<->24`, `mel_24k_vocos`, `fstem`,
+ * `viterbi_yin_24k`, `build_multiscale_harm_guide`, `Rng::new(seed)`, `istft_24k_ola`) in Rust/WASM.
+ *
+ * Automatically enables hardware `shader-f16` GEMM when exposed by the adapter (falling back
+ * transparently to core WGSL 1.0 `unpack2x16float` GEMM), caches all `GPUBindGroup`s per scratch
+ * allocation, and uses shared-memory tiled Conv2d for `stem2d`.
  */
 
 import {
@@ -12,6 +17,7 @@ import {
   type Conv2dDesc,
   type ConvNeXtBlkDesc,
   type DenseDesc,
+  type GruLayerDesc,
   type LayerNormDesc,
   type ParsedChcv8Gpu,
   type RfmGpuDesc,
@@ -21,6 +27,7 @@ import {
   WGSL_CONV2D_CFT,
   WGSL_DWCONV1D_LN_ADALN,
   WGSL_GEMM_F16W,
+  WGSL_GEMM_F16_NATIVE,
   WGSL_GRU_SEQ_FUSED,
   WGSL_IM2COL_1D,
   WGSL_LN_ADALN_1D,
@@ -43,7 +50,7 @@ import {
 
 const UNIFORM_STRIDE = 256; // Guaranteed WebGPU minUniformBufferOffsetAlignment
 const UNIFORM_U32S = UNIFORM_STRIDE / 4; // 64 u32s per slot
-const UNIFORM_SLOTS = 2048; // 512 KB — comfortably holds an entire 12-step RFM + Vocos phrase
+const UNIFORM_SLOTS = 2048; // 512 KB — comfortably holds an entire S1 + 12-step RFM + Vocos phrase
 const N_MELS = 100;
 const VOCOS_HEAD_DIM = 1026; // 2 * 513
 const NO_TMOD = 0xffffffff;
@@ -54,6 +61,8 @@ function f32Bits(v: number): number {
   _f32Tmp[0] = v;
   return _u32Tmp[0];
 }
+
+const EPS_1E5_BITS = f32Bits(1e-5);
 
 function ceilDiv(a: number, b: number): number {
   return Math.floor((a + b - 1) / b);
@@ -73,19 +82,24 @@ function isSoftwareAdapter(adapter: GPUAdapterLike): boolean {
 export interface WebGpuInitOptions {
   /** Allow software adapters (SwiftShader/WARP) — intended strictly for CI/verification tests. */
   allowFallbackAdapter?: boolean;
+  /** Disable `shader-f16` even if supported (useful for A/B testing). */
+  disableShaderF16?: boolean;
 }
 
 interface ScratchBuffers {
   tCap: number;
-  // Shared activations (sized for max(B=2 * T * maxDim, ...))
-  bufA: GPUBufferLike; // Primary hidden state / mel input
-  bufB: GPUBufferLike; // Secondary hidden state / LN output / im2col
-  bufC: GPUBufferLike; // ConvNeXt pw1 / GRU GI / stem2d
-  bufD: GPUBufferLike; // GRU mid / stem2d / vel_in
-  bufE: GPUBufferLike; // stem2d s2 / extra
-  // Persistent phrase-level RFM buffers
+  bufA: GPUBufferLike;
+  bufB: GPUBufferLike;
+  bufC: GPUBufferLike;
+  bufD: GPUBufferLike;
+  bufE: GPUBufferLike;
+  // Persistent phrase-level S1 & RFM buffers
+  uPadded: GPUBufferLike;
+  melRaw: GPUBufferLike;
+  mS1: GPUBufferLike;
   mS1Sh: GPUBufferLike;
   envMel: GPUBufferLike;
+  f0Buf: GPUBufferLike;
   condIn: GPUBufferLike;
   harm3: GPUBufferLike;
   hCond: GPUBufferLike;
@@ -103,6 +117,7 @@ interface ScratchBuffers {
 export class Chcv8WebGpuEngine {
   readonly device: GPUDeviceLike;
   readonly adapterName: string;
+  readonly hasShaderF16: boolean;
   readonly parsed: ParsedChcv8Gpu;
 
   private readonly w16Buf: GPUBufferLike;
@@ -123,20 +138,38 @@ export class Chcv8WebGpuEngine {
   private readonly pipeDwLn: GPUComputePipelineLike;
   private readonly pipeLn: GPUComputePipelineLike;
   private readonly pipeGru: GPUComputePipelineLike;
+
+  private readonly pipeS1MelDelta: GPUComputePipelineLike;
+  private readonly pipeS1DctEnv: GPUComputePipelineLike;
+  private readonly pipeS1DtSharp: GPUComputePipelineLike;
+  private readonly pipePackCondMels: GPUComputePipelineLike;
+  private readonly pipePackCondF0: GPUComputePipelineLike;
   private readonly pipePackStem: GPUComputePipelineLike;
   private readonly pipePackVel: GPUComputePipelineLike;
   private readonly pipeCfgHeun: GPUComputePipelineLike;
   private readonly pipeMergeMel: GPUComputePipelineLike;
 
   private scratch: ScratchBuffers | null = null;
+  private readonly bufIds = new WeakMap<GPUBufferLike, number>();
+  private nextBufId = 1;
+  private readonly bgCache = new Map<string, GPUBindGroupLike>();
   private disposed = false;
 
-  private constructor(device: GPUDeviceLike, adapterName: string, parsed: ParsedChcv8Gpu) {
+  get hasS1(): boolean {
+    return this.parsed.s1 !== null;
+  }
+
+  private constructor(
+    device: GPUDeviceLike,
+    adapterName: string,
+    hasShaderF16: boolean,
+    parsed: ParsedChcv8Gpu,
+  ) {
     this.device = device;
     this.adapterName = adapterName;
+    this.hasShaderF16 = hasShaderF16;
     this.parsed = parsed;
 
-    // Upload static weight mega-buffers once.
     const w16Bytes = Math.max(16, parsed.w16.byteLength);
     this.w16Buf = device.createBuffer({
       size: w16Bytes,
@@ -163,7 +196,6 @@ export class Chcv8WebGpuEngine {
       label: "chcv8.uniformPool",
     });
 
-    // Layouts (all use dynamic uniform offset at binding 0)
     const uEntry = {
       binding: 0,
       visibility: GPU_SHADER_STAGE.COMPUTE,
@@ -203,7 +235,12 @@ export class Chcv8WebGpuEngine {
       return device.createComputePipeline({ layout, compute: { module: mod, entryPoint }, label });
     };
 
-    this.pipeGemm = makePipe(WGSL_GEMM_F16W, this.bglGemm, "main", "pipe.gemm");
+    this.pipeGemm = makePipe(
+      hasShaderF16 ? WGSL_GEMM_F16_NATIVE : WGSL_GEMM_F16W,
+      this.bglGemm,
+      "main",
+      hasShaderF16 ? "pipe.gemmF16" : "pipe.gemm",
+    );
     this.pipeIm2Col = makePipe(WGSL_IM2COL_1D, this.bglIm2Col, "main", "pipe.im2col");
     this.pipeConv2d = makePipe(WGSL_CONV2D_CFT, this.bglP32IO, "main", "pipe.conv2d");
     this.pipeDwLn = makePipe(WGSL_DWCONV1D_LN_ADALN, this.bglP32IO, "main", "pipe.dwln");
@@ -212,26 +249,18 @@ export class Chcv8WebGpuEngine {
 
     const auxMod = device.createShaderModule({ code: WGSL_RFM_AUX, label: "mod.aux" });
     const auxLayout = device.createPipelineLayout({ bindGroupLayouts: [this.bglAux] });
-    this.pipePackStem = device.createComputePipeline({
-      layout: auxLayout,
-      compute: { module: auxMod, entryPoint: "pack_stem_in" },
-      label: "pipe.packStem",
-    });
-    this.pipePackVel = device.createComputePipeline({
-      layout: auxLayout,
-      compute: { module: auxMod, entryPoint: "pack_vel_in" },
-      label: "pipe.packVel",
-    });
-    this.pipeCfgHeun = device.createComputePipeline({
-      layout: auxLayout,
-      compute: { module: auxMod, entryPoint: "cfg_heun_update" },
-      label: "pipe.cfgHeun",
-    });
-    this.pipeMergeMel = device.createComputePipeline({
-      layout: auxLayout,
-      compute: { module: auxMod, entryPoint: "merge_final_mel" },
-      label: "pipe.mergeMel",
-    });
+    const mkAux = (entryPoint: string, label: string) =>
+      device.createComputePipeline({ layout: auxLayout, compute: { module: auxMod, entryPoint }, label });
+
+    this.pipeS1MelDelta = mkAux("s1_mel_delta", "pipe.s1MelDelta");
+    this.pipeS1DctEnv = mkAux("s1_dct_and_env", "pipe.s1DctEnv");
+    this.pipeS1DtSharp = mkAux("s1_dt_sharp", "pipe.s1DtSharp");
+    this.pipePackCondMels = mkAux("pack_cond_mels_harm", "pipe.packCondMels");
+    this.pipePackCondF0 = mkAux("pack_cond_f0", "pipe.packCondF0");
+    this.pipePackStem = mkAux("pack_stem_in", "pipe.packStem");
+    this.pipePackVel = mkAux("pack_vel_in", "pipe.packVel");
+    this.pipeCfgHeun = mkAux("cfg_heun_update", "pipe.cfgHeun");
+    this.pipeMergeMel = mkAux("merge_final_mel", "pipe.mergeMel");
   }
 
   /**
@@ -259,6 +288,8 @@ export class Chcv8WebGpuEngine {
       return null;
     }
 
+    const useF16 = !opts.disableShaderF16 && adapter.features.has("shader-f16");
+    const reqFeatures = useF16 ? ["shader-f16"] : [];
     const reqLimits: Record<string, number> = {};
     if (needWeightBytes > 134_217_728) {
       reqLimits.maxStorageBufferBindingSize = Math.min(
@@ -271,13 +302,15 @@ export class Chcv8WebGpuEngine {
       );
     }
 
-    const device = await adapter.requestDevice(
-      Object.keys(reqLimits).length > 0 ? { requiredLimits: reqLimits } : undefined,
-    );
+    const desc: { requiredFeatures?: string[]; requiredLimits?: Record<string, number> } = {};
+    if (reqFeatures.length > 0) desc.requiredFeatures = reqFeatures;
+    if (Object.keys(reqLimits).length > 0) desc.requiredLimits = reqLimits;
+
+    const device = await adapter.requestDevice(Object.keys(desc).length > 0 ? desc : undefined);
     const info = adapter.info;
     const adapterName =
       [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" / ") || "WebGPU";
-    return new Chcv8WebGpuEngine(device, adapterName, parsed);
+    return new Chcv8WebGpuEngine(device, adapterName, useF16, parsed);
   }
 
   dispose(): void {
@@ -291,6 +324,7 @@ export class Chcv8WebGpuEngine {
   }
 
   private destroyScratch(): void {
+    this.bgCache.clear();
     if (!this.scratch) return;
     const s = this.scratch;
     this.scratch = null;
@@ -299,8 +333,12 @@ export class Chcv8WebGpuEngine {
     s.bufC.destroy();
     s.bufD.destroy();
     s.bufE.destroy();
+    s.uPadded.destroy();
+    s.melRaw.destroy();
+    s.mS1.destroy();
     s.mS1Sh.destroy();
     s.envMel.destroy();
+    s.f0Buf.destroy();
     s.condIn.destroy();
     s.harm3.destroy();
     s.hCond.destroy();
@@ -312,20 +350,34 @@ export class Chcv8WebGpuEngine {
     s.readback.destroy();
   }
 
+  private bufId(b: GPUBufferLike): number {
+    let id = this.bufIds.get(b);
+    if (id === undefined) {
+      id = this.nextBufId++;
+      this.bufIds.set(b, id);
+    }
+    return id;
+  }
+
   private ensureScratch(tLen: number): ScratchBuffers {
     if (this.scratch && this.scratch.tCap >= tLen) return this.scratch;
     this.destroyScratch();
 
     const tCap = Math.max(tLen, 256);
-    const { s2, rfm, nLo } = this.parsed;
-    const maxD = Math.max(s2.d, rfm?.dim ?? 0);
-    const maxH = Math.max(s2.h, rfm?.hidden ?? 0);
+    const tPadCap = tCap + 6;
+    const { s1, s2, rfm, nLo } = this.parsed;
+    const maxD = Math.max(s2.d, rfm?.dim ?? 0, s1?.d ?? 0);
+    const maxH = Math.max(s2.h, rfm?.hidden ?? 0, s1?.h ?? 0);
     const maxIm2Col = Math.max(
       7 * N_MELS,
+      s1 ? 5 * s1.uDim : 0,
       rfm ? Math.max(5 * rfm.condCin, 3 * rfm.velCin) : 0,
     );
     const maxStem = rfm ? 2 * 32 * nLo * tCap : 64;
-    const maxGruGi = rfm ? 2 * tCap * 3 * rfm.dim : 64; // fwd + bwd contiguous
+    const maxGruGi = Math.max(
+      rfm ? 2 * tCap * 3 * rfm.dim : 64,
+      s1 ? tPadCap * 3 * s1.d : 64,
+    );
 
     const mk = (floats: number, usage: number, label: string) => {
       const size = Math.max(16, floats * 4);
@@ -335,7 +387,9 @@ export class Chcv8WebGpuEngine {
       ) {
         throw new Error(`CHCV0008 WebGPU buffer ${label} (${size} B) exceeds device limit`);
       }
-      return this.device.createBuffer({ size, usage, label });
+      const b = this.device.createBuffer({ size, usage, label });
+      this.bufId(b);
+      return b;
     };
     const RW = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC;
 
@@ -343,16 +397,21 @@ export class Chcv8WebGpuEngine {
     const condCin = rfm?.condCin ?? 16;
     const rfmDim = rfm?.dim ?? 16;
     const velCin = rfm?.velCin ?? 16;
+    const s1UDim = s1?.uDim ?? 16;
 
     this.scratch = {
       tCap,
-      bufA: mk(Math.max(2 * tCap * maxD, maxStem), RW, "s.A"),
-      bufB: mk(Math.max(2 * tCap * maxIm2Col, maxStem, 2 * tCap * maxD), RW, "s.B"),
-      bufC: mk(Math.max(2 * tCap * maxH, maxGruGi, maxStem), RW, "s.C"),
-      bufD: mk(Math.max(2 * tCap * maxD, 2 * tCap * velCin, maxStem), RW, "s.D"),
-      bufE: mk(Math.max(2 * 4 * nLo * tCap, 2 * tCap * maxD), RW, "s.E"),
+      bufA: mk(Math.max(2 * tPadCap * maxD, maxStem), RW, "s.A"),
+      bufB: mk(Math.max(2 * tPadCap * maxIm2Col, maxStem, 2 * tPadCap * maxD), RW, "s.B"),
+      bufC: mk(Math.max(2 * tPadCap * maxH, maxGruGi, maxStem), RW, "s.C"),
+      bufD: mk(Math.max(2 * tPadCap * maxD, 2 * tCap * velCin, maxStem), RW, "s.D"),
+      bufE: mk(Math.max(2 * 4 * nLo * tCap, 2 * tPadCap * maxD), RW, "s.E"),
+      uPadded: mk(tPadCap * s1UDim, RW, "s.uPad"),
+      melRaw: mk(tCap * N_MELS, RW, "s.melRaw"),
+      mS1: mk(tCap * N_MELS, RW, "s.mS1"),
       mS1Sh: mk(tCap * N_MELS, RW, "s.mS1Sh"),
       envMel: mk(tCap * N_MELS, RW, "s.envMel"),
+      f0Buf: mk(tCap * 4, RW, "s.f0"),
       condIn: mk(tCap * condCin, RW, "s.condIn"),
       harm3: mk(tCap * 3 * nLo, RW, "s.harm3"),
       hCond: mk(tCap * rfmDim, RW, "s.hCond"),
@@ -366,7 +425,7 @@ export class Chcv8WebGpuEngine {
     return this.scratch;
   }
 
-  // ---------- Uniform & BindGroup helpers ----------
+  // ---------- Uniform & cached BindGroup helpers ----------
 
   private pushU(values: number[]): number {
     const slot = this.uniformSlot++;
@@ -376,6 +435,9 @@ export class Chcv8WebGpuEngine {
     const base = slot * UNIFORM_U32S;
     for (let i = 0; i < values.length; i++) {
       this.uniformStage[base + i] = values[i] >>> 0;
+    }
+    for (let i = values.length; i < 16; i++) {
+      this.uniformStage[base + i] = 0;
     }
     return slot * UNIFORM_STRIDE;
   }
@@ -393,39 +455,57 @@ export class Chcv8WebGpuEngine {
   }
 
   private bgGemm(xBuf: GPUBufferLike, outBuf: GPUBufferLike): GPUBindGroupLike {
-    return this.device.createBindGroup({
-      layout: this.bglGemm,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
-        { binding: 1, resource: { buffer: this.w16Buf } },
-        { binding: 2, resource: { buffer: this.p32Buf } },
-        { binding: 3, resource: { buffer: xBuf } },
-        { binding: 4, resource: { buffer: outBuf } },
-      ],
-    });
+    const key = `g:${this.bufId(xBuf)}:${this.bufId(outBuf)}`;
+    let bg = this.bgCache.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.bglGemm,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
+          { binding: 1, resource: { buffer: this.w16Buf } },
+          { binding: 2, resource: { buffer: this.p32Buf } },
+          { binding: 3, resource: { buffer: xBuf } },
+          { binding: 4, resource: { buffer: outBuf } },
+        ],
+      });
+      this.bgCache.set(key, bg);
+    }
+    return bg;
   }
 
   private bgIm2Col(xBuf: GPUBufferLike, outBuf: GPUBufferLike): GPUBindGroupLike {
-    return this.device.createBindGroup({
-      layout: this.bglIm2Col,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
-        { binding: 1, resource: { buffer: xBuf } },
-        { binding: 2, resource: { buffer: outBuf } },
-      ],
-    });
+    const key = `i:${this.bufId(xBuf)}:${this.bufId(outBuf)}`;
+    let bg = this.bgCache.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.bglIm2Col,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
+          { binding: 1, resource: { buffer: xBuf } },
+          { binding: 2, resource: { buffer: outBuf } },
+        ],
+      });
+      this.bgCache.set(key, bg);
+    }
+    return bg;
   }
 
   private bgP32IO(xBuf: GPUBufferLike, outBuf: GPUBufferLike): GPUBindGroupLike {
-    return this.device.createBindGroup({
-      layout: this.bglP32IO,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
-        { binding: 1, resource: { buffer: this.p32Buf } },
-        { binding: 2, resource: { buffer: xBuf } },
-        { binding: 3, resource: { buffer: outBuf } },
-      ],
-    });
+    const key = `p:${this.bufId(xBuf)}:${this.bufId(outBuf)}`;
+    let bg = this.bgCache.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.bglP32IO,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
+          { binding: 1, resource: { buffer: this.p32Buf } },
+          { binding: 2, resource: { buffer: xBuf } },
+          { binding: 3, resource: { buffer: outBuf } },
+        ],
+      });
+      this.bgCache.set(key, bg);
+    }
+    return bg;
   }
 
   private bgAux(
@@ -435,18 +515,24 @@ export class Chcv8WebGpuEngine {
     out0: GPUBufferLike,
     out1: GPUBufferLike,
   ): GPUBindGroupLike {
-    return this.device.createBindGroup({
-      layout: this.bglAux,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
-        { binding: 1, resource: { buffer: this.p32Buf } },
-        { binding: 2, resource: { buffer: aBuf } },
-        { binding: 3, resource: { buffer: bBuf } },
-        { binding: 4, resource: { buffer: cBuf } },
-        { binding: 5, resource: { buffer: out0 } },
-        { binding: 6, resource: { buffer: out1 } },
-      ],
-    });
+    const key = `a:${this.bufId(aBuf)}:${this.bufId(bBuf)}:${this.bufId(cBuf)}:${this.bufId(out0)}:${this.bufId(out1)}`;
+    let bg = this.bgCache.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.bglAux,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniformBuf, offset: 0, size: 64 } },
+          { binding: 1, resource: { buffer: this.p32Buf } },
+          { binding: 2, resource: { buffer: aBuf } },
+          { binding: 3, resource: { buffer: bBuf } },
+          { binding: 4, resource: { buffer: cBuf } },
+          { binding: 5, resource: { buffer: out0 } },
+          { binding: 6, resource: { buffer: out1 } },
+        ],
+      });
+      this.bgCache.set(key, bg);
+    }
+    return bg;
   }
 
   // ---------- Primitive op encoders ----------
@@ -472,17 +558,18 @@ export class Chcv8WebGpuEngine {
     pass: GPUComputePassEncoderLike,
     conv: Conv1dDesc,
     B: number,
-    T: number,
+    tIn: number,
     xBuf: GPUBufferLike,
     colScratch: GPUBufferLike,
     outBuf: GPUBufferLike,
+    tOut = tIn,
   ): void {
-    const total = B * T * conv.k * conv.inCh;
-    const uCol = this.pushU([B, T, conv.inCh, conv.k, conv.padL, 0, 0]);
+    const total = B * tOut * conv.k * conv.inCh;
+    const uCol = this.pushU([B, tIn, conv.inCh, conv.k, conv.padL, 0, 0, tOut]);
     pass.setPipeline(this.pipeIm2Col);
     pass.setBindGroup(0, this.bgIm2Col(xBuf, colScratch), [uCol]);
     pass.dispatchWorkgroups(ceilDiv(total, 256), 1, 1);
-    this.encGemm(pass, conv.mat, B * T, colScratch, outBuf, 0, 0);
+    this.encGemm(pass, conv.mat, B * tOut, colScratch, outBuf, 0, 0);
   }
 
   private encConv2d(
@@ -522,8 +609,9 @@ export class Chcv8WebGpuEngine {
     xBuf: GPUBufferLike,
     outBuf: GPUBufferLike,
     tmodOff = NO_TMOD,
+    epsBits = 0,
   ): void {
-    const uOff = this.pushU([B, T, ln.dim, ln.wOff, ln.bOff, tmodOff, 0, 0]);
+    const uOff = this.pushU([B, T, ln.dim, ln.wOff, ln.bOff, tmodOff, 0, 0, epsBits]);
     pass.setPipeline(this.pipeLn);
     pass.setBindGroup(0, this.bgP32IO(xBuf, outBuf), [uOff]);
     pass.dispatchWorkgroups(T, B, 1);
@@ -558,10 +646,40 @@ export class Chcv8WebGpuEngine {
     pass.setBindGroup(0, this.bgP32IO(hBuf, normBuf), [uDw]);
     pass.dispatchWorkgroups(T, B, 1);
 
-    // pw1 + GELU_tanh
     this.encGemm(pass, blk.pw1, B * T, normBuf, midBuf, 1, 0);
-    // pw2 * gamma + residual into hBuf in-place
     this.encGemm(pass, blk.pw2, B * T, midBuf, hBuf, 2, blk.gammaOff);
+  }
+
+  private encUniGru(
+    pass: GPUComputePassEncoderLike,
+    gru: GruLayerDesc,
+    T: number,
+    xBuf: GPUBufferLike,
+    giBuf: GPUBufferLike,
+    outBuf: GPUBufferLike,
+    addRes: boolean,
+  ): void {
+    const H = gru.hidDim;
+    const H2 = (H + 1) >> 1;
+    this.encGemm(pass, gru.wIh, T, xBuf, giBuf, 0, 0);
+    const u = this.pushU([
+      1,
+      T,
+      H,
+      H2,
+      0,
+      0,
+      gru.wHh.wOff,
+      gru.wHh.wOff,
+      gru.wHh.bOff,
+      gru.wHh.bOff,
+      0,
+      addRes ? 1 : 0,
+      1, // uniDir = 1
+    ]);
+    pass.setPipeline(this.pipeGru);
+    pass.setBindGroup(0, this.bgGemm(giBuf, outBuf), [u]);
+    pass.dispatchWorkgroups(1, 1, 1);
   }
 
   private encBiGru2(
@@ -578,7 +696,6 @@ export class Chcv8WebGpuEngine {
     const H2 = (H + 1) >> 1;
     const giStride = B * T * 3 * H;
 
-    // Layer 0: precompute W_ih @ h for fwd & bwd, then fused sequence recurrence -> midBuf
     this.encGemm(pass, gru.l0F.wIh, B * T, hBuf, giBuf, 0, 0, 0, 0);
     this.encGemm(pass, gru.l0B.wIh, B * T, hBuf, giBuf, 0, 0, 0, giStride);
     {
@@ -595,13 +712,13 @@ export class Chcv8WebGpuEngine {
         gru.l0B.wHh.bOff,
         0,
         0,
+        0,
       ]);
       pass.setPipeline(this.pipeGru);
       pass.setBindGroup(0, this.bgGemm(giBuf, midBuf), [u0]);
       pass.dispatchWorkgroups(2, B, 1);
     }
 
-    // Layer 1: precompute W_ih @ mid for fwd & bwd, then fused sequence recurrence -> hBuf (+residual)
     this.encGemm(pass, gru.l1F.wIh, B * T, midBuf, giBuf, 0, 0, 0, 0);
     this.encGemm(pass, gru.l1B.wIh, B * T, midBuf, giBuf, 0, 0, 0, giStride);
     {
@@ -618,6 +735,7 @@ export class Chcv8WebGpuEngine {
         gru.l1B.wHh.bOff,
         0,
         addResToH ? 1 : 0,
+        0,
       ]);
       pass.setPipeline(this.pipeGru);
       pass.setBindGroup(0, this.bgGemm(giBuf, hBuf), [u1]);
@@ -632,7 +750,6 @@ export class Chcv8WebGpuEngine {
     tLen: number,
   ): void {
     const { s2 } = this.parsed;
-    // embed: melBuf [T, 100] -> bufB (im2col) -> bufD [T, d] -> norm_in -> bufA [T, d]
     this.encConv1d(pass, s2.embed, 1, tLen, melBuf, s.bufB, s.bufD);
     this.encLn(pass, s2.normIn, 1, tLen, s.bufD, s.bufA);
     for (const blk of s2.blocks) {
@@ -653,19 +770,16 @@ export class Chcv8WebGpuEngine {
   ): void {
     const nLo = rfm.nLo;
     const plane = nLo * tLen;
-    // 1. Pack stem2d input [B, 3, nLo, T] into bufA
     {
       const uPack = this.pushU([B, tLen, nLo, 0]);
       pass.setPipeline(this.pipePackStem);
       pass.setBindGroup(0, this.bgAux(rSrcBuf, s.harm3, s.hCond, s.bufA, s.bufE), [uPack]);
       pass.dispatchWorkgroups(ceilDiv(B * 3 * plane, 256), 1, 1);
     }
-    // 2. stem2d: bufA (3) -> bufB (32, SiLU) -> bufC (32, SiLU) -> bufE (4)
     this.encConv2d(pass, rfm.stem2dC0, B, nLo, tLen, true, s.bufA, s.bufB);
     this.encConv2d(pass, rfm.stem2dC1, B, nLo, tLen, true, s.bufB, s.bufC);
     this.encConv2d(pass, rfm.stem2dC2, B, nLo, tLen, false, s.bufC, s.bufE);
 
-    // 3. Pack vel_in [B, T, 5*nLo + dim] into bufD
     {
       const uVel = this.pushU([B, tLen, nLo, rfm.dim, rfm.nullCondOff, 0, 0, 0]);
       pass.setPipeline(this.pipePackVel);
@@ -673,20 +787,15 @@ export class Chcv8WebGpuEngine {
       pass.dispatchWorkgroups(ceilDiv(B * tLen * rfm.velCin, 256), 1, 1);
     }
 
-    // 4. vel_in (Conv1d k=3): bufD -> bufB (im2col) -> bufE [B*T, dim] -> vel_in_ln + tmod -> bufA
     this.encConv1d(pass, rfm.velIn, B, tLen, s.bufD, s.bufB, s.bufE);
     this.encLn(pass, rfm.velInLn, B, tLen, s.bufE, s.bufA, rfm.tmodVelInOffs[evalSlot]);
-
-    // 5. vel_bigru (2-layer BiGRU + residual onto bufA)
     this.encBiGru2(pass, rfm.velBiGru, B, tLen, s.bufA, s.bufC, s.bufD, true);
 
-    // 6. vel_blocks (10x dilated ConvNeXt with precomputed adaLN time conditioning)
     const blkTmods = rfm.tmodBlkOffs[evalSlot];
     for (let i = 0; i < rfm.velBlocks.length; i++) {
       this.encConvNeXt(pass, rfm.velBlocks[i], B, tLen, s.bufA, s.bufB, s.bufC, blkTmods[i]);
     }
 
-    // 7. vel_out_ln -> vel_out [B*T, nLo]
     this.encLn(pass, rfm.velOutLn, B, tLen, s.bufA, s.bufB);
     this.encGemm(pass, rfm.velOut, B * tLen, s.bufB, s.velOutBuf, 0, 0);
   }
@@ -707,8 +816,64 @@ export class Chcv8WebGpuEngine {
   }
 
   /**
-   * Run `SymVocosW` on `m_s1_sh [tLen, 100]` to produce the draft raw STFT head `[tLen, 1026]`.
-   * Also keeps `m_s1_sh` cached on GPU for the final RFM seam merge.
+   * Run `S1-V9` (`WarmS1MaxW` base) + DCT sharpening + `L_env` + Draft `SymVocosW` in one GPU pass.
+   * Keeps `mS1`, `mS1Sh`, and `envMel` resident on GPU for the subsequent RFM stage.
+   */
+  async runS1AndDraftVocos(uPadded: Float32Array, melRaw: Float32Array, tLen: number): Promise<Float32Array> {
+    const s1 = this.parsed.s1;
+    if (!s1) throw new Error("CHCV0008 GPU S1-V9 not available");
+    const s = this.ensureScratch(tLen);
+    const tPad = tLen + 6;
+    const tH = tLen + 2;
+
+    this.device.queue.writeBuffer(s.uPadded, 0, uPadded, 0, tPad * s1.uDim);
+    this.device.queue.writeBuffer(s.melRaw, 0, melRaw, 0, tLen * N_MELS);
+    this.uniformSlot = 0;
+
+    const enc = this.device.createCommandEncoder({ label: "chcv8.s1DraftVocos" });
+    const pass = enc.beginComputePass({ label: "pass.s1DraftVocos" });
+
+    // 1. S1-V9 forward
+    this.encConv1d(pass, s1.inConv, 1, tPad, s.uPadded, s.bufB, s.bufD, tH);
+    this.encLn(pass, s1.inLn, 1, tH, s.bufD, s.bufA, NO_TMOD, EPS_1E5_BITS); // eps = 1e-5!
+    this.encUniGru(pass, s1.fwdGru0, tH, s.bufA, s.bufC, s.bufD, false);
+    this.encUniGru(pass, s1.fwdGru1, tH, s.bufD, s.bufC, s.bufA, true); // h = h0 + gf1
+    for (const blk of s1.baseBlocks) {
+      this.encConvNeXt(pass, blk, 1, tH, s.bufA, s.bufB, s.bufC);
+    }
+    this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB); // first tLen frames, eps = 1e-6
+    this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufC, 0, 0);
+
+    // 2. Residual mel + DCT sharpening + L_env (all on GPU!)
+    const nMelEl = tLen * N_MELS;
+    {
+      const uDelta = this.pushU([nMelEl, 0, 0, 0]);
+      pass.setPipeline(this.pipeS1MelDelta);
+      pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufC, s.bufA, s.mS1, s.bufE), [uDelta]);
+      pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+    }
+    {
+      const uDct = this.pushU([tLen, s1.mDctOff, s1.lEnvOff, 0]);
+      pass.setPipeline(this.pipeS1DctEnv);
+      pass.setBindGroup(0, this.bgAux(s.mS1, s.bufA, s.bufB, s.bufD, s.envMel), [uDct]);
+      pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+    }
+    {
+      const uDt = this.pushU([tLen, f32Bits(s1.dtSharp), 0, 0]);
+      pass.setPipeline(this.pipeS1DtSharp);
+      pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufB, s.mS1Sh, s.bufE), [uDt]);
+      pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+    }
+
+    // 3. Draft Vocos-24k decode directly from GPU-resident mS1Sh
+    this.encSymVocos(pass, s, s.mS1Sh, tLen);
+    pass.end();
+    this.flushUniforms(0);
+    return this.readbackHead(enc, s, tLen);
+  }
+
+  /**
+   * Run `SymVocosW` on CPU-computed `m_s1_sh [tLen, 100]` (used when `!hasS1`).
    */
   async decodeVocosHead(mS1Sh: Float32Array, tLen: number): Promise<Float32Array> {
     const s = this.ensureScratch(tLen);
@@ -724,8 +889,31 @@ export class Chcv8WebGpuEngine {
   }
 
   /**
-   * Run `RFM encode_cond` + `RFM sample_low` (CFG-batched Heun ODE) + seam merge + final `SymVocosW`.
-   * Returns final raw STFT head `[tLen, 1026]` for exact Rust/WASM iSTFT + Kaiser 48 kHz merge.
+   * Pack `cond_in` on GPU from GPU-resident `envMel` + `mS1` plus WASM `f0Vec` + `harm3`,
+   * then run `RFM` + final `SymVocosW`.
+   */
+  async runRfmAndFinalVocosFromF0(
+    f0Vec: Float32Array,
+    harm3: Float32Array,
+    r0: Float32Array,
+    tLen: number,
+  ): Promise<Float32Array> {
+    const rfm = this.parsed.rfm;
+    if (!rfm) throw new Error("CHCV0008 has no RFM module");
+    const s = this.ensureScratch(tLen);
+    const nLo = rfm.nLo;
+    const nEl = tLen * nLo;
+
+    this.device.queue.writeBuffer(s.f0Buf, 0, f0Vec, 0, tLen * 4);
+    this.device.queue.writeBuffer(s.harm3, 0, harm3, 0, tLen * 3 * nLo);
+    this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
+    this.uniformSlot = 0;
+
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, true);
+  }
+
+  /**
+   * Run `RFM` + final `SymVocosW` from CPU-packed `condIn` + `envMel` (used when `!hasS1`).
    */
   async runRfmAndFinalVocos(
     condIn: Float32Array,
@@ -744,8 +932,19 @@ export class Chcv8WebGpuEngine {
     this.device.queue.writeBuffer(s.harm3, 0, harm3, 0, tLen * 3 * nLo);
     this.device.queue.writeBuffer(s.envMel, 0, envMel, 0, tLen * N_MELS);
     this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
-
     this.uniformSlot = 0;
+
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, false);
+  }
+
+  private executeRfmAndFinalVocos(
+    rfm: RfmGpuDesc,
+    s: ScratchBuffers,
+    tLen: number,
+    packCondOnGpu: boolean,
+  ): Promise<Float32Array> {
+    const nLo = rfm.nLo;
+    const nEl = tLen * nLo;
     const useCfg = Math.abs(this.parsed.cfgDefault - 1.0) >= 1e-3;
     const B = useCfg ? 2 : 1;
     const nSteps = Math.max(1, this.parsed.nStepsDefault);
@@ -753,11 +952,24 @@ export class Chcv8WebGpuEngine {
     const dtBits = f32Bits(dt);
     const cfgBits = f32Bits(this.parsed.cfgDefault);
 
-    // 1. encode_cond (1 command buffer)
+    // 1. Optional GPU pack_cond_in + encode_cond
     {
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: "chcv8.encodeCond" });
       const pass = enc.beginComputePass({ label: "pass.encodeCond" });
+
+      if (packCondOnGpu) {
+        const uMels = this.pushU([tLen, nLo, rfm.nHi, 0]);
+        pass.setPipeline(this.pipePackCondMels);
+        pass.setBindGroup(0, this.bgAux(s.envMel, s.mS1, s.harm3, s.condIn, s.bufE), [uMels]);
+        pass.dispatchWorkgroups(ceilDiv(tLen * rfm.condCin, 256), 1, 1);
+
+        const uF0 = this.pushU([tLen, nLo, rfm.nHi, 0]);
+        pass.setPipeline(this.pipePackCondF0);
+        pass.setBindGroup(0, this.bgAux(s.f0Buf, s.bufA, s.bufB, s.condIn, s.bufE), [uF0]);
+        pass.dispatchWorkgroups(ceilDiv(tLen * 4, 256), 1, 1);
+      }
+
       this.encConv1d(pass, rfm.condIn, 1, tLen, s.condIn, s.bufB, s.bufD);
       this.encLn(pass, rfm.condLn, 1, tLen, s.bufD, s.bufA);
       this.encBiGru2(pass, rfm.condBiGru, 1, tLen, s.bufA, s.bufC, s.bufD, true);
@@ -770,7 +982,7 @@ export class Chcv8WebGpuEngine {
       this.device.queue.submit([enc.finish()]);
     }
 
-    // 2. RFM Heun ODE loop — 1 non-blocking submit per step to keep GPU watchdogs/TDR happy!
+    // 2. RFM Heun ODE loop — 1 non-blocking submit per step to prevent GPU watchdog/TDR timeouts.
     for (let step = 0; step < nSteps; step++) {
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: `chcv8.rfmStep${step}` });
@@ -780,22 +992,18 @@ export class Chcv8WebGpuEngine {
       this.encPredVel(pass, rfm, s, s.rBuf, slot0, B, tLen);
 
       if (nSteps >= 2) {
-        // Predictor: v0 = cfg_combine(velOut), r1 = r + dt * v0
         const uPred = this.pushU([nEl, useCfg ? 1 : 0, 0, 0, dtBits, cfgBits, 0, 0]);
         pass.setPipeline(this.pipeCfgHeun);
         pass.setBindGroup(0, this.bgAux(s.velOutBuf, s.rBuf, s.bufA, s.v0Buf, s.r1Buf), [uPred]);
         pass.dispatchWorkgroups(ceilDiv(nEl, 256), 1, 1);
 
-        // Corrector velocity at (r1, t1)
         this.encPredVel(pass, rfm, s, s.r1Buf, slot0 + 1, B, tLen);
 
-        // Corrector: r += 0.5 * dt * (v0 + v1)
         const uCorr = this.pushU([nEl, useCfg ? 1 : 0, 1, 0, dtBits, cfgBits, 0, 0]);
         pass.setPipeline(this.pipeCfgHeun);
         pass.setBindGroup(0, this.bgAux(s.velOutBuf, s.bufA, s.v0Buf, s.bufB, s.rBuf), [uCorr]);
         pass.dispatchWorkgroups(ceilDiv(nEl, 256), 1, 1);
       } else {
-        // Euler single step: r += dt * v0
         const uEul = this.pushU([nEl, useCfg ? 1 : 0, 2, 0, dtBits, cfgBits, 0, 0]);
         pass.setPipeline(this.pipeCfgHeun);
         pass.setBindGroup(0, this.bgAux(s.velOutBuf, s.bufA, s.bufC, s.bufB, s.rBuf), [uEul]);

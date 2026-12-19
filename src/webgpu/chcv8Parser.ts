@@ -124,6 +124,23 @@ export interface SymVocosGpuDesc {
   head: DenseDesc;
 }
 
+export interface S1GpuDesc {
+  d: number;
+  h: number;
+  nCond: number;
+  uDim: number; // 300 + nCond
+  inConv: Conv1dDesc; // uDim -> d, k=5, pad=0/0
+  inLn: LayerNormDesc; // eps = 1e-5!
+  fwdGru0: GruLayerDesc; // d -> d
+  fwdGru1: GruLayerDesc; // d -> d
+  baseBlocks: ConvNeXtBlkDesc[];
+  outLn: LayerNormDesc; // eps = 1e-6
+  outProj: DenseDesc; // d -> 100
+  mDctOff: number; // f32 offset in p32 [100 * 100]
+  lEnvOff: number; // f32 offset in p32 [100 * 100]
+  dtSharp: number;
+}
+
 export interface ParsedChcv8Gpu {
   flags: number;
   nLo: number;
@@ -131,11 +148,12 @@ export interface ParsedChcv8Gpu {
   nStepsDefault: number;
   tempDefault: number;
   cfgDefault: number;
+  s1: S1GpuDesc | null;
   rfm: RfmGpuDesc | null;
   s2: SymVocosGpuDesc;
   /** Packed IEEE-754 f16 matrix weights (`2 x f16` per `u32`). */
   w16: Uint32Array;
-  /** Flat f32 small tensors (biases, LNs, DwConv1d, Conv2d, gammas, null_cond, precomputed tmods). */
+  /** Flat f32 small tensors (biases, LNs, DwConv1d, Conv2d, gammas, null_cond, precomputed tmods, DCT/L_env). */
   p32: Float32Array;
 }
 
@@ -522,34 +540,122 @@ function skipConvNeXt(r: BinReader, dim: number, hidden: number, k: number, cond
   r.skipTensor(dim); // gamma
 }
 
-function skipWarmS1(r: BinReader, skipNcS1: boolean): void {
+function makeDctBasis(n: number): Float32Array {
+  const d = new Float32Array(n * n);
+  const s0 = Math.sqrt(1.0 / n);
+  const s1 = Math.sqrt(2.0 / n);
+  for (let k = 0; k < n; k++) {
+    const sc = k === 0 ? s0 : s1;
+    for (let j = 0; j < n; j++) {
+      d[k * n + j] = sc * Math.cos((Math.PI * k * (j + 0.5)) / n);
+    }
+  }
+  return d;
+}
+
+function makeEnvFilterMat(kFlat: number, kZero: number, n: number): Float32Array {
+  const d = makeDctBasis(n);
+  const g = new Float32Array(n);
+  for (let k = 0; k < Math.min(kFlat, n); k++) g[k] = 1.0;
+  if (kZero > kFlat) {
+    const span = kZero - kFlat;
+    for (let k = kFlat; k < Math.min(kZero, n); k++) {
+      g[k] = 0.5 * (1.0 + Math.cos((Math.PI * (k - kFlat + 0.5)) / span));
+    }
+  }
+  const out = new Float32Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      let acc = 0.0;
+      for (let k = 0; k < n; k++) acc += d[k * n + i] * g[k] * d[k * n + j];
+      out[i * n + j] = acc;
+    }
+  }
+  return out;
+}
+
+function makeRustDctMat(bf: number, bh: number, n: number): Float32Array {
+  const d = makeDctBasis(n);
+  const g = new Float32Array(n);
+  g.fill(1.0);
+  for (let k = 14; k < Math.min(28, n); k++) g[k] = bf;
+  for (let k = 28; k < n; k++) g[k] = bh;
+  const out = new Float32Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      let acc = 0.0;
+      for (let k = 0; k < n; k++) acc += d[k * n + i] * g[k] * d[k * n + j];
+      out[i * n + j] = acc;
+    }
+  }
+  return out;
+}
+
+function parseOrSkipWarmS1(
+  r: BinReader,
+  skipNcS1: boolean,
+  dctBf: number,
+  dctBh: number,
+  dtSharp: number,
+  envC0: number,
+  envC1: number,
+  w16: U32Arena,
+  p32: F32Arena,
+): S1GpuDesc | null {
   const d = r.u16();
   const h = r.u16();
   const nBBase = r.u16();
   const nBSym = r.u16();
   const nCond = r.u16();
   const hSym = r.u16();
-  r.skip((nBBase * 2 + nBSym) * 2); // dils_b, ftaps_b, dils_s
+  const dilsB: number[] = [];
+  for (let i = 0; i < nBBase; i++) dilsB.push(r.u16());
+  const ftapsB: number[] = [];
+  for (let i = 0; i < nBBase; i++) ftapsB.push(r.u16());
+  r.skip(nBSym * 2); // dils_s
   r.skipTensor(12 * 5);
   r.skip(12 * 4);
   r.skipTensor(2 * 12 * 5);
   r.skip(2 * 4);
-  r.skipDense(d, 5 * (300 + nCond));
-  skipLn(r, d);
-  skipGru(r, d, d);
-  skipGru(r, d, d);
-  for (let i = 0; i < nBBase; i++) skipConvNeXt(r, d, h, 7, false);
-  skipLn(r, d);
-  r.skipDense(N_MELS, d);
-  if (!skipNcS1) {
+
+  const uDim = 300 + nCond;
+  if (!skipNcS1 || d > 256) {
+    // Non-causal S1 extension or >256 GRU dim: keep S1 on WASM CPU cleanly.
+    r.skipDense(d, 5 * uDim);
     skipLn(r, d);
     skipGru(r, d, d);
     skipGru(r, d, d);
-    r.skipTensor(d); // bwd_gamma
-    for (let i = 0; i < nBSym; i++) skipConvNeXt(r, d, hSym, 7, false);
+    for (let i = 0; i < nBBase; i++) skipConvNeXt(r, d, h, 7, false);
     skipLn(r, d);
     r.skipDense(N_MELS, d);
+    if (!skipNcS1) {
+      skipLn(r, d);
+      skipGru(r, d, d);
+      skipGru(r, d, d);
+      r.skipTensor(d);
+      for (let i = 0; i < nBSym; i++) skipConvNeXt(r, d, hSym, 7, false);
+      skipLn(r, d);
+      r.skipDense(N_MELS, d);
+    }
+    return null;
   }
+
+  const inConv = parseConv1d(r, uDim, d, 5, 0, 0, w16, p32);
+  const inLn = parseLn(r, d, p32);
+  const fwdGru0 = parseGru(r, d, d, w16, p32);
+  const fwdGru1 = parseGru(r, d, d, w16, p32);
+  const baseBlocks: ConvNeXtBlkDesc[] = [];
+  for (let i = 0; i < nBBase; i++) {
+    const dil = dilsB[i];
+    const ft = ftapsB[i];
+    const past = 6 - ft;
+    baseBlocks.push(parseConvNeXt(r, d, h, 7, dil, past * dil, ft * dil, false, w16, p32).blk);
+  }
+  const outLn = parseLn(r, d, p32);
+  const outProj = r.readDenseGpu(N_MELS, d, w16, p32);
+  const mDctOff = p32.push(makeRustDctMat(dctBf, dctBh, N_MELS));
+  const lEnvOff = p32.push(makeEnvFilterMat(envC0, envC1, N_MELS));
+  return { d, h, nCond, uDim, inConv, inLn, fwdGru0, fwdGru1, baseBlocks, outLn, outProj, mDctOff, lEnvOff, dtSharp };
 }
 
 function parseLn(r: BinReader, dim: number, p32: F32Arena): LayerNormDesc {
@@ -661,8 +767,11 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
   const nStepsDefault = r.u16();
   const tempDefault = r.f32();
   const cfgDefault = r.f32();
-  r.skip(3 * 4); // dct_bf, dct_bh, dt_sharp
-  r.skip(2 * 2); // env_c0, env_c1
+  const dctBf = r.f32();
+  const dctBh = r.f32();
+  const dtSharp = r.f32();
+  const envC0 = r.u16();
+  const envC1 = r.u16();
   if (nLo + nHi !== N_MELS || nLo < 4) {
     throw new Error(`CHCV0008 invalid band split (${nLo}, ${nHi})`);
   }
@@ -675,11 +784,11 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
   r.skip(nm * nb * 4);
   r.skip(nLo * 4 * 2); // mel_hz_lo, df_hz_lo
 
-  skipWarmS1(r, (flags & FLAG_SKIP_NC_S1) !== 0);
-
-  // Pre-size arenas close to production size (~15.2M u32, ~400K f32) to minimize reallocs.
-  const w16 = new U32Arena(Math.min(16_000_000, Math.max(65536, bytes.length >> 2)));
+  // Pre-size arenas close to production size (~17.2M u32, ~524K f32) to minimize reallocs.
+  const w16 = new U32Arena(Math.min(18_000_000, Math.max(65536, bytes.length >> 2)));
   const p32 = new F32Arena(524_288);
+
+  const s1 = parseOrSkipWarmS1(r, (flags & FLAG_SKIP_NC_S1) !== 0, dctBf, dctBh, dtSharp, envC0, envC1, w16, p32);
 
   let rfm: RfmGpuDesc | null = null;
   if ((flags & FLAG_HAS_RFM) !== 0) {
@@ -807,6 +916,7 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
     nStepsDefault,
     tempDefault,
     cfgDefault,
+    s1,
     rfm,
     s2: { d: s2D, h: s2H, embed, normIn, blocks, normOut, head },
     w16: w16.finish(),
