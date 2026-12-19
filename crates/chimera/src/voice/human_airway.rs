@@ -49,7 +49,7 @@ const SPOKEN_NASAL_PERIMETER: f64 = 3.2;
 const SPOKEN_VOICED_NOISE_CUT: f64 = 0.50;
 /// Transient release burst gain multiplier for sealed voiceless spoken stops (/p t k/).
 /// Decays over ~18 ms so steady fricatives, voiced stops, and vowels are untouched.
-const SPOKEN_PTK_BURST: f64 = 1.2;
+const SPOKEN_PTK_BURST: f64 = 2.0;
 /// The band the teeth source's Re² gain was levelled on (Hz).
 const TEETH_LEVEL_HZ: f64 = 5000.0;
 const TEETH_HIGHPASS_HZ: f64 = 1200.0;
@@ -175,7 +175,11 @@ const SPOKEN_THERMAL_HZ: f64 = 2800.0;
 /// lossy subglottal trachea during the open phase while sealing completely when closed.
 const SPOKEN_FEMALE_GLOTTAL_LEN: f64 = 0.20;
 const SPOKEN_FEMALE_GLOTTAL_SLIT: f64 = 0.80;
-const SPOKEN_TRACHEA_RAD: f64 = 0.18;
+/// Spoken-English pharyngeal & oral wall radiation (lowered from constructor 0.55 so sealed
+/// voiced stops /b d g/ and taps /ɾ/ drop cleanly while keeping male /n/ murmur > -14 dB re /ɑ/).
+pub const SPOKEN_WALL_RADIATION: f64 = 0.26;
+/// Spoken-English trachea/chest-wall low-frequency radiation (keeps chest warmth without filling stop closures).
+const SPOKEN_TRACHEA_RAD: f64 = 0.08;
 /// Real 3D finite spherical-head lip radiation inertance factor (Levine & Schwinger 1948 /
 /// Caussé et al. 1984: unflanged/finite-head mouth end-correction is ~0.62× infinite rigid wall).
 const SPOKEN_LIP_BAFFLE: f64 = 0.50;
@@ -642,8 +646,9 @@ impl HumanAirway {
             self.net.set_mucosa(&[self.pharynx], m, SPOKEN_MUCOSA_R, k);
             // Adult female/child piriform fossa is anatomically shallower (~1.45 cm vs 2.0 cm male,
             // Dang & Honda 1997), placing its antiresonance near ~4.8 kHz above female F4 (~3.9 kHz)
-            // instead of notching F4 at 3.8 kHz.
-            if self.body.open_phase >= 0.02 {
+            // instead of notching F4 at 3.8 kHz. Use open_phase >= 0.065 (female >= 0.50) so
+            // blended male presets keep adult male fossa geometry.
+            if self.body.open_phase >= 0.065 {
                 self.spoken_fossa_scale = 0.80;
                 let flen = js_max(self.fossa_len_base * self.spoken_fossa_scale, self.fossa.n as f64 * self.dx_stable);
                 self.net.set_tube_length(self.fossa, flen);
@@ -1594,7 +1599,7 @@ impl HumanAirway {
                 } else {
                     fwd
                 };
-                let alv_s = self.spoken_noise && self.body.open_phase >= 0.02 && behind > 1.45 && behind < 2.10 && min_a < 0.25 * k2 && labiodental < 0.3 && lateral < 0.2;
+                let alv_s = self.spoken_noise && self.body.open_phase >= 0.065 && behind > 1.45 && behind < 2.10 && min_a < 0.25 * k2 && labiodental < 0.3 && lateral < 0.2;
                 let mut cgain = g.constriction * w_area * w_lat_c * comp * self_comp * burst_gain;
                 if alv_s {
                     // Female alveolar /s/ has a short sub-dental front cavity: trim low 0.35-2.6 kHz

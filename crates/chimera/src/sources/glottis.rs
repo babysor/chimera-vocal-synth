@@ -109,6 +109,8 @@ pub struct GlottisParams {
     /// Physiologically time-correlated (48 ms AR(1)) cycle-to-cycle micro-perturbation depth
     /// coupling period, amplitude, OQ, closure edge, and intermittent posterior leak (`0.0..1.5`; 0 = bit-identical off).
     pub corr_perturb: f64,
+    /// Body-area scale for `adduct_gate` thresholds (`0.08..0.22 * abduct_scale` cm²; `1.0` = bit-identical legacy male cm²).
+    pub abduct_scale: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -154,6 +156,7 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     high_f0_smooth: 0.0,
     syll_asym_dyn: 0.0,
     corr_perturb: 0.0,
+    abduct_scale: 1.0,
 };
 
 #[derive(Clone, Debug)]
@@ -330,7 +333,8 @@ impl ParametricGlottis {
 
         // voicing gate: pressure above threshold, adduction sufficient, not forcibly closed
         let pressure_gate = smoothstep(self.threshold * 0.8, self.threshold * 1.6, self.dp_sm);
-        let adduct_gate = 1.0 - smoothstep(0.08, 0.22, self.static_sm - p.chink);
+        let ab_sc = p.abduct_scale;
+        let adduct_gate = 1.0 - smoothstep(0.08 * ab_sc, 0.22 * ab_sc, self.static_sm - p.chink);
         let target = pressure_gate * adduct_gate * (1.0 - self.closure_sm);
         self.voicing_sm += self.voice_coef * (target - self.voicing_sm);
         self.voicing = self.voicing_sm;

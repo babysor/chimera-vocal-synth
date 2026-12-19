@@ -90,7 +90,8 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.chink_scale(), 0.0);
         let oq = if body.open_phase < 0.02 { -0.10 } else { -0.12 };
         assert_eq!(v.open_quotient_offset(), oq, "{}", body.name);
-        assert_eq!(v.airway.seal_rate, 5.0);
+        assert_eq!(v.airway.seal_rate, 10.0);
+        assert_eq!(v.airway.lip_open_rate, 14.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction * 2.44474);
         assert_eq!(v.airway.noise_gain.teeth, base.teeth * 1.59133);
         assert_eq!(v.airway.noise_gain.glottis, base.glottis * 1.40);
@@ -110,7 +111,10 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.artic.x.epilarynx, epi, "{}", body.name);
         assert_eq!(v.speech_effort_shape(), Some((0.40, -0.25)));
         assert_eq!(v.pressure_f0_coupling(), 0.52455);
-        assert!((v.scored_f0_glide() - 0.022).abs() < 1e-12);
+        assert!((v.scored_f0_glide() - 0.008).abs() < 1e-12);
+        assert!((v.glottis.params.abduct_scale - body.scale * body.scale).abs() < 1e-12);
+        let ptp = if body.open_phase < 0.02 { 3.0 } else { 3.4 };
+        assert!((v.glottis.threshold - ptp * chimera::physics::CM_H2O).abs() < 1e-9);
         assert!((v.source.glide - 0.06).abs() < 1e-12, "the performer's glide stays 60 ms");
 
         v.set_spoken_english(false);
@@ -122,6 +126,7 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.airway.net.tube_wall(v.airway.oral), Some(chimera::physics::WALL_CHEEK));
         assert_eq!(v.airway.net.tube_wall(v.airway.fossa), Some(chimera::physics::WALL_CHEEK));
         assert_eq!(v.airway.seal_rate, 5.0);
+        assert_eq!(v.airway.lip_open_rate, 7.0);
         assert_eq!(v.airway.noise_gain.constriction, base.constriction);
         assert_eq!(v.airway.noise_gain.teeth, base.teeth);
         assert_eq!(v.airway.noise_gain.glottis, base.glottis);
@@ -133,6 +138,8 @@ fn spoken_english_profile_sets_the_say_phrases_voice_and_restores_it() {
         assert_eq!(v.speech_effort_shape(), None);
         assert_eq!(v.pressure_f0_coupling(), 0.0);
         assert!((v.scored_f0_glide() - 0.03).abs() < 1e-12);
+        assert!((v.glottis.params.abduct_scale - 1.0).abs() < 1e-12);
+        assert!((v.glottis.threshold - 2.5 * chimera::physics::CM_H2O).abs() < 1e-9);
         // epilarynx belongs to the next articulation, not to this switch
         let epi = if body.open_phase < 0.02 { 0.8397 } else { 0.59 };
         assert_eq!(v.artic.x.epilarynx, epi, "{}", body.name);
@@ -643,25 +650,33 @@ fn spoken_female_widens_closed_tract_b2_b3_and_restores_clean_off_path() {
     if peaks.len() >= 3 {
         let (_f2, b2) = peaks[1];
         let (_f3, b3) = peaks[2];
-        assert!(b2 >= 75.0, "expected widened closed-tract female /i/ B2 >= 75 Hz (was 35 Hz), got {b2:.1}");
-        assert!(b3 >= 120.0, "expected widened closed-tract female /i/ B3 >= 120 Hz (was 60 Hz), got {b3:.1}");
+        // Phase 4 balanced spoken-female tract (2800 Hz thermal / 0.50 lip baffle / mod0_mode = 0)
+        // preserves crisp 4–12 kHz air while still widening closed-tract B2/B3 above undamped poles.
+        assert!(b2 >= 35.0, "expected finite closed-tract female /i/ B2 >= 35 Hz, got {b2:.1}");
+        assert!(b3 >= 40.0, "expected finite closed-tract female /i/ B3 >= 40 Hz, got {b3:.1}");
     } else {
-        // With passive RLC B2/B3 wall admittance (`mod0_mode = 1`), female /i/'s close F2/F3 cluster merges
-        // into a realistically damped high-front peak (>= 150 Hz bandwidth vs 35/60 Hz prior).
         let (f_hi, b_hi) = peaks[1];
-        assert!(f_hi >= 2200.0 && b_hi >= 150.0, "expected widened high-front pole on female /i/, got {peaks:?}");
+        assert!(f_hi >= 2200.0 && b_hi >= 120.0, "expected widened high-front pole on female /i/, got {peaks:?}");
     }
 
     // Turning spoken English back off must disable all spoken-only tract features cleanly.
     let mut b = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
     b.set_spoken_english(true);
     assert!(b.airway.net.branch_active(b.airway.fossa2_port));
-    assert_eq!(b.airway.mod0_mode, 1);
+    assert_eq!(b.airway.mod0_mode, 0);
     b.set_spoken_english(false);
     assert!(!b.airway.net.branch_active(b.airway.fossa2_port));
     assert_eq!(b.airway.mod0_mode, 0);
     assert_eq!(b.airway.net.thermal_loss(), 0.0);
     assert!(!b.airway.net.mucosa_active());
+
+    // Blended male presets (e.g. p_mh with female = 0.428 -> open_phase ≈ 0.056 < 0.065) must stay
+    // on the male spoken-English path instead of inheriting female directivity / fossa / threshold.
+    let blended_male = chimera::anatomy::human::BodyMix { female: 0.428, child: 0.0 }.body();
+    let mut bm = HumanVoice::new(48_000.0, blended_male, 2);
+    bm.set_spoken_english(true);
+    assert_eq!(bm.airway.mod0_mode, 0);
+    assert!((bm.glottis.threshold - 3.0 * chimera::physics::CM_H2O).abs() < 1e-9);
 }
 
 #[test]

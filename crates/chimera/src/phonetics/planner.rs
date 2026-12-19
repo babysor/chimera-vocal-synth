@@ -1865,11 +1865,14 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                     }
                 } else {
                     // Lighter, faster alveolar tap reads less like /d/ (experiment 109).
+                    // Connected English reading aims closer to contact (0.08 drop, 6.0 speed) so
+                    // 20 ms flaps seal briefly instead of passing through as open vowels.
                     let mut tg = def.targets;
+                    let (drop, tspd) = if reading_english { (0.08, 6.0) } else { (TAP_CONTACT_DROP, TAP_SPEED) };
                     if let Some(v) = tg.get(ArticKey::TtY) {
-                        tg.set(ArticKey::TtY, v - TAP_CONTACT_DROP);
+                        tg.set(ArticKey::TtY, v - drop);
                     }
-                    add_oral(&tg, t0, t1, TAP_SPEED * fast, def.ipa)
+                    add_oral(&tg, t0, t1, tspd * fast, def.ipa)
                 }
             }
             Manner::Trill => {

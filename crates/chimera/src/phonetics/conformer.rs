@@ -1212,8 +1212,9 @@ impl ConformerModel {
                         let mut sc = crate::math::exp(dl);
                         if let Some(ref sem_rows) = sem {
                             if let Some(sr) = sem_rows.get(i) {
-                                if sr[6] > 0.5 {
-                                    // Phrase-final nuclear vowel unfolding (boy /ɔɪ/, dry /aɪ/, field, lonesome)
+                                if sr[6] > 0.5 && s.stress > 0 {
+                                    // Phrase-final stressed nuclear vowel unfolding (boy /ɔɪ/, dry /aɪ/, field)
+                                    // without over-stretching unstressed final schwa (e.g. "lonesome").
                                     sc *= 1.10;
                                 } else if sr[2] > 0.5 {
                                     // Pre-boundary lengthening at syntactic clause pivots (rug|onto, book|informs, water|in)
@@ -1584,9 +1585,10 @@ impl ConformerModel {
                             if self.prosody_v5.is_some() && !has_q && s.t1 > t_deph {
                                 let tm = 0.5 * (s.t0 + s.t1);
                                 let u = ((tm - t_deph) / (plan.end - t_deph).max(0.06)).clamp(0.0, 1.0);
-                                d_oq = (d_oq + 0.045 * u).clamp(-0.22, 0.26);
-                                d_asym = (d_asym + 0.065 * u).clamp(-0.45, 0.46);
-                                d_asp = (d_asp + 0.022 * u).clamp(0.0, 0.082);
+                                let sc_t = if s.stress == 0 { 0.35 } else { 1.0 };
+                                d_oq = (d_oq + 0.045 * sc_t * u).clamp(-0.22, 0.26);
+                                d_asym = (d_asym + 0.065 * sc_t * u).clamp(-0.45, 0.46);
+                                d_asp = (d_asp + 0.022 * sc_t * u).clamp(0.0, 0.082);
                                 if s.t1 >= plan.end - 0.09 {
                                     covered_tail = true;
                                 }
@@ -1594,11 +1596,12 @@ impl ConformerModel {
                             sspans.push([s.t0, s.t1, d_oq, d_asym, d_asp]);
                         }
                     }
-                    // Also extend physiological glottal relaxation across phrase-final sonorant codas (/ɫ, m, n, ɹ/)
+                    // Also extend physiological glottal relaxation across phrase-final sonorant codas (/ɫ, m, n, ɹ/),
+                    // scaled gently so it does not double-count with tail_oq and choke nasal codas ("lonesome").
                     if self.prosody_v5.is_some() && !has_q && !covered_tail {
                         for s in flat.iter().rev().take(3) {
                             if s.is_sonorant && !s.is_vowel && s.t1 > t_deph && s.t1 > s.t0 + 0.012 {
-                                sspans.push([s.t0, s.t1, 0.075, 0.090, 0.030]);
+                                sspans.push([s.t0, s.t1, 0.075 * 0.35, 0.090 * 0.35, 0.030 * 0.35]);
                                 break;
                             }
                         }

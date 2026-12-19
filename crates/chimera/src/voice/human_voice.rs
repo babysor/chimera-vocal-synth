@@ -447,16 +447,18 @@ impl SpokenPropagation {
         self.directivity.copy_coeffs(Biquad::high_shelf(self.fs_out, 4800.0, gain_db, 0.707));
     }
 }
-/// Adult male template is the only body with `open_phase` at 0. Female and child sit at 0.13.
+/// Adult male anatomy: pure male sits at `open_phase = 0`, female/child at `0.13`.
+/// Using `< 0.065` (`female < 0.50`) keeps blended male presets (`p_mf 0.179`, `p_mh 0.428`) on the
+/// male vocal-tract path instead of accidentally inheriting female tract damping & directivity.
 fn male_anatomy(open_phase: f64) -> bool {
-    open_phase < 0.02
+    open_phase < 0.065
 }
 const SPOKEN_F0_PER_CM: f64 = 0.52455;
 /// Glide while a pitch gesture is active. Singing and other languages keep 30 ms.
 const SCORED_F0_GLIDE: f64 = 0.03;
 /// Spoken English (experiment 233). 30 ms was low-passing the accent and any consonant
 /// F0 pulse shorter than itself. `source.glide` (60 ms) is not this path.
-const SPOKEN_SCORED_F0_GLIDE: f64 = 0.022;
+const SPOKEN_SCORED_F0_GLIDE: f64 = 0.008;
 /// Birkholz–Titze raised-cosine + millisecond triangular zipper vocal-fold profile for spoken speech.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZipperConfig {
@@ -1231,10 +1233,12 @@ impl HumanVoice {
         self.glottis.params.obstruent_protect = clamp(t.obstruent_protect, 0.0, 1.0);
         self.glottis.params.high_f0_smooth = clamp(t.high_f0_smooth, 0.0, 1.0);
         self.glottis.params.syll_asym_dyn = clamp(t.syll_asym_dyn, -0.5, 0.5);
-        let mid_hz = if t.prop_mid_hz > 100.0 { t.prop_mid_hz } else { 950.0 };
-        let mid_db = t.prop_mid_db.unwrap_or(-2.5);
-        let wet = t.prop_wet.unwrap_or(0.17);
-        self.propagation.set_v2_filters(t.prop_hp_hz, mid_hz, mid_db, wet);
+        if t.prop_hp_hz > 0.0 || t.prop_mid_hz > 100.0 || t.prop_mid_db.is_some() || t.prop_wet.is_some() {
+            let mid_hz = if t.prop_mid_hz > 100.0 { t.prop_mid_hz } else { 950.0 };
+            let mid_db = t.prop_mid_db.unwrap_or(-2.5);
+            let wet = t.prop_wet.unwrap_or(0.17);
+            self.propagation.set_v2_filters(t.prop_hp_hz, mid_hz, mid_db, wet);
+        }
         self.apply_source();
     }
 
@@ -1361,10 +1365,24 @@ impl HumanVoice {
             self.propagation.set_directivity_db(0.0);
             self.airway.reset_profile_scales();
             self.airway.set_mod0_mode(0);
+            let ph = self.airway.pharynx;
+            let or = self.airway.oral;
+            self.airway.net.set_tube_wall_radiation(ph, 0.55);
+            self.airway.net.set_tube_wall_radiation(or, 0.55);
+            self.glottis.params.abduct_scale = 1.0;
+            self.glottis.threshold = 2.5 * CM_H2O;
+        }
+        if on {
+            let k2 = self.airway.body.scale * self.airway.body.scale;
+            self.glottis.params.abduct_scale = k2;
+            // Titze (1992): thinner/shorter female vocal folds have a slightly higher phonation
+            // threshold pressure than male folds, cutting voiced stop-closure bleed cleanly.
+            self.glottis.threshold = (if self.male_presence { 3.0 } else { 3.4 }) * CM_H2O;
         }
         self.set_perturbation_floor(if on { 0.0018 } else { DEFAULT_JITTER_FLOOR }, if on { 0.0 } else { DEFAULT_SHIMMER_FLOOR });
         self.glottis.set_voice_pole_hz(if on { 45.0 } else { DEFAULT_VOICE_POLE_HZ });
-        self.airway.seal_rate = 5.0;
+        self.airway.seal_rate = if on { 10.0 } else { 5.0 };
+        self.airway.lip_open_rate = if on { 14.0 } else { 7.0 };
         self.propagation.reset();
         let mut gain = constructor_noise_gain(self.airway.body.scale);
         if on {
@@ -1399,35 +1417,28 @@ impl HumanVoice {
         self.airway.set_spoken_pharynx_scale(if on { SPOKEN_PHARYNX_SCALE } else { 1.0 });
         self.airway.set_spoken_biomimetic(on);
         if on {
+            let ph = self.airway.pharynx;
+            let or = self.airway.oral;
+            self.airway.net.set_tube_wall_radiation(ph, super::human_airway::SPOKEN_WALL_RADIATION);
+            self.airway.net.set_tube_wall_radiation(or, super::human_airway::SPOKEN_WALL_RADIATION);
             if !self.male_presence {
-                // Phase 1 Step 2 spoken-female tract damping & spectral balance:
-                // - Restore physical Flanagan spherical-head lip baffle (0.50 -> 0.95) & broadband
-                //   wet-mucosa viscothermal damping (2.5x @ 1100 Hz) to widen vowel B2/B3 cleanly
-                //   and eliminate the +5.6 dB 4-6 kHz hollow-tube shelf.
-                // - Remove artificial UTMOS cosine/taper tract warping (1.0 / 0.0 / 0.0 / 0.0) and
-                //   activate anatomical bilateral piriform fossae (1.08 / 1.45 / 1.18).
-                // - Balance modal H1/F3 tilt (chest_tilt -0.25, oq -0.12, brightness 0.36,
-                //   zipper_wedge 0.23, return_fillet 0.065) so wider B2/B3 stay clear, not muffled.
-                self.propagation.set_v2_filters(0.0, 950.0, 0.0, 0.13);
-                self.airway.set_mod0_mode(1);
+                // Phase 4 spoken-female tract spectral balance:
+                // - Keep anatomical 2800 Hz / 1.0x viscothermal loss, balanced 0.50 Flanagan baffle,
+                //   and mod0_mode = 0 so non-sibilant female speech retains crisp 4-12 kHz air and
+                //   clear B2/B3 without hollow-tube 350-1000 Hz F1 boom (-2.5 dB mid scoop).
+                self.propagation.set_v2_filters(0.0, 950.0, -2.5, 0.13);
+                self.airway.set_mod0_mode(0);
                 self.phrase_rough = 0.05;
                 self.sheen_scale = SPOKEN_SHEEN_SCALE * 0.45;
-                // Plan A Velvet Glottis spoken-female Bernoulli open-phase aspiration:
-                // raises voiced AP_lo organically (~0.249) and trims mechanical buzzy CPPS
-                // (12.84 -> 12.21, matching 48 kHz studio human 11.71) without sandpaper shimmer.
                 self.open_asp_low = 0.28;
                 self.open_aspiration = 0.16;
-                self.airway.set_profile_lip_baffle(Some(0.95));
-                self.airway.set_profile_biomimetic_overrides(None, None, Some(2.50), None);
-                self.airway.set_profile_thermal_hz(Some(1100.0));
+                self.airway.set_profile_lip_baffle(Some(0.50));
+                self.airway.set_profile_biomimetic_overrides(None, None, Some(1.0), None);
+                self.airway.set_profile_thermal_hz(Some(2800.0));
                 self.airway.set_profile_fossa(Some(0.94), Some(1.45), Some(1.12));
-                // Phase 1 Step 3 Fitch & Giedd (1999) / Story (1998) adult female MRI proportions:
-                // shorter pharynx (6.55 cm, 0.95x) vs fuller adult oral cavity (8.11 cm, 1.06x;
-                // pharynx/oral = 0.808) and vowel-gated habitual female tongue/jaw centering.
                 self.airway.set_profile_tract_scales(Some(0.95), Some(1.06), None, None, None);
                 self.setting_bias.tb_x = 0.07;
                 self.setting_bias.jaw = -0.03;
-                // Phase 2 P0 spoken-female voiced-fricative turbulence & sonorant glottal shading:
                 self.airway.set_profile_voiced_noise_scale(Some(1.40));
                 self.sonorant_shade_scale = 1.35;
             } else {
@@ -1443,7 +1454,7 @@ impl HumanVoice {
                 ]);
             }
             self.propagation.set_chest_tilt(if self.male_presence { -0.34 } else { -0.56 });
-            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { -1.65 });
+            self.propagation.set_directivity_db(if self.male_presence { 2.15 } else { 0.50 });
             self.airway.set_profile_mucosa(Some(0.62), None, Some(0.32));
         }
         let mut zip = if on { ZipperConfig::conversational(self.male_presence) } else { ZipperConfig::off() };
