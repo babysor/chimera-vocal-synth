@@ -6797,3 +6797,11 @@ Both golden runs and the unmodified workspace test command passed
 passed the same Rust suite and 148 Bun tests. Typecheck and the
 production build passed, and the bundled WASM matched the listening
 render. Next, check FC diction around weak syllables by ear.
+
+## 2026-12-19 — CHCV0009 (Full-Band 0..100 Mel DiT-Flow, V1 & V2) — REJECTED & REMOVED
+
+- **Hypothesis**: Replace `CHCV0008`'s split-band architecture (`S1` deterministic 0..72 harmonic base + `RFM` 72..100 highband residual flow matching) with a single full-band `0..100` DiT-Flow (`CHCV0009` V1: 14k flow + 3k unrolled Vocos-24k MPD+MRD_HD GAN; V2: 14k flow + 2.4k 6-step unrolled Vocos-24k GAN with live CHIMERA S1 exposure alignment and 50/50 MSE/GAN soup) to remove the 4-bin crossfade seam at 4.8 kHz.
+- **Outcome (FAILED — REJECTED)**:
+  - Official UTMOST 16-clip `qMOS` regressed sharply to `ALL16 = 3.543` (`p_fc = 2.865`), well below shipped `CHCV0008` (`3.878` Phase 3 / `3.922` Phase 4 `s35_v3mg50_pdt16`).
+  - **Root cause**: Letting stochastic flow matching overwrite the low/mid harmonic bins (`0..72`, `< 4.8 kHz`) degraded pitch/formant sharpness and high-F0 soprano stability (`p_fc`) compared to keeping deterministic `S1` + causal post-RFM `dt_sharp` on `0..72` and restricting stochastic `RFM` strictly to `72..100`.
+- **Disposition**: Never merged into Rust/WASM/WebGPU; all H100 (`~672 MB`) and local `/dev/shm` checkpoints, scripts, logs, and eval tarballs deleted on 2026-12-19. Keep `CHCV0008` as the active production architecture.
