@@ -188,16 +188,25 @@ describe("engine_set_speech_tuning (WASM)", () => {
       expect(energy).toBeGreaterThan(1e-5);
       x.engine_free(h);
 
-      // Verify Chassis v9-phys planner extras (vowelAffine / f0Decl / vowelDurScale / endBreath) plan cleanly via WASM
+      // Verify planner extras plan cleanly via WASM: female presets preserve their Chassis v9-phys
+      // vowelAffine/endBreath untouched, while male presets inherit clean Phase 4 modern defaults.
       const extras = profilePlanExtras(preset.profile);
-      expect(extras.vowelAffine).toBeDefined();
       expect(extras.f0Decl).toBeDefined();
       expect(extras.vowelDurScale).toBeDefined();
-      expect(extras.endBreath).toBeDefined();
       const basePlan = planPhrases(phrase, { body, t0: 0, f0: preset.f0Hz, accent: preset.accent, englishSpeech: true });
       const v5Plan = planPhrases(phrase, { body, t0: 0, f0: preset.f0Hz, accent: preset.accent, englishSpeech: true, ...extras });
       expect(v5Plan.gestures.length).toBeGreaterThan(0);
-      expect(JSON.stringify(v5Plan.gestures)).not.toBe(JSON.stringify(basePlan.gestures));
+      if (preset.body === "female") {
+        expect(extras.vowelAffine).toBeDefined();
+        expect(extras.endBreath).toBeDefined();
+        expect(JSON.stringify(v5Plan.gestures)).not.toBe(JSON.stringify(basePlan.gestures));
+      } else {
+        expect(preset.profile.tailCreak!).toBeLessThanOrEqual(0.06);
+        expect(preset.profile.phraseRough!).toBeLessThanOrEqual(0.05);
+        expect(preset.profile.mucosaR).toBe(0.62);
+        expect(preset.profile.oralMucosa).toBe(0.32);
+        expect(preset.profile.overlap).toBe(0.75);
+      }
     }
   });
 });
@@ -208,17 +217,28 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     await initChimera(bytes, (p) => phases.push(p.phase));
     const { spokenDefaultsFor, LEGACY_TUNING, useSpeech } = await import("../src/ui/speech.ts");
     const male = spokenDefaultsFor({ female: 0, child: 0 });
+    const blendedMale = spokenDefaultsFor({ female: 0.428, child: 0 });
     const female = spokenDefaultsFor({ female: 1, child: 0 });
     expect(male.chinkScale).toBe(0);
     expect(male.oqOffset).toBe(-0.10);
-    expect(female.oqOffset).toBe(-0.08);
+    expect(male.sheenScale).toBe(0.40);
+    expect(male.phraseRough).toBe(0.15);
+    expect(blendedMale.oqOffset).toBe(-0.10);
+    expect(blendedMale.sheenScale).toBe(0.40);
+    expect(female.oqOffset).toBe(-0.12);
+    expect(female.sheenScale).toBe(0.18);
+    expect(female.phraseRough).toBe(0.05);
     expect(male.articZeta).toBe(1.10);
     expect(male.lipRad).toBe(1.35);
     expect(male.f0PerCm).toBe(0.525);
     useSpeech.getState().syncBodyOq({ female: 1, child: 0 });
-    expect(useSpeech.getState().tuning.oqOffset).toBe(-0.08);
+    expect(useSpeech.getState().tuning.oqOffset).toBe(-0.12);
+    expect(useSpeech.getState().tuning.sheenScale).toBe(0.18);
+    expect(useSpeech.getState().tuning.phraseRough).toBe(0.05);
     useSpeech.getState().syncBodyOq({ female: 0, child: 0 });
     expect(useSpeech.getState().tuning.oqOffset).toBe(-0.10);
+    expect(useSpeech.getState().tuning.sheenScale).toBe(0.40);
+    expect(useSpeech.getState().tuning.phraseRough).toBe(0.15);
     expect(LEGACY_TUNING.chinkScale).toBe(1);
     expect(LEGACY_TUNING.articZeta).toBe(1);
     expect(phases.length).toBeGreaterThanOrEqual(0);

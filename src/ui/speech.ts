@@ -22,16 +22,19 @@ export const zh = new MandarinLexicon();
 /** Speak's language. `zh` is Han/toned pinyin, `ja` is kana; Sing keeps en/tr/fi for Latin script. */
 export type SpeakLang = Lang | "zh" | "ja";
 
-/** Spoken-English baseline tuning for a body (Wave 3.2b: Holmberg modal OQ −0.10 male / −0.08 female, 3D lip rad 1.35). */
+/** Spoken-English baseline tuning for a body (mirrors Rust `HumanVoice::set_spoken_english(true)`). */
 export function spokenDefaultsFor(body: BodyMix): SpeechTuning {
-  const male = body.female < 0.15 && body.child < 0.15;
+  const f = Number.isFinite(body.female) ? Math.min(1, Math.max(0, body.female)) : 0;
+  const c = Number.isFinite(body.child) ? Math.min(1, Math.max(0, body.child)) : 0;
+  // Mirrors Rust `male_anatomy(open_phase < 0.065)` where male has open_phase=0 and female/child 0.13.
+  const male = (1 - c) * (1 - f) > 0.5;
   return {
     chinkScale: 0.0,
-    oqOffset: male ? -0.10 : -0.08,
+    oqOffset: male ? -0.10 : -0.12,
     f0PerCm: 0.525,
     effortSharp: 0.4,
-    sheenScale: 1.0,
-    phraseRough: 0.15,
+    sheenScale: male ? 0.40 : 0.18,
+    phraseRough: male ? 0.15 : 0.05,
     articZeta: 1.10,
     lipRad: 1.35,
     wallDamping: 1.0,
@@ -94,7 +97,7 @@ interface SpeechState {
   tuning: SpeechTuning;
   /** keys explicitly modified by the user via setTuning (override active VoiceProfile on speak) */
   modifiedTuning: Partial<Record<keyof SpeechTuning, true>>;
-  /** whether the user manually customized oqOffset (otherwise tracks Male -0.10 / Female -0.08) */
+  /** whether the user manually customized oqOffset (otherwise tracks Male -0.10 / Female -0.12) */
   customOq: boolean;
   /** planner prosody variables: pitch excursion, gesture overlap, phrase-final taper (cm²) */
   accent: number;
@@ -166,6 +169,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     } else {
       const preset = voicePresetById(id);
       if (preset) {
+        engine.clearVoiceProfile?.();
         engine.setVoiceProfile?.(preset.profile);
         const overrides = userTuningOverrides(st.tuning, st.modifiedTuning);
         if (overrides) engine.setSpeechTuning?.(overrides);
@@ -184,10 +188,21 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   },
   setPlanner: (v) => set(v),
   syncBodyOq: (body) => {
-    if (!get().spokenProfile || get().customOq) return;
-    const oqOffset = spokenDefaultsFor(body).oqOffset;
-    if (get().tuning.oqOffset !== oqOffset) {
-      set((s) => ({ tuning: { ...s.tuning, oqOffset } }));
+    const st = get();
+    if (!st.spokenProfile) return;
+    const defs = spokenDefaultsFor(body);
+    const patch: Partial<SpeechTuning> = {};
+    if (!st.customOq && !st.modifiedTuning.oqOffset && st.tuning.oqOffset !== defs.oqOffset) {
+      patch.oqOffset = defs.oqOffset;
+    }
+    if (!st.modifiedTuning.sheenScale && st.tuning.sheenScale !== defs.sheenScale) {
+      patch.sheenScale = defs.sheenScale;
+    }
+    if (!st.modifiedTuning.phraseRough && st.tuning.phraseRough !== defs.phraseRough) {
+      patch.phraseRough = defs.phraseRough;
+    }
+    if (Object.keys(patch).length > 0) {
+      set((s) => ({ tuning: { ...s.tuning, ...patch } }));
     }
   },
   resetTuning: (body) => {
