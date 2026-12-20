@@ -160,6 +160,9 @@ export class Chcv8WebGpuEngine {
   private readonly pipePackVel: GPUComputePipelineLike;
   private readonly pipeCfgHeun: GPUComputePipelineLike;
   private readonly pipeMergeMel: GPUComputePipelineLike;
+  private readonly pipeDefogFmax: GPUComputePipelineLike;
+  private readonly pipeDefogMean: GPUComputePipelineLike;
+  private readonly pipeDefogApply: GPUComputePipelineLike;
 
   private scratch: ScratchBuffers | null = null;
   private readonly bufIds = new WeakMap<GPUBufferLike, number>();
@@ -275,6 +278,9 @@ export class Chcv8WebGpuEngine {
     this.pipePackVel = mkAux("pack_vel_in", "pipe.packVel");
     this.pipeCfgHeun = mkAux("cfg_heun_update", "pipe.cfgHeun");
     this.pipeMergeMel = mkAux("merge_final_mel", "pipe.mergeMel");
+    this.pipeDefogFmax = mkAux("defog_frame_max", "pipe.defogFmax");
+    this.pipeDefogMean = mkAux("defog_bin_mean", "pipe.defogMean");
+    this.pipeDefogApply = mkAux("defog_mel_apply", "pipe.defogApply");
   }
 
   /**
@@ -1102,7 +1108,21 @@ export class Chcv8WebGpuEngine {
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);
 
-      this.encSymVocos(pass, s, s.bufE, tLen);
+      // Acoustic Mel frequency de-jagged smoothing + valley de-fogging (matching cavity_v8.rs)
+      const uDefog = this.pushU([tLen, 0, 0, 0]);
+      pass.setPipeline(this.pipeDefogFmax);
+      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufE, s.bufE, s.bufA, s.bufD), [uDefog]);
+      pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
+
+      pass.setPipeline(this.pipeDefogMean);
+      pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufD, s.bufB, s.bufE), [uDefog]);
+      pass.dispatchWorkgroups(1, 1, 1);
+
+      pass.setPipeline(this.pipeDefogApply);
+      pass.setBindGroup(0, this.bgAux(s.bufD, s.bufB, s.bufD, s.bufC, s.bufE), [uDefog]);
+      pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
+
+      this.encSymVocos(pass, s, s.bufC, tLen);
       pass.end();
       this.flushUniforms(startSlot);
       return this.readbackHead(enc, s, tLen);

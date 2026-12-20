@@ -2096,6 +2096,7 @@ impl Chcv8Weights {
                     merged[t * N_MELS + f] = alpha * lo[t * self.n_lo + f] + (1.0 - alpha) * m_s1_sh[t * N_MELS + f];
                 }
             }
+            apply_mel_defog(&mut merged, t_len);
             (merged, Some((f0_vy, vo_vy)), emo_post)
         } else if s2.nsf.is_some() {
             let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None, None);
@@ -2991,6 +2992,107 @@ fn synth_harmonic_noise_exc(
     (exc, f0_vec)
 }
 
+/// Acoustic post-RFM Mel conditioning: gentle 3-bin active-frame frequency de-jagged smoothing,
+/// per-bin temporal modulation contrast (`1.06x`), spectral valley deepening (`1.18x` below
+/// `fmax - 0.85`), soft silence/stop-closure noise-floor gate, and deep-valley fog subtraction.
+///
+/// Uses only `crate::math::exp` and stack buffers (zero heap allocation); mirrored verbatim in
+/// `src/webgpu/chcv8Shaders.ts` (`defog_frame_max`, `defog_bin_mean`, `defog_mel_apply`).
+fn apply_mel_defog(mel_tm: &mut [f32], t_len: usize) {
+    if t_len == 0 || mel_tm.len() < t_len * N_MELS {
+        return;
+    }
+    const FS_ALPHA: f32 = 0.20;
+    const FS_TH: f32 = -3.5;
+    const FS_K: f32 = 2.0;
+    const TC: f32 = 1.06;
+    const VAL: f32 = 1.18;
+    const REF_DELTA: f32 = 0.85;
+    const ACT_TH: f32 = -6.5;
+    const SIL_G: f32 = 3.0;
+    const SIL_TH: f32 = -2.6;
+    const SIL_K: f32 = 1.5;
+    const FL_SUB: f32 = 1.6;
+    const FL_TH: f32 = -3.5;
+    const FL_K: f32 = 1.2;
+
+    #[inline]
+    fn sig_f32(x: f32) -> f32 {
+        let xc = (x as f64).clamp(-30.0, 30.0);
+        (1.0 / (1.0 + exp(-xc))) as f32
+    }
+
+    let mut row_buf = [0.0f32; N_MELS];
+    let mut mu = [0.0f32; N_MELS];
+    let mut act_cnt = 0u32;
+    for t in 0..t_len {
+        let row = &mut mel_tm[t * N_MELS..(t + 1) * N_MELS];
+        let mut fmax_pre = row[0];
+        row_buf[0] = row[0];
+        for f in 1..N_MELS {
+            let v = row[f];
+            row_buf[f] = v;
+            if v > fmax_pre { fmax_pre = v; }
+        }
+        let alpha = FS_ALPHA * sig_f32((fmax_pre - FS_TH) * FS_K);
+        let mut fmax = f32::NEG_INFINITY;
+        for f in 0..N_MELS {
+            let loc = if f == 0 {
+                0.5 * (row_buf[0] + row_buf[1])
+            } else if f + 1 == N_MELS {
+                0.5 * (row_buf[N_MELS - 2] + row_buf[N_MELS - 1])
+            } else {
+                (row_buf[f - 1] + row_buf[f] + row_buf[f + 1]) * (1.0 / 3.0)
+            };
+            let v = row_buf[f] - alpha * (row_buf[f] - loc);
+            row[f] = v;
+            if v > fmax { fmax = v; }
+        }
+        if fmax > ACT_TH {
+            act_cnt += 1;
+            for f in 0..N_MELS {
+                mu[f] += row[f];
+            }
+        }
+    }
+    if act_cnt > 0 {
+        let inv = 1.0 / (act_cnt as f32);
+        for m in &mut mu { *m *= inv; }
+    } else {
+        for t in 0..t_len {
+            let row = &mel_tm[t * N_MELS..(t + 1) * N_MELS];
+            for f in 0..N_MELS { mu[f] += row[f]; }
+        }
+        let inv = 1.0 / (t_len as f32);
+        for m in &mut mu { *m *= inv; }
+    }
+
+    let mut tmp = [0.0f32; N_MELS];
+    for t in 0..t_len {
+        let row = &mut mel_tm[t * N_MELS..(t + 1) * N_MELS];
+        let mut fmax0 = f32::NEG_INFINITY;
+        for f in 0..N_MELS {
+            let v = mu[f] + TC * (row[f] - mu[f]);
+            tmp[f] = v;
+            if v > fmax0 { fmax0 = v; }
+        }
+        let ref_v = fmax0 - REF_DELTA;
+        let mut fmax1 = f32::NEG_INFINITY;
+        for f in 0..N_MELS {
+            let x = tmp[f];
+            let v = if x < ref_v { ref_v + VAL * (x - ref_v) } else { x };
+            tmp[f] = v;
+            if v > fmax1 { fmax1 = v; }
+        }
+        let sil = SIL_G * sig_f32((SIL_TH - fmax1) * SIL_K);
+        for f in 0..N_MELS {
+            let x = tmp[f];
+            let fl = FL_SUB * sig_f32((FL_TH - x) * FL_K);
+            row[f] = (x - sil - fl).clamp(MEL_MIN, 5.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3343,6 +3445,7 @@ mod tests {
                 merged[t * N_MELS + f] = alpha * lo[t * w8.n_lo + f] + (1.0 - alpha) * sess.m_s1_sh()[t * N_MELS + f];
             }
         }
+        apply_mel_defog(&mut merged, t_len);
         let final_head = decode_head(s2, &merged, t_len);
         let y_staged = w8.gpu_stage3_finish(&sess, &final_head).expect("stage3");
         assert_eq!(y_ref, y_staged, "staged GPU pipeline must match full CPU bit-for-bit");
@@ -3424,6 +3527,7 @@ mod tests {
                     merged_e[t * N_MELS + f] = alpha * lo_sh[t * w8.n_lo + f] + (1.0 - alpha) * se.m_s1_sh()[t * N_MELS + f];
                 }
             }
+            apply_mel_defog(&mut merged_e, t_len);
             let fh = decode_head(s2, &merged_e, t_len);
             let y_gpu = w8.gpu_stage3_finish(&se, &fh).expect("emo stage3");
             assert_eq!(y_cpu, y_gpu, "emo_id={emo_id} staged GPU pipeline must match full CPU bit-for-bit");

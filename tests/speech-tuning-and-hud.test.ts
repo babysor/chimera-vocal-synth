@@ -650,7 +650,7 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
       const s = await import("../src/ui/speech.ts");
       return { applyEmotion: e.applyEmotion, READING_RATE_CHECK: s.READING_RATE };
     })();
-    expect(READING_RATE_CHECK).toBe(1.02);
+    expect(READING_RATE_CHECK).toBe(1.06);
     const neut = applyEmotion(undefined, "neutral", true);
     expect(neut.pressure).toBeUndefined();
     const happyZero = applyEmotion(undefined, "happy", true, 0.0);

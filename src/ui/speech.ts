@@ -13,7 +13,7 @@ import { wordSpans, type WordSpan } from "./words.ts";
 import { profilePlanExtras, voicePresetById } from "./voicePresets.ts";
 
 /** English reading rate from the CLI (`READING_RATE`). The Speak slider starts here; a later move is kept. */
-export const READING_RATE = 1.02;
+export const READING_RATE = 1.06;
 
 export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */

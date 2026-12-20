@@ -6825,3 +6825,28 @@ render. Next, check FC diction around weak syllables by ear.
   - Conditioning frozen `RFM` on sharpened `m_s1_sh` (`v8_mode=3`: `+0.007` on 16-clip but `-0.018` on 80-clip `4.112 -> 4.094`).
   - `fullF0Gain=1.15` + `nosr62` (`4.012` on 16-clip, but hurt 80-clip `Held` `4.154 -> 4.136` and WER `0.83% -> 1.16%`).
   - Neutral YIN on raw `x24` (`ALL16 3.871`, `Fem8 3.903`) and rolling back `seal_rate/lip_open_rate/ptk_burst` against frozen `CHCV0008` (`3.928`).
+
+## 2026-12-20 (Sprint 2) — Acoustic Mel Valley De-Fogging + 3-Bin De-Jagged Smoothing + `READING_RATE = 1.06` (`ALL16 = 4.194`, `ALL80 = 4.184`, WER `1.33%`)
+
+- **Root Cause Identified**:
+  - Compared CHIMERA's post-RFM `CHCV0008` Mels against Kokoro (`4.554`, Vocos-24k oracle `4.495`) and clean studio `real_y24` (`4.595 F / 4.357 M`): CHIMERA Mels exhibited L1-MSE spectral valley fill-in (`mel_std = 2.23` vs `2.95–3.26`), flattened temporal modulation (`t_std = 4.15 F / 3.93 M` vs `5.05 / 4.80`), `-5.5` inter-word/stop-closure hum, and `+21..27%` excess bin-to-bin frequency jaggedness (`df1 = 0.584 F / 0.566 M` vs `0.483 / 0.445`) from stacked DCT sharpening + RFM.
+  - Confirmed shipped `public/data/prosody-en.chcf.gz` already embeds unpruned Stock `charactr/vocos-mel-24khz` as `S2` and that `CHCV0008`'s Female–Male gap (`-0.239`: `4.300` vs `4.061`) matches `real_y24`'s own `-0.238` gap (`4.595` vs `4.357`).
+- **Shipped Changes (zero new weights, zero binary format change, 100% FDTD physics, CPU↔WebGPU bit-exact)**:
+  1. `apply_mel_defog` in `crates/chimera/src/voice/cavity_v8.rs` mirrored verbatim in `src/webgpu/chcv8Shaders.ts` & `src/webgpu/chcv8Engine.ts`:
+     - Gentle 3-bin active-frame frequency de-jagged smoothing (`FS_ALPHA = 0.20`, gated on `fmax > -3.5`),
+     - Per-bin active-frame temporal modulation contrast (`1.06x`),
+     - Spectral valley deepening (`1.18x` below `fmax - 0.85`),
+     - Soft silence/stop-closure gate (`-3.0 * sig((-2.6 - fmax1) * 1.5)`) and deep-valley fog subtraction (`-1.6 * sig((-3.5 - x) * 1.2)`), clamped to `[-12.5, 5.0]`.
+  2. `READING_RATE: 1.02 -> 1.06` across `crates/chimera-cli/src/render.rs` and `src/ui/speech.ts`.
+- **Verified (Exact Production Rust 48 kHz Official UTMOST `qMOS`, 5-Emotion `EMOF0001`, Whisper `small.en` WER)**:
+  - **16-clip Official UTMOST `qMOS`**: **`ALL16 = 4.194`** (vs `80857a8` `4.040` **`+0.154`**; without `fs020`: `4.209`) — `Fem8 4.295 (+0.109)`, `MNat 4.072 (+0.068)`, `Pre6 4.100 (+0.244)`, `MinPre 3.869 (+0.059)`; peak clips `FI51=4.60, FB07=4.57, FL67=4.56`.
+  - **80-clip `tools/asr/sentences.tsv` Official UTMOST `qMOS`**: **`ALL80 = 4.184`** (vs `80857a8` `4.092` **`+0.092`**) — `Fem40 4.303 (+0.089)`, `Mal40 4.064 (+0.093)`, `Held 4.217 (+0.079)`.
+  - **80-clip Whisper `small.en` WER**: **`1.33%` (`8/602`)** (improved from `1.66%` `10/602`; `F = 1.00% [3/301]`, `M = 1.66% [5/301]`).
+  - **5-Emotion `EMOF0001` check**: Neutral `4.245`, Angry `4.033`, Happy `3.927`, Sad `3.886`, Surprise `3.724` (all clean and healthy).
+- **Ruled Out (strict `0.00` UTMOST/UTMOS training loss)**:
+  - Unpaired waveform GAN (`MPD + MRD4_24k`) on `S2` (`train_s2_vocos_elite.py`: `+0.005` GPU -> `4.184 / 4.180` exact Rust; `train_s2_chimera_polisher.py`: `-0.067` at s500 — perturbs Stock Vocos-24k's ISTFT phase).
+  - Unpaired waveform GAN on `S1` (`train_s1_elite_defog_gan.py`: `-0.019` — `RFM` overwrites `S1`'s `0..60` bins at inference) and DTW-paired `S1` (`train_s1_elite_v12.py`: `-0.072`).
+  - Unpaired 2D Mel PatchGAN (`train_mel_polish_2d.py`: `-0.102` at s400 — hallucinates local harmonic ripples).
+  - `RFM-V4` fine-tune (`train_rfm_defog_elite_v4.py`: `+0.004` on 80-clip at `t=0.30, c=1.35`, `-0.027` on 16-clip; `t=0.02, c=1.65` lifted `Fem40 = 4.332` but made `p_fa` brittle at `3.93`).
+  - Pure-Kokoro `ProsodyBrainV5-K` (`3.987` vs `4.046`), raising Male F0 (`84.5 -> 96/105 Hz`: `-0.030/-0.041`), vowel duration hard/soft caps (`-0.012..-0.046`), `/r,w,oU/` shortening (`-0.042`), and static 48 kHz post-EQ/HPF (`-0.008..-0.022`).
+
