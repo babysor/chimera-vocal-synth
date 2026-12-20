@@ -6857,3 +6857,30 @@ render. Next, check FC diction around weak syllables by ear.
   - `RFM-V4` fine-tune (`train_rfm_defog_elite_v4.py`: `+0.004` on 80-clip at `t=0.30, c=1.35`, `-0.027` on 16-clip; `t=0.02, c=1.65` lifted `Fem40 = 4.332` but made `p_fa` brittle at `3.93`).
   - Pure-Kokoro `ProsodyBrainV5-K` (`3.987` vs `4.046`), raising Male F0 (`84.5 -> 96/105 Hz`: `-0.030/-0.041`), vowel duration hard/soft caps (`-0.012..-0.046`), `/r,w,oU/` shortening (`-0.042`), and static 48 kHz post-EQ/HPF (`-0.008..-0.022`).
 
+## 2026-12-20 (Sprint 3 — Overnight Phase 5 Elite RFM Upgrade) — Zero-Smear Copy-Synth 4.55+ Exposure + Exact-Rust Unrolled 4-Step ODE & 3-Band MPD/MRD_HD (`ALL80 = 4.202`, `ALL16 = 4.199`, `MinP = 3.973`, 6/6 Blind `gpt-6.3-astra` Sweep)
+
+- **Corpus & Pipeline Built (strict `0.00` UTMOST/UTMOS training loss, zero eval leakage)**:
+  - Built `elite_kokoro_3000_pool.pt` (1,500 F `af_heart/bella/sarah/sky` + 1,500 M `am_fenrir/echo/michael/adam`, ZERO `am_onyx`, extra 1,000 `/w, ɹ, oʊ, ð/`-rich sentences) and `p5_cs_elite_3000.pt` (**2,589** zero-smear Copy-Synthesized Phase-4 FDTD ↔ 4.55+ pairs via `MMS_FA` word alignment + unshifted F0 tracking + bounded ±12-frame micro-alignment: `F n=1,217 e_r=0.868 cos=0.680 1:1=88.2%`, `M n=1,372 e_r=0.842 cos=0.665 1:1=87.9%`).
+  - Added pure-acoustic (zero-UTMOST) spectral-contrast / dynamic-range filtering on Real Human Studio Male (`top 50–55%`, `>= 38–41.4 dB` dynamic range) alongside all `4.595` Studio Female recordings to preserve organic human glottis and anti-plasticity while lifting the old `4.357` Male target floor.
+- **Shipped Model (`public/data/prosody-en.chcf.gz`, zero binary format or code change; `S1`, Stock `Vocos-24k`, `EMOF0001`, and `ProsodyBrainV5` preserved byte-for-byte)**:
+  - Replaced `CHCV0008` `RFM` weights with `soup_e2e50_fm50`: 50/50 weight soup of:
+    1. `rfm_p5e2e_s3200` (3,200 steps joint `S1+RFM` unrolled 4-step ODE + 3-F0-band `MPD(2,3,5,7,11) + MRD_HD_24k(512..4096)` through the exact production Rust graph: pre-DCT `env = L_env @ m_s1`, `dt_sharp = 0.08`, 4-bin seam `[0.75, 0.583, 0.417, 0.25]`, exact differentiable `apply_mel_defog_torch`, frozen Stock `Vocos-24k`, plus 1-step CFG velocity anchor and 30% strict 1:1 Copy-Synth formant/envelope supervision without `dt L1` blur), and
+    2. `rfm_p5_s1ship_s3000` (6,000 steps Rectified Flow Matching with real `s1_v3s1200_v9_a35` exposure on strict 1:1 Copy-Synth 4.55+ + pure-acoustic top-55% Studio Male + Studio Female + Elite Kokoro 3,000).
+- **Verified (Exact Production Rust 48 kHz Official UTMOST `qMOS`, 8/8 Blind `gpt-6.3-astra`, 5-Emotion `EMOF0001`, Whisper `small.en` WER)**:
+  - **80-clip `tools/asr/sentences.tsv` Official UTMOST `qMOS`**: **`ALL80 = 4.202`** (first CHIMERA build over `4.20` on 80-clip exact Rust; `+0.026` vs `0666d2f 4.176`, `+0.110` vs `80857a8 4.092`) — **`Fem40 4.313 (+0.029)`**, **`Mal40 4.092 (+0.024)`**, **`Held 4.250 (+0.024)`**.
+  - **16-clip Official UTMOST `qMOS`**: **`ALL16 = 4.199`** (`+0.009` vs `0666d2f 4.190`, `+0.159` vs `80857a8 4.040`) — `Fem8 4.296`, `MNat 4.110 (+0.020)`, `Pre6 4.100`, **`MinP 3.973 (+0.053 vs 3.920)`**.
+  - **8/8 Strict Blind `gpt-6.3-astra` (4 splits × 2 seeds, uniform 24 kHz PCM_16, `ship_0666d2f` vs `soup_e2e50_fm50` vs `kokoro`)**:
+    - `ship_0666d2f`: `Ov 8.18 | Fid 8.32 | BF 8.64 | AP 7.65 | TR 7.99 | SO 7.85` (`Fem 7.88, MaleLow 8.65, PreHi 8.30`)
+    - **`soup_e2e50_fm50`**: **`Ov 8.24 (+0.06, 4W/2T/2L vs 0666d2f) | Fid 8.41 (+0.09) | BF 8.70 (+0.06) | AP 7.74 (+0.09) | TR 8.07 (+0.08) | SO 7.91 (+0.06)`** — **6/6 metrics improved simultaneously** (`Fem 8.00 [+0.12]`, `PreHi 8.35 [+0.05]`, `MaleLow 8.60 vs Kokoro 8.00 [+0.60, 2/2 sweep!]`).
+    - `kokoro`: `Ov 8.77 | Fid 9.05 | BF 9.26 | AP 8.39 | TR 8.35 | SO 8.60` (`Fem 9.07, MaleLow 8.00, PreHi 8.95`).
+  - **5-Emotion `EMOF0001`**: Mean **`3.985 (+0.022 vs 3.963)`** — Neutral `4.265`, Happy `3.949`, Angry `3.993 (+0.066)`, Sad `3.858`, Surprise `3.859 (+0.135)`.
+  - **80-clip Whisper `small.en` WER**: **`1.50%` (`9/602`, `F=1.33%`, `M=1.66%`; `1.00%` lexical excl. `50/fifty` & `smokey/smoky`)** — exact parity with `0666d2f`.
+- **Ruled Out & Structural Ceiling Diagnosis**:
+  - Pure Copy-Synth L1 on `S1` (`S1-P5-Elite`: `4.132..4.161`) and joint unfrozen `S1` (`p5e2e_s3200`: `4.145` vs frozen `s1_ship + rfm_p5e2e_s3200` `4.194`) slightly blurred `hi[60..100]` (`FE25/FH43`).
+  - `S1-P5-ThroughRFM` (`s1_thru_a35_rfmsoup`, MRSTFT + 3-band GAN through frozen `4.202` RFM): lifted `ALL80` to `4.210` (`Fem40 4.326, Held 4.256`), but 8/8 blind `gpt-6.3-astra` showed `-0.07 Fid` (`8.44 vs 8.51`) and `-0.10 MaleLow`, so kept razor-sharp `s1_v3s1200_v9_a35`.
+  - Unlocking `DCT[0..12]` in `RFM-P5-Apex` (`l_env_ref = 0, l_lo_ref = 0.16`, `af_heart/am_fenrir` + top-35% Studio): drifted monotonically (`4.145 -> 4.054 -> 4.004`), proving `DCT[0..12]` FDTD anchoring is essential.
+  - Frozen-S1 E2E without Copy-Synth (`rfm_e2e2_s3000`): lifted `Fem8` to `4.304` (`p_fi 4.24`), but dropped `Mal40` (`4.062 vs 4.092`), confirming Copy-Synth 4.55+ Male exposure drove the Male lift.
+  - Static 10-band spectral EQ towards Studio/EliteK (`-0.005`), RMS matching (`-0.001`), and alternative `CFG/temp/dt_sharp/steps` (`1.50–1.80 / 0.15–0.25 / 0.10–0.12 / 16`: `4.182–4.196` vs `1.35 / 0.30 / 0.08 / 12`: `4.199`).
+  - **Next Structural Lever (`4.20 -> 4.35+`)**: Clean sentences (`FB07=4.57, FI51=4.60, FL67=4.52, FF33=4.42`) already match/exceed Kokoro (`4.55`); the remaining gap is concentrated in upstream physical FDTD articulation on dense rhotic/liquid/glide clusters (`/ɹ, ɝ, ɫ, w, oʊ, ð/`, e.g. `FC15` `3.67 vs 4.61`, `FE25` `4.09 vs 4.61`) and Female glottal vowel micro-texture (`tract.rs / glottis.rs / plan.rs`).
+
+
