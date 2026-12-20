@@ -1552,16 +1552,43 @@ fn emotion_overlays_parse_preserve_neutral_and_apply_physically() {
 
     let base = VoiceProfile::default();
     assert_eq!(base.apply_emotion(Emotion::Neutral, false), base);
+    for emo in [Emotion::Happy, Emotion::Angry, Emotion::Sad, Emotion::Surprise] {
+        assert_eq!(
+            base.apply_emotion_with_intensity(emo, false, 0.0),
+            base,
+            "{emo:?} at intensity=0.0 must be bit-identical to base"
+        );
+    }
 
     let happy = base.apply_emotion(Emotion::Happy, true);
     let angry = base.apply_emotion(Emotion::Angry, false);
     let sad = base.apply_emotion(Emotion::Sad, false);
     let surprise = base.apply_emotion(Emotion::Surprise, true);
 
-    assert!(happy.f0_hz.unwrap() > 168.0 * 1.25 && happy.vowel_lip_round.unwrap() < 0.9);
-    assert!(angry.pressure.unwrap() > 7.5 && angry.glottal_return_asym.unwrap() > 0.15);
-    assert!(sad.rate.unwrap() < 0.85 && sad.epilarynx.unwrap() < 0.65);
-    assert!(surprise.open_aspiration.unwrap() >= 0.08 && surprise.f0_hz.unwrap() > 168.0 * 1.12);
+    assert!(happy.f0_hz.unwrap() > 168.0 * 1.15 && happy.vowel_lip_round.unwrap() < 0.90);
+    assert!(angry.pressure.unwrap() > 8.2 && angry.glottal_return_asym.unwrap() > 0.10);
+    assert!(sad.rate.unwrap() < 0.85 && sad.epilarynx.unwrap() < 0.78);
+    assert!(surprise.open_aspiration.unwrap() >= 0.16 && surprise.f0_hz.unwrap() > 168.0 * 1.14);
+
+    // Continuous intensity monotonicity: 0.0 -> 0.5 -> 1.0 -> 1.4.
+    let h05 = base.apply_emotion_with_intensity(Emotion::Happy, true, 0.5);
+    let h14 = base.apply_emotion_with_intensity(Emotion::Happy, true, 1.4);
+    assert!(168.0 < h05.f0_hz.unwrap() && h05.f0_hz.unwrap() < happy.f0_hz.unwrap() && happy.f0_hz.unwrap() < h14.f0_hz.unwrap());
+    let s05 = base.apply_emotion_with_intensity(Emotion::Sad, false, 0.5);
+    let s14 = base.apply_emotion_with_intensity(Emotion::Sad, false, 1.4);
+    assert!(1.0 > s05.rate.unwrap() && s05.rate.unwrap() > sad.rate.unwrap() && sad.rate.unwrap() > s14.rate.unwrap());
+
+    // Preset-relative overlays preserve speaker identity & apply register headroom on high soprano.
+    let ml = VoiceProfile { f0_hz: Some(86.0), epilarynx: Some(0.95), tension: Some(0.50), ..Default::default() };
+    let fc = VoiceProfile { f0_hz: Some(241.0), epilarynx: Some(0.52), tension: Some(0.36), ..Default::default() };
+    assert_eq!(ml.apply_emotion(Emotion::Neutral, false), ml);
+    assert_eq!(fc.apply_emotion(Emotion::Neutral, true), fc);
+    let ml_happy = ml.apply_emotion(Emotion::Happy, false);
+    let fc_happy = fc.apply_emotion(Emotion::Happy, true);
+    assert!(fc_happy.f0_hz.unwrap() > ml_happy.f0_hz.unwrap() * 2.0);
+    assert!(ml_happy.epilarynx.unwrap() > fc_happy.epilarynx.unwrap());
+    // High soprano (241 Hz) receives smaller semitone lift than stock female (168 Hz) due to headroom scaling.
+    assert!(fc_happy.f0_hz.unwrap() / 241.0 < happy.f0_hz.unwrap() / 168.0);
 
     for sr in [16000.0, 48000.0] {
         for (emo, mix, is_female) in [
@@ -1570,12 +1597,14 @@ fn emotion_overlays_parse_preserve_neutral_and_apply_physically() {
             (Emotion::Sad, BODY_MALE, false),
             (Emotion::Surprise, BODY_FEMALE, true),
         ] {
-            let mut v = HumanVoice::new(sr, mix, oversample_for(sr));
-            v.set_spoken_english(true);
-            v.apply_voice_profile(&VoiceProfile::default().apply_emotion(emo, is_female));
-            let y = render_voiced(&mut v, 0.25, 128);
-            assert!(y.iter().all(|s| s.is_finite()), "{emo:?} produced non-finite output at {sr} Hz");
-            assert!(y.iter().any(|s| s.abs() > 1e-4), "{emo:?} produced silence at {sr} Hz");
+            for intensity in [1.0, 1.4] {
+                let mut v = HumanVoice::new(sr, mix, oversample_for(sr));
+                v.set_spoken_english(true);
+                v.apply_voice_profile(&VoiceProfile::default().apply_emotion_with_intensity(emo, is_female, intensity));
+                let y = render_voiced(&mut v, 0.25, 128);
+                assert!(y.iter().all(|s| s.is_finite()), "{emo:?} (k={intensity}) non-finite at {sr} Hz");
+                assert!(y.iter().any(|s| s.abs() > 1e-4), "{emo:?} (k={intensity}) silent at {sr} Hz");
+            }
         }
     }
 }

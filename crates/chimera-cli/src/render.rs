@@ -380,15 +380,22 @@ pub struct AlignOverride {
     pub spoken_voice: Option<bool>,
     /// Optional pure-physical spoken emotion overlay (`neutral | happy | angry | sad | surprise`).
     pub emotion: Option<Emotion>,
+    /// Optional continuous emotion intensity (`0.0..=1.5`, default `1.0`).
+    pub emotion_intensity: Option<f64>,
 }
 
-fn resolve_emotion_profile(profile: Option<&VoiceProfile>, emotion: Option<Emotion>, mix: BodyMix) -> Option<VoiceProfile> {
+fn resolve_emotion_profile(
+    profile: Option<&VoiceProfile>,
+    emotion: Option<Emotion>,
+    intensity: f64,
+    mix: BodyMix,
+) -> Option<VoiceProfile> {
     let emo = emotion.unwrap_or(Emotion::Neutral);
-    if emo == Emotion::Neutral {
+    if emo == Emotion::Neutral || !intensity.is_finite() || intensity <= 1e-4 {
         return profile.cloned();
     }
     let is_female = mix.female >= 0.5 || profile.and_then(|p| p.f0_hz).is_some_and(|f| f > 145.0);
-    Some(profile.cloned().unwrap_or_default().apply_emotion(emo, is_female))
+    Some(profile.cloned().unwrap_or_default().apply_emotion_with_intensity(emo, is_female, intensity))
 }
 
 fn parse_emotion_opt(val: Option<&serde_json::Value>, ctx_name: &str) -> Result<Option<Emotion>, String> {
@@ -490,7 +497,8 @@ fn say_phrases_with_profile_and_conformer(
     align: Option<&AlignOverride>,
     conformer: Option<&ConformerModel>,
 ) -> Result<Spoken, String> {
-    let resolved_prof = resolve_emotion_profile(profile_in, align.and_then(|a| a.emotion), body_mix_in);
+    let emo_int = align.and_then(|a| a.emotion_intensity).unwrap_or(1.0);
+    let resolved_prof = resolve_emotion_profile(profile_in, align.and_then(|a| a.emotion), emo_int, body_mix_in);
     let profile = resolved_prof.as_ref();
     let mix = profile.and_then(|p| p.base).unwrap_or(body_mix_in);
     let b = mix.body();
@@ -597,7 +605,7 @@ fn say_phrases_with_profile_and_conformer(
         );
     }
     if let Some(emo) = align.and_then(|a| a.emotion) {
-        if let Some(ep) = EmotionProsodyConfig::for_emotion(emo) {
+        if let Some(ep) = EmotionProsodyConfig::for_emotion_with_intensity(emo, emo_int) {
             apply_emotion_prosody(&mut plan, phrases, f0, &ep);
         }
     }
@@ -607,7 +615,11 @@ fn say_phrases_with_profile_and_conformer(
     if use_cavity {
         plan.cavity_spans = build_cavity_text_spans(phrases, &plan);
         voice.set_cavity_spans(&plan.cavity_spans);
-        voice.set_cavity_emotion(align.and_then(|a| a.emotion).unwrap_or(Emotion::Neutral));
+        let emo = align.and_then(|a| a.emotion).unwrap_or(Emotion::Neutral);
+        voice.set_cavity_emotion(emo);
+        if emo != Emotion::Neutral {
+            voice.set_cavity_emotion_intensity(emo_int as f32);
+        }
     }
     voice.schedule(&plan.gestures);
     voice.set_src_spans(&plan.src_spans);
@@ -735,6 +747,7 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         external_override: ext_override,
                         spoken_voice: job_spoken_voice,
                         emotion: job_emotion,
+                        emotion_intensity: job.get("emotion_intensity").and_then(|v| v.as_f64()),
                     };
                     let has_align = align.t0.is_some()
                         || align.tail.is_some()
@@ -745,7 +758,8 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                         || align.seg_durs.is_some()
                         || align.external_override.is_some()
                         || align.spoken_voice.is_some()
-                        || align.emotion.is_some();
+                        || align.emotion.is_some()
+                        || align.emotion_intensity.is_some();
                     let parsed_phrases;
                     let ph_slice = match custom_phrases.as_ref() {
                         Some(ps) => ps.as_slice(),
@@ -826,6 +840,7 @@ fn parse_align_from_job(job: &serde_json::Value) -> AlignOverride {
         external_override,
         spoken_voice: job.get("spoken_voice").and_then(|v| v.as_bool()),
         emotion: job.get("emotion").and_then(|v| v.as_str()).and_then(Emotion::parse),
+        emotion_intensity: job.get("emotion_intensity").and_then(|v| v.as_f64()),
     }
 }
 
@@ -1224,7 +1239,24 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     }
                                 }
                                 .or(cached.align.emotion);
-                                let job_profile = resolve_emotion_profile(base_profile.as_ref(), job_emo, cached.mix);
+                                let job_emo_int = job
+                                    .get("emotion_intensity")
+                                    .and_then(|v| v.as_f64())
+                                    .or(cached.align.emotion_intensity)
+                                    .unwrap_or(1.0);
+                                let job_emo_active = job_emo.is_some_and(|e| e != Emotion::Neutral) && job_emo_int > 1e-4;
+                                // If the plan specified an explicit f0_hz and an emotion is active, seed the
+                                // pre-emotion profile with that f0_hz so emotion f0 scaling composes cleanly.
+                                let base_for_emo = if job_emo_active && cached.align.f0_hz.is_some() {
+                                    let mut p = base_profile.clone().unwrap_or_default();
+                                    if p.f0_hz.is_none() {
+                                        p.f0_hz = cached.align.f0_hz;
+                                    }
+                                    Some(p)
+                                } else {
+                                    base_profile.clone()
+                                };
+                                let job_profile = resolve_emotion_profile(base_for_emo.as_ref(), job_emo, job_emo_int, cached.mix);
                                 let mix = job_profile.as_ref().and_then(|p| p.base).unwrap_or(cached.mix);
                                 let b = mix.body();
                                 let base_f0 = job_profile.as_ref().and_then(|p| p.f0_hz).unwrap_or(cached.f0);
@@ -1280,7 +1312,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let job_emo_prosody: Option<EmotionProsodyConfig> = job
                                     .get("emo_prosody")
                                     .and_then(|v| serde_json::from_value::<EmotionProsodyConfig>(v.clone()).ok())
-                                    .or_else(|| job_emo.and_then(EmotionProsodyConfig::for_emotion));
+                                    .or_else(|| job_emo.and_then(|e| EmotionProsodyConfig::for_emotion_with_intensity(e, job_emo_int)));
                                 let clamped = job_profile.as_ref().map(|p| p.clamped());
                                 let needs_replan = cached.english_speech
                                     && (mix != cached.mix
@@ -1308,12 +1340,21 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                         }));
                                 let dyn_plan = if needs_replan {
                                     let p = clamped.as_ref();
-                                    let f0_eff = cached.align.f0_hz.or_else(|| p.and_then(|x| x.f0_hz)).unwrap_or(cached.f0) * cached.f0_scale;
-                                    let rate_eff = cached
-                                        .align
-                                        .rate
-                                        .or_else(|| p.and_then(|x| x.rate).map(|r| READING_RATE * r))
-                                        .or(Some(READING_RATE));
+                                    let f0_eff = if job_emo_active {
+                                        p.and_then(|x| x.f0_hz).or(cached.align.f0_hz).unwrap_or(cached.f0) * cached.f0_scale
+                                    } else {
+                                        cached.align.f0_hz.or_else(|| p.and_then(|x| x.f0_hz)).unwrap_or(cached.f0) * cached.f0_scale
+                                    };
+                                    let rate_eff = if job_emo_active {
+                                        let base_r = cached.align.rate.unwrap_or(READING_RATE);
+                                        Some((base_r * p.and_then(|x| x.rate).unwrap_or(1.0)).clamp(0.50, 1.85))
+                                    } else {
+                                        cached
+                                            .align
+                                            .rate
+                                            .or_else(|| p.and_then(|x| x.rate).map(|r| READING_RATE * r))
+                                            .or(Some(READING_RATE))
+                                    };
                                     let accent_eff = cached.align.accent.or_else(|| p.and_then(|x| x.accent)).or(Some(0.26));
                                     let opts = match speech_style(PlanOptions {
                                         body: mix,
@@ -1377,7 +1418,11 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 };
                                 if use_cavity {
                                     voice.set_cavity_spans(&cavity_spans);
-                                    voice.set_cavity_emotion(job_emo.unwrap_or(Emotion::Neutral));
+                                    let emo = job_emo.unwrap_or(Emotion::Neutral);
+                                    voice.set_cavity_emotion(emo);
+                                    if emo != Emotion::Neutral {
+                                        voice.set_cavity_emotion_intensity(job_emo_int as f32);
+                                    }
                                 }
                                 voice.schedule(&plan_ref.gestures);
                                 voice.set_src_spans(&plan_ref.src_spans);
@@ -1447,12 +1492,13 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
 }
 
 /// English text through G2P and the phrase planner.
-/// `render text <out> ["Text."] [body] [--phones] [--profile file.json|preset:name] [--emotion neutral|happy|angry|sad|surprise]`
+/// `render text <out> ["Text."] [body] [--phones] [--profile file.json|preset:name] [--emotion neutral|happy|angry|sad|surprise] [--emotion-intensity 0.0..1.5]`
 pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let mut pos: Vec<&str> = Vec::new();
     let mut phones = false;
     let mut profile_spec: Option<&str> = None;
     let mut emotion_spec: Option<&str> = None;
+    let mut emotion_intensity: Option<f64> = None;
     let mut i = 0;
     while i < a.len() {
         if a[i] == "--phones" {
@@ -1463,6 +1509,12 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
             i += 2;
         } else if a[i] == "--emotion" && i + 1 < a.len() {
             emotion_spec = Some(a[i + 1].as_str());
+            i += 2;
+        } else if a[i] == "--emotion-intensity" && i + 1 < a.len() {
+            let v: f64 = a[i + 1]
+                .parse()
+                .map_err(|_| format!("bad --emotion-intensity {:?}", a[i + 1]))?;
+            emotion_intensity = Some(v.clamp(0.0, 1.5));
             i += 2;
         } else {
             pos.push(a[i].as_str());
@@ -1491,7 +1543,11 @@ pub fn text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let g = g2p()?;
     let t = Instant::now();
     let mix = body_mix(body_name)?;
-    let align = emotion.map(|e| AlignOverride { emotion: Some(e), ..Default::default() });
+    let align = emotion.map(|e| AlignOverride {
+        emotion: Some(e),
+        emotion_intensity,
+        ..Default::default()
+    });
     let s = say_with_profile(&g, text, mix, profile.as_ref(), align.as_ref())?;
     let ms = ms_since(t);
     println!("{}", s.shown);

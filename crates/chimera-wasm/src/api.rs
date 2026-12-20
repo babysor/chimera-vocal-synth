@@ -279,7 +279,10 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             let mut plan = planner::plan_phrases(&phrases, &options);
             apply_external_override(&mut plan, &ov);
             if let Some(emo_s) = arg::<Option<String>>(req, "emotion")? {
-                if let Some(ep) = Emotion::parse(&emo_s).and_then(EmotionProsodyConfig::for_emotion) {
+                let emo_int = arg::<Option<f64>>(req, "emotionIntensity")?.unwrap_or(1.0);
+                if let Some(ep) = Emotion::parse(&emo_s)
+                    .and_then(|e| EmotionProsodyConfig::for_emotion_with_intensity(e, emo_int))
+                {
                     let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
                     let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
                     let full_phrases: Vec<Phrase> = phrases
@@ -358,7 +361,10 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                 }
             }
             if let Some(emo_s) = arg::<Option<String>>(req, "emotion")? {
-                if let Some(ep) = Emotion::parse(&emo_s).and_then(EmotionProsodyConfig::for_emotion) {
+                let emo_int = arg::<Option<f64>>(req, "emotionIntensity")?.unwrap_or(1.0);
+                if let Some(ep) = Emotion::parse(&emo_s)
+                    .and_then(|e| EmotionProsodyConfig::for_emotion_with_intensity(e, emo_int))
+                {
                     let is_female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
                     let base_f0 = options.f0.unwrap_or(if is_female { 168.0 } else { 84.5 });
                     let full_phrases: Vec<Phrase> = phrases
@@ -389,7 +395,8 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                 format!("unknown emotion {emo_str:?}; available: {}", Emotion::NAMES.join(", "))
             })?;
             let is_female = arg::<Option<bool>>(req, "isFemale")?.unwrap_or(false);
-            to_json(&prof.apply_emotion(emo, is_female))
+            let intensity = arg::<Option<f64>>(req, "intensity")?.unwrap_or(1.0);
+            to_json(&prof.apply_emotion_with_intensity(emo, is_female, intensity))
         }
         "planSong" => to_json(&sing::plan_song(&arg::<Vec<SungNote>>(req, "notes")?, &arg::<SongOptions>(req, "options")?)),
         "planNoteOn" => to_json(&sing::plan_note_on(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, &arg::<NoteOnOptions>(req, "options")?)),

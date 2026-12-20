@@ -19,7 +19,7 @@
 
 use super::{LayerNorm, Reader, sigmoid_f32, silu_f32, tanh_f32};
 use crate::analysis::fft::Fft;
-use crate::math::{PI, cos, exp, js_round, ln, sin, sqrt};
+use crate::math::{PI, cos, exp, js_round, ln, pow, sin, sqrt};
 
 pub const CAVITY_MAGIC_V5: &[u8; 8] = b"CHCV0005";
 pub const CAVITY_MAGIC_V6: &[u8; 8] = b"CHCV0006";
@@ -959,6 +959,7 @@ impl Chcv5State {
         t_v4_sec: f64,
         voice_cond: &[f32; 6],
         emo_id: u8,
+        emo_intensity: f32,
         text_spans: &[[f64; 17]],
     ) -> f64 {
         let is_fem = voice_cond[0] > 0.0;
@@ -1019,7 +1020,14 @@ impl Chcv5State {
         }
         self.up_pos = (up_pos + 1) % KAISER_TAPS;
 
-        let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
+        let emo_gain = if emo_id == 0 || emo_intensity <= 1e-4 {
+            1.0
+        } else {
+            pow(
+                V5_EMO_OUT_GAIN[(emo_id as usize).min(4)],
+                (emo_intensity as f64).clamp(0.0, 1.5),
+            )
+        };
         (y_lp + x_hi_del * air_gain) * (emo_gain / in_gain)
     }
 

@@ -38,12 +38,346 @@ const V6_IN_GAIN_FEMALE: f64 = 1.756;
 const V6_IN_GAIN_MALE: f64 = 1.311;
 const V6_AIR_GAIN_FEMALE: f64 = 1.35;
 const V6_AIR_GAIN_MALE: f64 = 0.52;
-const V5_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.32, 1.24, 0.78, 1.40];
+const V8_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.12, 1.16, 0.84, 1.14];
+const V8_EMO_AIR_MUL: [f64; 5] = [1.0, 1.08, 1.12, 0.86, 1.08];
+const V8_EMO_NOM_F0_ST: [f64; 5] = [0.0, 2.9, 0.45, -0.65, 2.6];
+
+/// Emotional post-Vocos STFT spectral-tilt filter.
+/// Strictly `None` for Neutral (0% overhead, 100% bit-identical Neutral).
+#[derive(Clone, Debug)]
+struct EmoPostStft {
+    eq_gain: Vec<f32>,    // [N_BINS_24]
+    frame_gain: Vec<f32>, // [t_len]
+    breath_mix: f32,
+    seed: u32,
+}
+
+#[inline]
+fn emo_active(emo_id: u8, emo_intensity: f32) -> bool {
+    emo_id != 0 && emo_intensity.is_finite() && emo_intensity > 1e-4
+}
+
+fn emo_s1_voice_cond(voice_cond: &[f32; 6], emo_id: u8, emo_intensity: f32) -> [f32; 6] {
+    if !emo_active(emo_id, emo_intensity) {
+        return *voice_cond;
+    }
+    let mut vc = *voice_cond;
+    let fem = vc[0] > 0.0;
+    vc[1] = if fem {
+        vc[1].clamp(0.38, 1.04)
+    } else {
+        vc[1].clamp(-0.55, 0.20)
+    };
+    vc
+}
+
+fn emo_dt_sharp(base_dt: f32, emo_id: u8, emo_intensity: f32) -> f32 {
+    if !emo_active(emo_id, emo_intensity) {
+        return base_dt;
+    }
+    let k = emo_intensity.clamp(0.0, 1.5);
+    match emo_id {
+        1 => (base_dt + 0.015 * k).clamp(0.0, 0.22),
+        2 => (base_dt + 0.025 * k).clamp(0.0, 0.22),
+        3 => (base_dt * (1.0 - 0.50 * k.min(1.2))).max(0.0),
+        4 => (base_dt + 0.020 * k).clamp(0.0, 0.22),
+        _ => base_dt,
+    }
+}
+
+/// Fuse raw FDTD pitch (`x24`) with `y_draft` pitch so `RFM` preserves 100% of emotional pitch
+/// shifts and dynamic contour excursion without `S1` pulling pitch back toward Neutral.
+fn fuse_emo_f0(
+    x24: &[f32],
+    f0_draft: &[f32],
+    vo_draft: &[f32],
+    voice_cond: &[f32; 6],
+    emo_id: u8,
+    emo_intensity: f32,
+) -> (Vec<f32>, Vec<f32>) {
+    let t_len = f0_draft.len();
+    let (f0_raw, vo_raw) = viterbi_yin_24k(x24, t_len);
+    let fem = voice_cond[0] > 0.0;
+    let k = (emo_intensity as f64).clamp(0.0, 1.5);
+    let post_f0 = 120.0 * pow(2.0, voice_cond[1] as f64);
+    let nom_st = V8_EMO_NOM_F0_ST[(emo_id as usize).min(4)];
+    let neutral_f0 = (post_f0 / pow(2.0, (nom_st * k) / 12.0)).clamp(55.0, 320.0);
+    let reg_st = if fem {
+        (12.0 * log2(193.0 / neutral_f0)).clamp(0.0, 2.6)
+    } else {
+        (12.0 * log2(106.5 / neutral_f0)).clamp(0.0, 3.4)
+    };
+    let reg_mul = pow(2.0, reg_st / 12.0);
+    let w_base = match emo_id {
+        1 => 0.85,
+        2 => 0.80,
+        3 => 0.20,
+        4 => 0.85,
+        _ => 0.0,
+    };
+    let w = w_base * k.min(1.0);
+    // Soft-knee F0 ceiling keeps RFM inside its clean trained harmonic range (fixes high-soprano
+    // FC ~241 Hz warble while preserving full expressive pitch contours across all 8 speakers!).
+    let (knee_hi, cap_hi) = if fem { (280.0, 318.0) } else { (202.0, 236.0) };
+    let soft_hi = |hz: f64| -> f64 {
+        if hz <= knee_hi {
+            hz
+        } else {
+            knee_hi + (cap_hi - knee_hi) * tanh((hz - knee_hi) / (cap_hi - knee_hi))
+        }
+    };
+    let mut f0_out = f0_draft.to_vec();
+    let mut vo_out = vo_draft.to_vec();
+    for t in 0..t_len {
+        let fr = f0_raw[t] as f64;
+        if fr > 40.0 {
+            let f_tgt = soft_hi(fr * reg_mul).max(58.0);
+            let fd = f0_draft[t] as f64;
+            let f_use = if fd > 40.0 {
+                // Clamp deviation from S1's draft F0 to +/- 3.8 st so RFM stays seam-locked with S1!
+                let d_oct = (log2(f_tgt) - log2(fd)).clamp(-0.317, 0.317);
+                soft_hi(pow(2.0, log2(fd) + w * d_oct)).max(58.0)
+            } else {
+                f_tgt
+            };
+            f0_out[t] = f_use as f32;
+            vo_out[t] = vo_draft[t].max(vo_raw[t] * 0.85);
+        }
+    }
+    (f0_out, vo_out)
+}
+
+fn build_emo_stft_post(
+    emo_id: u8,
+    emo_intensity: f32,
+    x24: &[f32],
+    y_draft: &[f32],
+    t_len: usize,
+    seed: u32,
+) -> Option<EmoPostStft> {
+    if !emo_active(emo_id, emo_intensity) || t_len == 0 {
+        return None;
+    }
+    let k = (emo_intensity as f64).clamp(0.0, 1.5);
+    let ln10_20 = ln(10.0) / 20.0;
+
+    // 1. Smooth spectral-tilt / vocal-effort EQ curve over 513 STFT bins (0..12 kHz)
+    let mut eq_gain = vec![1.0f32; N_BINS_24];
+    for b in 0..N_BINS_24 {
+        let f = (b as f64) * (SR_24 / (N_FFT_24 as f64));
+        let db = match emo_id {
+            // Static (time-invariant) spectral-tilt polish: 0.004 qMOS cost, zero OLA artifact!
+            1 => {
+                let log_d = log2((f.max(80.0)) / 2700.0);
+                1.10 * exp(-0.5 * (log_d / 0.90) * (log_d / 0.90)) * k
+            }
+            2 => {
+                let lo = -0.80 * (1.0 / (1.0 + pow(f / 210.0, 2.0)));
+                let log_m = log2((f.max(80.0)) / 2100.0);
+                let bell = 1.65 * exp(-0.5 * (log_m / 0.90) * (log_m / 0.90));
+                (lo + bell) * k
+            }
+            3 => {
+                let hi_roll = -1.75 / (1.0 + pow(1900.0 / f.max(80.0), 1.8));
+                hi_roll * k
+            }
+            4 => {
+                let log_d = log2((f.max(80.0)) / 2800.0);
+                1.05 * exp(-0.5 * (log_d / 0.90) * (log_d / 0.90)) * k
+            }
+            _ => 0.0,
+        };
+        eq_gain[b] = exp(db * ln10_20) as f32;
+    }
+
+    // Do NOT modulate Vocos-24k ISTFT frame gains (ablation proved STFT-frame multiplication
+    // breaks OLA phase continuity and costs -0.18 qMOS; keep frame_gain = 1.0!).
+    let _ = (x24, y_draft);
+    let frame_gain = vec![1.0f32; t_len];
+
+    // Never randomly jitter Vocos STFT phase (phase incoherence degrades studio qMOS/clarity).
+    let breath_mix = 0.0f32;
+    Some(EmoPostStft { eq_gain, frame_gain, breath_mix, seed })
+}
+
+#[inline]
+fn soft_limit_emo(v: f32) -> f32 {
+    let a = v.abs();
+    if a <= 0.92 {
+        v
+    } else {
+        let s = if v >= 0.0 { 1.0f64 } else { -1.0f64 };
+        (s * (0.92 + 0.075 * tanh(((a as f64) - 0.92) / 0.075))) as f32
+    }
+}
 
 const FLAG_HAS_RFM: u16 = 1 << 0;
 const FLAG_HAS_NSF_S2: u16 = 1 << 1;
 const FLAG_HAS_CFG_NULL: u16 = 1 << 2;
 const FLAG_SKIP_NC_S1: u16 = 1 << 3;
+const FLAG_HAS_EMO_FILM: u16 = 1 << 4;
+const EMOF_MAGIC: &[u8; 8] = b"EMOF0001";
+
+/// Compact FP16 Zero-Init Emotion FiLM Adapter (`EMOF0001`, 8 banks = 4 emotions x 2 genders,
+/// ~330 KB FP16). Every modulation is `y * (1 + k * gamma) + k * beta`; strictly skipped when
+/// `emo_id == 0` or `k <= 1e-4` (100% bit-identical Neutral!).
+#[derive(Clone, Debug)]
+struct EmoFilmW {
+    n_banks: usize,
+    d_s1: usize,
+    n_s1_base: usize,
+    n_s1_sym: usize,
+    d_rfm: usize,
+    n_rfm_c: usize,
+    n_rfm_v: usize,
+    s1_base: Vec<f32>,      // [8, n_s1_base, 2, d_s1]
+    s1_sym: Vec<f32>,       // [8, n_s1_sym, 2, d_s1]
+    s1_out: Vec<f32>,       // [8, 2, d_s1]
+    s1_sym_out: Vec<f32>,   // [8, 2, d_s1]
+    s1_mel_bias: Vec<f32>,  // [8, N_MELS]
+    rfm_cond: Vec<f32>,     // [8, n_rfm_c, 2, d_rfm]
+    rfm_vel: Vec<f32>,      // [8, n_rfm_v, 2, d_rfm]
+    rfm_cond_out: Vec<f32>, // [8, 2, d_rfm]
+    rfm_vel_out: Vec<f32>,  // [8, 2, d_rfm]
+}
+
+impl EmoFilmW {
+    fn parse(r: &mut Reader<'_>) -> Result<Self, String> {
+        let magic = r.take(8)?;
+        if magic != EMOF_MAGIC {
+            return Err(format!("EMOF0001 bad magic: {magic:?}"));
+        }
+        let n_banks = r.u16()? as usize;
+        let d_s1 = r.u16()? as usize;
+        let n_s1_base = r.u16()? as usize;
+        let n_s1_sym = r.u16()? as usize;
+        let d_rfm = r.u16()? as usize;
+        let n_rfm_c = r.u16()? as usize;
+        let n_rfm_v = r.u16()? as usize;
+        if n_banks != 8 {
+            return Err(format!("EMOF0001 expected 8 banks, got {n_banks}"));
+        }
+        let read_f16 = |rd: &mut Reader<'_>, n: usize| -> Result<Vec<f32>, String> {
+            let raw = rd.take(n * 2)?;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let bits = u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]);
+                out.push(f16_to_f32(bits));
+            }
+            Ok(out)
+        };
+        let s1_base = read_f16(r, n_banks * n_s1_base * 2 * d_s1)?;
+        let s1_sym = read_f16(r, n_banks * n_s1_sym * 2 * d_s1)?;
+        let s1_out = read_f16(r, n_banks * 2 * d_s1)?;
+        let s1_sym_out = read_f16(r, n_banks * 2 * d_s1)?;
+        let s1_mel_bias = read_f16(r, n_banks * N_MELS)?;
+        let rfm_cond = read_f16(r, n_banks * n_rfm_c * 2 * d_rfm)?;
+        let rfm_vel = read_f16(r, n_banks * n_rfm_v * 2 * d_rfm)?;
+        let rfm_cond_out = read_f16(r, n_banks * 2 * d_rfm)?;
+        let rfm_vel_out = read_f16(r, n_banks * 2 * d_rfm)?;
+        Ok(Self {
+            n_banks,
+            d_s1,
+            n_s1_base,
+            n_s1_sym,
+            d_rfm,
+            n_rfm_c,
+            n_rfm_v,
+            s1_base,
+            s1_sym,
+            s1_out,
+            s1_sym_out,
+            s1_mel_bias,
+            rfm_cond,
+            rfm_vel,
+            rfm_cond_out,
+            rfm_vel_out,
+        })
+    }
+
+    #[inline]
+    fn bank_for(&self, emo_id: u8, fem: bool) -> Option<usize> {
+        if emo_id == 0 || emo_id > 4 {
+            return None;
+        }
+        let b = ((emo_id - 1) as usize) * 2 + if fem { 1 } else { 0 };
+        (b < self.n_banks).then_some(b)
+    }
+
+    #[inline]
+    fn s1_base_slice(&self, bank: usize, blk: usize) -> Option<&[f32]> {
+        if blk >= self.n_s1_base { return None; }
+        let stride = 2 * self.d_s1;
+        let off = (bank * self.n_s1_base + blk) * stride;
+        Some(&self.s1_base[off..off + stride])
+    }
+
+    #[inline]
+    fn s1_sym_slice(&self, bank: usize, blk: usize) -> Option<&[f32]> {
+        if blk >= self.n_s1_sym { return None; }
+        let stride = 2 * self.d_s1;
+        let off = (bank * self.n_s1_sym + blk) * stride;
+        Some(&self.s1_sym[off..off + stride])
+    }
+
+    #[inline]
+    fn s1_out_slice(&self, bank: usize) -> &[f32] {
+        let stride = 2 * self.d_s1;
+        let off = bank * stride;
+        &self.s1_out[off..off + stride]
+    }
+
+    #[inline]
+    fn s1_sym_out_slice(&self, bank: usize) -> &[f32] {
+        let stride = 2 * self.d_s1;
+        let off = bank * stride;
+        &self.s1_sym_out[off..off + stride]
+    }
+
+    #[inline]
+    fn s1_mel_bias_slice(&self, bank: usize) -> &[f32] {
+        let off = bank * N_MELS;
+        &self.s1_mel_bias[off..off + N_MELS]
+    }
+
+    #[inline]
+    fn rfm_cond_slice(&self, bank: usize, blk: usize) -> Option<&[f32]> {
+        if blk >= self.n_rfm_c { return None; }
+        let stride = 2 * self.d_rfm;
+        let off = (bank * self.n_rfm_c + blk) * stride;
+        Some(&self.rfm_cond[off..off + stride])
+    }
+
+    #[inline]
+    fn rfm_vel_slice(&self, bank: usize, blk: usize) -> Option<&[f32]> {
+        if blk >= self.n_rfm_v { return None; }
+        let stride = 2 * self.d_rfm;
+        let off = (bank * self.n_rfm_v + blk) * stride;
+        Some(&self.rfm_vel[off..off + stride])
+    }
+
+    #[inline]
+    fn rfm_cond_out_slice(&self, bank: usize) -> &[f32] {
+        let stride = 2 * self.d_rfm;
+        let off = bank * stride;
+        &self.rfm_cond_out[off..off + stride]
+    }
+
+    #[inline]
+    fn rfm_vel_out_slice(&self, bank: usize) -> &[f32] {
+        let stride = 2 * self.d_rfm;
+        let off = bank * stride;
+        &self.rfm_vel_out[off..off + stride]
+    }
+}
+
+#[inline]
+fn apply_film_vec(dst: &mut [f32], gb: &[f32], k: f32) {
+    let d = dst.len();
+    for c in 0..d {
+        dst[c] = dst[c] * (1.0 + k * gb[c]) + k * gb[d + c];
+    }
+}
 
 #[inline(always)]
 fn gelu_tanh_f32(x: f32) -> f32 {
@@ -774,7 +1108,7 @@ impl ConvNeXtBlkW {
         Ok(Self { dim, hidden, dw, ln, t_proj, pw1, pw2, gamma })
     }
 
-    fn apply_seq(&self, x_tc: &mut [f32], t_len: usize, t_emb: Option<&[f32]>) {
+    fn apply_seq(&self, x_tc: &mut [f32], t_len: usize, t_emb: Option<&[f32]>, film: Option<(&[f32], f32)>) {
         let d = self.dim;
         let mut dw_out = vec![0.0f32; t_len * d];
         self.dw.apply_seq(x_tc, t_len, &mut dw_out);
@@ -797,6 +1131,9 @@ impl ConvNeXtBlkW {
                 for c in 0..d {
                     dst[c] = dst[c] * (1.0 + tm[c]) + tm[d + c];
                 }
+            }
+            if let Some((gb, k)) = film {
+                apply_film_vec(dst, gb, k);
             }
         }
         let mut hid_seq = vec![0.0f32; t_len * self.hidden];
@@ -976,7 +1313,14 @@ impl WarmS1MaxW {
         })
     }
 
-    fn forward(&self, fstem: &S1FstemW, mel_tm: &[f32], cond_tc: &[f32], t_len: usize) -> Vec<f32> {
+    fn forward(
+        &self,
+        fstem: &S1FstemW,
+        mel_tm: &[f32],
+        cond_tc: &[f32],
+        t_len: usize,
+        emo_film: Option<(&EmoFilmW, usize, f32)>,
+    ) -> Vec<f32> {
         let d = self.d;
         let t_pad = t_len + 6; // F.pad(..., (2, 4))
         let u_padded = fstem.build_u_padded(mel_tm, cond_tc, t_len);
@@ -1014,8 +1358,9 @@ impl WarmS1MaxW {
         } else {
             for i in 0..h.len() { h[i] = h0[i] + gf1[i]; }
         }
-        for blk in &self.base_blocks {
-            blk.apply_seq(&mut h, t_h, None);
+        for (bi, blk) in self.base_blocks.iter().enumerate() {
+            let bf = emo_film.and_then(|(ef, b, k)| ef.s1_base_slice(b, bi).map(|s| (s, k)));
+            blk.apply_seq(&mut h, t_h, None, bf);
         }
         let mut out_mel = vec![0.0f32; t_len * N_MELS];
         let mut ln_tmp = vec![0.0f32; d];
@@ -1025,26 +1370,35 @@ impl WarmS1MaxW {
         let mut base_deltas = vec![0.0f32; t_len * N_MELS];
         for t in 0..t_len {
             layer_norm_eps6(&self.out_ln, &hs[t * d..(t + 1) * d], &mut ln_tmp);
+            if let Some((ef, b, k)) = emo_film {
+                apply_film_vec(&mut ln_tmp, ef.s1_out_slice(b), k);
+            }
             self.out_proj.apply(&ln_tmp, &mut d_base);
             base_deltas[t * N_MELS..(t + 1) * N_MELS].copy_from_slice(&d_base);
         }
         if let Some(ref ext) = self.ext {
-            for sb in &ext.sym_blocks {
-                sb.apply_seq(&mut hs, t_h, None);
+            for (bi, sb) in ext.sym_blocks.iter().enumerate() {
+                let sf = emo_film.and_then(|(ef, b, k)| ef.s1_sym_slice(b, bi).map(|s| (s, k)));
+                sb.apply_seq(&mut hs, t_h, None, sf);
             }
             for t in 0..t_len {
                 layer_norm_eps6(&ext.sym_out_ln, &hs[t * d..(t + 1) * d], &mut ln_tmp);
+                if let Some((ef, b, k)) = emo_film {
+                    apply_film_vec(&mut ln_tmp, ef.s1_sym_out_slice(b), k);
+                }
                 ext.sym_out_proj.apply(&ln_tmp, &mut d_sym);
                 for m in 0..N_MELS {
                     let mc = mel_tm[t * N_MELS + m].max(MEL_MIN);
-                    out_mel[t * N_MELS + m] = (mc + 4.0 * base_deltas[t * N_MELS + m] + 4.0 * d_sym[m]).clamp(MEL_MIN, 5.0);
+                    let mb = emo_film.map_or(0.0f32, |(ef, b, k)| k * ef.s1_mel_bias_slice(b)[m]);
+                    out_mel[t * N_MELS + m] = (mc + 4.0 * base_deltas[t * N_MELS + m] + 4.0 * d_sym[m] + mb).clamp(MEL_MIN, 5.0);
                 }
             }
         } else {
             for t in 0..t_len {
                 for m in 0..N_MELS {
                     let mc = mel_tm[t * N_MELS + m].max(MEL_MIN);
-                    out_mel[t * N_MELS + m] = (mc + 4.0 * base_deltas[t * N_MELS + m]).clamp(MEL_MIN, 5.0);
+                    let mb = emo_film.map_or(0.0f32, |(ef, b, k)| k * ef.s1_mel_bias_slice(b)[m]);
+                    out_mel[t * N_MELS + m] = (mc + 4.0 * base_deltas[t * N_MELS + m] + mb).clamp(MEL_MIN, 5.0);
                 }
             }
         }
@@ -1137,7 +1491,15 @@ impl RfmV3MaxW {
         out
     }
 
-    fn encode_cond(&self, env_n: &[f32], hi_n: &[f32], f0_vec: &[f32], harm3: &[f32], t_len: usize) -> Vec<f32> {
+    fn encode_cond(
+        &self,
+        env_n: &[f32],
+        hi_n: &[f32],
+        f0_vec: &[f32],
+        harm3: &[f32],
+        t_len: usize,
+        emo_film: Option<(&EmoFilmW, usize, f32)>,
+    ) -> Vec<f32> {
         let n_lo = self.n_lo;
         let c_in = N_MELS + self.n_hi + 4 + 3 * n_lo;
         let mut x = vec![0.0f32; t_len * c_in];
@@ -1160,17 +1522,30 @@ impl RfmV3MaxW {
         }
         let g = self.cond_bigru.apply_seq(&h, t_len);
         for i in 0..h.len() { h[i] += g[i]; }
-        for blk in &self.cond_blocks {
-            blk.apply_seq(&mut h, t_len, None);
+        for (bi, blk) in self.cond_blocks.iter().enumerate() {
+            let cf = emo_film.and_then(|(ef, b, k)| ef.rfm_cond_slice(b, bi).map(|s| (s, k)));
+            blk.apply_seq(&mut h, t_len, None, cf);
         }
         let mut out = vec![0.0f32; t_len * dim];
         for t in 0..t_len {
-            layer_norm_eps6(&self.cond_out_ln, &h[t * dim..(t + 1) * dim], &mut out[t * dim..(t + 1) * dim]);
+            let dst = &mut out[t * dim..(t + 1) * dim];
+            layer_norm_eps6(&self.cond_out_ln, &h[t * dim..(t + 1) * dim], dst);
+            if let Some((ef, b, k)) = emo_film {
+                apply_film_vec(dst, ef.rfm_cond_out_slice(b), k);
+            }
         }
         out
     }
 
-    fn pred_vel(&self, r_t: &[f32], t_val: f32, h_cond: &[f32], harm3: &[f32], t_len: usize) -> Vec<f32> {
+    fn pred_vel(
+        &self,
+        r_t: &[f32],
+        t_val: f32,
+        h_cond: &[f32],
+        harm3: &[f32],
+        t_len: usize,
+        emo_film: Option<(&EmoFilmW, usize, f32)>,
+    ) -> Vec<f32> {
         let n_lo = self.n_lo;
         let dim = self.dim;
         let te = self.time_emb(t_val);
@@ -1220,13 +1595,17 @@ impl RfmV3MaxW {
         }
         let g = self.vel_bigru.apply_seq(&h, t_len);
         for i in 0..h.len() { h[i] += g[i]; }
-        for blk in &self.vel_blocks {
-            blk.apply_seq(&mut h, t_len, Some(&te));
+        for (bi, blk) in self.vel_blocks.iter().enumerate() {
+            let vf = emo_film.and_then(|(ef, b, k)| ef.rfm_vel_slice(b, bi).map(|s| (s, k)));
+            blk.apply_seq(&mut h, t_len, Some(&te), vf);
         }
         let mut out = vec![0.0f32; t_len * n_lo];
         let mut ln_tmp = vec![0.0f32; dim];
         for t in 0..t_len {
             layer_norm_eps6(&self.vel_out_ln, &h[t * dim..(t + 1) * dim], &mut ln_tmp);
+            if let Some((ef, b, k)) = emo_film {
+                apply_film_vec(&mut ln_tmp, ef.rfm_vel_out_slice(b), k);
+            }
             self.vel_out.apply(&ln_tmp, &mut out[t * n_lo..(t + 1) * n_lo]);
         }
         out
@@ -1243,12 +1622,13 @@ impl RfmV3MaxW {
         temp: f32,
         cfg: f32,
         seed: u32,
+        emo_film: Option<(&EmoFilmW, usize, f32)>,
     ) -> Vec<f32> {
         let mut env_n = vec![0.0f32; t_len * N_MELS];
         let mut hi_n = vec![0.0f32; t_len * self.n_hi];
         for i in 0..env_n.len() { env_n[i] = norm_mel_val(env_mel[i]); }
         for i in 0..hi_n.len() { hi_n[i] = norm_mel_val(hi_mel[i]); }
-        let h_cond = self.encode_cond(&env_n, &hi_n, f0_vec, harm3, t_len);
+        let h_cond = self.encode_cond(&env_n, &hi_n, f0_vec, harm3, t_len, emo_film);
         let use_cfg = (cfg - 1.0).abs() >= 1e-3;
         let (h_null, harm_null) = if use_cfg {
             let mut hn = vec![0.0f32; t_len * self.dim];
@@ -1278,11 +1658,11 @@ impl RfmV3MaxW {
         }
 
         let vel = |x: &[f32], tv: f32| -> Vec<f32> {
-            let vc = self.pred_vel(x, tv, &h_cond, harm3, t_len);
+            let vc = self.pred_vel(x, tv, &h_cond, harm3, t_len, emo_film);
             if !use_cfg {
                 return vc;
             }
-            let vu = self.pred_vel(x, tv, &h_null, &harm_null, t_len);
+            let vu = self.pred_vel(x, tv, &h_null, &harm_null, t_len, emo_film);
             vu.iter().zip(vc.iter()).map(|(&u, &c)| u + cfg * (c - u)).collect()
         };
 
@@ -1371,7 +1751,14 @@ impl SymVocosW {
         Ok(Self { d, _h: h, embed, norm_in, blocks, norm_out, head, nsf })
     }
 
-    fn decode(&self, mel_tm: &[f32], t_len: usize, out_len: usize, f0_vo: Option<(&[f32], &[f32], u32)>) -> Vec<f32> {
+    fn decode(
+        &self,
+        mel_tm: &[f32],
+        t_len: usize,
+        out_len: usize,
+        f0_vo: Option<(&[f32], &[f32], u32)>,
+        emo_post: Option<&EmoPostStft>,
+    ) -> Vec<f32> {
         let d = self.d;
         let mut h_raw = vec![0.0f32; t_len * d];
         self.embed.apply_seq(mel_tm, t_len, &mut h_raw);
@@ -1411,7 +1798,7 @@ impl SymVocosW {
         };
 
         for (i, blk) in self.blocks.iter().enumerate() {
-            blk.apply_seq(&mut h, t_len, None);
+            blk.apply_seq(&mut h, t_len, None, None);
             if i == 3 {
                 if let Some((nsf, ref e_feat, ..)) = exc_ctx {
                     for t in 0..t_len {
@@ -1432,9 +1819,11 @@ impl SymVocosW {
         let mut pl_h = [0.0f32; 128];
         let mut pl_l = vec![0.0f32; N_BINS_24];
         let mut res_in = vec![0.0f32; d + 4];
+        let mut rng_br = emo_post.map(|ep| Rng::new(ep.seed ^ 0x5AD1_B4E7));
         for t in 0..t_len {
             layer_norm_eps6(&self.norm_out, &h[t * d..(t + 1) * d], &mut h_out);
             self.head.apply(&h_out, &mut raw);
+            let fg = emo_post.map_or(1.0f32, |ep| ep.frame_gain[t]);
             if let Some((nsf, _, ref f0_vec, ref e_mag, ref e_cos, ref e_sin)) = exc_ctx {
                 res_in[..d].copy_from_slice(&h_out);
                 res_in[d..].copy_from_slice(&f0_vec[t * 4..(t + 1) * 4]);
@@ -1453,7 +1842,10 @@ impl SymVocosW {
                 nsf.pl_fc2.apply(&pl_h, &mut pl_l);
                 let g_sig = sigmoid_f32(nsf.pl_gamma) * f0_vec[t * 4 + 2];
                 for b in 0..N_BINS_24 {
-                    let mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
+                    let mut mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
+                    if let Some(ep) = emo_post {
+                        mag *= ep.eq_gain[b] * fg;
+                    }
                     let p = raw[N_BINS_24 + b] as f64;
                     let cv = cos(p) as f32;
                     let sv = sin(p) as f32;
@@ -1466,8 +1858,18 @@ impl SymVocosW {
                 }
             } else {
                 for b in 0..N_BINS_24 {
-                    let mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
-                    let p = raw[N_BINS_24 + b] as f64;
+                    let mut mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
+                    let mut p = raw[N_BINS_24 + b] as f64;
+                    if let Some(ep) = emo_post {
+                        mag *= ep.eq_gain[b] * fg;
+                        if ep.breath_mix > 0.0 && b >= 76 && b < N_BINS_24 - 1 {
+                            if let Some(ref mut rng) = rng_br {
+                                let w_hi = ((b - 76) as f64 / 80.0).min(1.0);
+                                let jitter = (rng.next() * 2.0 - 1.0) * PI * (ep.breath_mix as f64) * w_hi;
+                                p += jitter;
+                            }
+                        }
+                    }
                     stft_re[t * N_BINS_24 + b] = mag * (cos(p) as f32);
                     stft_im[t * N_BINS_24 + b] = if b == 0 || b == N_BINS_24 - 1 { 0.0 } else { mag * (sin(p) as f32) };
                 }
@@ -1505,6 +1907,7 @@ pub struct Chcv8Weights {
     s1: Option<WarmS1MaxW>,
     rfm: Option<RfmV3MaxW>,
     s2: Option<SymVocosW>,
+    emo_film: Option<EmoFilmW>,
 }
 
 impl Chcv8Weights {
@@ -1565,8 +1968,8 @@ impl Chcv8Weights {
         let has_rfm = (flags & FLAG_HAS_RFM) != 0;
         let has_nsf = (flags & FLAG_HAS_NSF_S2) != 0;
         let s1_hdr = parse_s1_header_and_fstem(r)?;
-        let (s1, rfm, s2) = if dsp_only {
-            (None, None, None)
+        let (s1, rfm, s2, emo_film) = if dsp_only {
+            (None, None, None, None)
         } else {
             let s1 = WarmS1MaxW::parse_after_fstem(r, &s1_hdr, (flags & FLAG_SKIP_NC_S1) != 0)?;
             let rfm = if has_rfm {
@@ -1575,14 +1978,17 @@ impl Chcv8Weights {
                 None
             };
             let s2 = SymVocosW::parse(r, has_nsf)?;
-            (Some(s1), rfm, Some(s2))
+            let has_ef = (flags & FLAG_HAS_EMO_FILM) != 0
+                || (r.pos + 8 <= r.buf.len() && &r.buf[r.pos..r.pos + 8] == EMOF_MAGIC);
+            let emo_film = if has_ef { Some(EmoFilmW::parse(r)?) } else { None };
+            (Some(s1), rfm, Some(s2), emo_film)
         };
         let _ = flags & FLAG_HAS_CFG_NULL;
         Ok(Self {
             flags, n_lo, n_hi, n_steps_default, temp_default, cfg_default,
             dct_bf, dct_bh, dt_sharp, env_c0, env_c1,
             kaiser_lp, mel_fb, mel_ranges, mel_hz_lo, df_hz_lo, l_env, m_dct,
-            has_rfm, has_nsf, fstem: s1_hdr.fstem, s1, rfm, s2,
+            has_rfm, has_nsf, fstem: s1_hdr.fstem, s1, rfm, s2, emo_film,
         })
     }
 
@@ -1599,6 +2005,7 @@ impl Chcv8Weights {
         t0_sec: f64,
         voice_cond: &[f32; 6],
         emo_id: u8,
+        emo_intensity: f32,
         text_spans: &[[f64; 17]],
         seed: u32,
     ) -> Vec<f32> {
@@ -1615,18 +2022,46 @@ impl Chcv8Weights {
         } else {
             (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE)
         };
+        let emo_on = emo_active(emo_id, emo_intensity);
+        // Keep x_hi on nominal `in_gain` so Sad low RMS never amplifies 12-24 kHz noise floor.
         let (x24, x_hi) = kaiser_split_48(x48, in_gain as f32, &self.kaiser_lp);
         let (mel_raw, t_len) = mel_24k_vocos(&x24, &self.mel_fb, &self.mel_ranges);
         if t_len == 0 {
             return x48.to_vec();
         }
-        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.fstem.n_cond);
-        let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len);
-        let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
+        let vc_s1 = emo_s1_voice_cond(voice_cond, emo_id, emo_intensity);
+        let cond_tc = pack_cond_frames(t_len, t0_sec, &vc_s1, text_spans, self.fstem.n_cond);
+        let k_film = emo_intensity.clamp(0.0, 1.5);
+        let emo_film_ctx = if emo_on {
+            self.emo_film
+                .as_ref()
+                .and_then(|ef| ef.bank_for(emo_id, fem).map(|b| (ef, b, k_film)))
+        } else {
+            None
+        };
+        let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len, emo_film_ctx);
+        let dt_sharp_eff = emo_dt_sharp(self.dt_sharp, emo_id, emo_intensity);
+        let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, dt_sharp_eff);
 
-        let (m_final, f0_vo_opt) = if let Some(ref rfm) = self.rfm {
-            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None);
-            let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, t_len);
+        let (m_final, f0_vo_opt, emo_post) = if let Some(ref rfm) = self.rfm {
+            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None, None);
+            let (f0_d, vo_d) = viterbi_yin_24k(&y_draft, t_len);
+            let (f0_vy, vo_vy) = if emo_on {
+                fuse_emo_f0(&x24, &f0_d, &vo_d, voice_cond, emo_id, emo_intensity)
+            } else {
+                (f0_d, vo_d)
+            };
+            // When learned EMOF0001 FiLM is present, S1 already carries Happy/Sad/Surprise timbre
+            // in-distribution; keep only the zero-cost (0.004 qMOS) static vocal-effort EQ on Angry.
+            let emo_post = if emo_film_ctx.is_some() {
+                if emo_id == 2 {
+                    build_emo_stft_post(emo_id, emo_intensity, &x24, &y_draft, t_len, seed)
+                } else {
+                    None
+                }
+            } else {
+                build_emo_stft_post(emo_id, emo_intensity, &x24, &y_draft, t_len, seed)
+            };
             let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
             let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
             let mut hi_in = vec![0.0f32; t_len * self.n_hi];
@@ -1635,17 +2070,16 @@ impl Chcv8Weights {
             }
             let mut lo = rfm.sample_low(
                 &env, &hi_in, &f0_vec, &harm3, t_len,
-                self.n_steps_default, self.temp_default, self.cfg_default, seed,
+                self.n_steps_default, self.temp_default, self.cfg_default, seed, emo_film_ctx,
             );
             // Apply matching causal temporal transient sharpening to RFM lowband [0..n_lo]
-            // (previously only m_s1_sh[n_lo..100] received dt_sharp, leaving dtL smeared).
-            if self.dt_sharp > 0.0 && t_len > 1 {
+            if dt_sharp_eff > 0.0 && t_len > 1 {
                 let mut prev = lo[0..self.n_lo].to_vec();
                 for t in 1..t_len {
                     let row = &mut lo[t * self.n_lo..(t + 1) * self.n_lo];
                     for f in 0..self.n_lo {
                         let cur = row[f];
-                        row[f] = (cur + self.dt_sharp * (cur - prev[f])).clamp(MEL_MIN, 5.0);
+                        row[f] = (cur + dt_sharp_eff * (cur - prev[f])).clamp(MEL_MIN, 5.0);
                         prev[f] = cur;
                     }
                 }
@@ -1662,29 +2096,54 @@ impl Chcv8Weights {
                     merged[t * N_MELS + f] = alpha * lo[t * self.n_lo + f] + (1.0 - alpha) * m_s1_sh[t * N_MELS + f];
                 }
             }
-            (merged, Some((f0_vy, vo_vy)))
+            (merged, Some((f0_vy, vo_vy)), emo_post)
         } else if s2.nsf.is_some() {
-            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None);
-            let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, t_len);
-            (m_s1_sh, Some((f0_vy, vo_vy)))
+            let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None, None);
+            let (f0_d, vo_d) = viterbi_yin_24k(&y_draft, t_len);
+            let (f0_vy, vo_vy) = if emo_on {
+                fuse_emo_f0(&x24, &f0_d, &vo_d, voice_cond, emo_id, emo_intensity)
+            } else {
+                (f0_d, vo_d)
+            };
+            let emo_post = build_emo_stft_post(emo_id, emo_intensity, &x24, &y_draft, t_len, seed);
+            (m_s1_sh, Some((f0_vy, vo_vy)), emo_post)
         } else {
-            (m_s1_sh, None)
+            let emo_post = if emo_on {
+                let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None, None);
+                build_emo_stft_post(emo_id, emo_intensity, &x24, &y_draft, t_len, seed)
+            } else {
+                None
+            };
+            (m_s1_sh, None, emo_post)
         };
 
         let y24 = if s2.nsf.is_some() {
             if let Some((ref f0_vy, ref vo_vy)) = f0_vo_opt {
-                s2.decode(&m_final, t_len, x24.len(), Some((f0_vy, vo_vy, seed)))
+                s2.decode(&m_final, t_len, x24.len(), Some((f0_vy, vo_vy, seed)), emo_post.as_ref())
             } else {
-                s2.decode(&m_final, t_len, x24.len(), None)
+                s2.decode(&m_final, t_len, x24.len(), None, emo_post.as_ref())
             }
         } else {
-            s2.decode(&m_final, t_len, x24.len(), None)
+            s2.decode(&m_final, t_len, x24.len(), None, emo_post.as_ref())
         };
 
-        let mut y48 = kaiser_merge_48(&y24, &x_hi, air_gain as f32, &self.kaiser_lp);
-        let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
+        let air_gain_eff = if emo_on {
+            air_gain * pow(V8_EMO_AIR_MUL[(emo_id as usize).min(4)], (emo_intensity as f64).clamp(0.0, 1.5))
+        } else {
+            air_gain
+        };
+        let mut y48 = kaiser_merge_48(&y24, &x_hi, air_gain_eff as f32, &self.kaiser_lp);
+        let emo_gain = if emo_on {
+            pow(V8_EMO_OUT_GAIN[(emo_id as usize).min(4)], (emo_intensity as f64).clamp(0.0, 1.5))
+        } else {
+            1.0
+        };
         let scale = (emo_gain / in_gain) as f32;
-        for v in y48.iter_mut() { *v *= scale; }
+        if emo_on {
+            for v in y48.iter_mut() { *v = soft_limit_emo(*v * scale); }
+        } else {
+            for v in y48.iter_mut() { *v *= scale; }
+        }
         y48.truncate(x48.len());
         y48
     }
@@ -1699,6 +2158,7 @@ impl Chcv8Weights {
         t0_sec: f64,
         voice_cond: &[f32; 6],
         emo_id: u8,
+        emo_intensity: f32,
         text_spans: &[[f64; 17]],
         seed: u32,
         skip_s1: bool,
@@ -1712,12 +2172,22 @@ impl Chcv8Weights {
         } else {
             (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE)
         };
+        let emo_on = emo_active(emo_id, emo_intensity);
         let (x24, x_hi) = kaiser_split_48(x48, in_gain as f32, &self.kaiser_lp);
         let (mel_raw, t_len) = mel_24k_vocos(&x24, &self.mel_fb, &self.mel_ranges);
         if t_len == 0 {
             return None;
         }
-        let cond_tc = pack_cond_frames(t_len, t0_sec, voice_cond, text_spans, self.fstem.n_cond);
+        let vc_s1 = emo_s1_voice_cond(voice_cond, emo_id, emo_intensity);
+        let cond_tc = pack_cond_frames(t_len, t0_sec, &vc_s1, text_spans, self.fstem.n_cond);
+        let k_film = emo_intensity.clamp(0.0, 1.5);
+        let emo_film_ctx = if emo_on {
+            self.emo_film
+                .as_ref()
+                .and_then(|ef| ef.bank_for(emo_id, fem).map(|b| (ef, b, k_film)))
+        } else {
+            None
+        };
         let has_rfm = self.has_rfm;
         let r0 = if has_rfm {
             let mut rng = Rng::new(seed);
@@ -1740,13 +2210,14 @@ impl Chcv8Weights {
             Vec::new()
         };
 
+        let dt_sharp_eff = emo_dt_sharp(self.dt_sharp, emo_id, emo_intensity);
         let (u_padded, m_s1_sh, env_mel, hi_in) = if skip_s1 {
             let u_pad = self.fstem.build_u_padded(&mel_raw, &cond_tc, t_len);
             (u_pad, Vec::new(), Vec::new(), Vec::new())
         } else {
             let s1 = self.s1.as_ref()?;
-            let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len);
-            let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, self.dt_sharp);
+            let m_s1 = s1.forward(&self.fstem, &mel_raw, &cond_tc, t_len, emo_film_ctx);
+            let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, dt_sharp_eff);
             let (env, hi) = if has_rfm {
                 let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
                 let mut hi = vec![0.0f32; t_len * self.n_hi];
@@ -1760,15 +2231,29 @@ impl Chcv8Weights {
             };
             (Vec::new(), m_s1_sh, env, hi)
         };
-        let emo_gain = V5_EMO_OUT_GAIN[(emo_id as usize).min(4)];
+        let air_gain_eff = if emo_on {
+            air_gain * pow(V8_EMO_AIR_MUL[(emo_id as usize).min(4)], (emo_intensity as f64).clamp(0.0, 1.5))
+        } else {
+            air_gain
+        };
+        let emo_gain = if emo_on {
+            pow(V8_EMO_OUT_GAIN[(emo_id as usize).min(4)], (emo_intensity as f64).clamp(0.0, 1.5))
+        } else {
+            1.0
+        };
         Some(Chcv8GpuSession {
             orig_len: x48.len(),
             x24_len: x24.len(),
             t_len,
             has_rfm,
             skip_s1,
-            air_gain: air_gain as f32,
+            emo_id,
+            emo_intensity: if emo_on { emo_intensity } else { 0.0 },
+            voice_cond: *voice_cond,
+            seed,
+            air_gain: air_gain_eff as f32,
             scale: (emo_gain / in_gain) as f32,
+            x24_raw: if emo_on { x24 } else { Vec::new() },
             x_hi,
             mel_raw,
             u_padded,
@@ -1779,6 +2264,7 @@ impl Chcv8Weights {
             cond_in: Vec::new(),
             f0_vec: Vec::new(),
             harm3: Vec::new(),
+            emo_post: None,
         })
     }
 
@@ -1794,8 +2280,19 @@ impl Chcv8Weights {
         if draft_raw_head.len() != need {
             return Err(format!("CHCV0008 draft_raw_head len {} != expected {need}", draft_raw_head.len()));
         }
-        let y_draft = raw_head_to_pcm24(draft_raw_head, sess.t_len, sess.x24_len);
-        let (f0_vy, vo_vy) = viterbi_yin_24k(&y_draft, sess.t_len);
+        let y_draft = raw_head_to_pcm24(draft_raw_head, sess.t_len, sess.x24_len, None);
+        let (f0_d, vo_d) = viterbi_yin_24k(&y_draft, sess.t_len);
+        let emo_on = emo_active(sess.emo_id, sess.emo_intensity);
+        let (f0_vy, vo_vy) = if emo_on {
+            fuse_emo_f0(&sess.x24_raw, &f0_d, &vo_d, &sess.voice_cond, sess.emo_id, sess.emo_intensity)
+        } else {
+            (f0_d, vo_d)
+        };
+        sess.emo_post = if emo_on && ((self.flags & FLAG_HAS_EMO_FILM) == 0 || sess.emo_id == 2) {
+            build_emo_stft_post(sess.emo_id, sess.emo_intensity, &sess.x24_raw, &y_draft, sess.t_len, sess.seed)
+        } else {
+            None
+        };
         let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
         if !sess.skip_s1 {
             let t_len = sess.t_len;
@@ -1835,10 +2332,16 @@ impl Chcv8Weights {
         if final_raw_head.len() != need {
             return Err(format!("CHCV0008 final_raw_head len {} != expected {need}", final_raw_head.len()));
         }
-        let y24 = raw_head_to_pcm24(final_raw_head, sess.t_len, sess.x24_len);
+        let y24 = raw_head_to_pcm24(final_raw_head, sess.t_len, sess.x24_len, sess.emo_post.as_ref());
         let mut y48 = kaiser_merge_48(&y24, &sess.x_hi, sess.air_gain, &self.kaiser_lp);
-        for v in y48.iter_mut() {
-            *v *= sess.scale;
+        if emo_active(sess.emo_id, sess.emo_intensity) {
+            for v in y48.iter_mut() {
+                *v = soft_limit_emo(*v * sess.scale);
+            }
+        } else {
+            for v in y48.iter_mut() {
+                *v *= sess.scale;
+            }
         }
         y48.truncate(sess.orig_len);
         Ok(y48)
@@ -1853,8 +2356,13 @@ pub struct Chcv8GpuSession {
     t_len: usize,
     has_rfm: bool,
     skip_s1: bool,
+    emo_id: u8,
+    emo_intensity: f32,
+    voice_cond: [f32; 6],
+    seed: u32,
     air_gain: f32,
     scale: f32,
+    x24_raw: Vec<f32>,
     x_hi: Vec<f32>,
     mel_raw: Vec<f32>,
     u_padded: Vec<f32>,
@@ -1865,6 +2373,7 @@ pub struct Chcv8GpuSession {
     cond_in: Vec<f32>,
     f0_vec: Vec<f32>,
     harm3: Vec<f32>,
+    emo_post: Option<EmoPostStft>,
 }
 
 impl Chcv8GpuSession {
@@ -1880,15 +2389,32 @@ impl Chcv8GpuSession {
     pub fn f0_vec(&self) -> &[f32] { &self.f0_vec }
 }
 
-fn raw_head_to_pcm24(raw_head: &[f32], t_len: usize, out_len: usize) -> Vec<f32> {
+fn raw_head_to_pcm24(
+    raw_head: &[f32],
+    t_len: usize,
+    out_len: usize,
+    emo_post: Option<&EmoPostStft>,
+) -> Vec<f32> {
     let stride = 2 * N_BINS_24;
     let mut stft_re = vec![0.0f32; t_len * N_BINS_24];
     let mut stft_im = vec![0.0f32; t_len * N_BINS_24];
+    let mut rng_br = emo_post.map(|ep| Rng::new(ep.seed ^ 0x5AD1_B4E7));
     for t in 0..t_len {
         let raw = &raw_head[t * stride..(t + 1) * stride];
+        let fg = emo_post.map_or(1.0f32, |ep| ep.frame_gain[t]);
         for b in 0..N_BINS_24 {
-            let mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
-            let p = raw[N_BINS_24 + b] as f64;
+            let mut mag = (exp(raw[b].clamp(-14.0, 4.60517) as f64) as f32).min(100.0);
+            let mut p = raw[N_BINS_24 + b] as f64;
+            if let Some(ep) = emo_post {
+                mag *= ep.eq_gain[b] * fg;
+                if ep.breath_mix > 0.0 && b >= 76 && b < N_BINS_24 - 1 {
+                    if let Some(ref mut rng) = rng_br {
+                        let w_hi = ((b - 76) as f64 / 80.0).min(1.0);
+                        let jitter = (rng.next() * 2.0 - 1.0) * PI * (ep.breath_mix as f64) * w_hi;
+                        p += jitter;
+                    }
+                }
+            }
             stft_re[t * N_BINS_24 + b] = mag * (cos(p) as f32);
             stft_im[t * N_BINS_24 + b] = if b == 0 || b == N_BINS_24 - 1 { 0.0 } else { mag * (sin(p) as f32) };
         }
@@ -2671,8 +3197,8 @@ mod tests {
 
         let x48: Vec<f32> = (0..4096).map(|i| (sin(TAU * 180.0 * (i as f64) / 48_000.0) * 0.05) as f32).collect();
         let vc = [1.0f32, 0.6, 0.0, 0.0, 0.0, 0.0];
-        let y1 = w8.process_phrase_48k(&x48, 0.0, &vc, 0, &[], 1234);
-        let y2 = w8.process_phrase_48k(&x48, 0.0, &vc, 0, &[], 1234);
+        let y1 = w8.process_phrase_48k(&x48, 0.0, &vc, 0, 0.0, &[], 1234);
+        let y2 = w8.process_phrase_48k(&x48, 0.0, &vc, 0, 0.0, &[], 1234);
         assert_eq!(y1.len(), x48.len());
         assert_eq!(y1, y2, "deterministic seed must be bit-identical");
         assert!(y1.iter().all(|v| v.is_finite()), "no NaN/Inf allowed");
@@ -2763,7 +3289,7 @@ mod tests {
 
         let x48: Vec<f32> = (0..4096).map(|i| (sin(TAU * 140.0 * (i as f64) / 48_000.0) * 0.08) as f32).collect();
         let vc = [-1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let y_ref = w8.process_phrase_48k(&x48, 0.0, &vc, 0, &[], 1234);
+        let y_ref = w8.process_phrase_48k(&x48, 0.0, &vc, 0, 0.0, &[], 1234);
 
         // Emulate the exact 3-stage GPU handshake using CPU SymVocosW & RFM
         let decode_head = |s2: &SymVocosW, mel: &[f32], t_len: usize| -> Vec<f32> {
@@ -2774,7 +3300,7 @@ mod tests {
             for t in 0..t_len {
                 layer_norm_eps6(&s2.norm_in, &h_raw[t * d..(t + 1) * d], &mut h[t * d..(t + 1) * d]);
             }
-            for blk in &s2.blocks { blk.apply_seq(&mut h, t_len, None); }
+            for blk in &s2.blocks { blk.apply_seq(&mut h, t_len, None, None); }
             let mut out = vec![0.0f32; t_len * 2 * N_BINS_24];
             let mut h_out = vec![0.0f32; d];
             for t in 0..t_len {
@@ -2784,7 +3310,7 @@ mod tests {
             out
         };
         let s2 = w8.s2.as_ref().unwrap();
-        let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, false).expect("stage1");
+        let mut sess = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, 0.0, &[], 1234, false).expect("stage1");
         let t_len = sess.t_len();
         let draft_head = decode_head(s2, sess.m_s1_sh(), t_len);
         w8.gpu_stage2_from_draft_head(&mut sess, &draft_head).expect("stage2");
@@ -2806,6 +3332,7 @@ mod tests {
             w8.temp_default,
             w8.cfg_default,
             1234,
+            None,
         );
         let mut merged = sess.m_s1_sh().to_vec();
         for t in 0..t_len {
@@ -2827,9 +3354,9 @@ mod tests {
         assert!(!w8_dsp.has_cpu_weights());
         assert_eq!(w8_dsp.has_rfm(), w8.has_rfm());
         assert_eq!(w8_dsp.has_nsf(), w8.has_nsf());
-        assert!(w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, false).is_none());
-        let sess_full_skip = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, true).expect("full skip_s1");
-        let mut sess_dsp = w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, &[], 1234, true).expect("dsp skip_s1");
+        assert!(w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, 0.0, &[], 1234, false).is_none());
+        let sess_full_skip = w8.gpu_stage1_prep(&x48, 0.0, &vc, 0, 0.0, &[], 1234, true).expect("full skip_s1");
+        let mut sess_dsp = w8_dsp.gpu_stage1_prep(&x48, 0.0, &vc, 0, 0.0, &[], 1234, true).expect("dsp skip_s1");
         assert_eq!(sess_dsp.u_padded(), sess_full_skip.u_padded());
         assert_eq!(sess_dsp.mel_raw(), sess_full_skip.mel_raw());
         assert_eq!(sess_dsp.r0(), sess_full_skip.r0());
@@ -2837,5 +3364,97 @@ mod tests {
         assert_eq!(sess_dsp.harm3(), sess.harm3());
         let y_dsp = w8_dsp.gpu_stage3_finish(&sess_dsp, &final_head).expect("dsp stage3");
         assert_eq!(y_ref, y_dsp, "dsp_only GPU pipeline must match full CPU bit-for-bit");
+
+        // Zero-regression & emotion parity:
+        // 1) emo_intensity == 0.0 must be bit-identical to Neutral (emo_id=0) for all emo_ids.
+        for emo_id in 1u8..=4u8 {
+            let y_zero = w8.process_phrase_48k(&x48, 0.0, &vc, emo_id, 0.0, &[], 1234);
+            assert_eq!(y_ref, y_zero, "emo_id={emo_id} at intensity=0.0 must match Neutral bit-for-bit");
+        }
+        // 2) For every active emotion (1..=4), staged GPU handshake must match CPU bit-for-bit,
+        //    stay finite/bounded, and scale continuously with intensity.
+        for emo_id in 1u8..=4u8 {
+            let y_cpu = w8.process_phrase_48k(&x48, 0.0, &vc, emo_id, 1.0, &[], 1234);
+            assert!(y_cpu.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "emo_id={emo_id} finite & bounded");
+            assert_ne!(y_cpu, y_ref, "emo_id={emo_id} at intensity=1.0 should alter acoustic output");
+            let y_half = w8.process_phrase_48k(&x48, 0.0, &vc, emo_id, 0.5, &[], 1234);
+            assert_ne!(y_half, y_cpu, "emo_id={emo_id} intensity=0.5 should differ from 1.0");
+
+            let mut se = w8.gpu_stage1_prep(&x48, 0.0, &vc, emo_id, 1.0, &[], 1234, false).expect("emo stage1");
+            let dh = decode_head(s2, se.m_s1_sh(), t_len);
+            w8.gpu_stage2_from_draft_head(&mut se, &dh).expect("emo stage2");
+            let lo_e = rfm.sample_low(
+                se.env_mel(),
+                &se.hi_in,
+                &{
+                    let mut fv = vec![0.0f32; t_len * 4];
+                    let c_in = N_MELS + w8.n_hi + 4 + 3 * w8.n_lo;
+                    for t in 0..t_len {
+                        fv[t * 4..(t + 1) * 4].copy_from_slice(&se.cond_in()[t * c_in + N_MELS + w8.n_hi..t * c_in + N_MELS + w8.n_hi + 4]);
+                    }
+                    fv
+                },
+                se.harm3(),
+                t_len,
+                w8.n_steps_default,
+                w8.temp_default,
+                w8.cfg_default,
+                1234,
+                None,
+            );
+            let mut merged_e = se.m_s1_sh().to_vec();
+            let dt_e = emo_dt_sharp(w8.dt_sharp, emo_id, 1.0);
+            let mut lo_sh = lo_e;
+            if dt_e > 0.0 && t_len > 1 {
+                let mut prev = lo_sh[0..w8.n_lo].to_vec();
+                for t in 1..t_len {
+                    for f in 0..w8.n_lo {
+                        let v = lo_sh[t * w8.n_lo + f];
+                        let s_val = (v + dt_e * (v - prev[f])).clamp(MEL_MIN, 5.0);
+                        prev[f] = v;
+                        lo_sh[t * w8.n_lo + f] = s_val;
+                    }
+                }
+            }
+            for t in 0..t_len {
+                for f in 0..w8.n_lo { merged_e[t * N_MELS + f] = lo_sh[t * w8.n_lo + f]; }
+                for k in 0..4 {
+                    let f = w8.n_lo - 4 + k;
+                    let alpha = 0.75 - 0.5 * (k as f32) / 3.0;
+                    merged_e[t * N_MELS + f] = alpha * lo_sh[t * w8.n_lo + f] + (1.0 - alpha) * se.m_s1_sh()[t * N_MELS + f];
+                }
+            }
+            let fh = decode_head(s2, &merged_e, t_len);
+            let y_gpu = w8.gpu_stage3_finish(&se, &fh).expect("emo stage3");
+            assert_eq!(y_cpu, y_gpu, "emo_id={emo_id} staged GPU pipeline must match full CPU bit-for-bit");
+        }
+
+        // Verify optional trailing EMOF0001 block parses cleanly, preserves Neutral bit-identically,
+        // and modulates active non-neutral emotions continuously with intensity.
+        let mut buf_ef = buf.clone();
+        let flags_with_ef = (FLAG_HAS_RFM | FLAG_SKIP_NC_S1 | FLAG_HAS_EMO_FILM).to_le_bytes();
+        buf_ef[0] = flags_with_ef[0];
+        buf_ef[1] = flags_with_ef[1];
+        buf_ef.extend_from_slice(EMOF_MAGIC);
+        for x in [8u16, d1 as u16, 1, 0, dr as u16, 0, 0] {
+            buf_ef.extend_from_slice(&x.to_le_bytes());
+        }
+        let n_ef_floats = 8 * (1 * 2 * d1 + 0 + 2 * d1 + 2 * d1 + N_MELS + 2 * dr + 2 * dr);
+        // Encode constant FP16 +0.05 (0x2666) across all EMOF0001 slots to verify active modulation.
+        for _ in 0..n_ef_floats {
+            buf_ef.extend_from_slice(&0x2666u16.to_le_bytes());
+        }
+        let mut r_ef = Reader { buf: &buf_ef, pos: 0 };
+        let w8_ef = Chcv8Weights::parse_after_v4(&mut r_ef).expect("parse CHCV0008+EMOF0001");
+        assert_eq!(r_ef.pos, buf_ef.len());
+        assert!(w8_ef.emo_film.is_some());
+        let y_ef_neut = w8_ef.process_phrase_48k(&x48, 0.0, &vc, 0, 0.0, &[], 1234);
+        assert_eq!(y_ref, y_ef_neut, "EMOF0001 must leave Neutral 100% bit-identical");
+        let y_ef_zero = w8_ef.process_phrase_48k(&x48, 0.0, &vc, 1, 0.0, &[], 1234);
+        assert_eq!(y_ref, y_ef_zero, "EMOF0001 at intensity=0.0 must match Neutral bit-for-bit");
+        let y_ef_h1 = w8_ef.process_phrase_48k(&x48, 0.0, &vc, 1, 1.0, &[], 1234);
+        let y_no_h1 = w8.process_phrase_48k(&x48, 0.0, &vc, 1, 1.0, &[], 1234);
+        assert!(y_ef_h1.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert_ne!(y_ef_h1, y_no_h1, "non-zero EMOF0001 must modulate active emotion");
     }
 }

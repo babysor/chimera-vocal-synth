@@ -563,7 +563,7 @@ pub unsafe extern "C" fn engine_set_cavity_spans(h: *mut Handle, ptr: *const f64
     h.engine.set_cavity_spans(&spans, t0_offset);
 }
 
-/// Set spoken-English `CHCV0002` cavity emotion id (`0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise`).
+/// Set spoken-English `CHCV0002`..`CHCV0008` cavity emotion id (`0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise`).
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -578,6 +578,15 @@ pub unsafe extern "C" fn engine_set_cavity_emotion(h: *mut Handle, emo_id: u32) 
         _ => Emotion::Neutral,
     };
     handle!(h).engine.set_cavity_emotion(emo);
+}
+
+/// Set continuous spoken-English cavity emotion intensity (`0.0`..=`1.5`, default `1.0`).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_emotion_intensity(h: *mut Handle, intensity: f32) {
+    handle!(h).engine.set_cavity_emotion_intensity(intensity);
 }
 
 /// Spoken-English live tuning overrides in the value area (NaN: unchanged):

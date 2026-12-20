@@ -2041,19 +2041,27 @@ impl Default for ProsodyConfig {
 pub struct EmotionProsodyConfig {
     /// Additional F0 shift in semitones on primary-stressed nuclei (`-6..+8`).
     pub stress_f0_st: f64,
+    /// Additional F0 valley shift in semitones on unstressed nuclei (`-4..+2`, adds bouncy lilt / contrast).
+    pub weak_f0_st: f64,
     /// Utterance onset-to-tail F0 tilt in semitones (`+` = rising tail / surprise, `-` = falling tail / angry).
     pub tail_f0_st: f64,
+    /// Concave late-phrase F0 rise/drop in semitones concentrated on the last 35% of the utterance.
+    pub late_rise_st: f64,
     /// Extra F0 lift in semitones on the single focal/salient nucleus (e.g., Surprise peak or Angry onset).
     pub focus_f0_st: f64,
     /// Focal vowel duration multiplier (`0.8..1.45`; >1 lengthens the surprised/emphatic peak).
     pub focus_dur_mul: f64,
-    /// Word-level stressed-vowel breath punch (`0.0..0.45`; adds punch to stressed syllables).
+    /// Phrase-final vowel duration multiplier (`0.8..1.45`; >1 adds Sad sigh or Surprise drawl).
+    pub tail_dur_mul: f64,
+    /// Word-level stressed-vowel breath punch (`-0.25..+0.45`; adds punch to stressed syllables).
     pub stress_breath_punch: f64,
-    /// Unstressed / inter-word breath dip (`0.0..0.30`; creates staccato energy contrast for Angry).
+    /// Unstressed / inter-word breath dip (`0.0..0.35`; creates staccato energy contrast for Angry).
     pub weak_breath_dip: f64,
+    /// Whole-utterance breath-energy arc (`+` sustains/builds energy to the end for Angry/Happy/Surprise; `-` sighs away for Sad).
+    pub breath_arc: f64,
     /// Scale on existing F0 excursion around phrase median (`0.5..1.8`).
     pub f0_excursion_scale: f64,
-    /// Where to place the focal peak: `0` = first stressed word, `1` = nuclear (last stressed), `2` = interjection/wh/first.
+    /// Where to place the focal peak: `0` = first stressed word, `1` = nuclear (last stressed), `2` = salient early-mid content word.
     pub focus_mode: u8,
 }
 
@@ -2061,11 +2069,15 @@ impl Default for EmotionProsodyConfig {
     fn default() -> Self {
         Self {
             stress_f0_st: 0.0,
+            weak_f0_st: 0.0,
             tail_f0_st: 0.0,
+            late_rise_st: 0.0,
             focus_f0_st: 0.0,
             focus_dur_mul: 1.0,
+            tail_dur_mul: 1.0,
             stress_breath_punch: 0.0,
             weak_breath_dip: 0.0,
+            breath_arc: 0.0,
             f0_excursion_scale: 1.0,
             focus_mode: 1,
         }
@@ -2074,39 +2086,100 @@ impl Default for EmotionProsodyConfig {
 
 impl EmotionProsodyConfig {
     pub fn for_emotion(emotion: Emotion) -> Option<Self> {
-        match emotion {
-            Emotion::Neutral => None,
-            Emotion::Angry => Some(Self {
-                stress_f0_st: 0.8,
-                tail_f0_st: -4.2,
-                focus_f0_st: 1.6,
-                focus_dur_mul: 1.06,
-                stress_breath_punch: 0.30,
-                weak_breath_dip: 0.18,
-                f0_excursion_scale: 0.96,
-                focus_mode: 0,
-            }),
-            Emotion::Surprise => Some(Self {
-                stress_f0_st: 1.8,
-                tail_f0_st: 5.8,
-                focus_f0_st: 5.2,
-                focus_dur_mul: 1.24,
-                stress_breath_punch: 0.25,
-                weak_breath_dip: 0.10,
-                f0_excursion_scale: 1.32,
-                focus_mode: 2,
-            }),
-            Emotion::Happy => Some(Self {
-                stress_f0_st: 1.4,
-                tail_f0_st: 1.8,
-                focus_f0_st: 1.8,
-                focus_dur_mul: 1.05,
-                stress_breath_punch: 0.14,
-                weak_breath_dip: 0.04,
-                f0_excursion_scale: 1.15,
+        Self::for_emotion_with_intensity(emotion, 1.0)
+    }
+
+    pub fn for_emotion_with_intensity(emotion: Emotion, intensity: f64) -> Option<Self> {
+        if !intensity.is_finite() || intensity <= 1e-4 {
+            return None;
+        }
+        let k = intensity.clamp(0.0, 1.5);
+        let base = match emotion {
+            Emotion::Neutral => return None,
+            Emotion::Angry => Self {
+                // Fierce percussive stressed thrusts across EVERY content word + hard peak-then-slam
+                // on the final stressed word (`to-MOR-row!`) + building breath intensity to the end.
+                stress_f0_st: 3.2,
+                weak_f0_st: -1.5,
+                tail_f0_st: -1.0,
+                late_rise_st: -4.4,
+                focus_f0_st: 2.6,
+                focus_dur_mul: 1.10,
+                tail_dur_mul: 0.94,
+                stress_breath_punch: 0.44,
+                weak_breath_dip: 0.30,
+                breath_arc: 0.28,
+                f0_excursion_scale: 1.02,
                 focus_mode: 1,
-            }),
-            Emotion::Sad => None,
+            },
+            Emotion::Surprise => Self {
+                // Startled energetic leap on the early content word + wide buoyant arch + unmistakable
+                // astonished final rise with clean headroom.
+                stress_f0_st: 2.7,
+                weak_f0_st: -1.0,
+                tail_f0_st: 4.2,
+                late_rise_st: 5.4,
+                focus_f0_st: 3.2,
+                focus_dur_mul: 1.15,
+                tail_dur_mul: 1.16,
+                stress_breath_punch: 0.30,
+                weak_breath_dip: 0.10,
+                breath_arc: 0.18,
+                f0_excursion_scale: 1.24,
+                focus_mode: 2,
+            },
+            Emotion::Happy => Self {
+                // Wide, joyful, evenly distributed musical bounce across EVERY stressed word all the
+                // way to a warm lifted (non-question) ending!
+                stress_f0_st: 3.8,
+                weak_f0_st: -1.6,
+                tail_f0_st: 2.0,
+                late_rise_st: -0.2,
+                focus_f0_st: 2.2,
+                focus_dur_mul: 1.08,
+                tail_dur_mul: 1.07,
+                stress_breath_punch: 0.24,
+                weak_breath_dip: 0.08,
+                breath_arc: 0.18,
+                f0_excursion_scale: 1.26,
+                focus_mode: 1,
+            },
+            Emotion::Sad => Self {
+                // Soft vulnerable onset, gentle heavy-hearted droop, progressive phrase-final
+                // rubato deceleration & tender sighing fade.
+                stress_f0_st: -0.4,
+                weak_f0_st: 0.0,
+                tail_f0_st: -1.8,
+                late_rise_st: -1.0,
+                focus_f0_st: -0.4,
+                focus_dur_mul: 1.08,
+                tail_dur_mul: 1.26,
+                stress_breath_punch: -0.14,
+                weak_breath_dip: 0.12,
+                breath_arc: -0.28,
+                f0_excursion_scale: 0.64,
+                focus_mode: 1,
+            },
+        };
+        Some(base.scaled(k))
+    }
+
+    /// Scale all prosodic deviations smoothly around neutral identity (`0.0` = no-op, `1.0` = nominal).
+    pub fn scaled(self, intensity: f64) -> Self {
+        let k = intensity.clamp(0.0, 1.5);
+        Self {
+            stress_f0_st: self.stress_f0_st * k,
+            weak_f0_st: self.weak_f0_st * k,
+            tail_f0_st: self.tail_f0_st * k,
+            late_rise_st: self.late_rise_st * k,
+            focus_f0_st: self.focus_f0_st * k,
+            focus_dur_mul: (1.0 + (self.focus_dur_mul - 1.0) * k).clamp(0.75, 1.50),
+            tail_dur_mul: (1.0 + (self.tail_dur_mul - 1.0) * k).clamp(0.75, 1.50),
+            stress_breath_punch: (self.stress_breath_punch * k).clamp(-0.30, 0.45),
+            weak_breath_dip: (self.weak_breath_dip * k).clamp(0.0, 0.35),
+            breath_arc: (self.breath_arc * k).clamp(-0.35, 0.35),
+            f0_excursion_scale: (1.0 + (self.f0_excursion_scale - 1.0) * k).clamp(0.50, 1.85),
+            focus_mode: self.focus_mode,
         }
     }
 
@@ -2114,11 +2187,15 @@ impl EmotionProsodyConfig {
     pub fn for_neutral_exclamation() -> Self {
         Self {
             stress_f0_st: 1.1,
+            weak_f0_st: 0.0,
             tail_f0_st: -0.6,
+            late_rise_st: 0.0,
             focus_f0_st: 2.0,
             focus_dur_mul: 1.06,
+            tail_dur_mul: 1.0,
             stress_breath_punch: 0.16,
             weak_breath_dip: 0.05,
+            breath_arc: 0.0,
             f0_excursion_scale: 1.12,
             focus_mode: 0,
         }
@@ -2151,14 +2228,17 @@ pub fn apply_emotion_prosody(
     if flat.is_empty() || plan.segments.is_empty() {
         return;
     }
-    // Locate stressed vowels & focal vowel index
+    // Locate stressed, unstressed, and focal vowel indices
     let mut stressed_v: Vec<usize> = Vec::new();
+    let mut weak_v: Vec<usize> = Vec::new();
     let mut all_v: Vec<usize> = Vec::new();
     for (i, s) in flat.iter().enumerate() {
         if s.is_vowel {
             all_v.push(i);
             if s.stress >= 1 {
                 stressed_v.push(i);
+            } else {
+                weak_v.push(i);
             }
         }
     }
@@ -2169,26 +2249,50 @@ pub fn apply_emotion_prosody(
         match cfg.focus_mode {
             0 => stressed_v[0],
             2 => {
-                // Early content/interjection/wh word (first stressed or second if first is very short)
-                stressed_v[0]
+                // Salient early-mid content nucleus: skip ultra-short first stressed syllable when a fuller second exists.
+                if stressed_v.len() >= 2 && (flat[stressed_v[0]].t1 - flat[stressed_v[0]].t0) < 0.065 {
+                    stressed_v[1]
+                } else {
+                    stressed_v[0]
+                }
             }
             _ => *stressed_v.last().unwrap(),
         }
     } else {
         all_v[0]
     };
+    let tail_v_i = *stressed_v.last().unwrap_or(all_v.last().unwrap());
 
-    // 1. Optional focal vowel duration lengthening
-    if (cfg.focus_dur_mul - 1.0).abs() > 1e-3 {
+    // 1. Optional focal & progressive phrase-final rubato vowel duration sculpting
+    if (cfg.focus_dur_mul - 1.0).abs() > 1e-3 || (cfg.tail_dur_mul - 1.0).abs() > 1e-3 {
         let mut seg_muls = vec![1.0f64; plan.segments.len()];
+        let n_all_v = all_v.len();
         let mut si = 0usize;
         for (i, s) in flat.iter().enumerate() {
             let n_sub = if s.is_diph { 2 } else { 1 };
+            let mut m = 1.0f64;
             if i == focus_i {
-                let m = cfg.focus_dur_mul.clamp(0.75, 1.50);
+                m *= cfg.focus_dur_mul.clamp(0.75, 1.50);
+            }
+            if cfg.tail_dur_mul > 1.15 && n_all_v >= 3 {
+                // Progressive melancholic/expressive rubato across the final 3 vowels
+                if i == all_v[n_all_v - 1] {
+                    m = m.max(cfg.tail_dur_mul.clamp(0.75, 1.50));
+                } else if i == all_v[n_all_v - 2] {
+                    m *= 1.0 + 0.50 * (cfg.tail_dur_mul - 1.0);
+                } else if i == all_v[n_all_v - 3] {
+                    m *= 1.0 + 0.25 * (cfg.tail_dur_mul - 1.0);
+                }
+            } else if i == tail_v_i && tail_v_i != focus_i {
+                m *= cfg.tail_dur_mul.clamp(0.75, 1.50);
+            } else if i == tail_v_i && (cfg.tail_dur_mul - 1.0).abs() > (cfg.focus_dur_mul - 1.0).abs() {
+                m = cfg.tail_dur_mul.clamp(0.75, 1.50);
+            }
+            if (m - 1.0).abs() > 1e-3 {
+                let mc = m.clamp(0.75, 1.55);
                 for k in 0..n_sub {
                     if si + k < seg_muls.len() {
-                        seg_muls[si + k] = m;
+                        seg_muls[si + k] = mc;
                     }
                 }
             }
@@ -2208,9 +2312,11 @@ pub fn apply_emotion_prosody(
     }
 
     // 2. Sculpt F0 contour on a 10 ms grid (preserving base/Conformer micro-contour while adding
-    //    emotion-specific onset/stress/focus/tail contour shape!)
+    //    emotion-specific onset/stress/valley/focus/tail/late-rise contour shape!)
     let has_f0_edit = cfg.stress_f0_st.abs() > 1e-3
+        || cfg.weak_f0_st.abs() > 1e-3
         || cfg.tail_f0_st.abs() > 1e-3
+        || cfg.late_rise_st.abs() > 1e-3
         || cfg.focus_f0_st.abs() > 1e-3
         || (cfg.f0_excursion_scale - 1.0).abs() > 1e-3;
     if has_f0_edit {
@@ -2222,14 +2328,31 @@ pub fn apply_emotion_prosody(
         voiced_log.sort_by(|a, b| a.total_cmp(b));
         let med_log = if !voiced_log.is_empty() { voiced_log[voiced_log.len() / 2] } else { ln(base_f0.max(40.0)) };
 
-        // Precompute Gaussian bumps for stressed nuclei and focal peak
-        let foc_t = 0.5 * (flat[focus_i].t0 + flat[focus_i].t1);
+        // Precompute Gaussian bumps for stressed nuclei, unstressed valleys, and focal peak.
+        // For fierce negative-tail anger (`late_rise_st < -2.0`), bias stressed peaks slightly
+        // earlier (`0.35` into vowel) for a percussive attack-then-thrust command contour.
+        let early_attack = cfg.late_rise_st < -2.0;
+        let foc_t = if early_attack {
+            flat[focus_i].t0 + 0.35 * (flat[focus_i].t1 - flat[focus_i].t0)
+        } else {
+            0.5 * (flat[focus_i].t0 + flat[focus_i].t1)
+        };
         let foc_sig = ((flat[focus_i].t1 - flat[focus_i].t0) * 1.15).clamp(0.055, 0.16);
         let mut stress_bumps: Vec<(f64, f64)> = Vec::with_capacity(stressed_v.len());
         for &vi in &stressed_v {
-            let tm = 0.5 * (flat[vi].t0 + flat[vi].t1);
+            let tm = if early_attack {
+                flat[vi].t0 + 0.35 * (flat[vi].t1 - flat[vi].t0)
+            } else {
+                0.5 * (flat[vi].t0 + flat[vi].t1)
+            };
             let sg = ((flat[vi].t1 - flat[vi].t0) * 0.85).clamp(0.04, 0.11);
             stress_bumps.push((tm, sg));
+        }
+        let mut weak_bumps: Vec<(f64, f64)> = Vec::with_capacity(weak_v.len());
+        for &vi in &weak_v {
+            let tm = 0.5 * (flat[vi].t0 + flat[vi].t1);
+            let sg = ((flat[vi].t1 - flat[vi].t0) * 0.75).clamp(0.03, 0.09);
+            weak_bumps.push((tm, sg));
         }
 
         let has_q = phrases
@@ -2240,27 +2363,68 @@ pub fn apply_emotion_prosody(
         } else {
             cfg.tail_f0_st
         };
+        let eff_late_st = if has_q && cfg.late_rise_st > 0.0 {
+            0.25 * cfg.late_rise_st
+        } else {
+            cfg.late_rise_st
+        };
         let mut knots: Vec<[f64; 2]> = Vec::new();
         let mut tk = 0.05;
-        let lo_hz = (base_f0 * 0.58).max(58.0);
+        let lo_hz = (base_f0 * 0.56).max(56.0);
         let hi_hz = if base_f0 > 145.0 {
-            (base_f0 * 1.65).min(355.0)
+            (base_f0 * 1.62).min(340.0)
         } else {
-            (base_f0 * 1.90).min(270.0)
+            (base_f0 * 1.90).min(275.0)
+        };
+        // Scale upward emotional F0 excursions smoothly on high-soprano voices (e.g. FC > 220 Hz)
+        // so high-register presets stay crisp and natural without riding the upper ceiling.
+        let hi_reg_scale = if base_f0 > 205.0 {
+            ((340.0 - base_f0) / (340.0 - 205.0)).clamp(0.55, 1.0)
+        } else {
+            1.0
+        };
+        let soft_cap = |hz: f64| -> f64 {
+            let knee = hi_hz * 0.88;
+            let hz_hi = if hz > knee {
+                knee + (hi_hz - knee) * tanh((hz - knee) / (hi_hz - knee).max(1.0))
+            } else {
+                hz
+            };
+            hz_hi.max(lo_hz)
         };
         while tk < plan.end + 0.01 {
             let idx = ((tk / 0.01 + 0.5) as usize).min(f0_frames.len().saturating_sub(1));
             let base_l = ln(f0_frames[idx].max(40.0));
-            let mut l = med_log + cfg.f0_excursion_scale * (base_l - med_log);
+            // Soft-compress extreme base-planner onset peaks (> +3.2 st above median) before
+            // applying emotional sculpting so the first stressed word never towers robotically
+            // over the rest of the utterance.
+            let raw_dev = base_l - med_log;
+            let knee_st = if cfg.f0_excursion_scale < 0.80 { 1.8 } else { 3.2 };
+            let knee_dev = knee_st * (ln(2.0) / 12.0);
+            let comp_dev = if raw_dev > knee_dev {
+                knee_dev + 0.35 * (raw_dev - knee_dev)
+            } else {
+                raw_dev
+            };
+            let mut l = med_log + cfg.f0_excursion_scale * comp_dev;
             let prog = ((tk - t_start) / span).clamp(0.0, 1.0);
-            // Smooth tilt across utterance (centered at 0.35 so onset isn't dragged down when tail rises)
-            let mut add_st = eff_tail_st * (prog - 0.35);
+            // Smooth tilt across utterance centered at midpoint 0.50 (preserves median register!)
+            let mut add_st = eff_tail_st * (prog - 0.50);
+            // Concave late-phrase rise/fall: fierce negative slam concentrates on the final 22%
+            // so the final stressed syllable hits hard and slams down; positive surprise rise
+            // sweeps smoothly across the final 38%.
+            let late_start = if eff_late_st < -2.0 { 0.78 } else { 0.62 };
+            if eff_late_st.abs() > 1e-3 && prog > late_start {
+                let u = (prog - late_start) / (1.0 - late_start);
+                add_st += eff_late_st * u * u;
+            }
             // Focal Gaussian peak
             if cfg.focus_f0_st.abs() > 1e-3 {
                 let d = (tk - foc_t) / foc_sig;
                 add_st += cfg.focus_f0_st * exp(-0.5 * d * d);
             }
-            // Stressed-nucleus pitch punches (peaks slightly early in syllable for forceful onset)
+            // Stressed-nucleus pitch waves (every stressed content word carries the emotion;
+            // slightly progressive boost on later stressed words counters natural declination fade!)
             if cfg.stress_f0_st.abs() > 1e-3 {
                 let mut best_b = 0.0f64;
                 for &(tm, sg) in &stress_bumps {
@@ -2270,10 +2434,26 @@ pub fn apply_emotion_prosody(
                         best_b = w;
                     }
                 }
-                add_st += cfg.stress_f0_st * best_b;
+                let sustain = 0.85 + 0.30 * prog;
+                add_st += cfg.stress_f0_st * sustain * best_b;
+            }
+            // Unstressed valley dips (creates cheerful bouncy lilt / emphatic contrast)
+            if cfg.weak_f0_st.abs() > 1e-3 {
+                let mut best_w = 0.0f64;
+                for &(tm, sg) in &weak_bumps {
+                    let d = (tk - tm) / sg;
+                    let w = exp(-0.5 * d * d);
+                    if w > best_w {
+                        best_w = w;
+                    }
+                }
+                add_st += cfg.weak_f0_st * best_w;
+            }
+            if add_st > 0.0 {
+                add_st *= hi_reg_scale;
             }
             l += add_st * (ln(2.0) / 12.0);
-            knots.push([tk, exp(l).clamp(lo_hz, hi_hz)]);
+            knots.push([tk, soft_cap(exp(l))]);
             tk += 0.010;
         }
         if knots.len() >= 2 {
@@ -2282,23 +2462,31 @@ pub fn apply_emotion_prosody(
         }
     }
 
-    // 3. Word-level stressed-vowel breath punch & unstressed dip (staccato energy contrast!)
-    if cfg.stress_breath_punch.abs() > 1e-3 || cfg.weak_breath_dip.abs() > 1e-3 {
+    // 3. Word-level stressed-vowel breath punch, unstressed dip, and whole-utterance breath arc!
+    if cfg.stress_breath_punch.abs() > 1e-3 || cfg.weak_breath_dip.abs() > 1e-3 || cfg.breath_arc.abs() > 1e-3 {
+        let t_start = flat.first().map_or(0.05, |s| s.t0);
+        let t_end = flat.last().map_or(plan.end, |s| s.t1).max(t_start + 0.10);
+        let span = (t_end - t_start).max(0.10);
         let mut bspans: Vec<[f64; 3]> = Vec::new();
         for &i in &all_v {
             let s = &flat[i];
             if s.t1 <= s.t0 + 0.010 {
                 continue;
             }
-            let val = if i == focus_i {
-                (1.0 + 1.25 * cfg.stress_breath_punch).clamp(0.65, 1.45)
+            let prog = ((0.5 * (s.t0 + s.t1) - t_start) / span).clamp(0.0, 1.0);
+            let arc = cfg.breath_arc * (prog - 0.35);
+            let base = if i == focus_i {
+                1.0 + 1.15 * cfg.stress_breath_punch
+            } else if i == tail_v_i && cfg.breath_arc > 0.0 {
+                1.0 + 1.15 * cfg.stress_breath_punch
             } else if s.stress == 1 {
-                (1.0 + cfg.stress_breath_punch).clamp(0.65, 1.45)
+                1.0 + cfg.stress_breath_punch
             } else if s.stress == 0 {
-                (1.0 - cfg.weak_breath_dip).clamp(0.65, 1.35)
+                1.0 - cfg.weak_breath_dip
             } else {
-                (1.0 + 0.45 * cfg.stress_breath_punch).clamp(0.65, 1.40)
+                1.0 + 0.45 * cfg.stress_breath_punch
             };
+            let val = (base + arc).clamp(0.60, 1.50);
             bspans.push([s.t0, s.t1, val]);
         }
         if !bspans.is_empty() {

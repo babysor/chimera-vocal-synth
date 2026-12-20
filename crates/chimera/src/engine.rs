@@ -296,6 +296,11 @@ impl Engine {
         self.voice.set_cavity_emotion(emotion);
     }
 
+    /// Continuous intensity (`0.0`..=`1.5`) for the live cavity emotion.
+    pub fn set_cavity_emotion_intensity(&mut self, intensity: f32) {
+        self.voice.set_cavity_emotion_intensity(intensity);
+    }
+
     pub fn stop_speech(&mut self) {
         self.voice.cancel_score();
     }

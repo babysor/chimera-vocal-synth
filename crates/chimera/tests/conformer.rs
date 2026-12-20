@@ -973,3 +973,27 @@ fn cavity_enabled_toggle_is_bit_identical_to_clearing_and_reloading_weights() {
         assert_eq!(v_bypass.cavity_latency_samples(), 0);
     }
 }
+
+#[test]
+fn emotion_prosody_config_covers_all_four_emotions_and_scales_continuously() {
+    use chimera::phonetics::conformer::EmotionProsodyConfig;
+    use chimera::voice::profile::Emotion;
+
+    assert!(EmotionProsodyConfig::for_emotion(Emotion::Neutral).is_none());
+    for emo in [Emotion::Happy, Emotion::Angry, Emotion::Sad, Emotion::Surprise] {
+        assert!(EmotionProsodyConfig::for_emotion_with_intensity(emo, 0.0).is_none());
+        let c05 = EmotionProsodyConfig::for_emotion_with_intensity(emo, 0.5).expect("0.5");
+        let c10 = EmotionProsodyConfig::for_emotion_with_intensity(emo, 1.0).expect("1.0");
+        let c13 = EmotionProsodyConfig::for_emotion_with_intensity(emo, 1.35).expect("1.35");
+        assert!(
+            (c05.f0_excursion_scale - 1.0).abs() <= (c10.f0_excursion_scale - 1.0).abs() + 1e-6,
+            "{emo:?} excursion should grow with intensity"
+        );
+        assert!(
+            (c10.f0_excursion_scale - 1.0).abs() <= (c13.f0_excursion_scale - 1.0).abs() + 1e-6,
+            "{emo:?} excursion should keep growing above 1.0"
+        );
+    }
+    let sad = EmotionProsodyConfig::for_emotion(Emotion::Sad).expect("Sad must have prosody config");
+    assert!(sad.f0_excursion_scale < 0.80 && sad.tail_dur_mul > 1.10);
+}

@@ -572,6 +572,7 @@ pub struct CausalWolaCavity {
     // Voice / emotion / text conditioning. `voice_cond_vec` is the packed feature channels.
     voice_cond_vec: [f32; 6],
     emo_id: u8,
+    emo_intensity: f32,
     text_spans: Vec<[f64; 17]>,
     span_cursor: usize,
 
@@ -914,6 +915,7 @@ impl CausalWolaCavity {
             sample_count: 0,
             voice_cond_vec,
             emo_id: 0,
+            emo_intensity: 0.0,
             text_spans: Vec::new(),
             span_cursor: 0,
             v5_state: if (fs_out - 48_000.0).abs() <= 1.0 {
@@ -937,8 +939,19 @@ impl CausalWolaCavity {
     }
 
     /// Emotion one-hot index. Clamped to the five spoken emotions (`0..=4`).
+    /// Sets intensity to `0.0` for Neutral and `1.0` for non-neutral emotions unless later overridden.
     pub fn set_emotion_id(&mut self, emo_id: u8) {
         self.emo_id = emo_id.min(4);
+        self.emo_intensity = if self.emo_id == 0 { 0.0 } else { 1.0 };
+    }
+
+    /// Set continuous emotion intensity (`0.0` = Neutral/bit-identical, `1.0` = nominal, up to `1.5`).
+    pub fn set_emotion_intensity(&mut self, intensity: f32) {
+        self.emo_intensity = if self.emo_id == 0 || !intensity.is_finite() {
+            0.0
+        } else {
+            intensity.clamp(0.0, 1.5)
+        };
     }
 
     /// Replace the text spans and rewind the span cursor. Does not reset `sample_count`, so a
@@ -998,7 +1011,7 @@ impl CausalWolaCavity {
         if !w8.has_cpu_weights() {
             return None;
         }
-        Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed))
+        Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed))
     }
 
     /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
@@ -1013,7 +1026,7 @@ impl CausalWolaCavity {
             return None;
         }
         let w8 = self.weights.v8.as_ref()?;
-        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, &self.text_spans, seed, skip_s1)
+        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed, skip_s1)
     }
 
     /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
@@ -1092,6 +1105,7 @@ impl CausalWolaCavity {
                         t_sec,
                         &self.voice_cond_vec,
                         self.emo_id,
+                        self.emo_intensity,
                         &self.text_spans,
                     );
                 }
@@ -1135,6 +1149,7 @@ impl CausalWolaCavity {
                     (t_sec - v4_lat_s).max(0.0),
                     &self.voice_cond_vec,
                     self.emo_id,
+                    self.emo_intensity,
                     &self.text_spans,
                 );
             }

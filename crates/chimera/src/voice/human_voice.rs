@@ -260,6 +260,7 @@ struct SpokenPropagation {
     cavity_enabled: bool,
     voice_cond: CavityVoiceCond,
     emotion: Emotion,
+    emotion_intensity: f32,
     text_spans: Vec<[f64; 17]>,
 }
 
@@ -319,6 +320,7 @@ impl SpokenPropagation {
             cavity_enabled: true,
             voice_cond: CavityVoiceCond::default(),
             emotion: Emotion::Neutral,
+            emotion_intensity: 0.0,
             text_spans: Vec::new(),
         }
     }
@@ -364,12 +366,16 @@ impl SpokenPropagation {
     fn set_cavity(&mut self, weights: Option<Arc<CavityWeights>>) {
         let cond = self.voice_cond;
         let emo = emotion_id(self.emotion);
+        let emo_int = self.emotion_intensity;
         let fs_out = self.fs_out;
         let spans = if self.text_spans.is_empty() { None } else { Some(self.text_spans.clone()) };
         self.cavity = weights.map(|w| {
             let mut cav = CausalWolaCavity::new(fs_out, w, cond.is_female, cond.f0_hz);
             cav.set_voice_cond_full(cond);
             cav.set_emotion_id(emo);
+            if emo != 0 {
+                cav.set_emotion_intensity(emo_int);
+            }
             if let Some(sp) = spans.as_deref() {
                 cav.set_text_spans(sp);
             }
@@ -384,8 +390,17 @@ impl SpokenPropagation {
     }
     fn set_cavity_emotion(&mut self, emotion: Emotion) {
         self.emotion = emotion;
+        let id = emotion_id(emotion);
+        self.emotion_intensity = if id == 0 { 0.0 } else { 1.0 };
         if let Some(cav) = self.cavity.as_mut() {
-            cav.set_emotion_id(emotion_id(emotion));
+            cav.set_emotion_id(id);
+        }
+    }
+    fn set_cavity_emotion_intensity(&mut self, intensity: f32) {
+        let id = emotion_id(self.emotion);
+        self.emotion_intensity = if id == 0 || !intensity.is_finite() { 0.0 } else { intensity.clamp(0.0, 1.5) };
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_emotion_intensity(self.emotion_intensity);
         }
     }
     fn set_cavity_spans(&mut self, spans: &[[f64; 17]]) {
@@ -1252,9 +1267,14 @@ impl HumanVoice {
         self.propagation.set_cavity_spans(spans);
     }
 
-    /// Spoken emotion one-hot for `CHCV0002`. Remembered across a later [`Self::set_cavity_weights`].
+    /// Spoken emotion one-hot for `CHCV0002`..`CHCV0008`. Remembered across a later [`Self::set_cavity_weights`].
     pub fn set_cavity_emotion(&mut self, emotion: Emotion) {
         self.propagation.set_cavity_emotion(emotion);
+    }
+
+    /// Continuous intensity (`0.0`..=`1.5`) for the active spoken cavity emotion.
+    pub fn set_cavity_emotion_intensity(&mut self, intensity: f32) {
+        self.propagation.set_cavity_emotion_intensity(intensity);
     }
 
     /// Voice summary last written into the cavity (profile scales, f0, epilarynx, breathiness).
