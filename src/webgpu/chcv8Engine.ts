@@ -1108,18 +1108,18 @@ export class Chcv8WebGpuEngine {
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);
 
-      // Acoustic Mel frequency de-jagged smoothing + valley de-fogging (matching cavity_v8.rs)
+      // Acoustic Mel valley de-fogging (anti-plastic Pareto point, matching cavity_v8.rs)
       const uDefog = this.pushU([tLen, 0, 0, 0]);
       pass.setPipeline(this.pipeDefogFmax);
       pass.setBindGroup(0, this.bgAux(s.bufE, s.bufE, s.bufE, s.bufA, s.bufD), [uDefog]);
-      pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
+      pass.dispatchWorkgroups(ceilDiv(tLen, 256), 1, 1);
 
       pass.setPipeline(this.pipeDefogMean);
-      pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufD, s.bufB, s.bufE), [uDefog]);
+      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufA, s.bufE, s.bufB, s.bufD), [uDefog]);
       pass.dispatchWorkgroups(1, 1, 1);
 
       pass.setPipeline(this.pipeDefogApply);
-      pass.setBindGroup(0, this.bgAux(s.bufD, s.bufB, s.bufD, s.bufC, s.bufE), [uDefog]);
+      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufE, s.bufC, s.bufD), [uDefog]);
       pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
 
       this.encSymVocos(pass, s, s.bufC, tLen);

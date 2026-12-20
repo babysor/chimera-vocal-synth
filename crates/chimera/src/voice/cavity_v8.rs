@@ -2992,9 +2992,10 @@ fn synth_harmonic_noise_exc(
     (exc, f0_vec)
 }
 
-/// Acoustic post-RFM Mel conditioning: gentle 3-bin active-frame frequency de-jagged smoothing,
-/// per-bin temporal modulation contrast (`1.06x`), spectral valley deepening (`1.18x` below
-/// `fmax - 0.85`), soft silence/stop-closure noise-floor gate, and deep-valley fog subtraction.
+/// Acoustic post-RFM Mel conditioning (anti-plastic Pareto point: zero frequency smoothing so
+/// glottal micro-texture stays intact, gentle temporal modulation contrast `1.03x`, mild spectral
+/// valley clearing `1.10x` below `fmax - 0.95`, soft silence/stop-closure gate, and light
+/// deep-valley fog subtraction).
 ///
 /// Uses only `crate::math::exp` and stack buffers (zero heap allocation); mirrored verbatim in
 /// `src/webgpu/chcv8Shaders.ts` (`defog_frame_max`, `defog_bin_mean`, `defog_mel_apply`).
@@ -3002,17 +3003,14 @@ fn apply_mel_defog(mel_tm: &mut [f32], t_len: usize) {
     if t_len == 0 || mel_tm.len() < t_len * N_MELS {
         return;
     }
-    const FS_ALPHA: f32 = 0.20;
-    const FS_TH: f32 = -3.5;
-    const FS_K: f32 = 2.0;
-    const TC: f32 = 1.06;
-    const VAL: f32 = 1.18;
-    const REF_DELTA: f32 = 0.85;
+    const TC: f32 = 1.03;
+    const VAL: f32 = 1.10;
+    const REF_DELTA: f32 = 0.95;
     const ACT_TH: f32 = -6.5;
-    const SIL_G: f32 = 3.0;
+    const SIL_G: f32 = 2.8;
     const SIL_TH: f32 = -2.6;
     const SIL_K: f32 = 1.5;
-    const FL_SUB: f32 = 1.6;
+    const FL_SUB: f32 = 0.9;
     const FL_TH: f32 = -3.5;
     const FL_K: f32 = 1.2;
 
@@ -3022,30 +3020,12 @@ fn apply_mel_defog(mel_tm: &mut [f32], t_len: usize) {
         (1.0 / (1.0 + exp(-xc))) as f32
     }
 
-    let mut row_buf = [0.0f32; N_MELS];
     let mut mu = [0.0f32; N_MELS];
     let mut act_cnt = 0u32;
     for t in 0..t_len {
-        let row = &mut mel_tm[t * N_MELS..(t + 1) * N_MELS];
-        let mut fmax_pre = row[0];
-        row_buf[0] = row[0];
-        for f in 1..N_MELS {
-            let v = row[f];
-            row_buf[f] = v;
-            if v > fmax_pre { fmax_pre = v; }
-        }
-        let alpha = FS_ALPHA * sig_f32((fmax_pre - FS_TH) * FS_K);
-        let mut fmax = f32::NEG_INFINITY;
-        for f in 0..N_MELS {
-            let loc = if f == 0 {
-                0.5 * (row_buf[0] + row_buf[1])
-            } else if f + 1 == N_MELS {
-                0.5 * (row_buf[N_MELS - 2] + row_buf[N_MELS - 1])
-            } else {
-                (row_buf[f - 1] + row_buf[f] + row_buf[f + 1]) * (1.0 / 3.0)
-            };
-            let v = row_buf[f] - alpha * (row_buf[f] - loc);
-            row[f] = v;
+        let row = &mel_tm[t * N_MELS..(t + 1) * N_MELS];
+        let mut fmax = row[0];
+        for &v in &row[1..] {
             if v > fmax { fmax = v; }
         }
         if fmax > ACT_TH {

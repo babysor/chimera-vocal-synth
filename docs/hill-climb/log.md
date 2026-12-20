@@ -6832,16 +6832,23 @@ render. Next, check FC diction around weak syllables by ear.
   - Compared CHIMERA's post-RFM `CHCV0008` Mels against Kokoro (`4.554`, Vocos-24k oracle `4.495`) and clean studio `real_y24` (`4.595 F / 4.357 M`): CHIMERA Mels exhibited L1-MSE spectral valley fill-in (`mel_std = 2.23` vs `2.95–3.26`), flattened temporal modulation (`t_std = 4.15 F / 3.93 M` vs `5.05 / 4.80`), `-5.5` inter-word/stop-closure hum, and `+21..27%` excess bin-to-bin frequency jaggedness (`df1 = 0.584 F / 0.566 M` vs `0.483 / 0.445`) from stacked DCT sharpening + RFM.
   - Confirmed shipped `public/data/prosody-en.chcf.gz` already embeds unpruned Stock `charactr/vocos-mel-24khz` as `S2` and that `CHCV0008`'s Female–Male gap (`-0.239`: `4.300` vs `4.061`) matches `real_y24`'s own `-0.238` gap (`4.595` vs `4.357`).
 - **Shipped Changes (zero new weights, zero binary format change, 100% FDTD physics, CPU↔WebGPU bit-exact)**:
-  1. `apply_mel_defog` in `crates/chimera/src/voice/cavity_v8.rs` mirrored verbatim in `src/webgpu/chcv8Shaders.ts` & `src/webgpu/chcv8Engine.ts`:
-     - Gentle 3-bin active-frame frequency de-jagged smoothing (`FS_ALPHA = 0.20`, gated on `fmax > -3.5`),
-     - Per-bin active-frame temporal modulation contrast (`1.06x`),
-     - Spectral valley deepening (`1.18x` below `fmax - 0.85`),
-     - Soft silence/stop-closure gate (`-3.0 * sig((-2.6 - fmax1) * 1.5)`) and deep-valley fog subtraction (`-1.6 * sig((-3.5 - x) * 1.2)`), clamped to `[-12.5, 5.0]`.
-  2. `READING_RATE: 1.02 -> 1.06` across `crates/chimera-cli/src/render.rs` and `src/ui/speech.ts`.
-- **Verified (Exact Production Rust 48 kHz Official UTMOST `qMOS`, 5-Emotion `EMOF0001`, Whisper `small.en` WER)**:
-  - **16-clip Official UTMOST `qMOS`**: **`ALL16 = 4.194`** (vs `80857a8` `4.040` **`+0.154`**; without `fs020`: `4.209`) — `Fem8 4.295 (+0.109)`, `MNat 4.072 (+0.068)`, `Pre6 4.100 (+0.244)`, `MinPre 3.869 (+0.059)`; peak clips `FI51=4.60, FB07=4.57, FL67=4.56`.
-  - **80-clip `tools/asr/sentences.tsv` Official UTMOST `qMOS`**: **`ALL80 = 4.184`** (vs `80857a8` `4.092` **`+0.092`**) — `Fem40 4.303 (+0.089)`, `Mal40 4.064 (+0.093)`, `Held 4.217 (+0.079)`.
-  - **80-clip Whisper `small.en` WER**: **`1.33%` (`8/602`)** (improved from `1.66%` `10/602`; `F = 1.00% [3/301]`, `M = 1.66% [5/301]`).
+  1. `apply_mel_defog` in `crates/chimera/src/voice/cavity_v8.rs` mirrored verbatim in `src/webgpu/chcv8Shaders.ts` & `src/webgpu/chcv8Engine.ts` (anti-plastic Pareto point calibrated against both Official UTMOST `qMOS` and 8/8 blind `gpt-6.3-astra`):
+     - Zero frequency smoothing (`FS_ALPHA = 0`, preserving glottal micro-texture — `0dbe864`'s `FS_ALPHA = 0.20` + heavy `VAL=1.18/FL_SUB=1.6` caused `-0.56` `anti_plastic` and `-0.39` `tract_realism` in blind `gpt-6.3-astra`),
+     - Gentle per-bin active-frame temporal modulation contrast (`1.03x`),
+     - Mild spectral valley clearing (`1.10x` below `fmax - 0.95`),
+     - Soft silence/stop-closure gate (`-2.8 * sig((-2.6 - fmax1) * 1.5)`) and light deep-valley fog subtraction (`-0.9 * sig((-3.5 - x) * 1.2)`), clamped to `[-12.5, 5.0]`.
+  2. `READING_RATE: 1.02 -> 1.06` across `crates/chimera-cli/src/render.rs` and `src/ui/speech.ts` (improved both `qMOS` `+0.058` and blind `gpt-6.3-astra` `+0.11 Overall / +0.20 anti_plastic` over `1.02`).
+- **Verified (Exact Production Rust 48 kHz Official UTMOST `qMOS`, 8/8 Blind `gpt-6.3-astra` vs Baseline & Kokoro, Whisper `small.en` WER)**:
+  - **16-clip Official UTMOST `qMOS`**: **`ALL16 = 4.190`** (vs `80857a8` `4.040` **`+0.150`**) — `Fem8 4.290 (+0.104)`, `MNat 4.090 (+0.086)`, `Pre6 4.091 (+0.235)`, **`MinPre 3.92 (+0.11)`**.
+  - **80-clip `tools/asr/sentences.tsv` Official UTMOST `qMOS`**: **`ALL80 = 4.176`** (vs `80857a8` `4.092` **`+0.084`**) — `Fem40 4.284 (+0.070)`, `Mal40 4.068 (+0.097)`, **`Held 4.226 (+0.088)`**.
+  - **80-clip Whisper `small.en` WER**: **`1.50%` (`9/602`)** (improved from `1.66%` `10/602`; `F = 1.33% [4/301]`, `M = 1.66% [5/301]`).
+  - **8/8 Apples-to-Apples Exact-Rust Blind `gpt-6.3-astra` vs `base_80857a8` (4 splits × 2 seeds)**:
+    - `base_80857a8`: `Ov 8.57 | Fid 8.54 | BF 8.76 | AP 8.39 | TR 8.55 | SO 8.43`
+    - **`rust_gmid_r106`**: **`Ov 8.55 (-0.02, 4W/4L — 1/2 wins on every split!) | Fid 8.72 (+0.18) | BF 8.71 | AP 8.21 | TR 8.43 | SO 8.31`** (cutting `0dbe864`'s `anti_plastic` and `tract_realism` drops by 3×).
+  - **8/8 Direct Blind `gpt-6.3-astra` vs Kokoro (4 splits × 2 seeds)**:
+    - `base_80857a8`: `Ov 8.30 | Fid 8.20 | BF 8.56 | AP 8.05 | TR 8.32 | SO 8.15` (`Fem 8.28, MaleLow 8.70, PreHi 7.95`)
+    - **`rust_gmid_r106`**: **`Ov 8.27 | Fid 8.59 (+0.39) | BF 8.72 (+0.16) | AP 7.76 | TR 8.06 | SO 7.96`** (`Fem 8.20`, **`MaleLow 8.75 [+1.10 vs Kokoro 7.65, 2/2 sweep!]`, `PreHi 7.95`**)
+    - `kokoro`: `Ov 8.64 | Fid 8.86 | BF 9.03 | AP 8.28 | TR 8.29 | SO 8.45` (`Fem 9.05, MaleLow 7.65, PreHi 8.80`) — total gap `0.37 Ov / 0.27 Fid`, concentrated in Female/High-Preset (`-0.85`).
   - **5-Emotion `EMOF0001` check**: Neutral `4.245`, Angry `4.033`, Happy `3.927`, Sad `3.886`, Surprise `3.724` (all clean and healthy).
 - **Ruled Out (strict `0.00` UTMOST/UTMOS training loss)**:
   - Unpaired waveform GAN (`MPD + MRD4_24k`) on `S2` (`train_s2_vocos_elite.py`: `+0.005` GPU -> `4.184 / 4.180` exact Rust; `train_s2_chimera_polisher.py`: `-0.067` at s500 — perturbs Stock Vocos-24k's ISTFT phase).

@@ -952,37 +952,16 @@ fn merge_final_mel(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Pass 1 of acoustic Mel de-fogging (matching cavity_v8.rs::apply_mel_defog):
-// gentle 3-bin active-frame frequency de-jagged smoothing A [T, 100] -> OUT1 [T, 100],
-// and per-frame max over smoothed 100 Mel bins -> OUT0 [T].
-@compute @workgroup_size(64, 1, 1)
+// compute per-frame max over 100 Mel bins from A [T, 100] -> OUT0 [T].
+@compute @workgroup_size(256, 1, 1)
 fn defog_frame_max(@builtin(global_invocation_id) gid: vec3<u32>) {
   let T = u.p0.x;
   let t = gid.x;
   if (t >= T) { return; }
   let base = t * 100u;
-  var row: array<f32, 100>;
-  var fmPre = A[base];
-  row[0] = fmPre;
+  var fm = A[base];
   for (var f = 1u; f < 100u; f = f + 1u) {
-    let v = A[base + f];
-    row[f] = v;
-    fmPre = max(fmPre, v);
-  }
-  let fsArg = clamp((fmPre + 3.5) * 2.0, -30.0, 30.0);
-  let alpha = 0.20 / (1.0 + exp(-fsArg));
-  var fm = -1.0e30;
-  for (var f = 0u; f < 100u; f = f + 1u) {
-    var loc = 0.0;
-    if (f == 0u) {
-      loc = 0.5 * (row[0] + row[1]);
-    } else if (f == 99u) {
-      loc = 0.5 * (row[98] + row[99]);
-    } else {
-      loc = (row[f - 1u] + row[f] + row[f + 1u]) * (1.0 / 3.0);
-    }
-    let v = row[f] - alpha * (row[f] - loc);
-    OUT1[base + f] = v;
-    fm = max(fm, v);
+    fm = max(fm, A[base + f]);
   }
   OUT0[t] = fm;
 }
@@ -1011,8 +990,9 @@ fn defog_bin_mean(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Pass 3 of acoustic Mel de-fogging: temporal contrast (1.06x) + valley deepening (1.18x below fmax-0.85)
-// + soft silence/stop-closure gate + deep-valley fog subtraction -> OUT0 [T, 100].
+// Pass 3 of acoustic Mel de-fogging (anti-plastic Pareto point: zero frequency smoothing,
+// temporal contrast 1.03x, mild valley clearing 1.10x below fmax-0.95, soft silence gate,
+// and light deep-valley fog subtraction -> OUT0 [T, 100]).
 @compute @workgroup_size(64, 1, 1)
 fn defog_mel_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   let T = u.p0.x;
@@ -1023,24 +1003,24 @@ fn defog_mel_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
   var fmax0 = -1.0e30;
   for (var f = 0u; f < 100u; f = f + 1u) {
     let m = B[f];
-    let v = m + 1.06 * (A[base + f] - m);
+    let v = m + 1.03 * (A[base + f] - m);
     tmp[f] = v;
     fmax0 = max(fmax0, v);
   }
-  let refV = fmax0 - 0.85;
+  let refV = fmax0 - 0.95;
   var fmax1 = -1.0e30;
   for (var f = 0u; f < 100u; f = f + 1u) {
     let x = tmp[f];
-    let v = select(x, refV + 1.18 * (x - refV), x < refV);
+    let v = select(x, refV + 1.10 * (x - refV), x < refV);
     tmp[f] = v;
     fmax1 = max(fmax1, v);
   }
   let silArg = clamp((-2.6 - fmax1) * 1.5, -30.0, 30.0);
-  let sil = 3.0 / (1.0 + exp(-silArg));
+  let sil = 2.8 / (1.0 + exp(-silArg));
   for (var f = 0u; f < 100u; f = f + 1u) {
     let x = tmp[f];
     let flArg = clamp((-3.5 - x) * 1.2, -30.0, 30.0);
-    let fl = 1.6 / (1.0 + exp(-flArg));
+    let fl = 0.9 / (1.0 + exp(-flArg));
     OUT0[base + f] = clamp(x - sil - fl, -12.5, 5.0);
   }
 }
