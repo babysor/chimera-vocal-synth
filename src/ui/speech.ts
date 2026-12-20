@@ -93,6 +93,8 @@ interface SpeechState {
   voicePresetId: string;
   /** Pure-physical English spoken emotion overlay */
   emotion: Emotion;
+  /** Continuous spoken emotion intensity (0.0 = neutral, 1.0 = nominal, up to 1.5) */
+  emotionIntensity: number;
   /** live engine tuning variables */
   tuning: SpeechTuning;
   /** keys explicitly modified by the user via setTuning (override active VoiceProfile on speak) */
@@ -110,6 +112,7 @@ interface SpeechState {
   setSpokenProfile: (on: boolean, body?: BodyMix) => void;
   setVoicePreset: (id: string) => void;
   setEmotion: (e: Emotion) => void;
+  setEmotionIntensity: (v: number) => void;
   setTuning: (v: Partial<SpeechTuning>) => void;
   setPlanner: (v: { accent?: number; overlap?: number; phraseTaper?: number }) => void;
   syncBodyOq: (body: BodyMix) => void;
@@ -125,6 +128,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   spokenProfile: true,
   voicePresetId: "default",
   emotion: "neutral",
+  emotionIntensity: 1.0,
   tuning: spokenDefaultsFor({ female: 0, child: 0 }),
   modifiedTuning: {},
   customOq: false,
@@ -144,6 +148,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     set({
       spokenProfile: on,
       emotion: "neutral",
+      emotionIntensity: 1.0,
       tuning: next,
       modifiedTuning: {},
       customOq: false,
@@ -177,6 +182,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     }
   },
   setEmotion: (emotion) => set({ emotion }),
+  setEmotionIntensity: (v) => set({ emotionIntensity: Math.max(0, Math.min(1.5, Number.isFinite(v) ? v : 1.0)) }),
   setTuning: (v) => {
     const next = { ...get().tuning, ...v };
     const mod = { ...get().modifiedTuning };
@@ -212,6 +218,7 @@ export const useSpeech = create<SpeechState>((set, get) => ({
     const preset = pid !== "default" ? voicePresetById(pid) : undefined;
     set({
       emotion: "neutral",
+      emotionIntensity: 1.0,
       tuning: next,
       modifiedTuning: {},
       customOq: false,
@@ -314,6 +321,7 @@ export function speakPhrases(
     profilePatch?: Partial<VoiceProfile>;
     bodyOverride?: BodyMix;
     emotion?: Emotion;
+    emotionIntensity?: number;
   },
 ): SpokenPlan {
   const st = useSpeech.getState();
@@ -332,19 +340,21 @@ export function speakPhrases(
   }
   engine.setSpokenEnglish(useSpokenVoice);
   if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+  const emoInt = o.emotionIntensity ?? st.emotionIntensity;
+  const emoActive = applyWordTuning && !!o.emotion && o.emotion !== "neutral" && emoInt > 1e-4;
   engine.setCavityEnabled?.(applyWordTuning && g2p.cavityBytes !== null);
-  engine.setCavityEmotion?.(applyWordTuning && o.emotion ? EMO_IDS[o.emotion] : 0);
+  engine.setCavityEmotion?.(emoActive && o.emotion ? EMO_IDS[o.emotion] : 0, emoActive ? emoInt : 0.0);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
   if (preset) baseProfile = o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile;
   else if (o.profilePatch) baseProfile = o.profilePatch;
   const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
   const activeProfile =
-    applyWordTuning && o.emotion && o.emotion !== "neutral"
-      ? applyEmotion(baseProfile ? ({ ...baseProfile, f0Hz: o.f0 } as VoiceProfile) : undefined, o.emotion, female)
+    emoActive && o.emotion
+      ? applyEmotion(baseProfile ? ({ ...baseProfile, f0Hz: o.f0 } as VoiceProfile) : undefined, o.emotion, female, emoInt)
       : baseProfile;
   if (activeProfile) {
-    if (o.profilePatch || (o.emotion && o.emotion !== "neutral")) engine.clearVoiceProfile?.();
+    if (o.profilePatch || emoActive) engine.clearVoiceProfile?.();
     engine.setVoiceProfile?.(activeProfile);
     if (o.tuning) {
       engine.setSpeechTuning?.(o.tuning);
@@ -360,23 +370,28 @@ export function speakPhrases(
     ? { f0Decl: 0.20932, vowelDurScale: 0.99, breathDyn: 0.05598, breathSpan: 1.09243 }
     : {};
   const profileExtras = applyWordTuning && activeProfile ? profilePlanExtras(activeProfile) : {};
-  const effRate = applyWordTuning && o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined
+  const effRate = emoActive && activeProfile?.rate !== undefined
     ? o.rate * activeProfile.rate
     : o.rate;
-  const effF0 = applyWordTuning && o.emotion && o.emotion !== "neutral" && activeProfile?.f0Hz !== undefined
+  const effF0 = emoActive && activeProfile?.f0Hz !== undefined
     ? activeProfile.f0Hz
     : o.f0;
+  const effAccent = o.accent ?? (
+    emoActive && activeProfile?.accent !== undefined
+      ? activeProfile.accent
+      : (applyWordTuning ? st.accent : undefined)
+  );
   const plan = o.preplanned ?? planPhrases(phrases, {
     ...o,
     rate: effRate,
     f0: effF0,
     englishSpeech: o.ipaInput ? o.englishSpeech : useSpoken,
-    accent: o.accent ?? (applyWordTuning ? st.accent : undefined),
+    accent: effAccent,
     overlap: o.overlap ?? (applyWordTuning ? st.overlap : undefined),
     phraseTaper: o.phraseTaper ?? (applyWordTuning ? st.phraseTaper : undefined),
     ...readingDefaults,
     ...profileExtras,
-    ...(applyWordTuning && o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
+    ...(emoActive && o.emotion ? { emotion: o.emotion, emotionIntensity: emoInt } : {}),
     t0: 0,
   });
   const payload = {
@@ -395,7 +410,7 @@ export function speakPhrases(
 }
 
 /** Say text: IPA, Chinese (Han or the ZH chip), Japanese (kana or JA chip), or words read as `lang`. */
-export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number; emotion?: Emotion }): Promise<SpokenPlan | null> {
+export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLang; body: BodyMix; rate: number; f0: number; emotion?: Emotion; emotionIntensity?: number }): Promise<SpokenPlan | null> {
   if (!text.trim()) return null;
   let phrases: Phrase[];
   const japanese = !o.ipa && (o.lang === "ja" || (hasKana(text) && !/[A-Za-z]/.test(text)));
@@ -465,19 +480,21 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           }
         }
         // Fallback when local CHCF weights are unavailable: local GPU G384 server (/api/prosody-g384)
+        const emoInt = o.emotionIntensity ?? st.emotionIntensity;
+        const emoActive = !!o.emotion && o.emotion !== "neutral" && emoInt > 1e-4;
         const activeProfile =
-          o.emotion && o.emotion !== "neutral"
-            ? applyEmotion(preset?.profile ? { ...preset.profile, f0Hz: o.f0 } : undefined, o.emotion, female)
+          emoActive && o.emotion
+            ? applyEmotion(preset?.profile ? { ...preset.profile, f0Hz: o.f0 } : undefined, o.emotion, female, emoInt)
             : preset?.profile;
         const profileExtras = activeProfile ? profilePlanExtras(activeProfile) : {};
-        const effRate = o.emotion && o.emotion !== "neutral" && activeProfile?.rate !== undefined ? o.rate * activeProfile.rate : o.rate;
-        const effF0 = o.emotion && o.emotion !== "neutral" && activeProfile?.f0Hz !== undefined ? activeProfile.f0Hz : o.f0;
+        const effRate = emoActive && activeProfile?.rate !== undefined ? o.rate * activeProfile.rate : o.rate;
+        const effF0 = emoActive && activeProfile?.f0Hz !== undefined ? activeProfile.f0Hz : o.f0;
         const g384 = await planEnglishWithG384(text, rawPhrases, {
           ...o,
           rate: effRate,
           f0: effF0,
           englishSpeech: true,
-          accent: st.accent,
+          accent: emoActive && activeProfile?.accent !== undefined ? activeProfile.accent : st.accent,
           overlap: st.overlap,
           phraseTaper: st.phraseTaper,
           f0Decl: 0.20932,
@@ -485,7 +502,7 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
           breathDyn: 0.05598,
           breathSpan: 1.09243,
           ...profileExtras,
-          ...(o.emotion && o.emotion !== "neutral" ? { emotion: o.emotion } : {}),
+          ...(emoActive && o.emotion ? { emotion: o.emotion, emotionIntensity: emoInt } : {}),
           t0: 0,
         });
         if (g384) {

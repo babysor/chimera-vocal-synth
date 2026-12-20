@@ -285,12 +285,14 @@ class PersistentEngineDaemon:
         out_dir: Path,
         stem: str,
         emotion: str | None = None,
+        emotion_intensity: float = 1.0,
         wav_float: bool = False,
     ) -> Path:
         # Base READING_RATE in engine is 1.02; scale cleanly with user speed.
         # Omit explicit plan-level `rate` at default speed=1.0 so the engine's
         # calibrated READING_RATE (and any emotion rate overlay) applies natively.
-        emo_active = emotion is not None and emotion != "neutral"
+        emo_int = max(0.0, min(1.5, float(emotion_intensity)))
+        emo_active = emotion is not None and emotion != "neutral" and emo_int > 1e-4
         plan_item: dict[str, Any] = {
             "id": "req",
             "text": text,
@@ -302,11 +304,13 @@ class PersistentEngineDaemon:
             plan_item["f0_hz"] = float(f0_hz)
         if emo_active:
             plan_item["emotion"] = emotion
+            plan_item["emotion_intensity"] = emo_int
         job: dict[str, Any] = {"stem": stem, "plan_id": "req"}
         if profile is not None:
             job["profile"] = profile
         if emo_active:
             job["emotion"] = emotion
+            job["emotion_intensity"] = emo_int
         with self.lock:
             r1 = self._rpc({"cmd": "plan", "plans": [plan_item]})
             if not r1.get("ok"):
@@ -572,6 +576,12 @@ class SpeechRequest(BaseModel):
     emotion: Literal["neutral", "happy", "angry", "sad", "surprise"] | None = Field(
         default=None,
         description="Optional pure-physical spoken English emotion overlay (`neutral`, `happy`, `angry`, `sad`, `surprise`).",
+    )
+    emotion_intensity: float = Field(
+        default=1.0,
+        ge=0.0,
+        le=1.5,
+        description="Continuous emotion intensity (0.0 = neutral/bit-identical, 1.0 = nominal, up to 1.5).",
     )
 
 
@@ -937,6 +947,7 @@ def create_app(
                         out_dir=tmp_dir,
                         stem="speech",
                         emotion=req.emotion,
+                        emotion_intensity=req.emotion_intensity,
                         wav_float=want_float,
                     )
                 except Exception as e:

@@ -93,6 +93,7 @@ export class AudioEngine {
   private cachedTipFree = true;
   private cachedSpokenEnglish = false;
   private cachedCavityEmotion = 0;
+  private cachedCavityEmotionIntensity = 1.0;
   private cachedVoiceProfile: VoiceProfile | null = null;
   private cachedSpeechTuning: Partial<SpeechTuning> | null = null;
   private cavityVersion = 0;
@@ -425,6 +426,7 @@ export class AudioEngine {
         spokenEnglish: this.cachedSpokenEnglish,
         useCavity: this.cachedUseCavity && this.cavityWeightsSent !== null,
         cavityEmotion: this.cachedCavityEmotion,
+        cavityEmotionIntensity: this.cachedCavityEmotionIntensity,
         voiceProfile: this.cachedVoiceProfile ? { ...this.cachedVoiceProfile } : null,
         speechTuning: this.cachedSpeechTuning ? { ...this.cachedSpeechTuning } : null,
         cavityVersion: this.cavityVersion,
@@ -665,12 +667,13 @@ export class AudioEngine {
     }
   }
 
-  /** Set the spoken-English cavity emotion id (0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise). */
-  setCavityEmotion(emoId: number): void {
+  /** Set the spoken-English cavity emotion id (0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise) and optional intensity (0.0..1.5). */
+  setCavityEmotion(emoId: number, intensity = 1.0): void {
     if (inPlugin) return;
     this.cachedCavityEmotion = emoId;
+    this.cachedCavityEmotionIntensity = emoId === 0 ? 0.0 : Math.max(0.0, Math.min(1.5, intensity));
     this.flushPending();
-    if (!this.speakClient) this.send({ type: "cavityEmotion", emoId });
+    if (!this.speakClient) this.send({ type: "cavityEmotion", emoId, intensity: this.cachedCavityEmotionIntensity });
   }
 
   /** Apply live spoken-English tuning variables (chink, OQ, Psub→F0, sheen, damping, walls, turbulence). */

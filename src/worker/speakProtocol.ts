@@ -44,6 +44,7 @@ export interface SpeakEngineState {
   spokenEnglish: boolean;
   useCavity: boolean;
   cavityEmotion: number;
+  cavityEmotionIntensity?: number;
   voiceProfile: VoiceProfile | null;
   speechTuning: Partial<SpeechTuning> | null;
   cavityVersion: number;

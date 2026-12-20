@@ -62,6 +62,16 @@ function f32Bits(v: number): number {
   return _u32Tmp[0];
 }
 
+function emoDtSharp(baseDt: number, emoId: number, emoIntensity: number): number {
+  if (emoId === 0 || emoIntensity <= 1e-4) return baseDt;
+  const k = Math.max(0, Math.min(1.5, emoIntensity));
+  if (emoId === 1) return Math.max(0, Math.min(0.22, baseDt + 0.015 * k));
+  if (emoId === 2) return Math.max(0, Math.min(0.22, baseDt + 0.025 * k));
+  if (emoId === 3) return Math.max(0, baseDt * (1.0 - 0.50 * Math.min(1.2, k)));
+  if (emoId === 4) return Math.max(0, Math.min(0.22, baseDt + 0.020 * k));
+  return baseDt;
+}
+
 const EPS_1E5_BITS = f32Bits(1e-5);
 
 function ceilDiv(a: number, b: number): number {
@@ -144,6 +154,7 @@ export class Chcv8WebGpuEngine {
   private readonly pipeS1DctEnv: GPUComputePipelineLike;
   private readonly pipeS1DtSharp: GPUComputePipelineLike;
   private readonly pipePackCondMels: GPUComputePipelineLike;
+  private readonly emoStage: Float32Array | null;
   private readonly pipePackCondF0: GPUComputePipelineLike;
   private readonly pipePackStem: GPUComputePipelineLike;
   private readonly pipePackVel: GPUComputePipelineLike;
@@ -258,6 +269,7 @@ export class Chcv8WebGpuEngine {
     this.pipeS1DctEnv = mkAux("s1_dct_and_env", "pipe.s1DctEnv");
     this.pipeS1DtSharp = mkAux("s1_dt_sharp", "pipe.s1DtSharp");
     this.pipePackCondMels = mkAux("pack_cond_mels_harm", "pipe.packCondMels");
+    this.emoStage = parsed.emoFilm ? new Float32Array(parsed.emoFilm.dynTotalFloats) : null;
     this.pipePackCondF0 = mkAux("pack_cond_f0", "pipe.packCondF0");
     this.pipePackStem = mkAux("pack_stem_in", "pipe.packStem");
     this.pipePackVel = mkAux("pack_vel_in", "pipe.packVel");
@@ -823,12 +835,35 @@ export class Chcv8WebGpuEngine {
    * Run `S1-V9` (`WarmS1MaxW` base) + DCT sharpening + `L_env` + Draft `SymVocosW` in one GPU pass.
    * Keeps `mS1`, `mS1Sh`, and `envMel` resident on GPU for the subsequent RFM stage.
    */
-  async runS1AndDraftVocos(uPadded: Float32Array, melRaw: Float32Array, tLen: number): Promise<Float32Array> {
+  async runS1AndDraftVocos(
+    uPadded: Float32Array,
+    melRaw: Float32Array,
+    tLen: number,
+    emoId = 0,
+    emoIntensity = 0,
+  ): Promise<Float32Array> {
     const s1 = this.parsed.s1;
     if (!s1) throw new Error("CHCV0008 GPU S1-V9 not available");
     const s = this.ensureScratch(tLen);
     const tPad = tLen + 6;
     const tH = tLen + 2;
+    const emoOn = emoId > 0 && emoIntensity > 1e-4;
+    const dtSharpEff = emoDtSharp(s1.dtSharp, emoId, emoIntensity);
+    const ef = emoOn ? this.parsed.emoFilm : null;
+    let useFilm = false;
+    if (ef && this.emoStage && emoId >= 1 && emoId <= 4) {
+      // Exact match to Rust `voice_cond[0] > 0.0` (stored at uPadded frame 4, channel 300).
+      const isFem = uPadded[4 * s1.uDim + 300] > 0.0;
+      const bankIdx = (emoId - 1) * 2 + (isFem ? 1 : 0);
+      if (bankIdx < ef.banks.length) {
+        const k = Math.max(0.0, Math.min(1.5, emoIntensity));
+        const src = ef.banks[bankIdx];
+        const dst = this.emoStage;
+        for (let i = 0; i < dst.length; i++) dst[i] = src[i] * k;
+        this.device.queue.writeBuffer(this.p32Buf, ef.dynBaseOff * 4, dst);
+        useFilm = true;
+      }
+    }
 
     this.device.queue.writeBuffer(s.uPadded, 0, uPadded, 0, tPad * s1.uDim);
     this.device.queue.writeBuffer(s.melRaw, 0, melRaw, 0, tLen * N_MELS);
@@ -859,26 +894,30 @@ export class Chcv8WebGpuEngine {
       pass.dispatchWorkgroups(ceilDiv(tH * s1.d, 256), 1, 1);
     }
 
-    for (const blk of s1.baseBlocks) {
-      this.encConvNeXt(pass, blk, 1, tH, s.bufA, s.bufB, s.bufC);
+    const filmStride = useFilm && ef ? 2 * ef.dS1 : 0;
+    for (let bi = 0; bi < s1.baseBlocks.length; bi++) {
+      const tmod = useFilm && ef && bi < ef.nS1Base ? ef.dynBaseOff + bi * filmStride : NO_TMOD;
+      this.encConvNeXt(pass, s1.baseBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, tmod);
     }
-    this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB); // first tLen frames, eps = 1e-6
+    this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB, useFilm && ef ? ef.dynOutOff : NO_TMOD); // first tLen frames, eps = 1e-6
     this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufE, 0, 0); // bufE = base_deltas
 
     // 2. Optional symmetric ConvNeXt refinement + residual mel + DCT sharpening + L_env
     const nMelEl = tLen * N_MELS;
+    const biasOff = useFilm && ef ? ef.dynMelBiasOff : NO_TMOD;
     if (s1.ext) {
-      for (const sb of s1.ext.symBlocks) {
-        this.encConvNeXt(pass, sb, 1, tH, s.bufA, s.bufB, s.bufC);
+      for (let bi = 0; bi < s1.ext.symBlocks.length; bi++) {
+        const tmod = useFilm && ef && bi < ef.nS1Sym ? ef.dynSymOff + bi * filmStride : NO_TMOD;
+        this.encConvNeXt(pass, s1.ext.symBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, tmod);
       }
-      this.encLn(pass, s1.ext.symOutLn, 1, tLen, s.bufA, s.bufB);
+      this.encLn(pass, s1.ext.symOutLn, 1, tLen, s.bufA, s.bufB, useFilm && ef ? ef.dynSymOutOff : NO_TMOD);
       this.encGemm(pass, s1.ext.symOutProj, tLen, s.bufB, s.bufC, 0, 0); // bufC = d_sym
-      const uDelta = this.pushU([nMelEl, 1, 0, 0]);
+      const uDelta = this.pushU([nMelEl, 1, biasOff, 0]);
       pass.setPipeline(this.pipeS1MelDelta);
       pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
       pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
     } else {
-      const uDelta = this.pushU([nMelEl, 0, 0, 0]);
+      const uDelta = this.pushU([nMelEl, 0, biasOff, 0]);
       pass.setPipeline(this.pipeS1MelDelta);
       pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
       pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
@@ -890,7 +929,7 @@ export class Chcv8WebGpuEngine {
       pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
     }
     {
-      const uDt = this.pushU([tLen, f32Bits(s1.dtSharp), 0, 0]);
+      const uDt = this.pushU([tLen, f32Bits(dtSharpEff), 0, 0]);
       pass.setPipeline(this.pipeS1DtSharp);
       pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufB, s.mS1Sh, s.bufE), [uDt]);
       pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
@@ -928,6 +967,8 @@ export class Chcv8WebGpuEngine {
     harm3: Float32Array,
     r0: Float32Array,
     tLen: number,
+    emoId = 0,
+    emoIntensity = 0,
   ): Promise<Float32Array> {
     const rfm = this.parsed.rfm;
     if (!rfm) throw new Error("CHCV0008 has no RFM module");
@@ -940,7 +981,7 @@ export class Chcv8WebGpuEngine {
     this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
     this.uniformSlot = 0;
 
-    return this.executeRfmAndFinalVocos(rfm, s, tLen, true);
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, true, emoId, emoIntensity);
   }
 
   /**
@@ -952,6 +993,8 @@ export class Chcv8WebGpuEngine {
     envMel: Float32Array,
     r0: Float32Array,
     tLen: number,
+    emoId = 0,
+    emoIntensity = 0,
   ): Promise<Float32Array> {
     const rfm = this.parsed.rfm;
     if (!rfm) throw new Error("CHCV0008 has no RFM module");
@@ -965,7 +1008,7 @@ export class Chcv8WebGpuEngine {
     this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
     this.uniformSlot = 0;
 
-    return this.executeRfmAndFinalVocos(rfm, s, tLen, false);
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, false, emoId, emoIntensity);
   }
 
   private executeRfmAndFinalVocos(
@@ -973,6 +1016,8 @@ export class Chcv8WebGpuEngine {
     s: ScratchBuffers,
     tLen: number,
     packCondOnGpu: boolean,
+    emoId = 0,
+    emoIntensity = 0,
   ): Promise<Float32Array> {
     const nLo = rfm.nLo;
     const nEl = tLen * nLo;
@@ -1051,7 +1096,8 @@ export class Chcv8WebGpuEngine {
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: "chcv8.finalVocos" });
       const pass = enc.beginComputePass({ label: "pass.finalVocos" });
-      const uMerge = this.pushU([tLen, nLo, f32Bits(this.parsed.dtSharp), 0]);
+      const dtSharpEff = emoDtSharp(this.parsed.dtSharp, emoId, emoIntensity);
+      const uMerge = this.pushU([tLen, nLo, f32Bits(dtSharpEff), 0]);
       pass.setPipeline(this.pipeMergeMel);
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);

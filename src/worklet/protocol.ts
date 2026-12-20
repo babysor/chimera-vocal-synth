@@ -25,7 +25,7 @@ export type ToWorklet =
   /** fast zero-allocation bypass toggle for loaded cavity weights */
   | { type: "cavityEnabled"; on: boolean }
   /** optional spoken-English cavity emotion id (0=neutral,1=happy,2=angry,3=sad,4=surprise) */
-  | { type: "cavityEmotion"; emoId: number }
+  | { type: "cavityEmotion"; emoId: number; intensity?: number }
   /** live overrides for the spoken-English physics & voice-quality stack */
   | { type: "speechTuning"; values: Partial<SpeechTuning> }
   /** pure-physical speaker identity profile (zero-allocation sculpting / cloning) */

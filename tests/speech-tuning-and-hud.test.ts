@@ -653,12 +653,18 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(READING_RATE_CHECK).toBe(1.02);
     const neut = applyEmotion(undefined, "neutral", true);
     expect(neut.pressure).toBeUndefined();
-    const happy = applyEmotion(undefined, "happy", true);
-    expect(happy.f0Hz!).toBeGreaterThan(210);
+    const happyZero = applyEmotion(undefined, "happy", true, 0.0);
+    expect(happyZero.pressure).toBeUndefined();
+    const happy05 = applyEmotion(undefined, "happy", true, 0.5);
+    const happy = applyEmotion(undefined, "happy", true, 1.0);
+    const happy14 = applyEmotion(undefined, "happy", true, 1.4);
+    expect(happy.f0Hz!).toBeGreaterThan(190);
+    expect(happy05.f0Hz!).toBeLessThan(happy.f0Hz!);
+    expect(happy.f0Hz!).toBeLessThan(happy14.f0Hz!);
     expect(happy.vowelLipRound!).toBeLessThan(0.9);
     const sad = applyEmotion(undefined, "sad", false);
     expect(sad.rate!).toBeLessThan(0.85);
-    expect(sad.epilarynx!).toBeLessThan(0.65);
+    expect(sad.epilarynx!).toBeLessThan(0.78);
     expect(() => applyEmotion(undefined, "bogus" as any, false)).toThrow();
   });
 

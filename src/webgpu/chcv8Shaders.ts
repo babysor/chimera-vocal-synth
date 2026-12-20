@@ -707,16 +707,20 @@ struct U {
 @group(0) @binding(6) var<storage, read_write> OUT1: array<f32>;
 
 // S1-V9 / WarmNonCausalS1Max residual mel output:
-// OUT0 = clamp(max(melRaw, -12.5) + 4.0 * baseDelta (+ 4.0 * symDelta), -12.5, 5.0)
+// OUT0 = clamp(max(melRaw, -12.5) + 4.0 * baseDelta (+ 4.0 * symDelta) (+ emoMelBias), -12.5, 5.0)
 @compute @workgroup_size(256, 1, 1)
 fn s1_mel_delta(@builtin(global_invocation_id) gid: vec3<u32>) {
   let total = u.p0.x;
   let hasSym = u.p0.y;
+  let biasOff = u.p0.z;
   let idx = gid.x;
   if (idx >= total) { return; }
   var d = 4.0 * B[idx];
   if (hasSym != 0u) {
     d = d + 4.0 * C[idx];
+  }
+  if (biasOff != 0xffffffffu) {
+    d = d + P32[biasOff + (idx % 100u)];
   }
   OUT0[idx] = clamp(max(A[idx], -12.5) + d, -12.5, 5.0);
 }

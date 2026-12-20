@@ -170,6 +170,9 @@ class ChimeraProcessor extends AudioWorkletProcessor {
         if (typeof x.engine_set_cavity_emotion === "function") {
           x.engine_set_cavity_emotion(h, m.emoId | 0);
         }
+        if (typeof x.engine_set_cavity_emotion_intensity === "function" && typeof m.intensity === "number") {
+          x.engine_set_cavity_emotion_intensity(h, m.intensity);
+        }
         break;
       }
       case "speechTuning": {

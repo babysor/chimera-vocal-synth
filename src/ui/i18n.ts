@@ -94,6 +94,7 @@ export interface StudioStrings {
   builtinClonesGroup: string;
   examplesPlaceholder: string;
   emotionLabel: string;
+  emotionIntensity: string;
   emotions: Record<"neutral" | "happy" | "angry" | "sad" | "surprise", string>;
   rate: string;
   readyHint: string;
@@ -199,6 +200,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     builtinClonesGroup: "英文音色",
     examplesPlaceholder: "示例句子…",
     emotionLabel: "情绪",
+    emotionIntensity: "强度",
     emotions: {
       neutral: "情绪：自然",
       happy: "情绪：开心",
@@ -306,6 +308,7 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     builtinClonesGroup: "English Voices",
     examplesPlaceholder: "Examples…",
     emotionLabel: "Emotion",
+    emotionIntensity: "Intensity",
     emotions: {
       neutral: "Emotion: Neutral",
       happy: "Emotion: Happy",

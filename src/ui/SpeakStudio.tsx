@@ -215,7 +215,7 @@ export function SpeakStudio() {
   const uiLang = useUiLang();
   const t = uiText(uiLang);
 
-  const { text, ipa, lang, rate, voicePresetId, emotion, tuning, accent, phraseTaper, edit, setVoicePreset, setEmotion, setTuning, setPlanner, resetTuning } = useSpeech();
+  const { text, ipa, lang, rate, voicePresetId, emotion, emotionIntensity, tuning, accent, phraseTaper, edit, setVoicePreset, setEmotion, setEmotionIntensity, setTuning, setPlanner, resetTuning } = useSpeech();
 
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0, sampleRate: 48000, error: null as string | null });
@@ -316,7 +316,7 @@ export function SpeakStudio() {
       if (seq !== speakSeqRef.current || !useStore.getState().started) return;
       const st = useStore.getState();
       const sp = useSpeech.getState();
-      await speakText(sp.text, { ipa: sp.ipa, lang: sp.lang, body: st.body, rate: sp.rate, f0: st.source.f0, emotion: sp.emotion });
+      await speakText(sp.text, { ipa: sp.ipa, lang: sp.lang, body: st.body, rate: sp.rate, f0: st.source.f0, emotion: sp.emotion, emotionIntensity: sp.emotionIntensity });
       if (seq !== speakSeqRef.current) stopSpeaking();
     } finally {
       if (seq === speakSeqRef.current) setBusy(false);
@@ -360,6 +360,7 @@ export function SpeakStudio() {
   const activeF0 = live.voicing > 0.25 && live.f0 > 30 ? live.f0 : f0;
   const litLeds = Math.min(LED_COUNT, Math.round(Math.pow(Math.min(1, live.rms * 4.2), 0.65) * LED_COUNT));
   const ratePct = ((rate - 0.5) / (1.8 - 0.5)) * 100;
+  const emoIntPct = (emotionIntensity / 1.5) * 100;
 
   return (
     <div className={`studio${realistic ? " style-realistic" : " is-vector"}`}>
@@ -591,6 +592,22 @@ export function SpeakStudio() {
                       </option>
                     ))}
                   </select>
+                )}
+                {!ipa && lang === "en" && emotion !== "neutral" && (
+                  <label className="st-rate">
+                    <span>{t.emotionIntensity}</span>
+                    <input
+                      className="st-slider"
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={emotionIntensity}
+                      style={{ "--pct": `${emoIntPct}%` } as React.CSSProperties}
+                      onChange={(e) => setEmotionIntensity(Number(e.target.value))}
+                    />
+                    <span className="st-rate-val">{Math.round(emotionIntensity * 100)}%</span>
+                  </label>
                 )}
                 <select
                   className="st-select"

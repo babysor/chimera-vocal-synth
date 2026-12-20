@@ -85,6 +85,8 @@ interface ActiveJob {
   phraseProcessed: boolean;
   phraseProcessing: boolean;
   body: BodyMix;
+  cavityEmotion: number;
+  cavityEmotionIntensity: number;
   startWallMs: number;
   firstChunkMs: number;
   renderCpuMs: number;
@@ -314,7 +316,7 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                 if (useGpuS1) {
                   const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
                   const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
-                  finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen);
+                  finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
                 } else {
                   const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
                   envMel = hasRfm
@@ -339,10 +341,10 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                   const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
                   if (useGpuS1) {
                     const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
-                    finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen);
+                    finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
                   } else {
                     const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
-                    finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen);
+                    finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
                   }
                   if (isStale()) {
                     if (x && h) x.engine_chcv8_gpu_clear(h);
@@ -505,6 +507,9 @@ function applyState(state: SpeakEngineState): void {
   if (typeof ex.engine_set_cavity_emotion === "function") {
     ex.engine_set_cavity_emotion(h, state.cavityEmotion | 0);
   }
+  if (typeof ex.engine_set_cavity_emotion_intensity === "function" && typeof state.cavityEmotionIntensity === "number") {
+    ex.engine_set_cavity_emotion_intensity(h, state.cavityEmotionIntensity);
+  }
   if (state.voiceProfile) {
     ex.engine_clear_voice_profile(h);
     const pv = values();
@@ -635,6 +640,13 @@ function startSpeak(req: SpeakRequestPayload): void {
     phraseCursor: 0,
     phraseProcessed: false,
     phraseProcessing: false,
+    cavityEmotion: req.state.cavityEmotion | 0,
+    cavityEmotionIntensity:
+      typeof req.state.cavityEmotionIntensity === "number"
+        ? req.state.cavityEmotionIntensity
+        : req.state.cavityEmotion
+          ? 1.0
+          : 0.0,
     body,
     startWallMs: t0,
     firstChunkMs: -1,

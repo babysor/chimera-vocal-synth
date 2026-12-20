@@ -424,12 +424,15 @@ export function planPhrasesWithOverride(
   options: PlanOptions,
   override: ExternalProsodyOverride,
   emotion?: Emotion,
+  emotionIntensity?: number,
 ): Plan {
   return call("planPhrasesWithOverride", {
     phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
     options,
     override,
-    ...(emotion && emotion !== "neutral" ? { emotion } : {}),
+    ...(emotion && emotion !== "neutral"
+      ? { emotion, ...(emotionIntensity !== undefined ? { emotionIntensity } : {}) }
+      : {}),
   });
 }
 
@@ -447,7 +450,7 @@ export function rephraseEnglishRaw(phrases: Phrase[], female: boolean): Phrase[]
 export async function planEnglishWithG384(
   text: string,
   phrasesRaw: Phrase[],
-  options: PlanOptions & { emotion?: Emotion },
+  options: PlanOptions & { emotion?: Emotion; emotionIntensity?: number },
   endpoint = "/api/prosody-g384",
 ): Promise<{ phrases: Phrase[]; plan: Plan; model: string } | null> {
   if (typeof fetch !== "function") return null;
@@ -533,11 +536,11 @@ export async function planEnglishWithG384(
       }),
     };
   }
-  const { emotion, ...planOpts } = options;
+  const { emotion, emotionIntensity, ...planOpts } = options;
   const plan = ov
-    ? planPhrasesWithOverride(phrases, planOpts, ov, emotion)
+    ? planPhrasesWithOverride(phrases, planOpts, ov, emotion, emotionIntensity)
     : emotion && emotion !== "neutral"
-      ? planPhrasesWithOverride(phrases, planOpts, {}, emotion)
+      ? planPhrasesWithOverride(phrases, planOpts, {}, emotion, emotionIntensity)
       : base1.plan;
   return { phrases, plan, model: pros.model ?? "g384" };
 }
@@ -660,18 +663,28 @@ export async function planJapaneseWithProsodyJa(
 
 export type Emotion = "neutral" | "happy" | "angry" | "sad" | "surprise";
 
-export function applyEmotion(profile: VoiceProfile | undefined, emotion: Emotion, isFemale: boolean): VoiceProfile {
-  return call("applyEmotion", { profile, emotion, isFemale });
+export function applyEmotion(
+  profile: VoiceProfile | undefined,
+  emotion: Emotion,
+  isFemale: boolean,
+  intensity = 1.0,
+): VoiceProfile {
+  return call("applyEmotion", { profile, emotion, isFemale, intensity });
 }
 
-export function planPhrases(phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[], options: PlanOptions & { emotion?: Emotion }): Plan {
-  const { emotion, ...planOpts } = options;
+export function planPhrases(
+  phrases: { segments: Segment[]; intonation?: Intonation; pause?: number; words?: string[] }[],
+  options: PlanOptions & { emotion?: Emotion; emotionIntensity?: number },
+): Plan {
+  const { emotion, emotionIntensity, ...planOpts } = options;
   return call("planPhrases", {
     phrases: phrases.map((p) => ({ segments: p.segments, intonation: p.intonation, pause: p.pause, words: p.words })),
     options: planOpts,
     ...(planOpts.endBreath !== undefined ? { endBreath: planOpts.endBreath } : {}),
     ...(planOpts.f0Gain !== undefined ? { f0Gain: planOpts.f0Gain } : {}),
-    ...(emotion && emotion !== "neutral" ? { emotion } : {}),
+    ...(emotion && emotion !== "neutral"
+      ? { emotion, ...(emotionIntensity !== undefined ? { emotionIntensity } : {}) }
+      : {}),
   });
 }
 

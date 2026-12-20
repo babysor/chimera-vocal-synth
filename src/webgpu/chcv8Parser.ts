@@ -18,6 +18,7 @@ const KAISER_TAPS = 49;
 const FLAG_HAS_RFM = 1 << 0;
 const FLAG_HAS_NSF_S2 = 1 << 1;
 const FLAG_SKIP_NC_S1 = 1 << 3;
+const FLAG_HAS_EMO_FILM = 1 << 4;
 
 export interface DenseDesc {
   rows: number;
@@ -153,6 +154,22 @@ export interface S1GpuDesc {
   dtSharp: number;
 }
 
+export interface EmoFilmGpuDesc {
+  nBanks: number;
+  dS1: number;
+  nS1Base: number;
+  nS1Sym: number;
+  /** Offset in `p32` reserved for one active phrase's scaled S1 FiLM `(k*gamma, k*beta)` + `k*melBias`. */
+  dynBaseOff: number;
+  dynOutOff: number;
+  dynSymOff: number;
+  dynSymOutOff: number;
+  dynMelBiasOff: number;
+  dynTotalFloats: number;
+  /** Raw unscaled FP32 banks `[8][dynTotalFloats]` packed in exact `dyn*` layout for O(1) upload. */
+  banks: Float32Array[];
+}
+
 export interface ParsedChcv8Gpu {
   flags: number;
   nLo: number;
@@ -164,6 +181,7 @@ export interface ParsedChcv8Gpu {
   s1: S1GpuDesc | null;
   rfm: RfmGpuDesc | null;
   s2: SymVocosGpuDesc;
+  emoFilm: EmoFilmGpuDesc | null;
   /** Packed IEEE-754 f16 matrix weights (`2 x f16` per `u32`). */
   w16: Uint32Array;
   /** Flat f32 small tensors (biases, LNs, DwConv1d, Conv2d, gammas, null_cond, precomputed tmods, DCT/L_env). */
@@ -941,6 +959,84 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
   const normOut = parseLn(r, s2D, p32);
   const head = r.readDenseGpu(N_BINS_24 * 2, s2D, w16, p32);
 
+  // Optional trailing EMOF0001 Zero-Init Emotion FiLM block (~138 KB FP16)
+  let emoFilm: EmoFilmGpuDesc | null = null;
+  const hasEmofMagic =
+    r.pos + 8 <= r.u8.length &&
+    r.u8[r.pos] === 0x45 &&
+    r.u8[r.pos + 1] === 0x4d &&
+    r.u8[r.pos + 2] === 0x4f &&
+    r.u8[r.pos + 3] === 0x46 &&
+    r.u8[r.pos + 4] === 0x30 &&
+    r.u8[r.pos + 5] === 0x30 &&
+    r.u8[r.pos + 6] === 0x30 &&
+    r.u8[r.pos + 7] === 0x31;
+  if ((flags & FLAG_HAS_EMO_FILM) !== 0 || hasEmofMagic) {
+    if (!hasEmofMagic) throw new Error("CHCV0008 missing EMOF0001 magic");
+    r.skip(8);
+    const nBanks = r.u16();
+    const dS1 = r.u16();
+    const nS1Base = r.u16();
+    const nS1Sym = r.u16();
+    const dRfm = r.u16();
+    const nRfmC = r.u16();
+    const nRfmV = r.u16();
+    const readF16Arr = (n: number): Float32Array => {
+      const out = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        out[i] = f16ToF32(r.dv.getUint16(r.pos + i * 2, true));
+      }
+      r.pos += n * 2;
+      return out;
+    };
+    const s1Base = readF16Arr(nBanks * nS1Base * 2 * dS1);
+    const s1Sym = readF16Arr(nBanks * nS1Sym * 2 * dS1);
+    const s1Out = readF16Arr(nBanks * 2 * dS1);
+    const s1SymOut = readF16Arr(nBanks * 2 * dS1);
+    const s1MelBias = readF16Arr(nBanks * N_MELS);
+    // Skip RFM FiLM arrays (S1-only EMOF0001 keeps them zero/empty).
+    r.skip((nBanks * (nRfmC + nRfmV + 2) * 2 * dRfm) * 2);
+
+    const stride = 2 * dS1;
+    const baseFloats = nS1Base * stride;
+    const symFloats = nS1Sym * stride;
+    const dynTotalFloats = baseFloats + stride + symFloats + stride + N_MELS;
+    const dynBaseOff = p32.reserve(dynTotalFloats);
+    const dynOutOff = dynBaseOff + baseFloats;
+    const dynSymOff = dynOutOff + stride;
+    const dynSymOutOff = dynSymOff + symFloats;
+    const dynMelBiasOff = dynSymOutOff + stride;
+
+    const banks: Float32Array[] = [];
+    for (let b = 0; b < nBanks; b++) {
+      const packed = new Float32Array(dynTotalFloats);
+      let off = 0;
+      packed.set(s1Base.subarray(b * baseFloats, (b + 1) * baseFloats), off);
+      off += baseFloats;
+      packed.set(s1Out.subarray(b * stride, (b + 1) * stride), off);
+      off += stride;
+      packed.set(s1Sym.subarray(b * symFloats, (b + 1) * symFloats), off);
+      off += symFloats;
+      packed.set(s1SymOut.subarray(b * stride, (b + 1) * stride), off);
+      off += stride;
+      packed.set(s1MelBias.subarray(b * N_MELS, (b + 1) * N_MELS), off);
+      banks.push(packed);
+    }
+    emoFilm = {
+      nBanks,
+      dS1,
+      nS1Base,
+      nS1Sym,
+      dynBaseOff,
+      dynOutOff,
+      dynSymOff,
+      dynSymOutOff,
+      dynMelBiasOff,
+      dynTotalFloats,
+      banks,
+    };
+  }
+
   return {
     flags,
     nLo,
@@ -952,6 +1048,7 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
     s1,
     rfm,
     s2: { d: s2D, h: s2H, embed, normIn, blocks, normOut, head },
+    emoFilm,
     w16: w16.finish(),
     p32: p32.finish(),
   };
