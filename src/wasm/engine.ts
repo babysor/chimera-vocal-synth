@@ -442,6 +442,15 @@ export function rephraseEnglishRaw(phrases: Phrase[], female: boolean): Phrase[]
 }
 
 /**
+ * Refine syntactic English phrases for connected neural prosody: merges short-clause (`<= 10` words)
+ * `Flat` cuts except at `stop/affricate + obstruent/h` boundaries (protecting `/dʒ|t/`, `/d|h/`, `/p|k/`
+ * intelligibility while eliminating mid-clause vowel-juncture holes and preserving heavy-subject breaks).
+ */
+export function refineEnglishPhrases(phrases: Phrase[]): Phrase[] {
+  return call<Phrase[]>("enRefinePhrases", { phrases });
+}
+
+/**
  * Default English neural controller for GUI: routes punctuation-only phrases through local GPU
  * G384 (12.8M PL-BERT + HeadPause neural phrasing + F0 + 7-ch vowel splines) via `/api/prosody-g384`.
  * Returns `null` immediately if the G384 server is unavailable so the caller seamlessly falls back

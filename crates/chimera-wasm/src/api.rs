@@ -207,6 +207,10 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             let female: bool = arg::<Option<bool>>(req, "female")?.unwrap_or(false);
             to_json(&model.rephrase_english_raw(&phrases, female))
         }
+        "enRefinePhrases" => {
+            let phrases: Vec<chimera::phonetics::english::Phrase> = arg(req, "phrases")?;
+            to_json(&chimera::phonetics::conformer::refine_english_phrases_for_neural(&phrases))
+        }
         "g2pPhrases" => to_json(&st.g2p.to_phrases(&arg::<String>(req, "text")?)),
         "g2pPhrasesRaw" => to_json(&st.g2p.to_phrases_raw(&arg::<String>(req, "text")?)),
         "g2pWord" => to_json(&st.g2p.word(&arg::<String>(req, "word")?, arg::<Option<bool>>(req, "reduce")?.unwrap_or(true))),

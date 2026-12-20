@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix, Intonation, SpeechTuning, VoiceProfile } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, applyEmotion, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planJapaneseWithProsodyJa, planMandarinWithProsodyZh, planPhrases, rephraseEnglishRaw, tokenizeIpa, turkishPhrases, type Emotion, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
+import { EnglishG2P, MandarinLexicon, applyEmotion, finnishPhrases, hasHan, hasKana, jaSeg, japanesePhrases, mandarinPhrases, planEnglishWithG384, planJapaneseWithProsodyJa, planMandarinWithProsodyZh, planPhrases, refineEnglishPhrases, tokenizeIpa, turkishPhrases, type Emotion, type Lang, type Phrase, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { ipaPhraseTexts } from "./skipped.ts";
@@ -472,9 +472,11 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
       if (rawPhrases.length) {
         const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
         const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
-        // Primary path: Pure-Rust CHCF0002 (zero-auto-cut HeadPause + UTMOST 6-head incl. head_src + CHCV0002 hybrid WOLA)!
+        // Primary path: Pure-Rust CHCF0002 + syntactic-safe neural phrasing (merges non-obstruent short Flat cuts
+        // while keeping stop/affricate + obstruent/h boundaries and heavy-subject Continuation pauses).
         if (g2p.prosodyLoaded) {
-          const rustNeural = rephraseEnglishRaw(rawPhrases, female);
+          const synPhrases = g2p.toPhrases(text);
+          const rustNeural = synPhrases.length ? refineEnglishPhrases(synPhrases) : null;
           if (rustNeural && rustNeural.length) {
             return speakPhrases(rustNeural, { ...o, ipaInput: false, englishSpeech: true });
           }

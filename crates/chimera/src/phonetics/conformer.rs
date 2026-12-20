@@ -3512,3 +3512,62 @@ pub fn apply_external_override(plan: &mut Plan, ov: &ExternalProsodyOverride) {
         apply_statement_end_breath_taper(plan, end_br, ov.has_q);
     }
 }
+
+fn strip_ipa_base(ipa: &str) -> String {
+    ipa.chars()
+        .filter(|&c| !matches!(c, 'ˈ' | 'ˌ' | 'ː' | '\u{0300}'..='\u{036F}'))
+        .collect()
+}
+
+fn is_stop_or_affricate_ipa(ipa: &str) -> bool {
+    matches!(
+        strip_ipa_base(ipa).as_str(),
+        "p" | "b" | "t" | "d" | "k" | "g" | "ɡ" | "tʃ" | "dʒ" | "ɾ" | "ʔ"
+    )
+}
+
+fn is_obstruent_or_h_ipa(ipa: &str) -> bool {
+    matches!(
+        strip_ipa_base(ipa).as_str(),
+        "p" | "b" | "t" | "d" | "k" | "g" | "ɡ" | "tʃ" | "dʒ" | "ɾ" | "ʔ"
+            | "f" | "v" | "θ" | "ð" | "s" | "z" | "ʃ" | "ʒ" | "h"
+    )
+}
+
+fn phrase_word_count(p: &Phrase) -> usize {
+    if !p.words.is_empty() {
+        p.words.len()
+    } else {
+        p.segments.iter().filter(|s| s.word_end == Some(true)).count().max(1)
+    }
+}
+
+/// Refine syntactic English phrases for connected neural prosody (`CHCF0002` + `ProsodyBrainV5`).
+///
+/// Merges short-clause (`<= 10` total words) `Intonation::Flat` internal cuts into a single
+/// fluid phrase whenever the cut does NOT separate a final stop/affricate from an initial
+/// obstruent or `/h/`. Keeping `stop/affricate + obstruent/h` flat cuts preserves the 40 ms
+/// articulatory onset lead that prevents cross-word devoicing (`/dʒ | t/`, `/d | h/`, `/p | k/`),
+/// while removing unnatural mid-clause pauses (`"canoe | slid"`, `"window | paints"`) and keeping
+/// heavy-subject `Continuation` breaks (`"The water in this well | is..."`) untouched.
+pub fn refine_english_phrases_for_neural(phrases: &[Phrase]) -> Vec<Phrase> {
+    let mut out: Vec<Phrase> = Vec::with_capacity(phrases.len());
+    for p in phrases {
+        if let Some(prev) = out.last_mut() {
+            if matches!(prev.intonation, Intonation::Flat) {
+                let tot_words = phrase_word_count(prev) + phrase_word_count(p);
+                let l_ipa = prev.segments.last().map(|s| s.ipa.as_str()).unwrap_or("");
+                let r_ipa = p.segments.first().map(|s| s.ipa.as_str()).unwrap_or("");
+                if tot_words <= 10 && !(is_stop_or_affricate_ipa(l_ipa) && is_obstruent_or_h_ipa(r_ipa)) {
+                    prev.segments.extend(p.segments.iter().cloned());
+                    prev.words.extend(p.words.iter().cloned());
+                    prev.intonation = p.intonation;
+                    prev.pause = p.pause;
+                    continue;
+                }
+            }
+        }
+        out.push(p.clone());
+    }
+    out
+}

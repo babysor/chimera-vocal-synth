@@ -6805,3 +6805,23 @@ render. Next, check FC diction around weak syllables by ear.
   - Official UTMOST 16-clip `qMOS` regressed sharply to `ALL16 = 3.543` (`p_fc = 2.865`), well below shipped `CHCV0008` (`3.878` Phase 3 / `3.922` Phase 4 `s35_v3mg50_pdt16`).
   - **Root cause**: Letting stochastic flow matching overwrite the low/mid harmonic bins (`0..72`, `< 4.8 kHz`) degraded pitch/formant sharpness and high-F0 soprano stability (`p_fc`) compared to keeping deterministic `S1` + causal post-RFM `dt_sharp` on `0..72` and restricting stochastic `RFM` strictly to `72..100`.
 - **Disposition**: Never merged into Rust/WASM/WebGPU; all H100 (`~672 MB`) and local `/dev/shm` checkpoints, scripts, logs, and eval tarballs deleted on 2026-12-19. Keep `CHCV0008` as the active production architecture.
+
+## 2026-12-20 — Official UTMOST `qMOS` Diagnosis & Syntactic-Safe Neural Phrasing (`ALL16 = 4.020`, `ALL80 = 4.101`)
+
+- **Forensic Ceiling & Oracle Factorization (10 paired sentences, Kokoro-24k -> Vocos-24k = `4.495` vs CHIMERA = `4.049`)**:
+  - `Vocos-24k` oracle cost is only `-0.058` (`4.554 -> 4.495`); `3.2–12 kHz` (`bins 60..100`) is already solved (`swap_hi = 4.033`, `-0.016`).
+  - Remaining gap decomposes cleanly into two halves: `0–3.2 kHz` joint formant/resonance/coarticulation (`swap_all_lo = 4.238`, `+0.189`; `FC15 +0.696`, `FE25 +0.674`; swapping Kokoro F0 contour alone onto CHIMERA's physical glottis scored `4.053` vs `4.088`, `-0.035`) and phrasing/rhythm/duration (`kok_warp_full 4.250 -> kok_orig 4.495`, `~+0.200` net of silence padding).
+- **Shipped Fix (`refine_english_phrases_for_neural` in `crates/chimera/src/phonetics/conformer.rs`, wired into `chimera-cli`, `chimera-wasm`, and `src/ui/speech.ts`)**:
+  - Starts from syntactic `EnglishG2P::to_phrases()` and merges short-clause (`<= 10` words) `Intonation::Flat` internal cuts **except** at `stop/affricate + obstruent/h` boundaries (preserving the 40 ms onset lead that guards `/dʒ | t/`, `/d | h/`, `/p | k/` against cross-word devoicing while eliminating mid-clause `VOWEL_JUNCTURE_PAUSE` holes like `"canoe | slid"` and `"window | paints"`, and keeping heavy-subject `Continuation` breaks like `FI51_08 = 4.560` intact).
+  - Unifies browser GUI and CLI `--conformer` on the same pipeline with zero weight/latency/size change and 100% preservation of `CHCV0008` + `EMOF0001-Gold` and non-conformer `to_phrases()` goldens.
+- **Verified (pure-Rust 48 kHz Official UTMOST `qMOS` + `faster-whisper small.en` WER)**:
+  - **16-clip Official UTMOST `qMOS`**: **`ALL16 = 4.020`** (vs CLI `3.929` **`+0.091`**, vs prior GUI `rephrase_english_raw` `3.990` **`+0.030`**) — `Fem8 4.158` (`+0.019` / `+0.054`), `MNat 4.047` (`+0.165` / `+0.023`), `Pre6 3.827` (`+0.161`), `MinPre 3.496` (`+0.023`).
+  - **80-clip `tools/asr/sentences.tsv` Official UTMOST `qMOS`**: **`ALL80 = 4.101`** (vs CLI `4.067` **`+0.034`**) — `Fem40 4.204 (+0.011)`, `Mal40 3.999 (+0.057)`, `Train 4.039 (+0.045)`, `Held 4.164 (+0.023)`.
+  - **80-clip Whisper `small.en` WER**: **`1.16%` (`7/602`, `0.83%` lexical excl. `fifty/50`)** — cutting prior browser GUI `rephrase_english_raw` WER more than in half (`2.49%`, `15/602 -> 7/602`).
+- **Ruled out (strict `0.00` UTMOST/UTMOS training loss)**:
+  - Full-frame DTW-paired `S1-P5` (`03_s1p5_s2400`: `UTMOS 4.158` but `ALL16 qMOS 3.587`, ASR smeared stops `planks -> plains`, `white -> wide`).
+  - `E2E-V5` (`2D MelPatchD_0_4k` + steady-state vowel-core DTW: `s800_full 3.702`, `s50 3.872`).
+  - `e2e_v4_s2000_full` (H100 joint `S1+RFM` anchored at `0.85+0.85`: `ALL80 4.066` vs shipped `4.067`).
+  - Conditioning frozen `RFM` on sharpened `m_s1_sh` (`v8_mode=3`: `+0.007` on 16-clip but `-0.018` on 80-clip `4.112 -> 4.094`).
+  - `fullF0Gain=1.15` + `nosr62` (`4.012` on 16-clip, but hurt 80-clip `Held` `4.154 -> 4.136` and WER `0.83% -> 1.16%`).
+  - Neutral YIN on raw `x24` (`ALL16 3.871`, `Fem8 3.903`) and rolling back `seal_rate/lip_open_rate/ptk_burst` against frozen `CHCV0008` (`3.928`).

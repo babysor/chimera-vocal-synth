@@ -764,7 +764,12 @@ pub fn texts(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                     let ph_slice = match custom_phrases.as_ref() {
                         Some(ps) => ps.as_slice(),
                         None => {
-                            parsed_phrases = g.to_phrases(text);
+                            let raw_p = g.to_phrases(text);
+                            parsed_phrases = if conformer.is_some() && job_english_speech {
+                                chimera::phonetics::conformer::refine_english_phrases_for_neural(&raw_p)
+                            } else {
+                                raw_p
+                            };
                             parsed_phrases.as_slice()
                         }
                     };
@@ -863,10 +868,18 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
     let over = style_env()?;
     let f0_scale = over.get("f0Scale").and_then(|x| x.as_f64()).unwrap_or(1.0);
     let f0 = base_f0 * f0_scale;
+    let english_speech = item.get("english_speech").and_then(|v| v.as_bool()).unwrap_or(true);
     let phrases: Vec<Phrase> = item
         .get("phrases")
         .and_then(|v| serde_json::from_value::<Vec<Phrase>>(v.clone()).ok())
-        .unwrap_or_else(|| g.to_phrases(text));
+        .unwrap_or_else(|| {
+            let p = g.to_phrases(text);
+            if conformer.is_some() && english_speech {
+                chimera::phonetics::conformer::refine_english_phrases_for_neural(&p)
+            } else {
+                p
+            }
+        });
     let mut inputs: Vec<PhraseInput> = phrases
         .iter()
         .map(|p| PhraseInput {
@@ -892,7 +905,6 @@ fn build_cached_plan(g: &EnglishG2P, item: &serde_json::Value, conformer: Option
     }
     let rate_opt = align.rate.or(Some(READING_RATE));
     let t0 = align.t0.unwrap_or(0.05);
-    let english_speech = item.get("english_speech").and_then(|v| v.as_bool()).unwrap_or(true);
     let mut plan = plan_phrases(
         &inputs,
         &speech_style(PlanOptions {
@@ -1189,6 +1201,8 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 let save_meta = req.get("save_meta_json").and_then(|v| v.as_bool()).unwrap_or(false);
                 let save_phones = req.get("save_phones").and_then(|v| v.as_bool()).unwrap_or(false);
                 let disable_cavity = req.get("disable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
+                let enable_cavity = req.get("enable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
+                let no_cavity_spans = req.get("no_cavity_spans").and_then(|v| v.as_bool()).unwrap_or(false);
                 let use_float = req.get("float").and_then(|v| v.as_bool()).unwrap_or(ctx.float);
                 let n = jobs.len();
                 let threads = jobs_n
@@ -1267,7 +1281,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     errors.lock().unwrap().push(format!("{stem}: {e}"));
                                     continue;
                                 }
-                                let use_cavity = cached.english_speech && spoken_voice && !disable_cavity;
+                                let use_cavity = (cached.english_speech || enable_cavity) && spoken_voice && !disable_cavity;
                                 if use_cavity {
                                     voice.set_cavity_weights(conformer.as_ref().and_then(|c| c.cavity()));
                                 }
@@ -1411,7 +1425,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     None
                                 };
                                 let plan_ref = dyn_plan.as_ref().unwrap_or(&cached.plan);
-                                let cavity_spans = if use_cavity || save_meta {
+                                let cavity_spans = if (use_cavity && !no_cavity_spans) || save_meta {
                                     build_cavity_text_spans(&cached.phrases, plan_ref)
                                 } else {
                                     Vec::new()

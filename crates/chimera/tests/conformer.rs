@@ -997,3 +997,42 @@ fn emotion_prosody_config_covers_all_four_emotions_and_scales_continuously() {
     let sad = EmotionProsodyConfig::for_emotion(Emotion::Sad).expect("Sad must have prosody config");
     assert!(sad.f0_excursion_scale < 0.80 && sad.tail_dur_mul > 1.10);
 }
+
+#[test]
+fn refine_english_phrases_merges_smooth_flat_cuts_and_guards_obstruent_clusters() {
+    use chimera::phonetics::conformer::refine_english_phrases_for_neural;
+    use chimera::phonetics::Intonation;
+
+    let (_, g2p) = load_model_and_g2p();
+
+    // Short-clause vowel/sonorant flat cuts merge into a single fluid phrase (no 200 ms canoe|slid hole)
+    for smooth in [
+        "The birch canoe slid on the smooth planks.",
+        "A fast window paints the sweet stone.",
+        "Her round table sings the dark rope.",
+    ] {
+        let raw = g2p.to_phrases(smooth);
+        let refined = refine_english_phrases_for_neural(&raw);
+        assert_eq!(refined.len(), 1, "expected smooth short clause to merge: {smooth:?} -> {refined:?}");
+        assert_eq!(refined[0].intonation, Intonation::Statement);
+    }
+
+    // Stop/affricate + obstruent/h flat boundaries keep their 40 ms onset lead (prevents badge->batch, road->rote, sheep|catches)
+    for guarded in [
+        "One short badge teaches the fast cushion.",
+        "The thin road hears a loud milk.",
+        "Her brown sheep catches the shiny cage.",
+    ] {
+        let raw = g2p.to_phrases(guarded);
+        let refined = refine_english_phrases_for_neural(&raw);
+        assert_eq!(refined.len(), raw.len(), "expected stop+obstruent/h flat cut to stay guarded: {guarded:?}");
+        assert!(refined.len() >= 2 && refined[0].intonation == Intonation::Flat);
+    }
+
+    // Heavy-subject Continuation breaks (>10 words / explicit Continuation) remain untouched
+    let heavy = "The water in this well is a source of good health.";
+    let raw_h = g2p.to_phrases(heavy);
+    let ref_h = refine_english_phrases_for_neural(&raw_h);
+    assert_eq!(ref_h.len(), raw_h.len(), "heavy-subject Continuation break must remain intact");
+    assert_eq!(ref_h[0].intonation, Intonation::Continuation);
+}
