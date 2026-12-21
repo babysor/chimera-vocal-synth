@@ -1128,6 +1128,10 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 if s.glide_from && base_of(s.ipa) == "ʊ" {
                     continue;
                 }
+                // Preserve full lip rounding on inherently rounded / rhotic nuclei (/ɝ o u ɔ ʊ/).
+                if matches!(base_of(s.ipa), "ɝ" | "o" | "u" | "ɔ" | "ʊ") {
+                    continue;
+                }
                 let Some(v) = s.vowel.as_mut() else { continue };
                 if let Some(lp) = v.get(ArticKey::LipProt) {
                     v.set(ArticKey::LipProt, clamp(lp * 0.82, -0.1, 1.5));
@@ -1235,6 +1239,7 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         //    or onset /ɹ/.
         if o.english_speech {
             const DH_CURL_DOM: &[ArticKey] = &[ArticKey::TtX, ArticKey::TtY, ArticKey::TtCurl];
+            const L_DARK_CURL_DOM: &[ArticKey] = &[ArticKey::TtX, ArticKey::TtY, ArticKey::TtCurl, ArticKey::Lateral, ArticKey::TbX, ArticKey::TbY];
             const W_SPOKEN_DOM: &[ArticKey] = &[ArticKey::LipAp, ArticKey::LipProt, ArticKey::LipWidth, ArticKey::TbX, ArticKey::TbY, ArticKey::TtCurl];
             const PRE_R_EH_HEIGHT_BLEND: f64 = 0.65;
             const PRE_R_IH_HEIGHT_BLEND: f64 = 0.65;
@@ -1359,6 +1364,26 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                         d.targets.set(ArticKey::TbY, 6.4);
                         d.targets.set(ArticKey::Root, -0.35);
                         d.targets.set(ArticKey::LipProt, 0.3);
+                    }
+                }
+                // Connected English dark /ɫ/ after rhotic /ɝ ɚ ɹ/ ("curls", "world", "girl"):
+                // uncurl the blade so the preceding rhotic curl doesn't leak into the lateral.
+                // Connected English /ɝ/ F3 grounding: the calibrated female table sits at F3=2183 Hz
+                // (vs target 1929 Hz); lowering larynx by -0.20 pulls F3 down naturally without hurting
+                // tongue height or typed IPA.
+                if !o.ipa_input && segs[i].ipa.starts_with('ɝ') {
+                    if let Some(v) = segs[i].vowel.as_mut() {
+                        if let Some(l) = v.get(ArticKey::Larynx) { v.set(ArticKey::Larynx, clamp(l - 0.20, -1.4, 1.4)); }
+                    }
+                }
+                if !o.ipa_input
+                    && !segs[i].word_end
+                    && (segs[i].ipa.starts_with('ɝ') || segs[i].ipa.starts_with('ɚ') || segs[i].ipa == "ɹ")
+                    && segs[i + 1].ipa == "ɫ"
+                {
+                    if let Some(d) = segs[i + 1].def.as_mut() {
+                        d.targets.set(ArticKey::TtCurl, 0.0);
+                        d.dominant = L_DARK_CURL_DOM;
                     }
                 }
                 let same_word_coda_r = segs[i].vowel.is_some()

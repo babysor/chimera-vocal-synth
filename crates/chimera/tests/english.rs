@@ -4293,3 +4293,82 @@ fn female_flat_juncture_trims_mid_clause_silence_holes() {
     assert!(m_view >= 0.050, "male 'view | stunned' must stay legacy, got {:.1} ms", m_view * 1000.0);
     assert!(m_poodles >= 0.035, "male 'poodles | have' must stay legacy, got {:.1} ms", m_poodles * 1000.0);
 }
+
+#[test]
+fn connected_english_uncurls_post_rhotic_dark_l_grounds_er_and_preserves_female_rounding() {
+    use chimera::anatomy::human::{ArticKey, BodyMix};
+    use chimera::control::score::ControlKey;
+    use chimera::phonetics::ipa::tokenize_ipa;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases, plan_utterance, vowel_artic};
+
+    let g = g2p();
+    let opts_f = PlanOptions { body: "female".into(), t0: 0.08, english_speech: true, rate: Some(1.0), ..Default::default() };
+    let inputs: Vec<PhraseInput> = g
+        .to_phrases("Pure bred poodles have curls.")
+        .into_iter()
+        .map(|p| PhraseInput { segments: p.segments, intonation: Some(p.intonation), pause: Some(p.pause) })
+        .collect();
+    let plan = plan_phrases(&inputs, &opts_f);
+
+    // 1. Dark /ɫ/ after /ɝ/ ("curls") explicitly sets TtCurl = 0.0 so rhotic curl does not leak.
+    let curls_l = plan
+        .segments
+        .windows(2)
+        .find(|w| w[0].ipa.starts_with('ɝ') && w[1].ipa == "ɫ")
+        .map(|w| &w[1])
+        .expect("curls ɝ+ɫ");
+    let has_uncurl = plan.gestures.iter().any(|g| {
+        g.label.as_ref().map(|l| l.as_str()) == Some("ɫ")
+            && (g.t1 - curls_l.t1).abs() < 0.03
+            && g.targets.get(ControlKey::Artic(ArticKey::TtCurl)).is_some_and(|v| v.abs() < 1e-6)
+    });
+    assert!(has_uncurl, "expected dark /ɫ/ after /ɝ/ in 'curls' to emit TtCurl=0.0");
+
+    // 2. Connected English /ɝ/ lowers Larynx by -0.20 vs calibrated base to ground F3.
+    let er_base = vowel_artic("ɝ", BodyMix::from("female")).unwrap().get(ArticKey::Larynx).unwrap();
+    let er_gest = plan
+        .gestures
+        .iter()
+        .find(|g| g.label.as_ref().is_some_and(|l| l.as_str().starts_with('ɝ')))
+        .expect("curls ɝ gesture");
+    let er_lx = er_gest.targets.get(ControlKey::Artic(ArticKey::Larynx)).unwrap();
+    assert!(
+        (er_lx - (er_base - 0.20)).abs() < 0.05,
+        "expected connected /ɝ/ Larynx ~ {:.2}, got {:.2}",
+        er_base - 0.20,
+        er_lx
+    );
+
+    // 3. Connected female reading preserves full LipProt on rounded nuclei (/u/, /ɝ/) rather than 0.82x.
+    let u_gest = plan
+        .gestures
+        .iter()
+        .find(|g| g.label.as_ref().is_some_and(|l| l.as_str().starts_with('u')))
+        .expect("poodles u gesture");
+    let u_base = vowel_artic(u_gest.label_str(), BodyMix::from("female")).unwrap().get(ArticKey::LipProt).unwrap();
+    let u_lp = u_gest.targets.get(ControlKey::Artic(ArticKey::LipProt)).unwrap();
+    assert!(
+        u_lp >= u_base - 1e-6,
+        "expected female rounded {} LipProt unrelaxed (>= {:.2}), got {:.2}",
+        u_gest.label_str(),
+        u_base,
+        u_lp
+    );
+    let er_lp_base = vowel_artic("ɝ", BodyMix::from("female")).unwrap().get(ArticKey::LipProt).unwrap();
+    let er_lp = er_gest.targets.get(ControlKey::Artic(ArticKey::LipProt)).unwrap();
+    assert!(
+        (er_lp - er_lp_base).abs() < 0.02,
+        "expected female rhotic /ɝ/ LipProt preserved (~ {:.2}), got {:.2}",
+        er_lp_base,
+        er_lp
+    );
+
+    // 4. Typed IPA stays untouched (legacy /ɝ/ larynx, no post-rhotic /ɫ/ uncurl).
+    let ipa_plan = plan_utterance(
+        &tokenize_ipa("kˈɝɫz"),
+        &PlanOptions { body: "female".into(), t0: 0.08, english_speech: true, ipa_input: true, ..Default::default() },
+    );
+    let ipa_er = ipa_plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("ɝ")).unwrap();
+    let ipa_lx = ipa_er.targets.get(ControlKey::Artic(ArticKey::Larynx)).unwrap();
+    assert!((ipa_lx - er_base).abs() < 0.02, "typed IPA /ɝ/ Larynx must stay untouched");
+}

@@ -1173,16 +1173,16 @@ impl HumanVoice {
     pub fn set_cavity_weights(&mut self, weights: Option<Arc<CavityWeights>>) {
         self.sync_cavity_voice_cond();
         self.propagation.set_cavity(weights);
-        if self.spoken && !self.male_presence {
-            self.sync_spoken_female_glottis();
+        if self.spoken {
+            self.sync_spoken_cavity_voice();
         }
     }
 
     /// Enable or bypass the loaded acoustic cavity without dropping its weights or GPU state.
     pub fn set_cavity_enabled(&mut self, on: bool) {
         self.propagation.set_cavity_enabled(on);
-        if self.spoken && !self.male_presence {
-            self.sync_spoken_female_glottis();
+        if self.spoken {
+            self.sync_spoken_cavity_voice();
         }
     }
 
@@ -1229,12 +1229,17 @@ impl HumanVoice {
         self.propagation.chcv8_gpu_stage3(sess, final_raw_head)
     }
 
-    /// Match spoken-female glottal/directivity defaults to the active cavity stage:
-    /// - When 48 kHz `CHCV0005` (causal Vocos) is active, use the matched `p9` glottis it was
-    ///   trained on (avoiding double glottal softening: restores HNR 9.2 -> 10.4 dB, shim 12.5%
-    ///   -> 11.2%, and +0.12 blind gain).
-    /// - Otherwise (`CHCV0004` / non-48 kHz fallback / no cavity), keep Plan A Velvet Glottis.
-    fn sync_spoken_female_glottis(&mut self) {
+    /// Match spoken glottal/propagation defaults to the active cavity stage:
+    /// - Female: use the matched `p9` glottis when 48 kHz `CHCV0005..CHCV0008` is active,
+    ///   otherwise keep Plan A Velvet Glottis (`CHCV0004` / non-48 kHz / raw FDTD).
+    /// - Male: relax the 950 Hz scoop (`-2.5 -> -1.0 dB`) when 48 kHz `CHCV0008` is active
+    ///   to lift 0.8-2 kHz mid-presence while preserving raw-FDTD nasal balance and chest warmth.
+    fn sync_spoken_cavity_voice(&mut self) {
+        if self.male_presence {
+            let mid_db = if self.propagation.has_active_noncausal_cavity() { -1.0 } else { -2.5 };
+            self.propagation.set_v2_filters(0.0, 950.0, mid_db, 0.17);
+            return;
+        }
         let v5 = self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity();
         if v5 {
             self.open_asp_low = 0.08;
@@ -1561,8 +1566,8 @@ impl HumanVoice {
             zip.tail_creak = 0.06;
         }
         self.set_zipper_config(zip);
-        if on && !self.male_presence && (self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity()) {
-            self.sync_spoken_female_glottis();
+        if on && (self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity()) {
+            self.sync_spoken_cavity_voice();
         }
         self.fold_open_phase_bias = if on { 0.035 } else { 0.0 };
         self.set_chink_scale(if on { 0.0 } else { 1.0 });
