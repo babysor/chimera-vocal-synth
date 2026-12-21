@@ -406,7 +406,7 @@ export class AudioEngine {
    * (keeping the AudioWorklet free for Play / Sing / Beatbox / Creature). Falls back to
    * `schedule()` when no Web Worker is available (e.g. plugin or headless unit tests).
    */
-  scheduleSpeech(plan: { gestures: import("../wasm/types.ts").Gesture[]; segments: import("../wasm/types.ts").PlannedSegment[]; end: number; srcSpans?: number[][]; cavitySpans?: number[][] }, replace = true): number {
+  scheduleSpeech(plan: { gestures: import("../wasm/types.ts").Gesture[]; segments: import("../wasm/types.ts").PlannedSegment[]; end: number; srcSpans?: number[][]; cavitySpans?: number[][]; chcv8ApplyUrl?: string }, replace = true): number {
     if (inPlugin || !this.speakClient || !this.node) {
       return this.schedule(plan, replace);
     }
@@ -446,6 +446,7 @@ export class AudioEngine {
       end: plan.end,
       srcSpans: plan.srcSpans,
       cavitySpans: plan.cavitySpans,
+      chcv8ApplyUrl: plan.chcv8ApplyUrl,
     });
     return id;
   }

@@ -63,6 +63,8 @@ export interface SpeakRequestPayload {
   lead?: number;
   tail?: number;
   renderMode?: SpeakRenderMode;
+  /** Optional `/api/voice-clone/apply-chcv8?voiceId=...` URL for custom CHCV8 cloned voices (undefined for all built-in voices). */
+  chcv8ApplyUrl?: string;
 }
 
 export type ToSpeakWorker =

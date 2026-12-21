@@ -84,6 +84,7 @@ interface ActiveJob {
   phraseCursor: number;
   phraseProcessed: boolean;
   phraseProcessing: boolean;
+  chcv8ApplyUrl?: string;
   body: BodyMix;
   cavityLang: number;
   cavityEmotion: number;
@@ -119,6 +120,81 @@ let tickQueued = false;
 // Optional WebGPU accelerator for `CHCV0008` (S1 + RFM + Vocos-24k). Transparently falls back to
 // WASM SIMD128 if WebGPU is unavailable, software-only, lost, or errors during execution.
 let gpuEngine: Chcv8WebGpuEngine | null = null;
+let chcv8FetchAbort: AbortController | null = null;
+
+function abortChcv8Fetch(): void {
+  if (chcv8FetchAbort) {
+    chcv8FetchAbort.abort();
+    chcv8FetchAbort = null;
+  }
+}
+
+/** Encode mono 48 kHz Float32Array PCM to a standard 44-byte PCM_16 WAV for `/api/voice-clone/apply-chcv8`. */
+function encodeWavPcm16(pcm: Float32Array, sampleRate: number): Uint8Array {
+  const n = pcm.length;
+  const dataBytes = n * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const v = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  v.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); // PCM
+  v.setUint16(22, 1, true); // mono
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, "data");
+  v.setUint32(40, dataBytes, true);
+  let off = 44;
+  for (let i = 0; i < n; i++) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    v.setInt16(off, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+    off += 2;
+  }
+  return new Uint8Array(buf);
+}
+
+/** Decode mono PCM_16 or IEEE_FLOAT WAV bytes into Float32Array. */
+function decodeWavPcm(buf: ArrayBuffer): Float32Array | null {
+  if (buf.byteLength < 44) return null;
+  const v = new DataView(buf);
+  if (v.getUint32(0, false) !== 0x52494646 || v.getUint32(8, false) !== 0x57415645) return null;
+  let pos = 12;
+  let fmt = 1;
+  let bits = 16;
+  while (pos + 8 <= buf.byteLength) {
+    const id = v.getUint32(pos, false);
+    const sz = v.getUint32(pos + 4, true);
+    pos += 8;
+    if (id === 0x666d7420 && sz >= 16 && pos + 16 <= buf.byteLength) {
+      fmt = v.getUint16(pos, true);
+      bits = v.getUint16(pos + 14, true);
+    } else if (id === 0x64617461) {
+      const end = Math.min(buf.byteLength, pos + sz);
+      if (fmt === 1 && bits === 16) {
+        const n = Math.floor((end - pos) / 2);
+        const out = new Float32Array(n);
+        for (let i = 0; i < n; i++) out[i] = v.getInt16(pos + i * 2, true) / 32768;
+        return out;
+      }
+      if (fmt === 3 && bits === 32) {
+        const n = Math.floor((end - pos) / 4);
+        const out = new Float32Array(n);
+        for (let i = 0; i < n; i++) out[i] = v.getFloat32(pos + i * 4, true);
+        return out;
+      }
+      return null;
+    }
+    pos += sz + (sz & 1);
+  }
+  return null;
+}
 let gpuInitPromise: Promise<void> | null = null;
 let gpuInitSeq = 0;
 let gpuInFlight: Promise<void> = Promise.resolve();
@@ -403,7 +479,32 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
           job.renderCpuMs += performance.now() - tc0;
           if (applied) {
             // Re-acquire view because WASM memory may have grown inside inference.
-            job.phraseChunks = splitIntoChunks(new Float32Array(mem(), p, totalLen));
+            let phrasePcm: Float32Array = new Float32Array(mem(), p, totalLen).slice();
+            if (job.chcv8ApplyUrl) {
+              abortChcv8Fetch();
+              const ac = new AbortController();
+              chcv8FetchAbort = ac;
+              try {
+                const wavBody = encodeWavPcm16(phrasePcm, workerRate);
+                const resp = await fetch(job.chcv8ApplyUrl, {
+                  method: "POST",
+                  headers: { "Content-Type": "audio/wav" },
+                  body: wavBody.buffer as ArrayBuffer,
+                  signal: ac.signal,
+                });
+                if (chcv8FetchAbort === ac) chcv8FetchAbort = null;
+                if (isStale()) return;
+                if (resp.ok) {
+                  const decoded = decodeWavPcm(await resp.arrayBuffer());
+                  if (decoded && decoded.length > 0) phrasePcm = decoded;
+                }
+              } catch {
+                if (chcv8FetchAbort === ac) chcv8FetchAbort = null;
+                if (isStale()) return;
+                // Graceful fallback to the WebGPU CHCV0008 carrier if :8767 is offline.
+              }
+            }
+            job.phraseChunks = splitIntoChunks(phrasePcm);
           }
         } finally {
           if (x) x.chimera_free(p, bytes);
@@ -602,6 +703,7 @@ function startSpeak(req: SpeakRequestPayload): void {
 
   const t0 = performance.now();
   // Cancel any prior job immediately.
+  abortChcv8Fetch();
   active = null;
 
   applyState(req.state);
@@ -640,7 +742,7 @@ function startSpeak(req: SpeakRequestPayload): void {
 
   const latencySamples = cavityLatency();
   const mode: "stream" | "phrase" =
-    req.renderMode === "phrase" || (req.renderMode !== "stream" && hasNoncausalCavity())
+    req.chcv8ApplyUrl || req.renderMode === "phrase" || (req.renderMode !== "stream" && hasNoncausalCavity())
       ? "phrase"
       : "stream";
   const totalSamples = Math.max(1, Math.round(workerRate * (planOffset + req.end + tail)));
@@ -665,6 +767,7 @@ function startSpeak(req: SpeakRequestPayload): void {
     phraseCursor: 0,
     phraseProcessed: false,
     phraseProcessing: false,
+    chcv8ApplyUrl: req.chcv8ApplyUrl,
     cavityLang: (req.state.cavityLang ?? 0) | 0,
     cavityEmotion: req.state.cavityEmotion | 0,
     cavityEmotionIntensity:
@@ -983,7 +1086,10 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         break;
       case "stop":
         minStreamId = Math.max(minStreamId, m.streamId);
-        if (active && active.streamId < minStreamId) active = null;
+        if (active && active.streamId < minStreamId) {
+          abortChcv8Fetch();
+          active = null;
+        }
         break;
     }
   } catch (err) {

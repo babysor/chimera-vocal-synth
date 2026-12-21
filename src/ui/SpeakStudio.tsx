@@ -12,14 +12,28 @@ import { presetOf, PRESETS, speakingF0 } from "./body.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 import {
   CLONED_VOICE_PRESETS,
+  DEFAULT_ENGLISH_PRESET_ID,
+  JAPANESE_VOICE_PRESETS,
   MANDARIN_VOICE_PRESETS,
+  addCustomVoicePreset,
+  cloneVoiceFromClips,
   defaultEnglishPresetId,
+  defaultJapanesePresetId,
   defaultMandarinPresetId,
+  deleteChcv8Voice,
+  formatCloneDiagnostics,
+  getCustomVoicePresets,
   isEnglishClonePreset,
+  isJapaneseVoicePreset,
   isMandarinVoicePreset,
   morphedPresetF0,
+  pollChcv8CloneStatus,
   presetBodyMix,
+  removeCustomVoicePreset,
+  subscribeCustomVoices,
+  updateCustomVoicePreset,
   voicePresetById,
+  type VoicePresetItem,
 } from "./voicePresets.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { AnatomyView } from "./components/AnatomyView.tsx";
@@ -220,6 +234,15 @@ export function SpeakStudio() {
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({ speaking: false, rms: 0, f0: 0, voicing: 0, clock: 0, load: 0, sampleRate: 48000, error: null as string | null });
   const speakSeqRef = useRef(0);
+  const [customPresets, setCustomPresets] = useState<readonly VoicePresetItem[]>(() => getCustomVoicePresets());
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneFiles, setCloneFiles] = useState<File[]>([]);
+  const [cloneName, setCloneName] = useState("");
+  const [cloneMode, setCloneMode] = useState<"fast" | "refine">("fast");
+  const [cloneBusy, setCloneBusy] = useState(false);
+  const [cloneStatus, setCloneStatus] = useState<string | null>(null);
+  const [cloneError, setCloneError] = useState<string | null>(null);
+  const cloneInputRef = useRef<HTMLInputElement>(null);
   const [trans, setTrans] = useState(currentPlan()?.transcription ?? "");
   const [tags, setTags] = useState<string[]>([]);
   // Default to `code` so the live vocal physics spec sits right beside the 3D wet CT anatomy!
@@ -227,11 +250,13 @@ export function SpeakStudio() {
   const [padVowel, setPadVowel] = useState("ɑ");
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => subscribeCustomVoices(() => setCustomPresets(getCustomVoicePresets())), []);
+
   useEffect(() => {
     preloadEnglishDict();
     edit({ text: EXAMPLES.en[0], ipa: false, lang: "en", rate: READING_RATE });
     if (voicePresetId === "default" || !voicePresetById(voicePresetId)) {
-      pickVoicePreset(defaultEnglishPresetId(body));
+      pickVoicePreset(DEFAULT_ENGLISH_PRESET_ID);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -303,10 +328,81 @@ export function SpeakStudio() {
 
   const activePresetItem = useMemo(
     () => (voicePresetId !== "default" ? voicePresetById(voicePresetId) : undefined),
-    [voicePresetId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [voicePresetId, customPresets],
   );
   const defaultF0Val = Math.round(activePresetItem ? morphedPresetF0(activePresetItem, body) : speakingF0(body));
   const baseAccent = activePresetItem ? activePresetItem.accent : DEFAULT_PLANNER_TUNING.accent;
+
+  // Poll background Dual-SV TTA refinement status for custom CHCV8 voices
+  useEffect(() => {
+    const chcvId = activePresetItem?.custom ? activePresetItem.chcvVoiceId : undefined;
+    if (!chcvId || !activePresetItem?.diag?.chcvRefining) return;
+    let alive = true;
+    const presetId = activePresetItem.id;
+    const tick = async () => {
+      try {
+        const res = await pollChcv8CloneStatus(chcvId);
+        if (!alive || !res.ok) return;
+        if (!res.refining) {
+          const cur = voicePresetById(presetId);
+          if (cur) {
+            updateCustomVoicePreset(presetId, {
+              diag: { ...(cur.diag ?? {}), ...(res.diag ?? {}), chcvRefining: false },
+            });
+          }
+          if (res.error) setCloneError(res.error);
+          else setCloneStatus(null);
+        }
+      } catch {
+        // keep polling quietly
+      }
+    };
+    const timer = setInterval(() => void tick(), 2500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [activePresetItem?.id, activePresetItem?.custom, activePresetItem?.chcvVoiceId, activePresetItem?.diag?.chcvRefining]);
+
+  const handleCloneSubmit = async () => {
+    if (!cloneFiles.length || cloneBusy) return;
+    setCloneBusy(true);
+    setCloneError(null);
+    setCloneStatus(null);
+    try {
+      const clips = cloneFiles.slice(0, 6).map((f) => ({ blob: f, filename: f.name }));
+      const res = await cloneVoiceFromClips(clips, {
+        mode: cloneMode,
+        sex: "auto",
+        name: cloneName.trim(),
+        asyncRefine: cloneMode === "refine",
+      });
+      const saved = addCustomVoicePreset(res.preset);
+      pickVoicePreset(saved.id);
+      if (lang !== "en" || ipa) edit({ lang: "en", ipa: false });
+      setCloneFiles([]);
+      setCloneName("");
+      if (cloneInputRef.current) cloneInputRef.current.value = "";
+      setCloneStatus(formatCloneDiagnostics(saved, { durationSec: res.durationSec, elapsedSec: res.elapsedSec }));
+    } catch (err) {
+      setCloneError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCloneBusy(false);
+    }
+  };
+
+  const handleDeleteClone = () => {
+    if (!activePresetItem?.custom) return;
+    const delId = activePresetItem.id;
+    const chcvId = activePresetItem.chcvVoiceId;
+    stopSpeaking();
+    removeCustomVoicePreset(delId);
+    if (chcvId) void deleteChcv8Voice(chcvId);
+    pickVoicePreset(DEFAULT_ENGLISH_PRESET_ID);
+    setCloneStatus(null);
+    setCloneError(null);
+  };
 
   const speak = async () => {
     const seq = ++speakSeqRef.current;
@@ -323,8 +419,10 @@ export function SpeakStudio() {
     }
   };
 
+  const isSpeaking = live.speaking;
+
   const toggleSpeak = () => {
-    if (busy || live.speaking) {
+    if (busy || isSpeaking) {
       speakSeqRef.current++;
       setBusy(false);
       stopSpeaking();
@@ -338,10 +436,14 @@ export function SpeakStudio() {
     if (l !== lang && EXAMPLES[lang].includes(text)) edit({ text: EXAMPLES[l][0], lang: l, ipa: false });
     else edit({ lang: l, ipa: false });
     if (l === "zh") {
-      if (voicePresetId === "default" || isEnglishClonePreset(voicePresetId)) {
+      if (voicePresetId === "default" || isEnglishClonePreset(voicePresetId) || isJapaneseVoicePreset(voicePresetId)) {
         pickVoicePreset(defaultMandarinPresetId(body));
       }
-    } else if (voicePresetId === "default" || isMandarinVoicePreset(voicePresetId)) {
+    } else if (l === "ja") {
+      if (voicePresetId === "default" || isEnglishClonePreset(voicePresetId) || isMandarinVoicePreset(voicePresetId)) {
+        pickVoicePreset(defaultJapanesePresetId(body));
+      }
+    } else if (voicePresetId === "default" || isMandarinVoicePreset(voicePresetId) || isJapaneseVoicePreset(voicePresetId)) {
       pickVoicePreset(defaultEnglishPresetId(body));
     }
   };
@@ -403,9 +505,9 @@ export function SpeakStudio() {
         {/* Right: LIVE status + Voice Clock + Volume + UI Language Switch */}
         <div className="st-right-bar">
           <div className="st-live-meta">
-            <span className={`st-live-row${live.speaking ? " on" : ""}`}>
+            <span className={`st-live-row${isSpeaking ? " on" : ""}`}>
               <span className="st-dot" />
-              {live.speaking ? t.live : started ? `${t.ready} · ${Math.round(live.load * 100)}%` : t.idle}
+              {isSpeaking ? t.live : started ? `${t.ready} · ${Math.round(live.load * 100)}%` : t.idle}
             </span>
             <span className="st-clock">
               {live.clock.toFixed(2)} s · {Math.round((started ? live.sampleRate : 48000) / 1000)} kHz{lightAudio ? " (light)" : ""}
@@ -438,6 +540,13 @@ export function SpeakStudio() {
               onClick={() => setUiLang("en")}
             >
               EN
+            </button>
+            <button
+              type="button"
+              className={`st-lang-btn${uiLang === "ja" ? " on" : ""}`}
+              onClick={() => setUiLang("ja")}
+            >
+              日
             </button>
           </div>
         </div>
@@ -544,20 +653,46 @@ export function SpeakStudio() {
               />
 
               <div className="st-speak-controls">
-                <button className={`st-speak-btn${live.speaking ? " playing" : ""}`} onClick={toggleSpeak}>
-                  {busy ? t.preparing : live.speaking ? t.stop : t.speak}
+                <button className={`st-speak-btn${isSpeaking ? " playing" : ""}`} onClick={toggleSpeak}>
+                  {busy ? t.preparing : isSpeaking ? t.stop : t.speak}
                 </button>
                 <select
                   className="st-select"
                   aria-label="Voice preset"
-                  value={voicePresetById(voicePresetId) ? voicePresetId : (lang === "zh" ? defaultMandarinPresetId(body) : defaultEnglishPresetId(body))}
+                  value={
+                    voicePresetById(voicePresetId)
+                      ? voicePresetId
+                      : lang === "zh"
+                        ? defaultMandarinPresetId(body)
+                        : lang === "ja"
+                          ? defaultJapanesePresetId(body)
+                          : DEFAULT_ENGLISH_PRESET_ID
+                  }
                   onChange={(e) => pickVoicePreset(e.target.value)}
                 >
+                  {customPresets.length > 0 && (
+                    <optgroup label={t.customClonesGroup}>
+                      {customPresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {lang === "zh" && (
                     <optgroup label={t.mandarinVoicesGroup}>
                       {MANDARIN_VOICE_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {uiLang === "zh" ? p.label : (p.labelEn ?? p.label)}
+                          {uiLang === "zh" ? p.label : uiLang === "ja" ? (p.labelJa ?? p.labelEn ?? p.label) : (p.labelEn ?? p.label)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {lang === "ja" && (
+                    <optgroup label={t.japaneseVoicesGroup}>
+                      {JAPANESE_VOICE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {uiLang === "zh" ? p.label : uiLang === "ja" ? (p.labelJa ?? p.labelEn ?? p.label) : (p.labelEn ?? p.label)}
                         </option>
                       ))}
                     </optgroup>
@@ -573,12 +708,29 @@ export function SpeakStudio() {
                     <optgroup label={t.mandarinVoicesGroup}>
                       {MANDARIN_VOICE_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {uiLang === "zh" ? p.label : (p.labelEn ?? p.label)}
+                          {uiLang === "zh" ? p.label : uiLang === "ja" ? (p.labelJa ?? p.labelEn ?? p.label) : (p.labelEn ?? p.label)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {lang !== "ja" && (
+                    <optgroup label={t.japaneseVoicesGroup}>
+                      {JAPANESE_VOICE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {uiLang === "zh" ? p.label : uiLang === "ja" ? (p.labelJa ?? p.labelEn ?? p.label) : (p.labelEn ?? p.label)}
                         </option>
                       ))}
                     </optgroup>
                   )}
                 </select>
+                <button
+                  type="button"
+                  className={`st-pill violet${cloneOpen ? " on" : ""}`}
+                  onClick={() => setCloneOpen((v) => !v)}
+                  title={t.cloneTitle}
+                >
+                  {t.cloneBtn}
+                </button>
                 {!ipa && lang === "en" && (
                   <select
                     className="st-select"
@@ -641,6 +793,79 @@ export function SpeakStudio() {
                   <span className="st-rate-val">{rate.toFixed(2)}×</span>
                 </label>
               </div>
+
+              {cloneOpen && (
+                <div className="st-clone-drawer" aria-label={t.cloneTitle}>
+                  <div className="st-clone-row">
+                    <input
+                      ref={cloneInputRef}
+                      type="file"
+                      accept="audio/*"
+                      multiple
+                      className="st-clone-file-hidden"
+                      onChange={(e) => {
+                        const list = e.target.files ? Array.from(e.target.files).slice(0, 6) : [];
+                        setCloneFiles(list);
+                        setCloneError(null);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="st-pill"
+                      onClick={() => cloneInputRef.current?.click()}
+                    >
+                      {cloneFiles.length > 0
+                        ? `${cloneFiles[0].name}${cloneFiles.length > 1 ? ` +${cloneFiles.length - 1}` : ""}`
+                        : t.cloneUploadLabel}
+                    </button>
+                    <input
+                      type="text"
+                      className="st-clone-input"
+                      value={cloneName}
+                      placeholder={t.cloneNamePlaceholder}
+                      onChange={(e) => setCloneName(e.target.value)}
+                      onKeyDown={(e) => e.stopPropagation()}
+                    />
+                  </div>
+                  <div className="st-clone-row">
+                    <select
+                      className="st-select"
+                      aria-label={t.cloneTitle}
+                      value={cloneMode}
+                      onChange={(e) => setCloneMode(e.target.value === "refine" ? "refine" : "fast")}
+                    >
+                      <option value="fast">{t.cloneModeFast}</option>
+                      <option value="refine">{t.cloneModeRefine}</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="st-pill violet on"
+                      disabled={cloneBusy || cloneFiles.length === 0}
+                      onClick={() => void handleCloneSubmit()}
+                    >
+                      {cloneBusy ? t.cloneBusy : t.cloneStart}
+                    </button>
+                    {activePresetItem?.custom && (
+                      <button type="button" className="st-pill" onClick={handleDeleteClone}>
+                        {t.cloneDelete}
+                      </button>
+                    )}
+                  </div>
+                  {activePresetItem?.custom && activePresetItem.diag?.chcvRefining && (
+                    <p className="st-clone-meta">{t.cloneRefiningHint}</p>
+                  )}
+                  {(cloneStatus || (activePresetItem?.custom && activePresetItem.diag)) && (
+                    <p className="st-clone-meta">
+                      {activePresetItem?.custom ? formatCloneDiagnostics(activePresetItem) : cloneStatus}
+                    </p>
+                  )}
+                  {cloneError && (
+                    <p className="st-audio-alert" role="alert">
+                      {cloneError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="st-trans-row">
                 <p className="st-trans" aria-live="polite" title={trans ? `/${trans}/` : ""}>

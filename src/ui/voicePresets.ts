@@ -103,7 +103,8 @@ export interface VoicePresetItem {
   id: string;
   label: string;
   labelEn?: string;
-  lang?: "en" | "zh";
+  labelJa?: string;
+  lang?: "en" | "zh" | "ja";
   body: BodyName;
   f0Hz: number;
   accent: number;
@@ -399,7 +400,7 @@ export const CLONED_VOICE_PRESETS: readonly VoicePresetItem[] = [
 ];
 
 /**
- * Curated Mandarin Chinese pure-physical voice presets (calibrated on Prosody-ZH v3.5).
+ * Curated Mandarin Chinese pure-physical voice presets (re-calibrated on Phase-4 physics + Prosody-ZH v3.5).
  * Automatically surfaced first and selected by default when the GUI language switches to `zh`.
  */
 export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
@@ -407,6 +408,7 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     id: "zh_qinghe",
     label: "清禾 · 温润女声 ~168 Hz",
     labelEn: "Qinghe · Warm Female ~168 Hz",
+    labelJa: "清禾 · 温かな女声 ~168 Hz",
     lang: "zh",
     body: "female",
     f0Hz: 168,
@@ -414,18 +416,22 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     profile: {
       base: { female: 1.0, child: 0.06 },
       f0Hz: 168.0,
-      oralScale: 0.938, pharynxScale: 0.9845, larynxOffset: -0.3656, epilarynx: 0.5842,
-      oqDelta: -0.1581, sheenScale: 0.0208, constrictionNoiseScale: 0.4993, brightness: 0.1753,
-      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
-      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.2388, returnFilletMs: 0.093,
-      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
-      thermalLossScale: 1.236, nasalCoupling: 1.0217,
+      oralScale: 0.9676, pharynxScale: 0.9692, larynxOffset: -0.3408, epilarynx: 0.6613,
+      oqDelta: -0.1852, sheenScale: 0.1, constrictionNoiseScale: 0.4604, brightness: 0.1468,
+      wallMassScale: 0.713, tracheaAreaScale: 1.2929, sibilantBandScale: 1.1854, oralMucosa: 0.8101,
+      pharynxWallR: 0.6452, lipRadiation: 1.5135, zipperWedgeMs: 0.2428, returnFilletMs: 0.0773,
+      skew2: 0.5764, openSkew: 1.4451, tailOq: -0.1846, oqDyn: 1.6677,
+      thermalLossScale: 1.0415, nasalCoupling: 1.0169,
+      openAspLow: 0.02, openAspiration: 0.0436, posteriorGap: 0.029, directivityDb: 0.3544,
+      chestTilt: -0.099, lipBaffle: 0.3654, subglottalCouple: 0.274, mucosaR: 0.8599,
+      pharynxAreaScale: 0.7756, oralAreaTaper: 0.1486,
     },
   },
   {
     id: "zh_suyin",
     label: "素音 · 知性御姐 ~154 Hz",
     labelEn: "Suyin · Calm Alto ~154 Hz",
+    labelJa: "素音 · 落ち着いたアルト ~154 Hz",
     lang: "zh",
     body: "female",
     f0Hz: 154,
@@ -433,18 +439,22 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     profile: {
       base: { female: 1.0, child: 0.0 },
       f0Hz: 154.0,
-      oralScale: 0.95, pharynxScale: 1.01, larynxOffset: -0.42, epilarynx: 0.58,
-      oqDelta: -0.13, sheenScale: 0.0208, constrictionNoiseScale: 0.4993, brightness: 0.17,
-      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
-      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.26, returnFilletMs: 0.10,
-      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
-      thermalLossScale: 1.236, nasalCoupling: 1.0217, tracheaRad: 0.20,
+      oralScale: 0.98, pharynxScale: 0.995, larynxOffset: -0.39, epilarynx: 0.65,
+      oqDelta: -0.155, sheenScale: 0.1, constrictionNoiseScale: 0.4604, brightness: 0.145,
+      wallMassScale: 0.713, tracheaAreaScale: 1.2929, sibilantBandScale: 1.1854, oralMucosa: 0.8101,
+      pharynxWallR: 0.6452, lipRadiation: 1.5135, zipperWedgeMs: 0.26, returnFilletMs: 0.088,
+      skew2: 0.5764, openSkew: 1.4451, tailOq: -0.1846, oqDyn: 1.6677,
+      thermalLossScale: 1.0415, nasalCoupling: 1.0169, tracheaRad: 0.20,
+      openAspLow: 0.02, openAspiration: 0.0436, posteriorGap: 0.029, directivityDb: 0.3544,
+      chestTilt: -0.099, lipBaffle: 0.3654, subglottalCouple: 0.274, mucosaR: 0.8599,
+      pharynxAreaScale: 0.7756, oralAreaTaper: 0.1486,
     },
   },
   {
     id: "zh_xinglan",
     label: "星岚 · 清亮少女 ~184 Hz",
     labelEn: "Xinglan · Bright Youth ~184 Hz",
+    labelJa: "星嵐 · 澄んだ少女声 ~184 Hz",
     lang: "zh",
     body: "female",
     f0Hz: 184,
@@ -452,18 +462,22 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     profile: {
       base: { female: 1.0, child: 0.12 },
       f0Hz: 184.0,
-      oralScale: 0.91, pharynxScale: 0.94, larynxOffset: -0.22, epilarynx: 0.60,
-      oqDelta: -0.15, sheenScale: 0.02, constrictionNoiseScale: 0.48, brightness: 0.20,
-      wallMassScale: 0.7431, tracheaAreaScale: 1.3891, sibilantBandScale: 1.2944, oralMucosa: 0.7759,
-      pharynxWallR: 0.7243, lipRadiation: 1.5725, zipperWedgeMs: 0.2388, returnFilletMs: 0.093,
-      skew2: 0.6573, openSkew: 1.4317, tailOq: -0.1629, oqDyn: 1.7599,
-      thermalLossScale: 1.05, nasalCoupling: 1.0217,
+      oralScale: 0.94, pharynxScale: 0.935, larynxOffset: -0.20, epilarynx: 0.67,
+      oqDelta: -0.175, sheenScale: 0.1, constrictionNoiseScale: 0.45, brightness: 0.175,
+      wallMassScale: 0.713, tracheaAreaScale: 1.2929, sibilantBandScale: 1.1854, oralMucosa: 0.8101,
+      pharynxWallR: 0.6452, lipRadiation: 1.5135, zipperWedgeMs: 0.2428, returnFilletMs: 0.0773,
+      skew2: 0.5764, openSkew: 1.4451, tailOq: -0.1846, oqDyn: 1.6677,
+      thermalLossScale: 0.98, nasalCoupling: 1.0169,
+      openAspLow: 0.02, openAspiration: 0.0436, posteriorGap: 0.029, directivityDb: 0.3544,
+      chestTilt: -0.099, lipBaffle: 0.3654, subglottalCouple: 0.274, mucosaR: 0.8599,
+      pharynxAreaScale: 0.7756, oralAreaTaper: 0.1486,
     },
   },
   {
     id: "zh_chenye",
     label: "沉野 · 醇厚播音 ~85 Hz",
     labelEn: "Chenye · Broadcast Baritone ~85 Hz",
+    labelJa: "沉野 · 深みバリトン ~85 Hz",
     lang: "zh",
     body: "male",
     f0Hz: 85,
@@ -471,18 +485,22 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     profile: {
       base: { female: 0.0, child: 0.0 },
       f0Hz: 85.0,
-      oralScale: 0.9494, pharynxScale: 0.9814, larynxOffset: 0.0387, epilarynx: 0.8228,
-      oqDelta: -0.0913, sheenScale: 0.5877, constrictionNoiseScale: 0.7145, brightness: 0.3124,
-      wallMassScale: 0.7928, tracheaAreaScale: 1.411, sibilantBandScale: 1.1543, oralMucosa: 0.599,
-      pharynxWallR: 0.7692, lipRadiation: 1.5202, zipperWedgeMs: 0.357, returnFilletMs: 0.1386,
-      skew2: 0.6262, openSkew: 1.4372, tailOq: -0.0256, oqDyn: 1.3401,
-      thermalLossScale: 0.7981, nasalCoupling: 0.8895,
+      oralScale: 1.001, pharynxScale: 1.0358, larynxOffset: -0.1494, epilarynx: 0.8227,
+      oqDelta: -0.1307, sheenScale: 0.5556, constrictionNoiseScale: 0.5648, brightness: 0.2515,
+      wallMassScale: 1.017, tracheaAreaScale: 1.3069, sibilantBandScale: 1.0814, oralMucosa: 0.4585,
+      pharynxWallR: 0.6968, lipRadiation: 1.4468, zipperWedgeMs: 0.3321, returnFilletMs: 0.123,
+      skew2: 0.6463, openSkew: 1.4549, tailOq: -0.0753, oqDyn: 1.4625,
+      thermalLossScale: 0.7718, nasalCoupling: 0.9284,
+      openAspLow: 0.1625, openAspiration: 0.1065, posteriorGap: 0.0248, directivityDb: 0.6839,
+      chestTilt: -0.2219, lipBaffle: 0.6791, subglottalCouple: 0.6348, mucosaR: 0.7161,
+      pharynxAreaScale: 0.7758, oralAreaTaper: 0.0351,
     },
   },
   {
     id: "zh_yunzhou",
     label: "云舟 · 朗润青年 ~108 Hz",
     labelEn: "Yunzhou · Clear Tenor ~108 Hz",
+    labelJa: "雲舟 · 爽やかテノール ~108 Hz",
     lang: "zh",
     body: "male",
     f0Hz: 108,
@@ -490,18 +508,124 @@ export const MANDARIN_VOICE_PRESETS: readonly VoicePresetItem[] = [
     profile: {
       base: { female: 0.06, child: 0.0 },
       f0Hz: 108.0,
-      oralScale: 0.92, pharynxScale: 0.94, larynxOffset: 0.14, epilarynx: 0.78,
-      oqDelta: -0.09, sheenScale: 0.38, constrictionNoiseScale: 0.62, brightness: 0.29,
-      wallMassScale: 0.7928, tracheaAreaScale: 1.411, sibilantBandScale: 1.1543, oralMucosa: 0.599,
-      pharynxWallR: 0.7692, lipRadiation: 1.5202, zipperWedgeMs: 0.29, returnFilletMs: 0.11,
-      skew2: 0.6262, openSkew: 1.4372, tailOq: -0.0256, oqDyn: 1.3401,
-      thermalLossScale: 0.7981, nasalCoupling: 0.8895,
+      oralScale: 0.955, pharynxScale: 0.975, larynxOffset: 0.04, epilarynx: 0.79,
+      oqDelta: -0.12, sheenScale: 0.45, constrictionNoiseScale: 0.54, brightness: 0.27,
+      wallMassScale: 1.017, tracheaAreaScale: 1.3069, sibilantBandScale: 1.0814, oralMucosa: 0.4585,
+      pharynxWallR: 0.6968, lipRadiation: 1.4468, zipperWedgeMs: 0.30, returnFilletMs: 0.112,
+      skew2: 0.6463, openSkew: 1.4549, tailOq: -0.0753, oqDyn: 1.4625,
+      thermalLossScale: 0.7718, nasalCoupling: 0.9284,
+      openAspLow: 0.1625, openAspiration: 0.1065, posteriorGap: 0.0248, directivityDb: 0.6839,
+      chestTilt: -0.2219, lipBaffle: 0.6791, subglottalCouple: 0.6348, mucosaR: 0.7161,
+      pharynxAreaScale: 0.7758, oralAreaTaper: 0.0351,
+    },
+  },
+];
+
+/**
+ * Curated Japanese pure-physical voice presets (calibrated on Phase-4 physics + Prosody-JA v2).
+ * Automatically surfaced first and selected by default when the GUI language switches to `ja`.
+ */
+export const JAPANESE_VOICE_PRESETS: readonly VoicePresetItem[] = [
+  {
+    id: "ja_haruka",
+    label: "春香 · 温润女声 ~168 Hz",
+    labelEn: "Haruka · Warm Female ~168 Hz",
+    labelJa: "春香 · やさしい女声 ~168 Hz",
+    lang: "ja",
+    body: "female",
+    f0Hz: 168,
+    accent: 1.0,
+    profile: {
+      base: { female: 1.0, child: 0.04 },
+      f0Hz: 168.0,
+      oralScale: 0.9852, pharynxScale: 1.0403, larynxOffset: -0.3302, epilarynx: 0.5331,
+      oqDelta: -0.166, sheenScale: 0.4843, constrictionNoiseScale: 0.7754, brightness: 0.3109,
+      wallMassScale: 0.8109, tracheaAreaScale: 1.2546, sibilantBandScale: 1.2839, oralMucosa: 0.807,
+      pharynxWallR: 0.64, lipRadiation: 1.4676, zipperWedgeMs: 0.2032, returnFilletMs: 0.0519,
+      skew2: 0.5616, openSkew: 1.54, tailOq: -0.1699, oqDyn: 1.2924,
+      thermalLossScale: 1.1463, nasalCoupling: 0.9455,
+      openAspLow: 0.2611, openAspiration: 0.0999, posteriorGap: 0.0338, directivityDb: -0.0733,
+      chestTilt: -0.0059, lipBaffle: 0.5911, subglottalCouple: 0.2196, mucosaR: 0.7695,
+      pharynxAreaScale: 0.8656, oralAreaTaper: -0.1176,
+    },
+  },
+  {
+    id: "ja_aoi",
+    label: "葵 · 清亮女声 ~188 Hz",
+    labelEn: "Aoi · Clear Soprano ~188 Hz",
+    labelJa: "葵 · 澄んだ女声 ~188 Hz",
+    lang: "ja",
+    body: "female",
+    f0Hz: 188,
+    accent: 1.0,
+    profile: {
+      base: { female: 0.96, child: 0.10 },
+      f0Hz: 188.0,
+      oralScale: 0.945, pharynxScale: 0.985, larynxOffset: -0.18, epilarynx: 0.56,
+      oqDelta: -0.155, sheenScale: 0.4843, constrictionNoiseScale: 0.75, brightness: 0.325,
+      wallMassScale: 0.8109, tracheaAreaScale: 1.2546, sibilantBandScale: 1.2839, oralMucosa: 0.807,
+      pharynxWallR: 0.64, lipRadiation: 1.4676, zipperWedgeMs: 0.2032, returnFilletMs: 0.0519,
+      skew2: 0.5616, openSkew: 1.54, tailOq: -0.1699, oqDyn: 1.2924,
+      thermalLossScale: 1.08, nasalCoupling: 0.9455,
+      openAspLow: 0.2611, openAspiration: 0.0999, posteriorGap: 0.0338, directivityDb: -0.0733,
+      chestTilt: -0.0059, lipBaffle: 0.5911, subglottalCouple: 0.2196, mucosaR: 0.7695,
+      pharynxAreaScale: 0.8656, oralAreaTaper: -0.1176,
+    },
+  },
+  {
+    id: "ja_kenji",
+    label: "健司 · 沉稳男声 ~85 Hz",
+    labelEn: "Kenji · Calm Baritone ~85 Hz",
+    labelJa: "健司 · 落ち着いた男声 ~85 Hz",
+    lang: "ja",
+    body: "male",
+    f0Hz: 85,
+    accent: 1.0,
+    profile: {
+      base: { female: 0.0, child: 0.0 },
+      f0Hz: 85.0,
+      oralScale: 0.9633, pharynxScale: 1.021, larynxOffset: -0.3876, epilarynx: 0.7428,
+      oqDelta: -0.0771, sheenScale: 1.0205, constrictionNoiseScale: 0.9473, brightness: 0.316,
+      wallMassScale: 0.9966, tracheaAreaScale: 1.1874, sibilantBandScale: 1.0057, oralMucosa: 0.5337,
+      pharynxWallR: 0.64, lipRadiation: 1.2327, zipperWedgeMs: 0.3232, returnFilletMs: 0.0724,
+      skew2: 0.6664, openSkew: 1.4564, tailOq: -0.0989, oqDyn: 1.1728,
+      thermalLossScale: 0.9102, nasalCoupling: 0.8456,
+      openAspLow: 0.0961, openAspiration: 0.1603, posteriorGap: 0.026, directivityDb: 2.3606,
+      chestTilt: -0.5288, lipBaffle: 0.5976, subglottalCouple: 0.3566, mucosaR: 0.6366,
+      pharynxAreaScale: 0.7464, oralAreaTaper: -0.1326,
+    },
+  },
+  {
+    id: "ja_ren",
+    label: "莲 · 清爽青年 ~110 Hz",
+    labelEn: "Ren · Clear Tenor ~110 Hz",
+    labelJa: "蓮 · 爽やかな男声 ~110 Hz",
+    lang: "ja",
+    body: "male",
+    f0Hz: 110,
+    accent: 1.0,
+    profile: {
+      base: { female: 0.14, child: 0.0 },
+      f0Hz: 110.0,
+      oralScale: 0.935, pharynxScale: 0.975, larynxOffset: -0.18, epilarynx: 0.73,
+      oqDelta: -0.08, sheenScale: 0.95, constrictionNoiseScale: 0.90, brightness: 0.32,
+      wallMassScale: 0.9966, tracheaAreaScale: 1.1874, sibilantBandScale: 1.0057, oralMucosa: 0.5337,
+      pharynxWallR: 0.64, lipRadiation: 1.2327, zipperWedgeMs: 0.30, returnFilletMs: 0.0724,
+      skew2: 0.6664, openSkew: 1.4564, tailOq: -0.0989, oqDyn: 1.1728,
+      thermalLossScale: 0.9102, nasalCoupling: 0.8456,
+      openAspLow: 0.0961, openAspiration: 0.1603, posteriorGap: 0.026, directivityDb: 2.3606,
+      chestTilt: -0.5288, lipBaffle: 0.5976, subglottalCouple: 0.3566, mucosaR: 0.6366,
+      pharynxAreaScale: 0.7464, oralAreaTaper: -0.1326,
     },
   },
 ];
 
 export function isMandarinVoicePreset(id: string): boolean {
   return MANDARIN_VOICE_PRESETS.some((p) => p.id === id);
+}
+
+export function isJapaneseVoicePreset(id: string): boolean {
+  return JAPANESE_VOICE_PRESETS.some((p) => p.id === id);
 }
 
 export function isEnglishClonePreset(id: string): boolean {
@@ -511,6 +635,12 @@ export function isEnglishClonePreset(id: string): boolean {
 export function defaultMandarinPresetId(body: BodyMix): string {
   return body.female >= 0.5 ? "zh_qinghe" : "zh_chenye";
 }
+
+export function defaultJapanesePresetId(body: BodyMix): string {
+  return body.female >= 0.5 ? "ja_haruka" : "ja_kenji";
+}
+
+export const DEFAULT_ENGLISH_PRESET_ID = "fa";
 
 export function defaultEnglishPresetId(body: BodyMix): string {
   return body.female >= 0.5 ? "fa" : "mf";
@@ -615,7 +745,10 @@ export function subscribeCustomVoices(fn: () => void): () => void {
 }
 
 export function voicePresetById(id: string): VoicePresetItem | undefined {
-  const builtin = CLONED_VOICE_PRESETS.find((p) => p.id === id) ?? MANDARIN_VOICE_PRESETS.find((p) => p.id === id);
+  const builtin =
+    CLONED_VOICE_PRESETS.find((p) => p.id === id) ??
+    MANDARIN_VOICE_PRESETS.find((p) => p.id === id) ??
+    JAPANESE_VOICE_PRESETS.find((p) => p.id === id);
   if (builtin) {
     const tw = builtinTweaksMap.get(id);
     if (!tw) return builtin;
@@ -733,9 +866,16 @@ export function formatCloneDiagnostics(
   }
   if (typeof meta?.elapsedSec === "number" && meta.elapsedSec > 0) parts.push(`${meta.elapsedSec.toFixed(1)}s`);
   if (d.method) parts.push(d.method);
-  if (d.chcvV7) {
-    const tag = d.chcvVersion === "v9" ? "CHCV-v9" : d.chcvVersion === "v8" ? "CHCV-v8" : "CHCV-v7";
-    parts.push(d.chcvRefining ? `${tag}(zs→tz…)` : `${tag}(${d.chcvMode ?? "tz"})`);
+  if (d.chcvV7 || d.chcvVersion === "chcv8") {
+    const tag =
+      d.chcvVersion === "chcv8"
+        ? "CHCV8-Crown24k"
+        : d.chcvVersion === "v9"
+          ? "CHCV-v9"
+          : d.chcvVersion === "v8"
+            ? "CHCV-v8"
+            : "CHCV-v7";
+    parts.push(d.chcvRefining ? `${tag}(zs→tta…)` : `${tag}(${d.chcvMode ?? "zs"})`);
   }
   if (d.channelNote && d.channelNote !== "clean") parts.push(`ch:${d.channelNote}`);
   return parts.join(" · ");
@@ -832,4 +972,86 @@ export async function cloneVoiceFromClips(
 /** Invert a single reference audio clip into a pure-physical VoiceProfile via `/api/voice-clone/clone`. */
 export async function cloneVoiceFromAudio(audio: Blob, opts: CloneAudioOptions = {}): Promise<CloneAudioResult> {
   return cloneVoiceFromClips([{ blob: audio, filename: opts.filename ?? "voice.wav" }], opts);
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+export interface SpeakChcv8Result {
+  wavBytes: ArrayBuffer;
+  durationSec: number;
+  mode: string;
+  latencyMs: number;
+}
+
+/** Synthesize English speech using an enrolled CHCV8 cloned voice via `/api/voice-clone/speak-chcv8`. */
+export async function speakChcv8Voice(
+  params: {
+    voiceId: string;
+    text: string;
+    f0Hz?: number;
+    rate?: number;
+    emotion?: string;
+    emotionIntensity?: number;
+  },
+  signal?: AbortSignal,
+): Promise<SpeakChcv8Result> {
+  const res = await fetch("/api/voice-clone/speak-chcv8", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+    signal,
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // ignore parse failure
+  }
+  if (!res.ok || !data.ok || typeof data.audioBase64 !== "string") {
+    throw new Error(typeof data.error === "string" ? data.error : `CHCV8 speak failed (HTTP ${res.status})`);
+  }
+  return {
+    wavBytes: base64ToArrayBuffer(data.audioBase64),
+    durationSec: Number(data.durationSec ?? 0),
+    mode: String(data.mode ?? "zs"),
+    latencyMs: Number(data.latencyMs ?? 0),
+  };
+}
+
+/** Poll async Dual-SV TTA refinement status for a CHCV8 cloned voice. */
+export async function pollChcv8CloneStatus(voiceId: string): Promise<{
+  ok: boolean;
+  refining: boolean;
+  diag?: CloneDiagnostics;
+  error?: string;
+}> {
+  const res = await fetch(`/api/voice-clone/clone-status?voiceId=${encodeURIComponent(voiceId)}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) return { ok: false, refining: false };
+  const data = (await res.json()) as Record<string, unknown>;
+  return {
+    ok: Boolean(data.ok),
+    refining: Boolean(data.refining),
+    diag: data.diag && typeof data.diag === "object" ? (data.diag as CloneDiagnostics) : undefined,
+    error: typeof data.error === "string" ? data.error : undefined,
+  };
+}
+
+/** Best-effort delete a CHCV8 speaker pack from the local voice-clone server. */
+export async function deleteChcv8Voice(voiceId: string): Promise<void> {
+  try {
+    await fetch("/api/voice-clone/delete-voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voiceId }),
+    });
+  } catch {
+    // ignore offline backend
+  }
 }

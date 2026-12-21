@@ -465,9 +465,19 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     male.dispose();
   });
 
-  test("UI language switch toggles cleanly between zh and en with complete strings", async () => {
-    const { getUiLang, setUiLang, toggleUiLang, uiText } = await import("../src/ui/i18n.ts");
+  test("UI language switch toggles cleanly between zh, en, and ja and auto-detects browser/system language", async () => {
+    const { getUiLang, resolveBrowserLang, setUiLang, toggleUiLang, uiText } = await import("../src/ui/i18n.ts");
     const { ANATOMY_PARTS } = await import("../src/ui/render/partsOverlay3d.ts");
+    const { DEFAULT_ENGLISH_PRESET_ID, MANDARIN_VOICE_PRESETS } = await import("../src/ui/voicePresets.ts");
+
+    expect(DEFAULT_ENGLISH_PRESET_ID).toBe("fa");
+    expect(resolveBrowserLang(["ja-JP", "en-US"])).toBe("ja");
+    expect(resolveBrowserLang(["zh-CN", "en"])).toBe("zh");
+    expect(resolveBrowserLang(["zh-TW"])).toBe("zh");
+    expect(resolveBrowserLang(["en-GB"])).toBe("en");
+    expect(resolveBrowserLang(["fr-FR", "ja"])).toBe("ja");
+    expect(resolveBrowserLang(["de-DE"], "ko-KR", "ja-JP")).toBe("ja");
+    expect(resolveBrowserLang(["de-DE"], "fr-FR", "es-ES")).toBe("en");
 
     setUiLang("zh");
     expect(getUiLang()).toBe("zh");
@@ -481,14 +491,28 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(uiText().parts).toBe("Parts");
     expect(uiText().speak).toContain("Speak");
 
+    toggleUiLang();
+    expect(getUiLang()).toBe("ja");
+    expect(uiText().brandLead).toBe("声道物理エンジン");
+    expect(uiText().parts).toBe("部位ラベル");
+    expect(uiText().speak).toContain("再生");
+    expect(uiText().emotions.happy).toContain("喜び");
+
+    toggleUiLang();
+    expect(getUiLang()).toBe("zh");
+
     for (const p of ANATOMY_PARTS) {
       expect(p.zh.length).toBeGreaterThan(0);
       expect(p.en.length).toBeGreaterThan(0);
+      expect(p.ja.length).toBeGreaterThan(0);
+      expect(p.shortLabelJa.length).toBeGreaterThan(0);
       expect(p.detail.length).toBeGreaterThan(0);
       expect(p.detailEn.length).toBeGreaterThan(0);
+      expect(p.detailJa.length).toBeGreaterThan(0);
     }
-
-    setUiLang("zh");
+    for (const mp of MANDARIN_VOICE_PRESETS) {
+      expect((mp.labelJa ?? "").length).toBeGreaterThan(0);
+    }
   });
 
   test("selected cloned voice preset persists across EN, ZH, JA, TR, FI, and IPA without clearing", async () => {
@@ -556,16 +580,16 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
       expect(lastSetProfile).toBe(preset.profile);
 
       // 3. Japanese (JA), Turkish (TR), Finnish (FI) via speakText
-      for (const [lang, sample] of [
-        ["ja", "こんにちは"],
-        ["tr", "Merhaba"],
-        ["fi", "Hei"],
+      for (const [lang, sample, wantSpoken] of [
+        ["ja", "こんにちは", "spoken:true"],
+        ["tr", "Merhaba", "spoken:false"],
+        ["fi", "Hei", "spoken:false"],
       ] as const) {
         calls.length = 0;
         lastSetProfile = null;
         const p = await speakText(sample, { ipa: false, lang, body, rate: 0.86, f0: preset.f0Hz });
         expect(p).not.toBeNull();
-        expect(calls).toContain("spoken:false");
+        expect(calls).toContain(wantSpoken);
         expect(calls).toContain("setVoiceProfile");
         expect(calls).not.toContain("clearVoiceProfile");
         expect(lastSetProfile).toBe(preset.profile);

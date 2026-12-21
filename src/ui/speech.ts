@@ -399,12 +399,17 @@ export function speakPhrases(
     ...(emoActive && o.emotion ? { emotion: o.emotion, emotionIntensity: emoInt } : {}),
     t0: 0,
   });
+  const chcv8ApplyUrl =
+    applyWordTuning && preset?.custom && preset.chcvVoiceId && typeof window !== "undefined"
+      ? `${window.location.origin}/api/voice-clone/apply-chcv8?voiceId=${encodeURIComponent(preset.chcvVoiceId)}`
+      : undefined;
   const payload = {
     gestures: plan.gestures.map((g: Gesture) => ({ ...g, targets: { ...g.targets } })),
     segments: plan.segments,
     end: plan.end,
     srcSpans: plan.srcSpans,
     cavitySpans: useCjkCavity ? [] : plan.cavitySpans,
+    ...(chcv8ApplyUrl ? { chcv8ApplyUrl } : {}),
   };
   const id = engine.scheduleSpeech ? engine.scheduleSpeech(payload) : engine.schedule(payload);
   const intonations = phrases.map((p) => p.intonation ?? "statement");

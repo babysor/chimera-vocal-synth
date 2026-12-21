@@ -963,6 +963,59 @@
   background: var(--coral-soft);
 }
 
+/* ---------- Inline CHCV8 Voice Clone Drawer (normal flow, >= 11px readable) */
+.st-clone-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--violet-line);
+  background: var(--surface-2);
+}
+
+.st-clone-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.st-clone-file-hidden {
+  display: none;
+}
+
+.st-clone-input {
+  flex: 1 1 130px;
+  min-width: 110px;
+  height: 26px;
+  padding: 0 8px;
+  background: #06030a;
+  border: 1px solid var(--line-mid);
+  color: var(--ivory);
+  font-family: inherit;
+  font-size: 12px;
+  user-select: text;
+}
+
+.st-clone-input::placeholder {
+  color: var(--muted);
+}
+
+.st-clone-input:focus {
+  outline: none;
+  border-color: var(--violet-bright);
+}
+
+.st-clone-meta {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  user-select: text;
+  word-break: break-word;
+}
+
 /* ---------- Responsive */
 @media (max-width: 1120px) {
   .st-bar {

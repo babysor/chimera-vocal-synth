@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -77,7 +78,7 @@ OPENAI_VOICE_ALIASES: dict[str, str] = {
     "ash": "mh",
     "sage": "fi",
     "coral": "female",
-    "default": "male",
+    "default": "fa",
 }
 
 BEAT_PRESET_NAMES = [
@@ -115,6 +116,7 @@ def load_studio_presets_from_ts(ts_path: Path) -> dict[str, dict[str, Any]]:
     for const_name, source_tag in (
         ("CLONED_VOICE_PRESETS", "builtin_clone"),
         ("MANDARIN_VOICE_PRESETS", "builtin_zh"),
+        ("JAPANESE_VOICE_PRESETS", "builtin_ja"),
     ):
         m = re.search(rf"export const {const_name}[^=]*=\s*(\[[\s\S]*?\n\]);", text)
         if not m:
@@ -514,6 +516,12 @@ class PersistentEngineDaemon:
 
         job: dict[str, Any] = {"stem": stem, "plan_id": "req_ja"}
         prof_patch = pros.get("profilePatch") if isinstance(pros.get("profilePatch"), dict) else None
+        if profile is None and prof_patch is None:
+            def_ja = STUDIO_PRESETS.get("ja_haruka" if female else "ja_kenji")
+            if def_ja and isinstance(def_ja.get("profile"), dict):
+                prof_patch = {k: v for k, v in def_ja["profile"].items() if k not in ("base", "f0Hz")}
+                if female and eff_body.get("child", 0.0) == 0.0:
+                    plan_item["body"] = {"female": eff_body.get("female", 1.0), "child": 0.04}
         if profile is not None:
             if isinstance(profile, dict) and prof_patch:
                 merged = dict(prof_patch)
@@ -559,8 +567,8 @@ class PersistentEngineDaemon:
 class SpeechRequest(BaseModel):
     input: str = Field(..., min_length=1, max_length=2000, description="Text or IPA string to synthesize.")
     voice: str = Field(
-        default="male",
-        description="Voice ID: male, female, child, baritone, crisp_tenor, warm_alto, breathy_soprano, nasal_narrator, ml, mf, mh, fi, fa, fc, or a custom cloned voice_id.",
+        default="fa",
+        description="Voice ID (default: fa): fa, fi, fc, ml, mf, mh, male, female, child, baritone, crisp_tenor, warm_alto, breathy_soprano, nasal_narrator, or a custom cloned voice_id.",
     )
     model: str = Field(default="universal-throat-v1", description="OpenAI-compatible model field (informational).")
     language: Literal["auto", "en", "zh", "ja", "tr", "fi", "ipa"] = Field(
@@ -596,11 +604,13 @@ class RegisterVoiceRequest(BaseModel):
 
 
 class CloneJsonRequest(BaseModel):
-    audio_base64: str = Field(..., description="Base64-encoded reference audio (WAV/MP3/M4A/FLAC/OGG/WebM, 2–15s).")
+    audio_base64: str | None = Field(default=None, description="Base64-encoded reference audio (WAV/MP3/M4A/FLAC/OGG/WebM, 2–15s).")
+    clips: list[dict[str, str]] | None = Field(default=None, description="Optional multi-clip list [{audio_base64/audioBase64, filename}] (up to 6 clips).")
     filename: str = Field(default="reference.wav")
-    mode: Literal["fast", "refine"] = Field(default="fast", description="fast (~2–5s surrogate) or refine (~20s real-engine).")
+    mode: Literal["fast", "refine"] = Field(default="fast", description="fast (~1-2s zero-shot CHCV8) or refine (~21s Dual-SV latent TTA).")
     sex: Literal["auto", "male", "female"] = Field(default="auto")
     name: str | None = Field(default=None, description="Optional name for the cloned voice.")
+    async_refine: bool = Field(default=False, description="When mode='refine', return playable zero-shot voice immediately and run 24-step Dual-SV TTA in background.")
 
 
 class SingRequest(BaseModel):
@@ -659,7 +669,16 @@ def create_app(
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Engine", "X-Render-Ms", "X-Audio-Duration-Sec", "X-Voice-Id", "X-Language", "X-Prosody-Fallback"],
+        expose_headers=[
+            "X-Engine",
+            "X-Render-Ms",
+            "X-Audio-Duration-Sec",
+            "X-Voice-Id",
+            "X-Language",
+            "X-Prosody-Fallback",
+            "X-Voice-Clone-Engine",
+            "X-Chcv8-Mode",
+        ],
     )
 
     voice_store.mkdir(parents=True, exist_ok=True)
@@ -680,30 +699,39 @@ def create_app(
     daemon = PersistentEngineDaemon(bin_path=bin_path, conformer_path=conformer_path, jobs=daemon_jobs, fs=48000)
     atexit.register(daemon.close)
 
-    def resolve_voice(voice_id: str, inline_profile: dict[str, Any] | None) -> tuple[str, dict[str, float], str, dict[str, Any] | str | None]:
-        """Return (resolved_id, body_mix, body_name, profile_for_daemon)."""
+    def resolve_voice(
+        voice_id: str, inline_profile: dict[str, Any] | None
+    ) -> tuple[str, dict[str, float], str, dict[str, Any] | str | None, str | None, float | None]:
+        """Return (resolved_id, body_mix, body_name, profile_for_daemon, chcv8_voice_id, custom_f0_hz).
+
+        Hard bypass invariant: chcv8_voice_id is ALWAYS None for all built-in bodies, engine presets,
+        studio presets (fa/fc/fi/ml/mf/mh/zh_*/ja_*), and inline profiles — 100% zero regression.
+        """
         if inline_profile is not None:
             clean_p, mix, bname = normalize_profile_base(inline_profile, "male")
-            return "inline_profile", mix, bname, clean_p
+            return "inline_profile", mix, bname, clean_p, None, None
 
         raw_id = (voice_id or "male").strip()
         key = OPENAI_VOICE_ALIASES.get(raw_id.lower(), raw_id)
         low = key.lower()
 
         if low in BODY_MIX_MAP:
-            return low, dict(BODY_MIX_MAP[low]), low, None
+            return low, dict(BODY_MIX_MAP[low]), low, None, None, None
         if low in ENGINE_PRESETS:
             bname = ENGINE_PRESETS[low]["body"]
-            return low, dict(BODY_MIX_MAP[bname]), bname, f"preset:{low}"
+            return low, dict(BODY_MIX_MAP[bname]), bname, f"preset:{low}", None, None
         if low in studio_presets:
             item = studio_presets[low]
             clean_p, mix, bname = normalize_profile_base(item["profile"], item["body"])
-            return low, mix, bname, clean_p
+            return low, mix, bname, clean_p, None, None
         with voices_lock:
             item = custom_voices.get(key) or custom_voices.get(low)
         if item is not None:
             clean_p, mix, bname = normalize_profile_base(item["profile"], item.get("body", "male"))
-            return item["id"], mix, bname, clean_p
+            chcv8_vid = item.get("chcv8_voice_id")
+            f0_val = item.get("f0_hz")
+            custom_f0 = float(f0_val) if isinstance(f0_val, (int, float)) and f0_val > 40.0 else None
+            return item["id"], mix, bname, clean_p, (str(chcv8_vid) if chcv8_vid else None), custom_f0
         raise HTTPException(status_code=404, detail=f"Unknown voice_id {voice_id!r}. Call GET /v1/voices to list available voices.")
 
     def check_clone_backend() -> dict[str, Any]:
@@ -763,6 +791,7 @@ def create_app(
             "prosody_zh_backend": check_zh_prosody_backend(),
             "prosody_ja_backend": check_ja_prosody_backend(),
             "voice_clone_backend": clone_status,
+            "chcv8_ready": bool(clone_status.get("chcv8")),
             "counts": {
                 "base_bodies": len(BODY_MIX_MAP),
                 "engine_presets": len(ENGINE_PRESETS),
@@ -793,15 +822,17 @@ def create_app(
             )
         with voices_lock:
             for cid, item in custom_voices.items():
-                voices.append(
-                    {
-                        "voice_id": cid,
-                        "kind": "custom_clone",
-                        "body": item.get("body", "male"),
-                        "label": item.get("label", cid),
-                        "f0_hz": item.get("f0_hz"),
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "voice_id": cid,
+                    "kind": "custom_clone",
+                    "body": item.get("body", "male"),
+                    "label": item.get("label", cid),
+                    "f0_hz": item.get("f0_hz"),
+                }
+                if item.get("chcv8_voice_id"):
+                    entry["chcv8_voice_id"] = item["chcv8_voice_id"]
+                    entry["chcv8_mode"] = item.get("chcv8_mode", "zs")
+                voices.append(entry)
         return {"ok": True, "count": len(voices), "voices": voices, "openai_aliases": OPENAI_VOICE_ALIASES}
 
     @app.get("/v1/voices/{voice_id}")
@@ -834,6 +865,44 @@ def create_app(
         (voice_store / f"{vid}.voice.json").write_text(json.dumps(item, indent=2), encoding="utf-8")
         return {"ok": True, "voice_id": vid, **item}
 
+    @app.get("/v1/voices/{voice_id}/status")
+    def get_voice_clone_status(voice_id: str) -> dict[str, Any]:
+        with voices_lock:
+            item = custom_voices.get(voice_id) or custom_voices.get(voice_id.lower())
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Custom voice {voice_id!r} not found")
+        chcv8_vid = item.get("chcv8_voice_id")
+        if not chcv8_vid:
+            return {"ok": True, "voice_id": item["id"], "chcv8": False, "refining": False}
+        try:
+            url = f"{clone_url.rstrip('/')}/clone-status?voiceId={urllib.parse.quote(str(chcv8_vid))}"
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"Voice clone backend unavailable: {e}")
+        diag = st.get("diag") if isinstance(st.get("diag"), dict) else {}
+        new_mode = diag.get("chcvMode")
+        if new_mode and new_mode != item.get("chcv8_mode"):
+            with voices_lock:
+                item["chcv8_mode"] = str(new_mode)
+                if diag:
+                    merged_diag = dict(item.get("diag") or {})
+                    merged_diag.update(diag)
+                    item["diag"] = merged_diag
+            try:
+                (voice_store / f"{item['id']}.voice.json").write_text(json.dumps(item, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "voice_id": item["id"],
+            "chcv8_voice_id": chcv8_vid,
+            "refining": bool(st.get("refining", False)),
+            "chcv8_mode": item.get("chcv8_mode", "zs"),
+            "diag": diag,
+            "error": st.get("error"),
+        }
+
     @app.delete("/v1/voices/{voice_id}")
     def delete_voice(voice_id: str) -> dict[str, Any]:
         with voices_lock:
@@ -843,6 +912,19 @@ def create_app(
         f = voice_store / f"{voice_id}.voice.json"
         if f.exists():
             f.unlink()
+        chcv8_vid = removed.get("chcv8_voice_id")
+        if chcv8_vid:
+            try:
+                del_req = urllib.request.Request(
+                    f"{clone_url.rstrip('/')}/delete-voice",
+                    data=json.dumps({"voiceId": chcv8_vid}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(del_req, timeout=3):
+                    pass
+            except Exception:
+                pass
         return {"ok": True, "deleted": voice_id}
 
     @app.post("/v1/voices/clone")
@@ -852,18 +934,38 @@ def create_app(
         mode: str = Form(default="fast"),
         sex: str = Form(default="auto"),
         name: str | None = Form(default=None),
+        async_refine: bool = Form(default=False),
     ) -> dict[str, Any]:
         ctype = request.headers.get("content-type", "")
         if "application/json" in ctype:
             body_json = await request.json()
             parsed = CloneJsonRequest(**body_json)
-            payload = {
-                "audioBase64": parsed.audio_base64,
-                "filename": parsed.filename,
-                "mode": parsed.mode,
-                "sex": parsed.sex,
-                "name": parsed.name or "",
-            }
+            if parsed.clips:
+                norm_clips = []
+                for idx_c, c in enumerate(parsed.clips[:6]):
+                    b64 = c.get("audioBase64") or c.get("audio_base64") or ""
+                    if b64:
+                        norm_clips.append({"audioBase64": b64, "filename": c.get("filename", f"clip_{idx_c}.wav")})
+                if not norm_clips:
+                    raise HTTPException(status_code=400, detail="clips list contained no audio_base64 entries")
+                payload: dict[str, Any] = {
+                    "clips": norm_clips,
+                    "mode": parsed.mode,
+                    "sex": parsed.sex,
+                    "name": parsed.name or "",
+                    "asyncRefine": bool(parsed.async_refine),
+                }
+            elif parsed.audio_base64:
+                payload = {
+                    "audioBase64": parsed.audio_base64,
+                    "filename": parsed.filename,
+                    "mode": parsed.mode,
+                    "sex": parsed.sex,
+                    "name": parsed.name or "",
+                    "asyncRefine": bool(parsed.async_refine),
+                }
+            else:
+                raise HTTPException(status_code=400, detail="Provide `audio_base64` or `clips` in JSON payload.")
         elif file is not None:
             raw = await file.read()
             if len(raw) < 100:
@@ -876,6 +978,7 @@ def create_app(
                 "mode": mode if mode in ("fast", "refine") else "fast",
                 "sex": sex if sex in ("auto", "male", "female") else "auto",
                 "name": name or "",
+                "asyncRefine": bool(async_refine),
             }
         else:
             raise HTTPException(
@@ -903,6 +1006,9 @@ def create_app(
 
         vid = re.sub(r"[^A-Za-z0-9_-]", "_", str(result.get("id") or f"clone_{uuid.uuid4().hex[:8]}")).strip("_")
         clean_p, _, bname = normalize_profile_base(result["profile"], str(result.get("body", "male")))
+        diag = result.get("diag") if isinstance(result.get("diag"), dict) else {}
+        chcv8_vid = result.get("chcvVoiceId") if result.get("chcv8") or diag.get("chcvVersion") == "chcv8" else None
+        chcv8_mode = str(diag.get("chcvMode") or ("tta" if result.get("mode") == "refine" and not result.get("chcvRefining") else "zs"))
         item = {
             "id": vid,
             "label": str(result.get("label") or name or vid),
@@ -910,8 +1016,11 @@ def create_app(
             "f0_hz": result.get("f0Hz") or clean_p.get("f0Hz"),
             "accent": result.get("accent"),
             "profile": clean_p,
-            "diag": result.get("diag"),
+            "diag": diag,
             "source": "cloned",
+            "chcv8_voice_id": chcv8_vid,
+            "chcv8_version": diag.get("chcvVersion") if chcv8_vid else None,
+            "chcv8_mode": chcv8_mode if chcv8_vid else None,
         }
         with voices_lock:
             custom_voices[vid] = item
@@ -925,37 +1034,85 @@ def create_app(
             "f0_hz": item["f0_hz"],
             "elapsed_sec": result.get("elapsedSec"),
             "audio_duration_sec": result.get("audioDurationSec"),
+            "chcv8_voice_id": chcv8_vid,
+            "chcv8_version": item["chcv8_version"],
+            "chcv8_mode": item["chcv8_mode"],
+            "chcv8_refining": bool(result.get("chcvRefining", False)),
             "profile": clean_p,
-            "diag": result.get("diag"),
+            "diag": diag,
             "usage_hint": f'POST /v1/audio/speech with {{"input": "Hello world.", "voice": "{vid}"}}',
         }
 
     @app.post("/v1/audio/speech")
     def synthesize_speech(req: SpeechRequest) -> Response:
         t0 = time.perf_counter()
-        resolved_id, body_mix, body_name, profile_obj = resolve_voice(req.voice, req.profile)
+        resolved_id, body_mix, body_name, profile_obj, chcv8_voice_id, custom_f0_hz = resolve_voice(req.voice, req.profile)
         lang = detect_language(req.input, req.language)
         want_float = req.response_format == "wav_float"
         prosody_fallback = False
+        chcv8_applied = False
+        chcv8_mode_hdr: str | None = None
 
         with tempfile.TemporaryDirectory(prefix="ut_tts_") as tmp:
             tmp_dir = Path(tmp)
             if lang == "en":
-                try:
-                    wav_path = daemon.render_english(
-                        text=req.input,
-                        body_mix=body_mix,
-                        profile=profile_obj,
-                        speed=req.speed,
-                        f0_hz=req.f0_hz,
-                        out_dir=tmp_dir,
-                        stem="speech",
-                        emotion=req.emotion,
-                        emotion_intensity=req.emotion_intensity,
-                        wav_float=want_float,
-                    )
-                except Exception as e:
-                    raise HTTPException(status_code=500, detail=str(e))
+                if chcv8_voice_id:
+                    # CHCV8 (Gen 13b VocosSTFTCrown24k + Gen 14 StudioPolish24k) runs on the
+                    # clean Phase 4 base carrier (profile=None) at the cloned speaker's F0.
+                    try:
+                        carrier_path = daemon.render_english(
+                            text=req.input,
+                            body_mix=body_mix,
+                            profile=None,
+                            speed=req.speed,
+                            f0_hz=req.f0_hz if req.f0_hz is not None else custom_f0_hz,
+                            out_dir=tmp_dir,
+                            stem="carrier",
+                            emotion=req.emotion,
+                            emotion_intensity=req.emotion_intensity,
+                            wav_float=False,
+                        )
+                        apply_req = urllib.request.Request(
+                            f"{clone_url.rstrip('/')}/apply-chcv8?voiceId={urllib.parse.quote(chcv8_voice_id)}",
+                            data=carrier_path.read_bytes(),
+                            headers={"Content-Type": "audio/wav"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(apply_req, timeout=30) as resp:
+                            cloned_wav = resp.read()
+                            chcv8_mode_hdr = resp.headers.get("X-Chcv8-Mode", "zs")
+                        wav_path = tmp_dir / "speech.wav"
+                        wav_path.write_bytes(cloned_wav)
+                        if want_float:
+                            flt_path = tmp_dir / "speech_f32.wav"
+                            proc = subprocess.run(
+                                ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(wav_path), "-c:a", "pcm_f32le", str(flt_path)],
+                                capture_output=True,
+                                text=True,
+                                timeout=20,
+                            )
+                            if proc.returncode == 0 and flt_path.exists():
+                                wav_path = flt_path
+                        chcv8_applied = True
+                    except Exception as e:
+                        logger.warning("CHCV8 apply failed for %s (%s); falling back to physical profile", chcv8_voice_id, e)
+
+                if not chcv8_applied:
+                    try:
+                        wav_path = daemon.render_english(
+                            text=req.input,
+                            body_mix=body_mix,
+                            profile=profile_obj,
+                            speed=req.speed,
+                            f0_hz=req.f0_hz,
+                            out_dir=tmp_dir,
+                            stem="speech",
+                            emotion=req.emotion,
+                            emotion_intensity=req.emotion_intensity,
+                            wav_float=want_float,
+                        )
+                    except Exception as e:
+                        raise HTTPException(status_code=500, detail=str(e))
             elif lang == "zh":
                 try:
                     wav_path = daemon.render_mandarin(
@@ -1038,6 +1195,9 @@ def create_app(
         }
         if prosody_fallback:
             headers["X-Prosody-Fallback"] = "1"
+        if chcv8_applied:
+            headers["X-Voice-Clone-Engine"] = "chcv8-gen13b-gen14"
+            headers["X-Chcv8-Mode"] = chcv8_mode_hdr or "zs"
         return Response(
             content=audio_bytes,
             media_type=MIME_BY_FORMAT[req.response_format],
