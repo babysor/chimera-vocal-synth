@@ -6907,5 +6907,9 @@ render. Next, check FC diction around weak syllables by ear.
   - **Female `apply_mel_defog` softening (`VAL=1.05, FL_SUB=0.45`)**: Matched Kokoro's `sfm/sfm4/pkvl` numerically, but moved blind `gpt-6.3-astra` only `+0.01 Ov / -0.03 AP` (`8.18 vs 8.17`) while costing `-0.006 ALL80`; kept `0666d2f` `apply_mel_defog` for CPU↔WebGPU parity.
   - **Male piriform fossa `0.90` (`m_fossa=0.90`)**: Gained `+0.032` on 2-clip `MNat` (`MB07/MC13`) but regressed `-0.025` across all 40 Male clips (`Mal40 = 4.067`) — rejected as 2-clip notch overfit.
   - **Stacking `m_thz=4200` with `m_mid=-1.0`** (`Mal40 = 4.089, -0.003`), `er_tby +0.15/+0.33` (`FE25 -0.12/-0.31`), `r_dom` (`FE25 -0.15`), `dh_mode 1/2/3` (`F8 -0.008..-0.069`), unrounded `f_lip=1.0` (`FE25 -0.71`), `er_art/diph_art=0` (`FE25 -0.33..-0.80`), `m_mod0=1` (`-0.150`), `m_ct=-0.20` (`-0.123`), `m_dir=1.00` (`-0.061`), `m_pha=0.85/0.95` (`-0.031/-0.012`), `m_epi=0.60..0.76`, `m_fill=1.8/2.5`.
+- **Follow-up — Browser Female Presets (`FI / FA / FC` in `src/ui/voicePresets.ts`)**:
+  - Migrated the legacy Chassis-v9 hard tension/sheen/mucosa/creak overrides on `FI`, `FA`, and `FC` to Phase-4 spoken-female values (`tension 0.50 -> 0.40766`, `sheenScale 0.40 -> 0.18`, `mucosaR 1.0 -> 0.62`, `oralMucosa 0.0 -> 0.32`, `tailCreak 0.28 -> 0.06`, `phraseRough 0.15 -> 0.05`) while preserving each preset's tract geometry and `vowelAffine`.
+  - Exact Rust 48 kHz 15-clip Official UTMOST `qMOS` (5 Harvard sentences × `FI/FA/FC`): **`3.9355 -> 3.9676 (+0.0321)`**, lifting all three presets (`FI 3.9463 -> 3.9833 [+0.037]`, `FA 4.0022 -> 4.0363 [+0.034]`, `FC 3.8581 -> 3.8833 [+0.025]`, `min 3.305 -> 3.398 [+0.093]`).
+  - Ruled out restoring `posteriorGap / openAspLow / openAspiration / returnJitter / sourceDrift / oqDyn=1.42` or `overlap=0.75` onto Chassis-v9 `FI/FA/FC`: regressed across all 13 tested combinations (`3.807..3.924` vs `3.9676`), consistent with `ec537ce`.
 
 
