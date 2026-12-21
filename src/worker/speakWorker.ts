@@ -85,6 +85,7 @@ interface ActiveJob {
   phraseProcessed: boolean;
   phraseProcessing: boolean;
   body: BodyMix;
+  cavityLang: number;
   cavityEmotion: number;
   cavityEmotionIntensity: number;
   startWallMs: number;
@@ -109,6 +110,8 @@ let workletPort: MessagePort | null = null;
 let dirty = false;
 let currentBody: BodyMix = { female: 0, child: 0 };
 let loadedCavityVersion = 0;
+let loadedCjkLoraVersion = 0;
+let cachedCjkLoraBytes: Uint8Array | null = null;
 let minStreamId = 0;
 let active: ActiveJob | null = null;
 let tickQueued = false;
@@ -220,6 +223,7 @@ function startGpuEngineInit(bytes: Uint8Array, fallbackToCpuOnFail: boolean): vo
       }
       gpuEngine = eng;
       if (eng) {
+        if (cachedCjkLoraBytes) eng.setCjkLora(cachedCjkLoraBytes);
         eng.device.lost.then(() => {
           if (gpuEngine === eng) gpuEngine = null;
         });
@@ -303,7 +307,12 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
           const eng = gpuEngine;
           if (eng && typeof ex.engine_chcv8_gpu_begin === "function") {
             try {
+              const isCjk = job.cavityLang > 0;
               const useGpuS1 = eng.hasS1;
+              if (isCjk && (!useGpuS1 || !eng.hasCjkLora)) {
+                // Fall back cleanly to WASM CPU when CJK LoRA isn't ready on GPU.
+                throw new Error("CJK WebGPU LoRA unavailable");
+              }
               const tLen = ex.engine_chcv8_gpu_begin(h, p, totalLen, 0.0, 1234, useGpuS1 ? 1 : 0) >>> 0;
               if (tLen > 0) {
                 const hasRfm = (ex.engine_chcv8_gpu_has_rfm(h) | 0) !== 0;
@@ -313,42 +322,55 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
 
                 let finalHead: Float32Array;
                 let envMel: Float32Array | null = null;
-                if (useGpuS1) {
+                if (isCjk && hasRfm) {
+                  // Single-pass folded CJK S1 + RFM + SymVocos (skips draft Vocos completely!).
                   const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
                   const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
-                  finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
-                } else {
-                  const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
-                  envMel = hasRfm
-                    ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 1), ex.engine_chcv8_gpu_buf_len(h, 1))
-                    : null;
-                  finalHead = await eng.decodeVocosHead(mS1Sh, tLen);
-                }
-                if (isStale()) {
-                  if (x && h) x.engine_chcv8_gpu_clear(h);
-                  return;
-                }
-
-                if (hasRfm) {
-                  const dBuf = writeWasmF32(finalHead);
-                  let s2Ok = false;
-                  try {
-                    s2Ok = (ex.engine_chcv8_gpu_after_draft(h, dBuf.ptr, finalHead.length) | 0) !== 0;
-                  } finally {
-                    ex.chimera_free(dBuf.ptr, dBuf.bytes);
-                  }
-                  if (!s2Ok) throw new Error("CHCV0008 stage2 failed");
+                  const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
                   const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
+                  finalHead = await eng.runCjkS1RfmVocos(uPadded, melRaw, f0Vec, harm3, r0!, tLen, job.cavityLang);
+                  if (isStale()) {
+                    if (x && h) x.engine_chcv8_gpu_clear(h);
+                    return;
+                  }
+                } else {
                   if (useGpuS1) {
-                    const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
-                    finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                    const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
+                    const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
+                    finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
                   } else {
-                    const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
-                    finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                    const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
+                    envMel = hasRfm
+                      ? readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 1), ex.engine_chcv8_gpu_buf_len(h, 1))
+                      : null;
+                    finalHead = await eng.decodeVocosHead(mS1Sh, tLen);
                   }
                   if (isStale()) {
                     if (x && h) x.engine_chcv8_gpu_clear(h);
                     return;
+                  }
+
+                  if (hasRfm) {
+                    const dBuf = writeWasmF32(finalHead);
+                    let s2Ok = false;
+                    try {
+                      s2Ok = (ex.engine_chcv8_gpu_after_draft(h, dBuf.ptr, finalHead.length) | 0) !== 0;
+                    } finally {
+                      ex.chimera_free(dBuf.ptr, dBuf.bytes);
+                    }
+                    if (!s2Ok) throw new Error("CHCV0008 stage2 failed");
+                    const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
+                    if (useGpuS1) {
+                      const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
+                      finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                    } else {
+                      const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
+                      finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                    }
+                    if (isStale()) {
+                      if (x && h) x.engine_chcv8_gpu_clear(h);
+                      return;
+                    }
                   }
                 }
 
@@ -496,6 +518,9 @@ function applyState(state: SpeakEngineState): void {
   if (hasArtic) ex.engine_set_artic(h, state.tipFree ? 1 : 0);
 
   setSourceFields(state.source, false);
+  if (typeof ex.engine_set_cavity_lang === "function") {
+    ex.engine_set_cavity_lang(h, (state.cavityLang ?? 0) | 0);
+  }
   if (typeof ex.engine_set_cavity_enabled === "function") {
     ex.engine_set_cavity_enabled(h, state.useCavity ? 1 : 0);
   }
@@ -640,6 +665,7 @@ function startSpeak(req: SpeakRequestPayload): void {
     phraseCursor: 0,
     phraseProcessed: false,
     phraseProcessing: false,
+    cavityLang: (req.state.cavityLang ?? 0) | 0,
     cavityEmotion: req.state.cavityEmotion | 0,
     cavityEmotionIntensity:
       typeof req.state.cavityEmotionIntensity === "number"
@@ -878,6 +904,8 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         dirty = false;
         currentBody = bodyNow();
         loadedCavityVersion = 0;
+        loadedCjkLoraVersion = 0;
+        cachedCjkLoraBytes = null;
         postMain({ type: "ready", sampleRate: workerRate, noncausal: hasNoncausalCavity() });
         break;
       }
@@ -928,6 +956,26 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         }
         const ok = wasmHasCpuCavity ? true : loadWasmCavityFull(m.bytes);
         resolvePendingCpuWeights(ok);
+        break;
+      }
+      case "cavityCjkLora": {
+        if (!x || !h) break;
+        if (m.version === loadedCjkLoraVersion) break;
+        loadedCjkLoraVersion = m.version;
+        cachedCjkLoraBytes = m.bytes && m.bytes.length > 0 ? m.bytes : null;
+        if (typeof x.engine_set_cavity_cjk_lora === "function") {
+          if (!cachedCjkLoraBytes) {
+            x.engine_set_cavity_cjk_lora(h, 0, 0);
+          } else {
+            const p = x.chimera_alloc(cachedCjkLoraBytes.length);
+            new Uint8Array(mem(), p, cachedCjkLoraBytes.length).set(cachedCjkLoraBytes);
+            x.engine_set_cavity_cjk_lora(h, p, cachedCjkLoraBytes.length);
+            x.chimera_free(p, cachedCjkLoraBytes.length);
+          }
+        }
+        if (gpuEngine) {
+          gpuEngine.setCjkLora(cachedCjkLoraBytes);
+        }
         break;
       }
       case "speak":

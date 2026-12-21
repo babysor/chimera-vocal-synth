@@ -12,6 +12,11 @@
  */
 
 import {
+  type ParsedChclGpu,
+  foldChclIntoGpuBuffers,
+  parseChclForWebGpu,
+} from "./chclParser.ts";
+import {
   type BiGru2Desc,
   type Conv1dDesc,
   type Conv2dDesc,
@@ -151,6 +156,7 @@ export class Chcv8WebGpuEngine {
 
   private readonly pipeS1MelDelta: GPUComputePipelineLike;
   private readonly pipeS1AddBwdGamma: GPUComputePipelineLike;
+  private readonly pipeS1ApplyFilm: GPUComputePipelineLike;
   private readonly pipeS1DctEnv: GPUComputePipelineLike;
   private readonly pipeS1DtSharp: GPUComputePipelineLike;
   private readonly pipePackCondMels: GPUComputePipelineLike;
@@ -169,9 +175,58 @@ export class Chcv8WebGpuEngine {
   private nextBufId = 1;
   private readonly bgCache = new Map<string, GPUBindGroupLike>();
   private disposed = false;
+  private readonly baseW16: Uint32Array;
+  private readonly baseP32: Float32Array;
+  private cjkLora: ParsedChclGpu | null = null;
+  private activeCjkBank = -1; // -1 = English base weights, 0..3 = folded CJK bank
 
   get hasS1(): boolean {
     return this.parsed.s1 !== null;
+  }
+
+  get hasCjkLora(): boolean {
+    return this.cjkLora !== null;
+  }
+
+  /** Load or clear optional `CHCL0003` CJK LoRA weights (folded into `w16`/`p32` on bank switch). */
+  setCjkLora(bytes: Uint8Array | null): boolean {
+    if (!bytes || bytes.length === 0) {
+      this.cjkLora = null;
+      this.applyCjkBank(0, false);
+      return true;
+    }
+    const parsed = parseChclForWebGpu(bytes);
+    if (!parsed) return false;
+    this.cjkLora = parsed;
+    this.activeCjkBank = -2; // force re-fold on next CJK call
+    return true;
+  }
+
+  private applyCjkBank(cjkLang: number, isFem: boolean): void {
+    if (cjkLang === 0 || !this.cjkLora) {
+      if (this.activeCjkBank !== -1) {
+        if (this.baseW16.byteLength > 0) this.device.queue.writeBuffer(this.w16Buf, 0, this.baseW16);
+        if (this.baseP32.byteLength > 0) this.device.queue.writeBuffer(this.p32Buf, 0, this.baseP32);
+        this.activeCjkBank = -1;
+      }
+      return;
+    }
+    const lang = cjkLang - 1;
+    const bank = lang * 2 + (isFem ? 1 : 0);
+    if (this.activeCjkBank === bank) return;
+    const { w16, p32 } = foldChclIntoGpuBuffers(
+      this.parsed,
+      this.cjkLora,
+      this.baseW16,
+      this.baseP32,
+      lang,
+      bank,
+      this.parsed.cjkHFilmOff,
+      this.parsed.cjkMelBiasOff,
+    );
+    if (w16.byteLength > 0) this.device.queue.writeBuffer(this.w16Buf, 0, w16);
+    if (p32.byteLength > 0) this.device.queue.writeBuffer(this.p32Buf, 0, p32);
+    this.activeCjkBank = bank;
   }
 
   private constructor(
@@ -184,6 +239,8 @@ export class Chcv8WebGpuEngine {
     this.adapterName = adapterName;
     this.hasShaderF16 = hasShaderF16;
     this.parsed = parsed;
+    this.baseW16 = parsed.w16;
+    this.baseP32 = parsed.p32;
 
     const w16Bytes = Math.max(16, parsed.w16.byteLength);
     this.w16Buf = device.createBuffer({
@@ -269,6 +326,7 @@ export class Chcv8WebGpuEngine {
 
     this.pipeS1MelDelta = mkAux("s1_mel_delta", "pipe.s1MelDelta");
     this.pipeS1AddBwdGamma = mkAux("s1_add_bwd_gamma", "pipe.s1AddBwdGamma");
+    this.pipeS1ApplyFilm = mkAux("s1_apply_film", "pipe.s1ApplyFilm");
     this.pipeS1DctEnv = mkAux("s1_dct_and_env", "pipe.s1DctEnv");
     this.pipeS1DtSharp = mkAux("s1_dt_sharp", "pipe.s1DtSharp");
     this.pipePackCondMels = mkAux("pack_cond_mels_harm", "pipe.packCondMels");
@@ -848,6 +906,7 @@ export class Chcv8WebGpuEngine {
     emoId = 0,
     emoIntensity = 0,
   ): Promise<Float32Array> {
+    this.applyCjkBank(0, false);
     const s1 = this.parsed.s1;
     if (!s1) throw new Error("CHCV0008 GPU S1-V9 not available");
     const s = this.ensureScratch(tLen);
@@ -952,6 +1011,7 @@ export class Chcv8WebGpuEngine {
    * Run `SymVocosW` on CPU-computed `m_s1_sh [tLen, 100]` (used when `!hasS1`).
    */
   async decodeVocosHead(mS1Sh: Float32Array, tLen: number): Promise<Float32Array> {
+    this.applyCjkBank(0, false);
     const s = this.ensureScratch(tLen);
     this.uniformSlot = 0;
     this.device.queue.writeBuffer(s.mS1Sh, 0, mS1Sh, 0, tLen * N_MELS);
@@ -1017,6 +1077,121 @@ export class Chcv8WebGpuEngine {
     return this.executeRfmAndFinalVocos(rfm, s, tLen, false, emoId, emoIntensity);
   }
 
+  /**
+   * Single-pass CJK WebGPU pipeline (`cavityLang` in `{1=zh, 2=ja}`):
+   * folds `CHCL0003` (`S1 + RFM + SymVocos`) into `w16`/`p32` once on bank switch, runs folded
+   * `S1` (with `h_film` & `mel_bias`), skips draft Vocos completely (using exact `x24` `f0Vec` +
+   * `harm3` from WASM Stage 1), and runs folded `RFM + SymVocos`.
+   */
+  async runCjkS1RfmVocos(
+    uPadded: Float32Array,
+    melRaw: Float32Array,
+    f0Vec: Float32Array,
+    harm3: Float32Array,
+    r0: Float32Array,
+    tLen: number,
+    cjkLang: number,
+  ): Promise<Float32Array> {
+    const s1 = this.parsed.s1;
+    const rfm = this.parsed.rfm;
+    const chcl = this.cjkLora;
+    if (!s1 || !rfm || !chcl || cjkLang <= 0) {
+      throw new Error("CHCL0003 CJK GPU pipeline unavailable");
+    }
+    const isFem = uPadded[4 * s1.uDim + 300] > 0.0;
+    this.applyCjkBank(cjkLang, isFem);
+
+    const s = this.ensureScratch(tLen);
+    const tPad = tLen + 6;
+    const tH = tLen + 2;
+    const nLo = rfm.nLo;
+    const nEl = tLen * nLo;
+
+    this.device.queue.writeBuffer(s.uPadded, 0, uPadded, 0, tPad * s1.uDim);
+    this.device.queue.writeBuffer(s.melRaw, 0, melRaw, 0, tLen * N_MELS);
+    this.device.queue.writeBuffer(s.f0Buf, 0, f0Vec, 0, tLen * 4);
+    this.device.queue.writeBuffer(s.harm3, 0, harm3, 0, tLen * 3 * nLo);
+    this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
+    this.uniformSlot = 0;
+
+    // 1. Folded S1 forward (with h_film + mel_bias + DCT/L_env/dtSharp)
+    {
+      const startSlot = this.uniformSlot;
+      const enc = this.device.createCommandEncoder({ label: "chcl.s1" });
+      const pass = enc.beginComputePass({ label: "pass.chclS1" });
+
+      this.encConv1d(pass, s1.inConv, 1, tPad, s.uPadded, s.bufB, s.bufD, tH);
+      this.encLn(pass, s1.inLn, 1, tH, s.bufD, s.bufA, NO_TMOD, EPS_1E5_BITS);
+
+      if (s1.ext) {
+        this.encLn(pass, s1.ext.bwdLn, 1, tLen, s.bufA, s.bufB);
+        this.encUniGru(pass, s1.ext.bwdGru0, tLen, s.bufB, s.bufC, s.bufD, false, true);
+        this.encUniGru(pass, s1.ext.bwdGru1, tLen, s.bufD, s.bufC, s.bufE, false, true);
+      }
+
+      this.encUniGru(pass, s1.fwdGru0, tH, s.bufA, s.bufC, s.bufD, false, false);
+      this.encUniGru(pass, s1.fwdGru1, tH, s.bufD, s.bufC, s.bufA, true, false);
+
+      if (s1.ext) {
+        const uBwd = this.pushU([tH, tLen, s1.d, s1.ext.bwdGammaOff]);
+        pass.setPipeline(this.pipeS1AddBwdGamma);
+        pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufC, s.bufA, s.bufD), [uBwd]);
+        pass.dispatchWorkgroups(ceilDiv(tH * s1.d, 256), 1, 1);
+      }
+
+      // Apply S1 h_film in-place on bufA
+      if (chcl.s1) {
+        const uHf = this.pushU([tH, s1.d, this.parsed.cjkHFilmOff, 0]);
+        pass.setPipeline(this.pipeS1ApplyFilm);
+        pass.setBindGroup(0, this.bgAux(s.bufB, s.bufC, s.bufD, s.bufA, s.bufE), [uHf]);
+        pass.dispatchWorkgroups(ceilDiv(tH * s1.d, 256), 1, 1);
+      }
+
+      for (let bi = 0; bi < s1.baseBlocks.length; bi++) {
+        this.encConvNeXt(pass, s1.baseBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, NO_TMOD);
+      }
+      this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB, NO_TMOD);
+      this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufE, 0, 0);
+
+      const nMelEl = tLen * N_MELS;
+      const biasOff = chcl.s1 ? this.parsed.cjkMelBiasOff : NO_TMOD;
+      if (s1.ext) {
+        for (let bi = 0; bi < s1.ext.symBlocks.length; bi++) {
+          this.encConvNeXt(pass, s1.ext.symBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, NO_TMOD);
+        }
+        this.encLn(pass, s1.ext.symOutLn, 1, tLen, s.bufA, s.bufB, NO_TMOD);
+        this.encGemm(pass, s1.ext.symOutProj, tLen, s.bufB, s.bufC, 0, 0);
+        const uDelta = this.pushU([nMelEl, 1, biasOff, 0]);
+        pass.setPipeline(this.pipeS1MelDelta);
+        pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      } else {
+        const uDelta = this.pushU([nMelEl, 0, biasOff, 0]);
+        pass.setPipeline(this.pipeS1MelDelta);
+        pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      {
+        const uDct = this.pushU([tLen, s1.mDctOff, s1.lEnvOff, 0]);
+        pass.setPipeline(this.pipeS1DctEnv);
+        pass.setBindGroup(0, this.bgAux(s.mS1, s.bufA, s.bufB, s.bufD, s.envMel), [uDct]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      {
+        const uDt = this.pushU([tLen, f32Bits(chcl.dtSharp), 0, 0]);
+        pass.setPipeline(this.pipeS1DtSharp);
+        pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufB, s.mS1Sh, s.bufE), [uDt]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      pass.end();
+      this.flushUniforms(startSlot);
+      this.device.queue.submit([enc.finish()]);
+    }
+
+    // 2. Folded RFM + Final Folded SymVocos (exact CJK cfg/dtSharp/applyDefog)
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, true, 0, 0, chcl.rfmCfg, chcl.dtSharp, chcl.applyDefog);
+  }
+
   private executeRfmAndFinalVocos(
     rfm: RfmGpuDesc,
     s: ScratchBuffers,
@@ -1024,15 +1199,19 @@ export class Chcv8WebGpuEngine {
     packCondOnGpu: boolean,
     emoId = 0,
     emoIntensity = 0,
+    cfgOverride?: number,
+    dtSharpOverride?: number,
+    applyDefog = true,
   ): Promise<Float32Array> {
     const nLo = rfm.nLo;
     const nEl = tLen * nLo;
-    const useCfg = Math.abs(this.parsed.cfgDefault - 1.0) >= 1e-3;
+    const cfgVal = cfgOverride ?? this.parsed.cfgDefault;
+    const useCfg = Math.abs(cfgVal - 1.0) >= 1e-3;
     const B = useCfg ? 2 : 1;
     const nSteps = Math.max(1, this.parsed.nStepsDefault);
     const dt = 1.0 / nSteps;
     const dtBits = f32Bits(dt);
-    const cfgBits = f32Bits(this.parsed.cfgDefault);
+    const cfgBits = f32Bits(cfgVal);
 
     // 1. Optional GPU pack_cond_in + encode_cond
     {
@@ -1102,27 +1281,31 @@ export class Chcv8WebGpuEngine {
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: "chcv8.finalVocos" });
       const pass = enc.beginComputePass({ label: "pass.finalVocos" });
-      const dtSharpEff = emoDtSharp(this.parsed.dtSharp, emoId, emoIntensity);
+      const dtSharpEff = dtSharpOverride ?? emoDtSharp(this.parsed.dtSharp, emoId, emoIntensity);
       const uMerge = this.pushU([tLen, nLo, f32Bits(dtSharpEff), 0]);
       pass.setPipeline(this.pipeMergeMel);
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);
 
-      // Acoustic Mel valley de-fogging (anti-plastic Pareto point, matching cavity_v8.rs)
-      const uDefog = this.pushU([tLen, 0, 0, 0]);
-      pass.setPipeline(this.pipeDefogFmax);
-      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufE, s.bufE, s.bufA, s.bufD), [uDefog]);
-      pass.dispatchWorkgroups(ceilDiv(tLen, 256), 1, 1);
+      let vocosIn = s.bufE;
+      if (applyDefog) {
+        // Acoustic Mel valley de-fogging (anti-plastic Pareto point, matching cavity_v8.rs)
+        const uDefog = this.pushU([tLen, 0, 0, 0]);
+        pass.setPipeline(this.pipeDefogFmax);
+        pass.setBindGroup(0, this.bgAux(s.bufE, s.bufE, s.bufE, s.bufA, s.bufD), [uDefog]);
+        pass.dispatchWorkgroups(ceilDiv(tLen, 256), 1, 1);
 
-      pass.setPipeline(this.pipeDefogMean);
-      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufA, s.bufE, s.bufB, s.bufD), [uDefog]);
-      pass.dispatchWorkgroups(1, 1, 1);
+        pass.setPipeline(this.pipeDefogMean);
+        pass.setBindGroup(0, this.bgAux(s.bufE, s.bufA, s.bufE, s.bufB, s.bufD), [uDefog]);
+        pass.dispatchWorkgroups(1, 1, 1);
 
-      pass.setPipeline(this.pipeDefogApply);
-      pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufE, s.bufC, s.bufD), [uDefog]);
-      pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
+        pass.setPipeline(this.pipeDefogApply);
+        pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufE, s.bufC, s.bufD), [uDefog]);
+        pass.dispatchWorkgroups(ceilDiv(tLen, 64), 1, 1);
+        vocosIn = s.bufC;
+      }
 
-      this.encSymVocos(pass, s, s.bufC, tLen);
+      this.encSymVocos(pass, s, vocosIn, tLen);
       pass.end();
       this.flushUniforms(startSlot);
       return this.readbackHead(enc, s, tLen);

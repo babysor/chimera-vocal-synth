@@ -92,11 +92,14 @@ export class AudioEngine {
   private cachedArtic: Partial<HumanArtic> = {};
   private cachedTipFree = true;
   private cachedSpokenEnglish = false;
+  private cachedCavityLang = 0;
   private cachedCavityEmotion = 0;
   private cachedCavityEmotionIntensity = 1.0;
   private cachedVoiceProfile: VoiceProfile | null = null;
   private cachedSpeechTuning: Partial<SpeechTuning> | null = null;
   private cavityVersion = 0;
+  private cjkLoraWeightsSent: Uint8Array | null = null;
+  private cjkLoraVersion = 0;
   error: string | null = null;
 
   /** The human voice's clock now (s), extrapolated from the latest telemetry; null if none. */
@@ -180,6 +183,9 @@ export class AudioEngine {
         this.speakClient.attachPort(ch.port2);
         if (this.cavityWeightsSent) {
           this.speakClient.setCavityWeights(this.cavityVersion, this.cavityWeightsSent);
+        }
+        if (this.cjkLoraWeightsSent) {
+          this.speakClient.setCavityCjkLora(this.cjkLoraVersion, this.cjkLoraWeightsSent);
         }
       } catch (e) {
         console.warn("speak worker unavailable, falling back to AudioWorklet:", e);
@@ -415,6 +421,9 @@ export class AudioEngine {
     this.send({ type: "speakStreamStop", minStreamId: streamId });
     this.send({ type: "stopSpeech" });
     this.speakClient.setCavityWeights(this.cavityVersion, this.cavityWeightsSent);
+    if (this.cjkLoraWeightsSent) {
+      this.speakClient.setCavityCjkLora(this.cjkLoraVersion, this.cjkLoraWeightsSent);
+    }
     this.speakClient.speak({
       streamId,
       planId: id,
@@ -425,6 +434,7 @@ export class AudioEngine {
         tipFree: this.cachedTipFree,
         spokenEnglish: this.cachedSpokenEnglish,
         useCavity: this.cachedUseCavity && this.cavityWeightsSent !== null,
+        cavityLang: this.cachedCavityLang,
         cavityEmotion: this.cachedCavityEmotion,
         cavityEmotionIntensity: this.cachedCavityEmotionIntensity,
         voiceProfile: this.cachedVoiceProfile ? { ...this.cachedVoiceProfile } : null,
@@ -665,6 +675,23 @@ export class AudioEngine {
     if (!this.speakClient && this.node) {
       this.send({ type: "cavityEnabled", on });
     }
+  }
+
+  /** Load or clear optional `CHCL0003` CJK LoRA acoustic cavity adapter weights. */
+  setCavityCjkLora(bytes: Uint8Array | null): void {
+    if (inPlugin) return;
+    if (bytes === this.cjkLoraWeightsSent) return;
+    this.cjkLoraWeightsSent = bytes;
+    this.cjkLoraVersion++;
+    if (this.speakClient) {
+      this.speakClient.setCavityCjkLora(this.cjkLoraVersion, bytes);
+    }
+  }
+
+  /** Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese). */
+  setCavityLang(lang: number): void {
+    if (inPlugin) return;
+    this.cachedCavityLang = Math.max(0, Math.min(2, lang | 0));
   }
 
   /** Set the spoken-English cavity emotion id (0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise) and optional intensity (0.0..1.5). */

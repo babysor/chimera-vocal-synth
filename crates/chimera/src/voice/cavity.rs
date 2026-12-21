@@ -24,8 +24,7 @@ use cavity_v5::{Chcv5State, Chcv5Weights};
 
 #[path = "cavity_v8.rs"]
 mod cavity_v8;
-pub use cavity_v8::Chcv8GpuSession;
-pub use cavity_v8::CAVITY_MAGIC_V8;
+pub use cavity_v8::{ChclWeights, Chcv8GpuSession, CAVITY_MAGIC_V8, CHCL_MAGIC};
 use cavity_v8::Chcv8Weights;
 
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
@@ -573,6 +572,8 @@ pub struct CausalWolaCavity {
     voice_cond_vec: [f32; 6],
     emo_id: u8,
     emo_intensity: f32,
+    cavity_lang: u8,
+    cjk_lora: Option<Arc<ChclWeights>>,
     text_spans: Vec<[f64; 17]>,
     span_cursor: usize,
 
@@ -916,6 +917,8 @@ impl CausalWolaCavity {
             voice_cond_vec,
             emo_id: 0,
             emo_intensity: 0.0,
+            cavity_lang: 0,
+            cjk_lora: None,
             text_spans: Vec::new(),
             span_cursor: 0,
             v5_state: if (fs_out - 48_000.0).abs() <= 1.0 {
@@ -952,6 +955,20 @@ impl CausalWolaCavity {
         } else {
             intensity.clamp(0.0, 1.5)
         };
+    }
+
+    /// Select active language bank (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese).
+    pub fn set_cavity_lang(&mut self, lang: u8) {
+        self.cavity_lang = lang.min(2);
+    }
+
+    pub fn cavity_lang(&self) -> u8 {
+        self.cavity_lang
+    }
+
+    /// Attach or clear optional `CHCL0003` CJK LoRA cavity adapter weights.
+    pub fn set_cjk_lora_weights(&mut self, lora: Option<Arc<ChclWeights>>) {
+        self.cjk_lora = lora;
     }
 
     /// Replace the text spans and rewind the span cursor. Does not reset `sample_count`, so a
@@ -1002,16 +1019,23 @@ impl CausalWolaCavity {
     }
 
     /// Run `CHCV0008` whole-phrase non-causal processing on raw 48 kHz FDTD audio (`sample-0` aligned).
-    /// Returns `None` if `CHCV0008` is inactive (non-48 kHz, V2..V7 weights, or `dsp_only` weights).
+    /// Returns `None` if `CHCV0008` is inactive (non-48 kHz, V2..V7 weights, `dsp_only` weights,
+    /// or `cavity_lang > 0` without loaded `CHCL0003` CJK LoRA weights).
     pub fn process_phrase_noncausal(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
         if !self.is_noncausal_active() {
+            return None;
+        }
+        if self.cavity_lang > 0 && self.cjk_lora.is_none() {
             return None;
         }
         let w8 = self.weights.v8.as_ref()?;
         if !w8.has_cpu_weights() {
             return None;
         }
-        Some(w8.process_phrase_48k(x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed))
+        Some(w8.process_phrase_48k_lang(
+            x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed,
+            self.cavity_lang, self.cjk_lora.as_deref(),
+        ))
     }
 
     /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
@@ -1025,8 +1049,14 @@ impl CausalWolaCavity {
         if !self.is_noncausal_active() {
             return None;
         }
+        if self.cavity_lang > 0 && !skip_s1 && self.cjk_lora.is_none() {
+            return None;
+        }
         let w8 = self.weights.v8.as_ref()?;
-        w8.gpu_stage1_prep(x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed, skip_s1)
+        w8.gpu_stage1_prep(
+            x48, t0_sec, &self.voice_cond_vec, self.emo_id, self.emo_intensity, &self.text_spans, seed,
+            skip_s1, self.cavity_lang, self.cjk_lora.as_deref(),
+        )
     }
 
     /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.

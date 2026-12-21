@@ -312,6 +312,7 @@ export function speakPhrases(
     f0: number;
     englishSpeech?: boolean;
     spokenVoice?: boolean;
+    cavityLang?: number;
     ipaInput?: boolean;
     accent?: number;
     overlap?: number;
@@ -338,11 +339,15 @@ export function speakPhrases(
     engine.setBody(o.body);
     activeBodyOverride = null;
   }
-  engine.setSpokenEnglish(useSpokenVoice);
+  const cjkLang = o.cavityLang ?? 0;
+  const useCjkCavity = cjkLang > 0 && useSpokenVoice && g2p.cavityBytes !== null && g2p.cjkLoraBytes !== null;
+  engine.setCavityLang?.(useCjkCavity ? cjkLang : 0);
   if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+  if (g2p.cjkLoraBytes) engine.setCavityCjkLora?.(g2p.cjkLoraBytes);
+  engine.setSpokenEnglish(useSpokenVoice);
   const emoInt = o.emotionIntensity ?? st.emotionIntensity;
   const emoActive = applyWordTuning && !!o.emotion && o.emotion !== "neutral" && emoInt > 1e-4;
-  engine.setCavityEnabled?.(applyWordTuning && g2p.cavityBytes !== null);
+  engine.setCavityEnabled?.((applyWordTuning && g2p.cavityBytes !== null) || useCjkCavity);
   engine.setCavityEmotion?.(emoActive && o.emotion ? EMO_IDS[o.emotion] : 0, emoActive ? emoInt : 0.0);
   let baseProfile: Partial<VoiceProfile> | undefined;
   const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
@@ -399,7 +404,7 @@ export function speakPhrases(
     segments: plan.segments,
     end: plan.end,
     srcSpans: plan.srcSpans,
-    cavitySpans: plan.cavitySpans,
+    cavitySpans: useCjkCavity ? [] : plan.cavitySpans,
   };
   const id = engine.scheduleSpeech ? engine.scheduleSpeech(payload) : engine.schedule(payload);
   const intonations = phrases.map((p) => p.intonation ?? "statement");
@@ -419,10 +424,14 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
   else if (japanese) {
     const st = useSpeech.getState();
     if (st.spokenProfile) {
+      await Promise.all([
+        g2p.loadProsody().catch(() => {}),
+        g2p.loadCjkCavityLora().catch(() => null),
+      ]);
       const jaRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
       const pja = await planJapaneseWithProsodyJa(text, { ...o, englishSpeech: false, rate: jaRate, t0: 0 });
       if (pja) {
-        return speakPhrases(pja.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pja.plan });
+        return speakPhrases(pja.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, cavityLang: 2, preplanned: pja.plan });
       }
     }
     try {
@@ -451,10 +460,14 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
     }
     const st = useSpeech.getState();
     if (st.spokenProfile) {
+      await Promise.all([
+        g2p.loadProsody().catch(() => {}),
+        g2p.loadCjkCavityLora().catch(() => null),
+      ]);
       const zhRate = Math.max(0.65, Math.min(1.5, o.rate / READING_RATE));
       const pzh = await planMandarinWithProsodyZh(text, { ...o, englishSpeech: false, rate: zhRate, t0: 0 }, "/api/prosody-zh", st.voicePresetId === "default");
       if (pzh) {
-        return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, preplanned: pzh.plan, profilePatch: pzh.profilePatch, bodyOverride: pzh.bodyMix });
+        return speakPhrases(pzh.phrases, { ...o, ipaInput: false, englishSpeech: false, spokenVoice: true, cavityLang: 1, preplanned: pzh.plan, profilePatch: pzh.profilePatch, bodyOverride: pzh.bodyMix });
       }
     }
     phrases = mandarinPhrases(text, o.f0);
@@ -515,7 +528,12 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
     phrases = g2p.toPhrases(text);
   }
   if (!phrases.length) return null;
-  return speakPhrases(phrases, { ...o, ipaInput: o.ipa, englishSpeech: !chinese && !japanese && (o.ipa || (o.lang ?? "en") === "en") });
+  return speakPhrases(phrases, {
+    ...o,
+    ipaInput: o.ipa,
+    englishSpeech: !chinese && !japanese && (o.ipa || (o.lang ?? "en") === "en"),
+    ...(chinese ? { spokenVoice: true, cavityLang: 1 } : japanese ? { spokenVoice: true, cavityLang: 2 } : {}),
+  });
 }
 
 export function stopSpeaking(): void {

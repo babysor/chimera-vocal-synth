@@ -98,6 +98,50 @@ fn load_conformer_flag(a: &[String]) -> Result<Option<ConformerModel>, String> {
     Ok(Some(model))
 }
 
+/// Optional `CHCL0003` CJK LoRA acoustic cavity adapter (`--cjk-lora <path>`, or auto-discovered
+/// next to `--conformer` / `public/data/cavity-cjk-lora.chcl.gz`).
+fn load_cjk_lora_flag(a: &[String]) -> Result<Option<std::sync::Arc<chimera::voice::cavity::ChclWeights>>, String> {
+    if let Some(pos) = a.iter().position(|s| s == "--cjk-lora") {
+        let path = match a.get(pos + 1).map(|s| s.as_str()) {
+            Some(p) if !p.starts_with("--") => p.to_string(),
+            _ => repo_path("public/data/cavity-cjk-lora.chcl.gz"),
+        };
+        let bytes = gunzip_bytes(&path)?;
+        return chimera::voice::cavity::ChclWeights::from_bytes(&bytes)
+            .map(|w| Some(std::sync::Arc::new(w)));
+    }
+    if let Some(pos) = a.iter().position(|s| s == "--conformer") {
+        let conf_path = match a.get(pos + 1).map(|s| s.as_str()) {
+            Some(p) if !p.starts_with("--") => p.to_string(),
+            _ => repo_path("public/data/prosody-en.chcf.gz"),
+        };
+        let candidate = std::path::Path::new(&conf_path)
+            .parent()
+            .map(|d| d.join("cavity-cjk-lora.chcl.gz"))
+            .unwrap_or_else(|| std::path::PathBuf::from(repo_path("public/data/cavity-cjk-lora.chcl.gz")));
+        if candidate.is_file() {
+            if let Ok(bytes) = gunzip_bytes(&candidate.to_string_lossy()) {
+                if let Ok(w) = chimera::voice::cavity::ChclWeights::from_bytes(&bytes) {
+                    return Ok(Some(std::sync::Arc::new(w)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn parse_cavity_lang_val(v: Option<&serde_json::Value>) -> u8 {
+    match v {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0).min(2) as u8,
+        Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "mandarin" | "chinese" => 1,
+            "ja" | "jp" | "japanese" => 2,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 fn apply_conformer_opt(
     conformer: Option<&ConformerModel>,
     phrases: &[Phrase],
@@ -968,6 +1012,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let os = chimera::voice::human_voice::oversample_for(fs_out);
     let g = g2p()?;
     let mut conformer = load_conformer_flag(a)?;
+    let cjk_lora = load_cjk_lora_flag(a)?;
     let mut plans: HashMap<String, CachedPlan> = HashMap::new();
     let stdout = std::io::stdout();
     let mut out_lock = stdout.lock();
@@ -1202,6 +1247,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 let save_phones = req.get("save_phones").and_then(|v| v.as_bool()).unwrap_or(false);
                 let disable_cavity = req.get("disable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
                 let enable_cavity = req.get("enable_cavity").and_then(|v| v.as_bool()).unwrap_or(false);
+                let req_cavity_lang = parse_cavity_lang_val(req.get("cavity_lang"));
                 let no_cavity_spans = req.get("no_cavity_spans").and_then(|v| v.as_bool()).unwrap_or(false);
                 let use_float = req.get("float").and_then(|v| v.as_bool()).unwrap_or(ctx.float);
                 let n = jobs.len();
@@ -1281,8 +1327,20 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     errors.lock().unwrap().push(format!("{stem}: {e}"));
                                     continue;
                                 }
-                                let use_cavity = (cached.english_speech || enable_cavity) && spoken_voice && !disable_cavity;
+                                let job_cavity_lang = {
+                                    let jl = parse_cavity_lang_val(job.get("cavity_lang"));
+                                    if jl > 0 { jl } else { req_cavity_lang }
+                                };
+                                let cjk_ready = job_cavity_lang > 0 && cjk_lora.is_some();
+                                let use_cavity = (cached.english_speech || enable_cavity || cjk_ready)
+                                    && spoken_voice
+                                    && !disable_cavity
+                                    && (job_cavity_lang == 0 || cjk_ready);
                                 if use_cavity {
+                                    voice.set_cavity_lang(job_cavity_lang);
+                                    if job_cavity_lang > 0 {
+                                        voice.set_cjk_lora_weights(cjk_lora.clone());
+                                    }
                                     voice.set_cavity_weights(conformer.as_ref().and_then(|c| c.cavity()));
                                 }
                                 if let Some(prof) = job_profile.as_ref() {

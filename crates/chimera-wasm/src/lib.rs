@@ -328,6 +328,37 @@ pub unsafe extern "C" fn engine_set_cavity_enabled(h: *mut Handle, on: u32) {
     handle!(h).engine.set_cavity_enabled(on != 0);
 }
 
+/// Load or clear optional `CHCL0003` CJK LoRA acoustic cavity adapter weights (gunzipped bytes).
+/// Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_cjk_lora(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_cjk_lora_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::ChclWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_cjk_lora_weights(Some(std::sync::Arc::new(w)));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_lang(h: *mut Handle, lang: u32) {
+    handle!(h).engine.set_cavity_lang((lang.min(2)) as u8);
+}
+
 /// Algorithmic lookahead latency (samples at the engine's output rate) of the active acoustic
 /// cavity (0 when inactive). Used by the Speak Web Worker to trim pre-roll silence and align
 /// telemetry/lip-sync to acoustic playback sample 0.

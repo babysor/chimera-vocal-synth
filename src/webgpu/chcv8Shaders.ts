@@ -742,6 +742,19 @@ fn s1_add_bwd_gamma(@builtin(global_invocation_id) gid: vec3<u32>) {
   OUT0[idx] = OUT0[idx] + A[tSrc * d + c] * P32[gammaOff + c];
 }
 
+// Apply per-channel affine FiLM in-place: OUT0[t, c] = OUT0[t, c] * (1 + P32[off + c]) + P32[off + d + c].
+@compute @workgroup_size(256, 1, 1)
+fn s1_apply_film(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let tH = u.p0.x;
+  let d = u.p0.y;
+  let filmOff = u.p0.z;
+  let total = tH * d;
+  let idx = gid.x;
+  if (idx >= total) { return; }
+  let c = idx % d;
+  OUT0[idx] = OUT0[idx] * (1.0 + P32[filmOff + c]) + P32[filmOff + d + c];
+}
+
 // Apply 100x100 M_dct -> OUT0 (yDct) and L_env -> OUT1 (envMel, clamped [-12.5, 5.0]).
 @compute @workgroup_size(256, 1, 1)
 fn s1_dct_and_env(@builtin(global_invocation_id) gid: vec3<u32>) {

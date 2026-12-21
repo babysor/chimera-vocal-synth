@@ -420,7 +420,9 @@ class PersistentEngineDaemon:
             r2 = self._rpc({
                 "cmd": "render",
                 "out_dir": str(out_dir),
-                "disable_cavity": True,
+                "disable_cavity": False,
+                "enable_cavity": True,
+                "cavity_lang": "zh",
                 "float": wav_float,
                 "jobs": [job],
             })
@@ -528,7 +530,9 @@ class PersistentEngineDaemon:
             r2 = self._rpc({
                 "cmd": "render",
                 "out_dir": str(out_dir),
-                "disable_cavity": True,
+                "disable_cavity": False,
+                "enable_cavity": True,
+                "cavity_lang": "ja",
                 "float": wav_float,
                 "jobs": [job],
             })

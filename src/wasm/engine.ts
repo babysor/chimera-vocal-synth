@@ -165,6 +165,30 @@ export class EnglishG2P {
     this.prosodyLoading = null;
   }
 
+  private _cjkLoraBytes: Uint8Array | null = null;
+  private cjkLoraLoading: Promise<Uint8Array | null> | null = null;
+
+  get cjkLoraBytes(): Uint8Array | null {
+    return this._cjkLoraBytes;
+  }
+
+  /** Lazy-load optional `CHCL0003` CJK LoRA acoustic cavity adapter (`cavity-cjk-lora.chcl.gz`). */
+  loadCjkCavityLora(url = "/data/cavity-cjk-lora.chcl.gz"): Promise<Uint8Array | null> {
+    if (this._cjkLoraBytes) return Promise.resolve(this._cjkLoraBytes);
+    if (this.cjkLoraLoading) return this.cjkLoraLoading;
+    this.cjkLoraLoading = fetchGzBytes(url).then(
+      (bytes) => {
+        this._cjkLoraBytes = bytes;
+        return bytes;
+      },
+      () => {
+        this.cjkLoraLoading = null;
+        return null;
+      },
+    );
+    return this.cjkLoraLoading;
+  }
+
   setDictionaryText(text: string): void {
     call("g2pLoad", { text });
     this.isLoaded = true;

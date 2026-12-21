@@ -182,6 +182,9 @@ export interface ParsedChcv8Gpu {
   rfm: RfmGpuDesc | null;
   s2: SymVocosGpuDesc;
   emoFilm: EmoFilmGpuDesc | null;
+  /** Reserved offsets in `p32` for optional `CHCL0003` CJK `h_film [2*dS1]` and `mel_bias [100]`. */
+  cjkHFilmOff: number;
+  cjkMelBiasOff: number;
   /** Packed IEEE-754 f16 matrix weights (`2 x f16` per `u32`). */
   w16: Uint32Array;
   /** Flat f32 small tensors (biases, LNs, DwConv1d, Conv2d, gammas, null_cond, precomputed tmods, DCT/L_env). */
@@ -1037,6 +1040,9 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
     };
   }
 
+  const cjkHFilmOff = p32.push(new Float32Array(2 * (s1?.d ?? 256)));
+  const cjkMelBiasOff = p32.push(new Float32Array(N_MELS));
+
   return {
     flags,
     nLo,
@@ -1049,6 +1055,8 @@ export function parseChcv8ForWebGpu(bytes: Uint8Array): ParsedChcv8Gpu | null {
     rfm,
     s2: { d: s2D, h: s2H, embed, normIn, blocks, normOut, head },
     emoFilm,
+    cjkHFilmOff,
+    cjkMelBiasOff,
     w16: w16.finish(),
     p32: p32.finish(),
   };

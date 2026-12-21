@@ -14,6 +14,7 @@ import {
 export class SpeakClient {
   private readonly worker: Worker;
   private sentCavityVersion = 0;
+  private sentCjkLoraVersion = 0;
   private readonly listeners = new Set<(m: FromSpeakWorker) => void>();
   ready = false;
   noncausal = false;
@@ -64,6 +65,17 @@ export class SpeakClient {
   sendCpuCavityWeights(version: number, bytes: Uint8Array): void {
     const copy = bytes.slice();
     this.worker.postMessage({ type: "cavityWeightsCpu", version, bytes: copy } satisfies ToSpeakWorker, [copy.buffer]);
+  }
+
+  setCavityCjkLora(version: number, bytes: Uint8Array | null): void {
+    if (version === this.sentCjkLoraVersion) return;
+    this.sentCjkLoraVersion = version;
+    if (!bytes || bytes.length === 0) {
+      this.worker.postMessage({ type: "cavityCjkLora", version, bytes: null } satisfies ToSpeakWorker);
+      return;
+    }
+    const copy = bytes.slice();
+    this.worker.postMessage({ type: "cavityCjkLora", version, bytes: copy } satisfies ToSpeakWorker, [copy.buffer]);
   }
 
   speak(req: SpeakRequestPayload): void {

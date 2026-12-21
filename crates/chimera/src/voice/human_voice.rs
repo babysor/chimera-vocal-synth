@@ -261,6 +261,8 @@ struct SpokenPropagation {
     voice_cond: CavityVoiceCond,
     emotion: Emotion,
     emotion_intensity: f32,
+    cavity_lang: u8,
+    cjk_lora: Option<Arc<super::cavity::ChclWeights>>,
     text_spans: Vec<[f64; 17]>,
 }
 
@@ -321,6 +323,8 @@ impl SpokenPropagation {
             voice_cond: CavityVoiceCond::default(),
             emotion: Emotion::Neutral,
             emotion_intensity: 0.0,
+            cavity_lang: 0,
+            cjk_lora: None,
             text_spans: Vec::new(),
         }
     }
@@ -367,6 +371,8 @@ impl SpokenPropagation {
         let cond = self.voice_cond;
         let emo = emotion_id(self.emotion);
         let emo_int = self.emotion_intensity;
+        let lang = self.cavity_lang;
+        let cjk = self.cjk_lora.clone();
         let fs_out = self.fs_out;
         let spans = if self.text_spans.is_empty() { None } else { Some(self.text_spans.clone()) };
         self.cavity = weights.map(|w| {
@@ -376,11 +382,28 @@ impl SpokenPropagation {
             if emo != 0 {
                 cav.set_emotion_intensity(emo_int);
             }
+            cav.set_cavity_lang(lang);
+            cav.set_cjk_lora_weights(cjk);
             if let Some(sp) = spans.as_deref() {
                 cav.set_text_spans(sp);
             }
             cav
         });
+    }
+    fn cavity_lang(&self) -> u8 {
+        self.cavity_lang
+    }
+    fn set_cavity_lang(&mut self, lang: u8) {
+        self.cavity_lang = lang.min(2);
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_cavity_lang(self.cavity_lang);
+        }
+    }
+    fn set_cjk_lora_weights(&mut self, lora: Option<Arc<super::cavity::ChclWeights>>) {
+        self.cjk_lora = lora.clone();
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_cjk_lora_weights(lora);
+        }
     }
     fn set_cavity_voice_cond_full(&mut self, cond: CavityVoiceCond) {
         self.voice_cond = cond;
@@ -1235,12 +1258,15 @@ impl HumanVoice {
     /// - Male: relax the 950 Hz scoop (`-2.5 -> -1.0 dB`) when 48 kHz `CHCV0008` is active
     ///   to lift 0.8-2 kHz mid-presence while preserving raw-FDTD nasal balance and chest warmth.
     fn sync_spoken_cavity_voice(&mut self) {
+        // CJK (`cavity_lang > 0`) was trained on Plan A Velvet Glottis raw FDTD (`mid_db = -2.5` M,
+        // `open_asp_low = 0.28` F); English (`cavity_lang == 0`) keeps its exact `CHCV0008` defaults.
+        let en_cavity = self.propagation.cavity_lang() == 0;
         if self.male_presence {
-            let mid_db = if self.propagation.has_active_noncausal_cavity() { -1.0 } else { -2.5 };
+            let mid_db = if en_cavity && self.propagation.has_active_noncausal_cavity() { -1.0 } else { -2.5 };
             self.propagation.set_v2_filters(0.0, 950.0, mid_db, 0.17);
             return;
         }
-        let v5 = self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity();
+        let v5 = en_cavity && (self.propagation.has_active_cavity_v5() || self.propagation.has_active_noncausal_cavity());
         if v5 {
             self.open_asp_low = 0.08;
             self.open_aspiration = 0.06;
@@ -1290,6 +1316,23 @@ impl HumanVoice {
     /// Emotion index last written into the cavity (`0` neutral … `4` surprise).
     pub fn cavity_emotion_id(&self) -> u8 {
         self.propagation.emotion_id_now()
+    }
+
+    /// Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese).
+    pub fn set_cavity_lang(&mut self, lang: u8) {
+        self.propagation.set_cavity_lang(lang);
+        if self.spoken {
+            self.sync_spoken_cavity_voice();
+        }
+    }
+
+    pub fn cavity_lang(&self) -> u8 {
+        self.propagation.cavity_lang()
+    }
+
+    /// Attach or clear optional `CHCL0003` CJK LoRA acoustic cavity adapter weights.
+    pub fn set_cjk_lora_weights(&mut self, lora: Option<Arc<super::cavity::ChclWeights>>) {
+        self.propagation.set_cjk_lora_weights(lora);
     }
 
     fn cavity_f0_hz(&self) -> f64 {
