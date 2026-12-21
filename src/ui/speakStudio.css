@@ -1442,6 +1442,7 @@
   }
   .st-right-bar {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 8px;
   }
