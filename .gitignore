@@ -27,6 +27,7 @@ __pycache__/
 .venv/
 
 # Large local ML checkpoints / caches
+key.json
 *.pt
 *.pth
 *.ckpt
