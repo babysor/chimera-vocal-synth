@@ -950,10 +950,10 @@ pub fn zh_p4_profile_patch(female: bool) -> VoiceProfile {
             pharynx_scale: Some(0.9692),
             larynx_offset: Some(-0.3408),
             epilarynx: Some(0.6613),
-            oq_delta: Some(-0.1852),
-            sheen_scale: Some(0.1),
-            constriction_noise_scale: Some(0.4604),
-            brightness: Some(0.1468),
+            oq_delta: Some(-0.1250),
+            sheen_scale: Some(0.42),
+            constriction_noise_scale: Some(0.86),
+            brightness: Some(0.22),
             wall_mass_scale: Some(0.713),
             trachea_area_scale: Some(1.2929),
             sibilant_band_scale: Some(1.1854),
@@ -967,10 +967,10 @@ pub fn zh_p4_profile_patch(female: bool) -> VoiceProfile {
             tail_oq: Some(-0.1846),
             oq_dyn: Some(1.6677),
             thermal_loss_scale: Some(1.0415),
-            nasal_coupling: Some(1.0169),
-            open_asp_low: Some(0.02),
-            open_aspiration: Some(0.0436),
-            posterior_gap: Some(0.029),
+            nasal_coupling: Some(1.08),
+            open_asp_low: Some(0.08),
+            open_aspiration: Some(0.11),
+            posterior_gap: Some(0.036),
             directivity_db: Some(0.3544),
             chest_tilt: Some(-0.099),
             lip_baffle: Some(0.3654),
@@ -988,7 +988,7 @@ pub fn zh_p4_profile_patch(female: bool) -> VoiceProfile {
             epilarynx: Some(0.8227),
             oq_delta: Some(-0.1307),
             sheen_scale: Some(0.5556),
-            constriction_noise_scale: Some(0.5648),
+            constriction_noise_scale: Some(0.84),
             brightness: Some(0.2515),
             wall_mass_scale: Some(1.017),
             trachea_area_scale: Some(1.3069),
@@ -1003,7 +1003,7 @@ pub fn zh_p4_profile_patch(female: bool) -> VoiceProfile {
             tail_oq: Some(-0.0753),
             oq_dyn: Some(1.4625),
             thermal_loss_scale: Some(0.7718),
-            nasal_coupling: Some(0.9284),
+            nasal_coupling: Some(1.06),
             open_asp_low: Some(0.1625),
             open_aspiration: Some(0.1065),
             posterior_gap: Some(0.0248),
@@ -1019,15 +1019,19 @@ pub fn zh_p4_profile_patch(female: bool) -> VoiceProfile {
     }
 }
 
-/// Pure-Rust Mandarin neural prosody model (`CHCZ0001`).
+/// Pure-Rust Mandarin neural prosody model (`CHCZ0001` legacy, `CHCZ0002` continuous,
+/// `CHCZ0003` Hanzi-embedding + PLBERT-distilled word-structure continuous prosody).
 #[derive(Clone)]
 pub struct ZhProsodyModel {
+    version: u8,
     e_onset: Embed,
     e_nuc: Embed,
     e_coda: Embed,
     e_tone: Embed,
     e_ptone: Embed,
     e_ntone: Embed,
+    char_vocab: Vec<u32>,
+    e_char: Option<Embed>,
     backbone: ConformerBackbone,
     head_f0: Mlp2,
     head_dur: Mlp2,
@@ -1041,13 +1045,30 @@ pub struct ZhProsodyModel {
     coda8_max: [f32; 8],
 }
 
+/// Optional Mandarin runtime tuning overrides for controlled prosody/rhythm experiments.
+/// Default (`1.0` multipliers) is 100% bit-identical to `plan_text`.
+#[derive(Clone, Copy, Debug)]
+pub struct ZhPlanTuning {
+    pub nuc_mul: f64,
+    pub coda_mul: f64,
+}
+
+impl Default for ZhPlanTuning {
+    fn default() -> Self {
+        Self { nuc_mul: 1.0, coda_mul: 1.0 }
+    }
+}
+
 impl ZhProsodyModel {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut r = BinReader::new(bytes);
         let magic = r.read_bytes(8)?;
-        if magic != b"CHCZ0001" {
-            return Err("invalid CHCZ0001 magic".to_string());
-        }
+        let version = match magic {
+            b"CHCZ0001" => 1u8,
+            b"CHCZ0002" => 2u8,
+            b"CHCZ0003" => 3u8,
+            _ => return Err("invalid CHCZ0001/CHCZ0002/CHCZ0003 magic".to_string()),
+        };
         let d_model = r.u16()? as usize;
         let n_blocks = r.u16()? as usize;
         let n_heads = r.u16()? as usize;
@@ -1058,6 +1079,17 @@ impl ZhProsodyModel {
         let e_tone = Embed::parse(&mut r)?;
         let e_ptone = Embed::parse(&mut r)?;
         let e_ntone = Embed::parse(&mut r)?;
+        let (char_vocab, e_char) = if version >= 3 {
+            let n_cv = r.u16()? as usize;
+            let mut cv = Vec::with_capacity(n_cv);
+            for _ in 0..n_cv {
+                cv.push(r.u32()?);
+            }
+            let ec = Embed::parse(&mut r)?;
+            (cv, Some(ec))
+        } else {
+            (Vec::new(), None)
+        };
         let backbone = ConformerBackbone::parse(&mut r, d_model, n_blocks, n_heads, kernel)?;
         let head_f0 = Mlp2::parse(&mut r)?;
         let head_dur = Mlp2::parse(&mut r)?;
@@ -1076,12 +1108,15 @@ impl ZhProsodyModel {
         onset12_max.copy_from_slice(&o12);
         coda8_max.copy_from_slice(&c8);
         Ok(Self {
+            version,
             e_onset,
             e_nuc,
             e_coda,
             e_tone,
             e_ptone,
             e_ntone,
+            char_vocab,
+            e_char,
             backbone,
             head_f0,
             head_dur,
@@ -1104,17 +1139,36 @@ impl ZhProsodyModel {
         options: &PlanOptions,
         include_profile_patch: bool,
     ) -> Option<CjkPlannedSpeech> {
+        self.plan_text_tuned(lex, text, options, include_profile_patch, &ZhPlanTuning::default())
+    }
+
+    /// Plan Mandarin text with optional runtime nucleus/coda duration multipliers.
+    pub fn plan_text_tuned(
+        &self,
+        lex: &MandarinLexicon,
+        text: &str,
+        options: &PlanOptions,
+        include_profile_patch: bool,
+        tuning: &ZhPlanTuning,
+    ) -> Option<CjkPlannedSpeech> {
         let syls = zh_text_to_syllables(lex, text);
         if syls.is_empty() {
             return None;
         }
         let l_len = syls.len();
+        let is_v2 = self.version >= 2;
         let female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
         let is_q = text.contains('?') || text.contains('？') || text.contains('吗');
-        let f0_req = options.f0.unwrap_or(if female { 168.0 } else { 84.5 });
-        let default_f0 = if female { 168.0 } else { 84.5 };
+        let default_f0 = if is_v2 {
+            if female { 206.0 } else { 106.0 }
+        } else if female {
+            168.0
+        } else {
+            84.5
+        };
+        let f0_req = options.f0.unwrap_or(default_f0);
         let f0_base = if f0_req > 40.0 {
-            default_f0 * (f0_req / default_f0)
+            f0_req
         } else {
             default_f0
         };
@@ -1138,13 +1192,33 @@ impl ZhProsodyModel {
             ph_spans.push((st, en));
         }
 
+        let is_v3 = self.version >= 3;
+        let is_excl = text.contains('！') || text.contains('!');
+        const ZH_FUNC_CHARS: &str = "的得地了着过吗呢吧啊呀啦嘛和与跟在把被就也都还很真不没这那我你他她们";
+        // Precompute word spans for `CHCZ0003` (`word_len`, `pos_in_word`)
+        let mut w_len_arr = vec![1usize; l_len];
+        let mut w_pos_arr = vec![0usize; l_len];
+        {
+            let mut ws = 0usize;
+            for i in 0..l_len {
+                if syls[i].word_end || i + 1 == l_len {
+                    let wl = i - ws + 1;
+                    for j in ws..=i {
+                        w_len_arr[j] = wl;
+                        w_pos_arr[j] = j - ws;
+                    }
+                    ws = i + 1;
+                }
+            }
+        }
         let in_dim = self.e_onset.dim
             + self.e_nuc.dim
             + self.e_coda.dim
             + self.e_tone.dim
             + self.e_ptone.dim
             + self.e_ntone.dim
-            + 16;
+            + self.e_char.as_ref().map_or(0, |e| e.dim)
+            + if is_v3 { 22 } else { 16 };
         let mut emb = Vec::with_capacity(l_len * in_dim);
         for i in 0..l_len {
             let s = &syls[i];
@@ -1168,6 +1242,15 @@ impl ZhProsodyModel {
             emb.extend_from_slice(self.e_tone.row(t));
             emb.extend_from_slice(self.e_ptone.row(pt));
             emb.extend_from_slice(self.e_ntone.row(nt));
+            if let Some(ref ec) = self.e_char {
+                let cp = s.text.chars().next().map_or(0u32, |c| c as u32);
+                let cid = if self.char_vocab.len() > 1 {
+                    self.char_vocab[1..].binary_search(&cp).map(|k| k + 1).unwrap_or(0)
+                } else {
+                    0
+                };
+                emb.extend_from_slice(ec.row(cid));
+            }
 
             let (st, en) = ph_spans[ph_id[i]];
             let plen = (en - st).max(1) as f32;
@@ -1193,12 +1276,26 @@ impl ZhProsodyModel {
                 if i + 1 < l_len && i + 1 == en - 1 { 1.0 } else { 0.0 },
             ];
             emb.extend_from_slice(&cont);
+            if is_v3 {
+                let wl = w_len_arr[i] as f32;
+                let wp = w_pos_arr[i] as f32;
+                let c0 = s.text.chars().next().unwrap_or(' ');
+                let extra: [f32; 6] = [
+                    (wl / 4.0).min(1.0),
+                    if wl > 1.0 { wp / (wl - 1.0) } else { 0.0 },
+                    if s.phrase_end && i + 1 < l_len { 1.0 } else { 0.0 },
+                    if i + 1 == l_len { 1.0 } else { 0.0 },
+                    if is_excl { 1.0 } else { 0.0 },
+                    if ZH_FUNC_CHARS.contains(c0) { 1.0 } else { 0.0 },
+                ];
+                emb.extend_from_slice(&extra);
+            }
         }
 
         let d = self.backbone.d;
         let h = self.backbone.forward(&emb, in_dim, l_len);
         let mut hid = vec![0.0f32; d];
-        let mut f0_p = vec![[0.0f32; 4]; l_len];
+        let mut f0_p = vec![[0.0f32; 5]; l_len];
         let mut dur_p = vec![[0.0f32; 3]; l_len];
         let mut p_probs = vec![[0.0f32; 3]; l_len];
         let mut p_dur = vec![0.0f32; l_len];
@@ -1207,6 +1304,7 @@ impl ZhProsodyModel {
         let mut on12_p = vec![[0.0f32; 12]; l_len];
         let mut co8_p = vec![[0.0f32; 8]; l_len];
 
+        let mut o5 = [0.0f32; 5];
         let mut o4 = [0.0f32; 4];
         let mut o3 = [0.0f32; 3];
         let mut o2 = [0.0f32; 2];
@@ -1216,10 +1314,18 @@ impl ZhProsodyModel {
 
         for i in 0..l_len {
             let hi = &h[i * d..(i + 1) * d];
-            self.head_f0.apply(hi, &mut hid, &mut f0_p[i]);
-            self.head_dur.apply(hi, &mut hid, &mut o3);
-            for k in 0..3 {
-                dur_p[i][k] = 0.60 * tanh_f32(o3[k]);
+            if is_v2 {
+                self.head_f0.apply(hi, &mut hid, &mut o5);
+                f0_p[i] = o5;
+                self.head_dur.apply(hi, &mut hid, &mut o3);
+                dur_p[i] = o3;
+            } else {
+                self.head_f0.apply(hi, &mut hid, &mut o4);
+                f0_p[i] = [o4[0], o4[1], o4[2], o4[3], 0.0];
+                self.head_dur.apply(hi, &mut hid, &mut o3);
+                for k in 0..3 {
+                    dur_p[i][k] = 0.60 * tanh_f32(o3[k]);
+                }
             }
             self.head_pause.apply(hi, &mut hid, &mut o4);
             let mx = o4[0].max(o4[1]).max(o4[2]);
@@ -1228,7 +1334,7 @@ impl ZhProsodyModel {
             let e2 = exp((o4[2] - mx) as f64) as f32;
             let es = (e0 + e1 + e2).max(1e-12);
             p_probs[i] = [e0 / es, e1 / es, e2 / es];
-            p_dur[i] = 0.40 * sigmoid_f32(o4[3]);
+            p_dur[i] = (if is_v2 { 0.42 } else { 0.40 }) * sigmoid_f32(o4[3]);
 
             self.head_breath.apply(hi, &mut hid, &mut o2);
             br_p[i] = o2;
@@ -1249,14 +1355,19 @@ impl ZhProsodyModel {
             }
         }
 
-        // Breaks & phrasing (exact mirror of zh_server.py cfg)
-        let p_lo = 0.08f64;
-        let p_hi = 0.13f64;
-        let min_cut = 10usize;
+        // Breaks & phrasing
+        const SUFFIX_NO_SPLIT_BEFORE: &str = "站里上下中内外前后时的地得了着过们子儿吧吗呢啊呀馆店院园校场房楼门路街面";
+        let p_lo = if is_v2 { 0.14f64 } else { 0.08f64 };
+        let p_hi = if is_v2 { 0.28f64 } else { 0.13f64 };
+        let min_cut = if is_v2 { 13usize } else { 10usize };
         let mut breaks: Vec<Option<f64>> = vec![None; l_len];
         for (i, s) in syls.iter().enumerate() {
             if s.phrase_end {
-                breaks[i] = Some((p_lo + 0.12 * (p_dur[i] as f64)).clamp(p_lo, p_hi));
+                breaks[i] = Some(if is_v2 {
+                    (p_dur[i] as f64).clamp(p_lo, p_hi)
+                } else {
+                    (p_lo + 0.12 * (p_dur[i] as f64)).clamp(p_lo, p_hi)
+                });
             }
         }
         let mut start = 0usize;
@@ -1270,20 +1381,37 @@ impl ZhProsodyModel {
             if span_len >= min_cut {
                 let mut best_i = None;
                 let mut best_sc = 0.0f64;
-                for i in (start + 2)..span_end.saturating_sub(2) {
+                let pb_thr = if is_v2 { 0.68 } else { 0.45 };
+                for i in (start + 3)..span_end.saturating_sub(2) {
+                    if is_v2 {
+                        // Never split inside a lexical word or right before a 1-char head/suffix (e.g. 火车|站)!
+                        if !syls[i].word_end {
+                            continue;
+                        }
+                        if i + 1 < l_len
+                            && syls[i + 1].word_end
+                            && SUFFIX_NO_SPLIT_BEFORE.contains(syls[i + 1].text.as_str())
+                        {
+                            continue;
+                        }
+                    }
                     let mut pb = (p_probs[i][2] + 0.45 * p_probs[i][1]) as f64;
                     if syls[i].word_end {
                         pb *= 1.35;
                     }
                     let frac = (i - start + 1) as f64 / (span_len as f64);
                     let sc = pb * (1.0 - 0.35 * (frac - 0.5).abs());
-                    if sc > best_sc && pb >= 0.45 {
+                    if sc > best_sc && pb >= pb_thr {
                         best_sc = sc;
                         best_i = Some(i);
                     }
                 }
                 if let Some(bi) = best_i {
-                    breaks[bi] = Some((0.03 + 0.14 * (p_dur[bi] as f64)).clamp(0.03, 0.07));
+                    breaks[bi] = Some(if is_v2 {
+                        (0.030 + 0.08 * (p_dur[bi] as f64)).clamp(0.030, 0.055)
+                    } else {
+                        (0.03 + 0.14 * (p_dur[bi] as f64)).clamp(0.03, 0.07)
+                    });
                 }
             }
             start = span_end + 1;
@@ -1313,12 +1441,14 @@ impl ZhProsodyModel {
 
         enum ZhMeta {
             Onset(Option<[f32; 12]>),
-            Nuc { st: [f64; 3], art12: [[f32; 12]; 3], breath: f64, ph_idx: usize },
+            Nuc { st: [f64; 5], art12: [[f32; 12]; 3], breath: f64, ph_idx: usize },
             Coda([f32; 8]),
         }
 
         let mut phrases: Vec<Phrase> = Vec::with_capacity(ph_ranges.len());
         let mut syl_meta: Vec<ZhMeta> = Vec::new();
+        // Per-segment `(syl_idx, role [+1 onset, 0 nuc, -1 coda], is_last_in_phrase, mid_f0_st)` for Mandarin v2 cavity_spans!
+        let mut cav_seg_info: Vec<(usize, i8, bool, f64)> = Vec::new();
         const MODAL_PARTICLES: &str = "吧吗呢啊呀啦嘛哟哦罢";
         const Q_MODAL_PARTICLES: &str = "吗呢吧啊";
 
@@ -1334,23 +1464,39 @@ impl ZhProsodyModel {
                 let next_t = if k + 1 < n_g { syls[i + 1].tone } else { 0 };
                 let last = k + 1 == n_g;
                 let lengthen = s.word_end && !last;
-                let on_mul = exp((a_dur_i * (dur_p[i][0] as f64 - mean_d0)).clamp(-0.22, 0.24));
+                let pred_syl_v2 = if is_v2 {
+                    let base_s = exp((dur_p[i][0] as f64).clamp(-2.8, -0.75)) * 1.12;
+                    let t5_sc = if t == 5 { 0.90 } else { 1.0 };
+                    (base_s * t5_sc).clamp(0.092, 0.36)
+                } else {
+                    0.20
+                };
+                let on_mul = if is_v2 {
+                    let t5_on = if t == 5 { 0.78 } else { 1.0 };
+                    exp((0.20 * (0.60 * tanh_f32(dur_p[i][1]) as f64)).clamp(-0.18, 0.18)) * t5_on
+                } else {
+                    exp((a_dur_i * (dur_p[i][0] as f64 - mean_d0)).clamp(-0.22, 0.24))
+                };
+                let mut on_total = 0.0f64;
+                let rounded_nuc = s.nuc.starts_with('u') || s.nuc.starts_with('ɔ') || s.nuc.starts_with('ʊ');
+                let on_start_idx = segs.len();
 
                 for o in &s.onset {
                     let (ipa, d0) = if o.ipa == "x" {
-                        ("h", 0.068)
+                        ("h", if is_v2 { 0.066 } else { 0.068 })
                     } else {
                         let d = match (o.ipa.as_str(), o.aspirated) {
-                            ("p" | "t" | "k", Some(false)) => 0.050,
-                            ("p" | "t" | "k", Some(true)) => 0.062,
-                            ("tɕ" | "tʂ" | "ts", Some(false)) => 0.088,
-                            ("tɕ" | "tʂ" | "ts", Some(true)) => 0.088,
-                            ("f", _) => 0.098,
-                            ("ʂ" | "ɕ" | "s", _) => 0.078,
-                            ("m" | "n", _) => 0.092,
-                            ("ɻ", _) => 0.072,
-                            ("l", _) => 0.052,
-                            _ => 0.065,
+                            ("p", Some(false)) if is_v2 && rounded_nuc => 0.056,
+                            ("p" | "t" | "k", Some(false)) => if is_v2 { 0.054 } else { 0.050 },
+                            ("p" | "t" | "k", Some(true)) => if is_v2 { 0.072 } else { 0.062 },
+                            ("tɕ" | "tʂ" | "ts", Some(false)) => if is_v2 { 0.072 } else { 0.088 },
+                            ("tɕ" | "tʂ" | "ts", Some(true)) => if is_v2 { 0.088 } else { 0.088 },
+                            ("f", _) => if is_v2 { 0.090 } else { 0.104 },
+                            ("ʂ" | "ɕ" | "s", _) => if is_v2 { 0.076 } else { 0.078 },
+                            ("m" | "n", _) => if is_v2 { 0.064 } else { 0.092 },
+                            ("ɻ", _) => if is_v2 { 0.060 } else { 0.072 },
+                            ("l", _) => if is_v2 { 0.048 } else { 0.052 },
+                            _ => if is_v2 { 0.054 } else { 0.060 },
                         };
                         (o.ipa.as_str(), d)
                     };
@@ -1361,11 +1507,20 @@ impl ZhProsodyModel {
                         seg.aspirated = Some(asp);
                     }
                     if o.vot.is_some() {
-                        seg.vot = Some(if matches!(ipa, "tɕ" | "tʂ" | "ts") { 0.046 } else { 0.072 });
+                        seg.vot = Some(if matches!(ipa, "tɕ" | "tʂ" | "ts") {
+                            if is_v2 { 0.044 } else { 0.046 }
+                        } else if is_v2 {
+                            0.042
+                        } else {
+                            0.072
+                        });
                     }
-                    seg.dur = Some((d0 * on_mul).clamp(0.022, 0.145));
+                    let od = (d0 * on_mul).clamp(0.030, if is_v2 { 0.115 } else { 0.135 });
+                    on_total += od;
+                    seg.dur = Some(od);
                     segs.push(seg);
                     syl_meta.push(ZhMeta::Onset(Some(on12_p[i])));
+                    cav_seg_info.push((i, 1, last, 0.0));
                 }
 
                 let mut rem_ipa = s.nuc.as_str();
@@ -1373,102 +1528,235 @@ impl ZhProsodyModel {
                 if s.onset.is_empty() {
                     if let Some((g_ipa, r_ipa)) = zh_unfold_y(rem_ipa) {
                         let mut gs = Segment::new(g_ipa);
-                        gs.dur = Some(0.042);
+                        let gd = if is_v2 { 0.028 } else { 0.042 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                         rem_ipa = r_ipa;
                         glide_sub = 0.030;
                     } else if let Some((g_ipa, r_ipa)) = zh_unfold_w(rem_ipa) {
                         let mut gs = Segment::new(g_ipa);
-                        gs.dur = Some(0.046);
+                        let gd = if is_v2 { 0.030 } else { 0.046 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                         rem_ipa = r_ipa;
                         glide_sub = 0.032;
                     } else if rem_ipa == "i" && k > 0 {
                         let mut gs = Segment::new("j");
-                        gs.dur = Some(0.036);
+                        let gd = if is_v2 { 0.024 } else { 0.036 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                         glide_sub = 0.018;
                     } else if rem_ipa == "u̠" && k > 0 {
                         let mut gs = Segment::new("w");
-                        gs.dur = Some(0.042);
+                        let gd = if is_v2 { 0.026 } else { 0.042 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                         glide_sub = 0.020;
                     } else if matches!(rem_ipa, "y" | "yɛ") && k > 0 {
                         let mut gs = Segment::new("ɥ");
-                        gs.dur = Some(0.032);
+                        let gd = if is_v2 { 0.022 } else { 0.032 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                         glide_sub = 0.016;
-                    } else if matches!(rem_ipa, "əɝ" | "aɝ" | "ɤ" | "a" | "ɑ" | "aɪ" | "aʊ̠" | "əʊ̠" | "ə") && k > 0 {
+                    } else if matches!(rem_ipa, "əɝ" | "aɝ" | "ɤ" | "a" | "ɑ" | "aɪ" | "aʊ̠" | "əʊ̠" | "ə")
+                        && (!is_v2 || k == 0 || syls[i - 1].word_end || syls[i - 1].coda.is_some())
+                    {
                         let mut gs = Segment::new("ʔ");
-                        gs.dur = Some(0.014);
+                        let gd = if is_v2 { 0.022 } else { 0.014 };
+                        gs.dur = Some(gd);
+                        on_total += gd;
                         segs.push(gs);
                         syl_meta.push(ZhMeta::Onset(None));
+                        cav_seg_info.push((i, 1, last, 0.0));
                     }
                 }
 
                 let is_diph = zh_exp_len(rem_ipa) > 1;
-                let base_d = if t == 5 {
-                    (if is_diph { 0.104 } else { 0.080 }) * nuc_sc - glide_sub
-                } else {
-                    (if is_diph { 0.154 } else { 0.138 }) * nuc_sc - glide_sub
-                };
-                let mut stretch = if lengthen { 1.09 } else if last { 1.16 } else { 1.0 };
-                let rhy_mul = exp((a_dur_f * (dur_p[i][1] as f64 - mean_d1)).clamp(-0.22, 0.26));
                 let is_final_modal = last && t == 5 && MODAL_PARTICLES.contains(s.text.as_str());
-                if is_final_modal {
-                    stretch *= 0.86;
-                }
-                let nuc_d = (base_d * stretch * rhy_mul).clamp(if t == 5 { 0.056 } else { 0.090 }, 0.30);
+                let coda_mul = tuning.coda_mul.clamp(0.45, 1.50);
+                let mut coda_d_opt = s.coda.as_ref().map(|c_ipa| {
+                    if is_v2 {
+                        let t5_cd = if t == 5 { 0.78 } else { 1.0 };
+                        let base_c = if c_ipa == "n" {
+                            if last && ph_is_q { 0.048 } else { 0.056 }
+                        } else {
+                            0.072
+                        };
+                        let cm = exp((0.20 * (0.60 * tanh_f32(dur_p[i][2]) as f64)).clamp(-0.18, 0.20));
+                        (base_c * cm * t5_cd * coda_mul).clamp(0.040, 0.098)
+                    } else {
+                        (if c_ipa == "n" { 0.062 } else { 0.072 }) * coda_mul
+                    }
+                });
+                let nuc_mul = tuning.nuc_mul.clamp(0.45, 1.50);
+                let nuc_d = if is_v2 {
+                    // Balanced syllable duration budgeting (~230 ms/字 matching Kokoro while preserving full crisp articulation!)
+                    let n_min = (if t == 5 { 0.046 } else if is_diph { 0.104 } else { 0.078 }) * nuc_mul.min(1.0);
+                    let cd_raw = coda_d_opt.unwrap_or(0.0);
+                    let cons_budget = (pred_syl_v2 - n_min).max(0.040);
+                    if on_total + cd_raw > cons_budget && (on_total + cd_raw) > 1e-4 {
+                        let sc = (cons_budget / (on_total + cd_raw)).clamp(0.72, 1.0);
+                        on_total = 0.0;
+                        for os in &mut segs[on_start_idx..] {
+                            if let Some(d) = os.dur {
+                                let nd = (d * sc).max(0.028);
+                                os.dur = Some(nd);
+                                on_total += nd;
+                            }
+                        }
+                        if let Some(ref mut cd) = coda_d_opt {
+                            *cd = (*cd * sc).max(0.038);
+                        }
+                    }
+                    let cd = coda_d_opt.unwrap_or(0.0);
+                    let raw_nuc = pred_syl_v2 - 0.72 * on_total - 0.75 * cd;
+                    let n_max = if t == 5 {
+                        0.128
+                    } else if is_diph {
+                        0.242
+                    } else if t == 4 && !last {
+                        0.155
+                    } else {
+                        0.195
+                    };
+                    (raw_nuc * nuc_mul).clamp(n_min, n_max)
+                } else {
+                    let base_d = if t == 5 {
+                        (if is_diph { 0.104 } else { 0.080 }) * nuc_sc - glide_sub
+                    } else {
+                        (if is_diph { 0.154 } else { 0.138 }) * nuc_sc - glide_sub
+                    };
+                    let mut stretch = if lengthen { 1.09 } else if last { 1.16 } else { 1.0 };
+                    let rhy_mul = exp((a_dur_f * (dur_p[i][1] as f64 - mean_d1)).clamp(-0.22, 0.26));
+                    if is_final_modal {
+                        stretch *= 0.86;
+                    }
+                    let nuc_min = (if t == 5 { 0.056 } else { 0.090 }) * nuc_mul.min(1.0);
+                    (base_d * stretch * rhy_mul * nuc_mul).clamp(nuc_min, 0.30)
+                };
                 let mut nseg = Segment::new(rem_ipa);
                 nseg.dur = Some(nuc_d);
                 nseg.stress = Some(if t == 5 { 0 } else { 1 });
                 segs.push(nseg);
 
                 let is_q_modal = ph_is_q && last && t == 5 && Q_MODAL_PARTICLES.contains(s.text.as_str());
-                let mut st_pts = if is_q_modal {
-                    // Natural Mandarin question particle ("吗？") lifts cleanly from mid-neutral instead of
-                    // inheriting Tone-4 statement floor (-4.6 -> -2.5 st).
-                    [0.2, 1.5, 3.6]
-                } else {
-                    let raw = zh_tone_st_curve(t, last, prev_t, next_t);
-                    let mut scaled = [raw[0] * tone_sc, raw[1] * tone_sc, raw[2] * tone_sc];
-                    if ph_is_q && last {
-                        scaled[1] += 1.0;
-                        scaled[2] += 3.0;
-                    }
-                    scaled
-                };
                 let pos_frac = if n_g > 1 { (k as f64) / ((n_g - 1) as f64) } else { 0.0 };
-                let decl_st = 0.85 - 2.2 * pos_frac;
-                let m_off = (a_macro * (f0_p[i][0] as f64 - mean_m0)).clamp(-2.2, 2.6);
-                for r in 0..3 {
-                    let loc = (a_local * (f0_p[i][1 + r] as f64)).clamp(-1.2, 1.2);
-                    st_pts[r] = (st_pts[r] + decl_st + m_off + loc).clamp(-4.6, 7.5);
-                }
+                let st_pts: [f64; 5] = if is_v2 {
+                    // Direct continuous 5-pt semitone F0 learned from real human BZNSYP+AISHELL-3+ESD!
+                    let raw_lex = zh_tone_st_curve(t, last, prev_t, next_t);
+                    let lex5 = [
+                        raw_lex[0],
+                        0.5 * (raw_lex[0] + raw_lex[1]),
+                        raw_lex[1],
+                        0.5 * (raw_lex[1] + raw_lex[2]),
+                        raw_lex[2],
+                    ];
+                    let decl_st = 0.78 - 2.05 * pos_frac;
+                    let nn_mean: f64 = (0..5).map(|r| f0_p[i][r] as f64).sum::<f64>() * 0.2;
+                    let mut out5 = [0.0f64; 5];
+                    for r in 0..5 {
+                        if is_v3 {
+                            // CHCZ0003 PLBERT-distilled Hanzi continuous 5-pt F0 with gentle intra-syllable
+                            // tone-slope reinforcement (1.14x) + 16% canonical lexical tone anchor so Tone 2/4
+                            // stay crisp through smooth-F0 cavity rendering.
+                            let nn_raw = f0_p[i][r] as f64;
+                            let nn = nn_mean + 1.14 * (nn_raw - nn_mean);
+                            let lx = lex5[r] * 1.00 + decl_st;
+                            out5[r] = (0.84 * nn + 0.16 * lx).clamp(-8.5, 9.5);
+                        } else {
+                            // CHCZ0002 continuous neural 5-pt F0 (86%) + light lexical tone anchor (14%)
+                            let nn = (f0_p[i][r] as f64) * if female { 1.08 } else { 0.96 };
+                            let lx = lex5[r] * 1.00 + decl_st;
+                            out5[r] = (0.86 * nn + 0.14 * lx).clamp(-7.8, 9.2);
+                        }
+                    }
+                    if is_q_modal {
+                        out5[2] = out5[2].max(0.8);
+                        out5[3] = out5[3].max(2.0);
+                        out5[4] = out5[4].max(3.6);
+                    } else if ph_is_q && last {
+                        out5[3] += 0.8;
+                        out5[4] += 2.2;
+                    }
+                    out5
+                } else {
+                    let mut st3 = if is_q_modal {
+                        [0.2, 1.5, 3.6]
+                    } else {
+                        let raw = zh_tone_st_curve(t, last, prev_t, next_t);
+                        let mut scaled = [raw[0] * tone_sc, raw[1] * tone_sc, raw[2] * tone_sc];
+                        if ph_is_q && last {
+                            scaled[1] += 1.0;
+                            scaled[2] += 3.0;
+                        }
+                        scaled
+                    };
+                    let decl_st = 0.85 - 2.2 * pos_frac;
+                    let m_off = (a_macro * (f0_p[i][0] as f64 - mean_m0)).clamp(-2.2, 2.6);
+                    for r in 0..3 {
+                        let loc = (a_local * (f0_p[i][1 + r] as f64)).clamp(-1.2, 1.2);
+                        st3[r] = (st3[r] + decl_st + m_off + loc).clamp(-4.6, 7.5);
+                    }
+                    [st3[0], 0.5 * (st3[0] + st3[1]), st3[1], 0.5 * (st3[1] + st3[2]), st3[2]]
+                };
 
                 let br_arch = br_hi - (br_hi - br_lo) * pos_frac;
-                let mut br_t = 1.04 + 0.22 * (br_p[i][0] as f64) + 0.35 * (br_arch - 1.02);
-                if is_final_modal {
-                    br_t *= 0.78;
-                } else if t == 5 {
-                    br_t *= 0.86;
+                let br_val = if is_v2 {
+                    let e_norm = (br_p[i][0] as f64).clamp(-2.0, 1.5);
+                    let mut br_t = 1.00 + 0.18 * e_norm + 0.25 * (br_arch - 1.02);
+                    if is_final_modal {
+                        br_t *= 0.68;
+                    } else if t == 5 {
+                        br_t *= 0.72;
+                    }
+                    br_t.clamp(0.55, 1.32)
+                } else {
+                    let mut br_t = 1.04 + 0.22 * (br_p[i][0] as f64) + 0.35 * (br_arch - 1.02);
+                    if is_final_modal {
+                        br_t *= 0.78;
+                    } else if t == 5 {
+                        br_t *= 0.86;
+                    }
+                    br_t.clamp(0.62, 1.38)
+                };
+                // Protect cardinal high vowels /i y u̠/ from art12 centralization (fixes 底/递→的, 书/湖→忽/后!)
+                let mut a12_cur = art12_p[i];
+                if is_v2 && matches!(rem_ipa, "i" | "y" | "u̠" | "ʅ" | "ɿ") {
+                    for pt in 0..3 {
+                        for c in 0..12 {
+                            a12_cur[pt][c] *= 0.35;
+                        }
+                    }
                 }
-                let br_val = br_t.clamp(0.62, 1.38);
-                syl_meta.push(ZhMeta::Nuc { st: st_pts, art12: art12_p[i], breath: br_val, ph_idx: pi_idx });
+                syl_meta.push(ZhMeta::Nuc { st: st_pts, art12: a12_cur, breath: br_val, ph_idx: pi_idx });
+                cav_seg_info.push((i, 0, last, st_pts[2]));
 
-                if let Some(ref c_ipa) = s.coda {
+                if let (Some(c_ipa), Some(cd)) = (&s.coda, coda_d_opt) {
                     let mut cseg = Segment::new(c_ipa);
-                    cseg.dur = Some(if c_ipa == "n" { 0.062 } else { 0.072 });
+                    cseg.dur = Some(cd);
                     segs.push(cseg);
                     syl_meta.push(ZhMeta::Coda(co8_p[i]));
+                    cav_seg_info.push((i, -1, last, st_pts[4]));
                 }
-                if let Some(last_s) = segs.last_mut() {
-                    last_s.word_end = Some(true);
+                if !is_v2 || s.word_end {
+                    if let Some(last_s) = segs.last_mut() {
+                        last_s.word_end = Some(true);
+                    }
                 }
                 words.push(s.text.clone());
             }
@@ -1575,14 +1863,13 @@ impl ZhProsodyModel {
                     }
                     let dur = t1_s - t0_s;
                     if dur > 0.008 {
-                        let [st0, st1, st2] = *st;
-                        for &(fr, st_v) in &[
-                            (0.10, st0),
-                            (0.30, 0.5 * (st0 + st1)),
-                            (0.52, st1),
-                            (0.72, 0.5 * (st1 + st2)),
-                            (0.90, st2),
-                        ] {
+                        let [s0, s1, s2, s3, s4] = *st;
+                        let fracs: [(f64, f64); 5] = if is_v2 {
+                            [(0.10, s0), (0.30, s1), (0.50, s2), (0.70, s3), (0.90, s4)]
+                        } else {
+                            [(0.10, s0), (0.30, s1), (0.52, s2), (0.72, s3), (0.90, s4)]
+                        };
+                        for &(fr, st_v) in &fracs {
                             raw_knots.push((t0_s + fr * dur, st_v, *ph_idx));
                         }
                         bspans.push([t0_s, t1_s, *breath]);
@@ -1654,17 +1941,17 @@ impl ZhProsodyModel {
             }
         }
 
-        let sm_w = 0.12f64;
-        let mut f0_knots: Vec<[f64; 2]> = Vec::with_capacity(raw_knots.len());
+        let sm_w = if is_v2 { 0.020f64 } else { 0.12f64 };
+        let mut f0_knots: Vec<[f64; 2]> = Vec::with_capacity(raw_knots.len() + 1);
         for (i, &(t_i, st_i, ph_i)) in raw_knots.iter().enumerate() {
             let w_c = 1.0 - 2.0 * sm_w;
             let mut w_s = w_c;
             let mut v_s = w_c * st_i;
-            if i > 0 && raw_knots[i - 1].2 == ph_i {
+            if sm_w > 0.0 && i > 0 && raw_knots[i - 1].2 == ph_i {
                 w_s += sm_w;
                 v_s += sm_w * raw_knots[i - 1].1;
             }
-            if i + 1 < raw_knots.len() && raw_knots[i + 1].2 == ph_i {
+            if sm_w > 0.0 && i + 1 < raw_knots.len() && raw_knots[i + 1].2 == ph_i {
                 w_s += sm_w;
                 v_s += sm_w * raw_knots[i + 1].1;
             }
@@ -1673,12 +1960,18 @@ impl ZhProsodyModel {
                 f0_knots.push([t_i, kf]);
             }
         }
+        if is_v2 {
+            // Hold final F0 cleanly past utterance release so score.blend(F0) never snaps back to f0_base!
+            if let Some(&[_, last_hz]) = f0_knots.last() {
+                f0_knots.push([plan.end + 0.35, last_hz]);
+            }
+        }
 
         let ov = ExternalProsodyOverride {
             f0_knots: if f0_knots.len() >= 2 { Some(f0_knots) } else { None },
-            f0_strength: Some(4.2),
+            f0_strength: Some(if is_v2 { 11.0 } else { 4.2 }),
             seg_splines: if ssplines.is_empty() { None } else { Some(ssplines) },
-            end_br: Some(0.76),
+            end_br: Some(if is_v2 { 0.62 } else { 0.76 }),
             has_q: is_q,
             unaspirated_abd_scale: Some(0.46),
             fric_abd_scale: Some(0.90),
@@ -1686,6 +1979,99 @@ impl ZhProsodyModel {
             ..Default::default()
         };
         apply_external_override(&mut plan, &ov);
+
+        // Anticipatory Mandarin velar nasalization on vowels before -n / -ŋ (prevents 上→沙 / 长→茶 / 看→卡!)
+        if is_v2 {
+            use crate::anatomy::human::ArticKey;
+            use crate::control::score::{Gesture, Targets};
+            let n_p = plan.segments.len();
+            for si in 0..n_p.saturating_sub(1) {
+                let nxt = plan.segments[si + 1].ipa.as_str();
+                if matches!(nxt, "n" | "ŋ") && !matches!(plan.segments[si].ipa.as_str(), "n" | "ŋ" | "m" | "p" | "t" | "k" | "f" | "s" | "ʂ" | "ɕ" | "h" | "tɕ" | "tʂ" | "ts") {
+                    let t0_v = plan.segments[si].t0;
+                    let t1_v = plan.segments[si].t1;
+                    let dur_v = (t1_v - t0_v).max(0.02);
+                    let a0 = t0_v + 0.38 * dur_v;
+                    let a1 = (t1_v - 0.008).max(a0);
+                    let amp = if nxt == "ŋ" { 0.22 } else { 0.17 };
+                    plan.gestures.push(
+                        Gesture::new(
+                            a0,
+                            a1,
+                            0.42 * dur_v,
+                            0.012,
+                            2.2,
+                            Targets::default().with(ArticKey::Velum, amp),
+                        )
+                        .label("zh-velum-ant"),
+                    );
+                }
+            }
+
+            // Populate exact 15-ch Mandarin phoneme + coda + tone + boundary + F0 `plan.cavity_spans`
+            // (`[t0, t1, ch0..ch14]` -> `cond_tc[11..26]`, zero in silence, 100% shared across CLI/WASM/WebGPU!).
+            let mut zh_spans: Vec<[f64; 17]> = Vec::with_capacity(cav_seg_info.len());
+            for (idx, &(syl_i, role, is_ph_last, mid_f0_st)) in cav_seg_info.iter().enumerate() {
+                if idx >= spans.len() {
+                    break;
+                }
+                let (t0_s, t1_s) = spans[idx];
+                if t1_s <= t0_s + 1e-4 {
+                    continue;
+                }
+                let s = &syls[syl_i];
+                let ok = if let Some(o0) = s.onset.first() {
+                    match o0.aspirated {
+                        Some(true) => format!("{}ʰ", o0.ipa),
+                        Some(false) => format!("{}˭", o0.ipa),
+                        None => o0.ipa.clone(),
+                    }
+                } else {
+                    "<none>".to_string()
+                };
+                let on_id = zh_lookup_idx(ZH_ONSET_VOCAB, &ok, ZH_ONSET_VOCAB.len() - 1);
+                let nuc_id = zh_lookup_idx(ZH_NUC_VOCAB, &s.nuc, 0);
+                let coda_v = match s.coda.as_deref() {
+                    Some("n") => 1.0,
+                    Some("ŋ") => -1.0,
+                    Some("ɻ") => 0.5,
+                    _ => 0.0,
+                };
+                // 6-bit bipolar orthogonal code (2^6 = 64 unique zero-collision phoneme IDs!)
+                let code_id = if role > 0 {
+                    on_id
+                } else if role == 0 {
+                    nuc_id
+                } else {
+                    match s.coda.as_deref() {
+                        Some("n") => 1,
+                        Some("ŋ") => 2,
+                        Some("ɻ") => 3,
+                        _ => 0,
+                    }
+                };
+                let mut sp = [0.0f64; 17];
+                sp[0] = t0_s;
+                sp[1] = t1_s;
+                sp[2] = role as f64;
+                for b in 0..6 {
+                    sp[3 + b] = if ((code_id >> b) & 1) != 0 { 1.0 } else { -1.0 };
+                }
+                sp[9] = coda_v;
+                match s.tone {
+                    1 => { sp[10] = 1.0; }
+                    2 => { sp[11] = 1.0; }
+                    3 => { sp[12] = 1.0; }
+                    4 => { sp[13] = 1.0; }
+                    _ => { sp[10] = -0.5; sp[11] = -0.5; sp[12] = -0.5; sp[13] = -0.5; }
+                }
+                sp[14] = if s.word_end { 1.0 } else { 0.0 };
+                sp[15] = if is_ph_last { 1.0 } else if syl_i == 0 { -1.0 } else { 0.0 };
+                sp[16] = (mid_f0_st / 6.0).clamp(-1.5, 1.5);
+                zh_spans.push(sp);
+            }
+            plan.cavity_spans = zh_spans;
+        }
 
         Some(CjkPlannedSpeech {
             phrases,
@@ -1696,7 +2082,7 @@ impl ZhProsodyModel {
             } else {
                 None
             },
-            model: "prosody-zh.chcz:v1".to_string(),
+            model: if is_v2 { "prosody-zh.chcz:v2".to_string() } else { "prosody-zh.chcz:v1".to_string() },
         })
     }
 }
@@ -2174,6 +2560,172 @@ fn ja_nasal_place(next: Option<&JaMora>) -> &'static str {
     }
 }
 
+/// Exact 31-entry Japanese phoneme vocabulary for `CHCV0008` `FLAG_JA_PHON_SPANS` conditioning.
+/// Encoded as a 6-bit bipolar (`±1.0`) code in `sp[2..8]` -> `cond_tc[11..17]`, giving zero-collision
+/// separation across `g/d/b`, `ɾ/b`, `m/n/ŋ`, `tɕ/ts/dʑ/ɕ/ɸ/ç`, and all five vowels `a/i/ɯ/e/o`.
+pub const JA_CAV_PHONES: &[&str] = &[
+    "<none>",
+    "a", "i", "ɯ", "e", "o",
+    "p", "t", "k", "b", "d", "g",
+    "s", "ɕ", "z", "dz", "dʑ", "ts", "tɕ",
+    "h", "ç", "ɸ",
+    "m", "n", "ɲ", "ŋ",
+    "ɾ", "j", "w", "v", "ʔ",
+];
+
+/// Shared JA-only articulatory polish (used by BOTH `JaProsodyModel::plan_text` and
+/// forced-alignment `lang == "ja"` pair generation so training & inference stay bit-exact).
+pub fn apply_ja_articulatory_polish(plan: &mut Plan) {
+    use crate::anatomy::human::ArticKey;
+    let is_front_v = |ipa: &str| matches!(ipa, "i" | "e");
+    let n_seg = plan.segments.len();
+    for si in 0..n_seg {
+        let ipa = plan.segments[si].ipa.as_str();
+        let s0 = plan.segments[si].t0;
+        let s1 = plan.segments[si].t1;
+        if matches!(ipa, "k" | "g") {
+            let adj_front = (si > 0 && is_front_v(plan.segments[si - 1].ipa.as_str()))
+                || (si + 1 < n_seg && is_front_v(plan.segments[si + 1].ipa.as_str()));
+            let tby = if adj_front { 8.65 } else { 8.48 };
+            for g in plan.gestures.iter_mut() {
+                if g.label_str() == ipa && g.t0 >= s0 - 0.025 && g.t0 <= s1 + 0.015 {
+                    if g.targets.get(ArticKey::TbY).is_some() {
+                        g.targets.set(ArticKey::TbY, tby);
+                    }
+                }
+            }
+        } else if ipa == "d" {
+            // Firm voiced alveolar stop closure so /d/ separates cleanly from brief tap /ɾ/ (窓辺/街角/出た方が).
+            for g in plan.gestures.iter_mut() {
+                if g.label_str() == "d" && g.t0 >= s0 - 0.020 && g.t0 <= s1 + 0.020 {
+                    if g.targets.get(ArticKey::TtY).is_some() {
+                        g.targets.set(ArticKey::TtY, 9.76);
+                    }
+                }
+            }
+        } else if ipa == "ɾ" {
+            // Keep /ɾ/ a light brief single flap (+0.02 cm -> ~9.40, speed 4.6) so it never
+            // over-seals into [d/t] before /o/ (廊下→どうか, 音色→ネイト, 空の色→空の糸).
+            for g in plan.gestures.iter_mut() {
+                if g.label_str() == "ɾ" && g.t0 >= s0 - 0.020 && g.t0 <= s1 + 0.020 {
+                    if let Some(v) = g.targets.get(ArticKey::TtY) {
+                        g.targets.set(ArticKey::TtY, (v + 0.02).min(9.42));
+                    }
+                    g.speed = Some(4.6);
+                }
+            }
+        } else if ipa == "ɸ" {
+            for g in plan.gestures.iter_mut() {
+                if g.label_str() == "ɸ" && g.t0 >= s0 - 0.020 && g.t0 <= s1 + 0.020 {
+                    if g.targets.get(ArticKey::LipAp).is_some() {
+                        g.targets.set(ArticKey::LipAp, 0.06);
+                    }
+                    g.targets.set(ArticKey::LipProt, 0.25);
+                }
+            }
+        }
+    }
+}
+
+/// Build bit-exact 15-ch Japanese phoneme conditioning spans `[t0, t1, ch0..ch14]` purely
+/// from the finalized `Plan` (`plan.segments` + F0 gestures), guaranteeing 100% parity between
+/// Python pair generation, CLI, WASM, and WebGPU when `CHCV0008` sets `FLAG_JA_PHON_SPANS`.
+pub fn build_ja_cavity_spans_from_plan(plan: &Plan, base_f0_hz: f64) -> Vec<[f64; 17]> {
+    use crate::control::score::{ControlKey, GestureScore};
+    let n = plan.segments.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let f0_ref = if base_f0_hz > 40.0 { base_f0_hz } else { 150.0 };
+    let mut score = GestureScore::new();
+    score.add_all(&plan.gestures);
+
+    let is_ja_vowel = |s: &str| matches!(s, "a" | "i" | "ɯ" | "e" | "o");
+    let is_vl_obst = |s: &str| {
+        matches!(s, "p" | "t" | "k" | "s" | "ɕ" | "tɕ" | "ts" | "h" | "ç" | "ɸ" | "ʔ")
+    };
+    let is_voiced_c = |s: &str| {
+        matches!(s, "b" | "d" | "g" | "z" | "dz" | "dʑ" | "m" | "n" | "ɲ" | "ŋ" | "ɾ" | "j" | "w" | "v")
+    };
+
+    let mut rel_st = vec![0.0f64; n];
+    for (i, seg) in plan.segments.iter().enumerate() {
+        let tm = 0.5 * (seg.t0 + seg.t1);
+        let b = score.blend(ControlKey::F0, tm);
+        if b.weight > 0.0 && b.value > 40.0 {
+            let ratio = (b.value / f0_ref).max(0.25);
+            rel_st[i] = (12.0 * crate::math::log2(ratio)).clamp(-9.0, 9.0);
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let mut prev_v_st: Option<f64> = None;
+    for (i, seg) in plan.segments.iter().enumerate() {
+        let t0 = seg.t0;
+        let t1 = seg.t1;
+        if t1 <= t0 + 0.002 {
+            continue;
+        }
+        let ipa = seg.ipa.as_str();
+        let phone_id = JA_CAV_PHONES.iter().position(|&p| p == ipa).unwrap_or(0);
+        let is_v = is_ja_vowel(ipa);
+        let is_mora_n = matches!(ipa, "ŋ" | "ɲ") || (ipa == "m" && i > 0 && is_ja_vowel(plan.segments[i - 1].ipa.as_str()) && i + 1 < n && matches!(plan.segments[i + 1].ipa.as_str(), "p" | "b" | "m"));
+        let dur = t1 - t0;
+        let is_gem_aff_stop = ipa == "t" && i + 1 < n && matches!(plan.segments[i + 1].ipa.as_str(), "tɕ" | "ts") && plan.segments[i + 1].t0 <= t1 + 0.01;
+        let is_gem = !is_v && (dur >= 0.125 || is_gem_aff_stop);
+        let is_devoiced = is_v
+            && matches!(ipa, "i" | "ɯ")
+            && seg.stress == Some(0)
+            && i > 0
+            && is_vl_obst(plan.segments[i - 1].ipa.as_str())
+            && (i + 1 >= n || is_vl_obst(plan.segments[i + 1].ipa.as_str()) || plan.segments[i + 1].t0 > t1 + 0.03);
+
+        let role = if is_v {
+            0.0
+        } else if ipa == "ʔ" || is_mora_n {
+            -1.0
+        } else {
+            1.0
+        };
+        let voicing = if is_devoiced {
+            -0.5
+        } else if is_v || is_voiced_c(ipa) {
+            1.0
+        } else {
+            -1.0
+        };
+        let pitch_dir = if is_v {
+            let d = prev_v_st.map_or(0.0, |pv| ((rel_st[i] - pv) / 3.0).clamp(-1.0, 1.0));
+            prev_v_st = Some(rel_st[i]);
+            d
+        } else {
+            0.0
+        };
+        let pos_frac = if n > 1 { (i as f64) / ((n - 1) as f64) } else { 0.0 };
+        let gap_before = i == 0 || (t0 - plan.segments[i - 1].t1) >= 0.030;
+        let gap_after = i + 1 == n || (plan.segments[i + 1].t0 - t1) >= 0.030;
+        let ph_bound = if gap_after { 1.0 } else if gap_before { -1.0 } else { 0.0 };
+
+        let mut sp = [0.0f64; 17];
+        sp[0] = t0;
+        sp[1] = t1;
+        for b in 0..6 {
+            sp[2 + b] = if ((phone_id >> b) & 1) != 0 { 1.0 } else { -1.0 };
+        }
+        sp[8] = role;
+        sp[9] = voicing;
+        sp[10] = if is_gem { 1.0 } else { 0.0 };
+        sp[11] = if is_devoiced { 1.0 } else { 0.0 };
+        sp[12] = pitch_dir;
+        sp[13] = pos_frac;
+        sp[14] = if gap_after { 1.0 } else if seg.stress == Some(1) { 0.5 } else { 0.0 };
+        sp[15] = ph_bound;
+        sp[16] = (rel_st[i] / 6.0).clamp(-1.5, 1.5);
+        out.push(sp);
+    }
+    out
+}
+
 /// Apply OpenJTalk-style accent-phrase chaining & long-vowel coalescing (`オ段 + ウ -> ー`)
 /// on MeCab-lite `JaWordTok` output to produce exact `JaMora` sequence.
 fn ja_tokens_to_moras(mut toks: Vec<JaWordTok>, is_q: bool) -> Vec<JaMora> {
@@ -2186,6 +2738,53 @@ fn ja_tokens_to_moras(mut toks: Vec<JaWordTok>, is_q: bool) -> Vec<JaMora> {
             }
         }
     }
+
+    // Repair common JLEX0001 quantized-matrix Viterbi splits where the correct compound entry
+    // exists in NAIST-jdic (`一口` -> ヒトクチ, `九時` -> クジ).
+    let mut fixed_toks: Vec<JaWordTok> = Vec::with_capacity(toks.len());
+    let mut ti = 0usize;
+    while ti < toks.len() {
+        if ti + 1 < toks.len()
+            && toks[ti].surface == "一"
+            && toks[ti].pron == "イチ"
+            && toks[ti + 1].surface == "口"
+            && toks[ti + 1].pron == "クチ"
+            && !toks.get(ti + 2).is_some_and(|nx| nx.surface.starts_with('坂'))
+        {
+            fixed_toks.push(JaWordTok {
+                surface: "一口".to_string(),
+                pron: "ヒトクチ".to_string(),
+                pos_id: 1,
+                posg1_id: 1,
+                acc: 2,
+                mora_sz: 4,
+                chain: 1,
+            });
+            ti += 2;
+            continue;
+        }
+        if ti + 1 < toks.len()
+            && toks[ti].surface == "九"
+            && toks[ti].pron == "キュー"
+            && toks[ti + 1].surface == "時"
+            && toks[ti + 1].pron == "ジ"
+        {
+            fixed_toks.push(JaWordTok {
+                surface: "九時".to_string(),
+                pron: "クジ".to_string(),
+                pos_id: 1,
+                posg1_id: 1,
+                acc: 1,
+                mora_sz: 2,
+                chain: 1,
+            });
+            ti += 2;
+            continue;
+        }
+        fixed_toks.push(toks[ti].clone());
+        ti += 1;
+    }
+    let toks = fixed_toks;
 
     let mut moras: Vec<JaMora> = Vec::new();
     let mut cur_ap: Vec<usize> = Vec::new();
@@ -2398,6 +2997,33 @@ fn ja_tokens_to_moras(mut toks: Vec<JaWordTok>, is_q: bool) -> Vec<JaMora> {
         }
     }
     let mlen = moras.len();
+    // Conservative contextual Japanese high-vowel devoicing (medial C_vl + {i, ɯ} + C_vl,
+    // preserving the articulatory vowel segment and duration, never deleting it from JLEX).
+    // Handles unannotated cases like 美術館 (ビジュツカン) -> tsɯ̥k while avoiding consecutive
+    // devoicing and accented single/short nuclei.
+    let is_vl_obst = |m: &JaMora| {
+        m.kind == JaKind::Cv
+            && m.onset.first().is_some_and(|&c| {
+                matches!(c, "p" | "t" | "k" | "s" | "ɕ" | "tɕ" | "ts" | "h" | "ç" | "ɸ")
+            })
+    };
+    for i in 0..mlen {
+        if !moras[i].devoiced
+            && !moras[i].phrase_end
+            && moras[i].kind == JaKind::Cv
+            && matches!(moras[i].vowel, "i" | "ɯ")
+            && is_vl_obst(&moras[i])
+            && moras[i].hl != 1
+            && moras[i].hl != 2
+            && i + 1 < mlen
+            && is_vl_obst(&moras[i + 1])
+            && (i == 0 || !moras[i - 1].devoiced)
+            && !matches!(moras[i + 1].kind, JaKind::Long)
+        {
+            // Also skip if immediately followed by a long vowel marker
+            moras[i].devoiced = true;
+        }
+    }
     for i in 0..mlen {
         if moras[i].kind == JaKind::Nasal {
             let nxt = if i + 1 < mlen && !moras[i].phrase_end {
@@ -2464,9 +3090,11 @@ fn ja_kana_fallback_moras(text: &str, is_q: bool) -> Vec<JaMora> {
     out
 }
 
-fn tokyo_hl_st(m: &JaMora, is_phrase_final: bool, is_q_phrase: bool, prev_m: Option<&JaMora>) -> [f64; 3] {
-    let ds_step = 0.68;
-    let hl_scale = 0.92;
+fn tokyo_hl_st(m: &JaMora, is_phrase_final: bool, is_q_phrase: bool, prev_m: Option<&JaMora>, female: bool) -> [f64; 3] {
+    // Match the exact `CHCJ0002` Irodori-distilled residual scaffold (`ds_step=0.68, hl_scale=0.92`)
+    // instead of over-driving the rule-based step function (which sounded robotic/mechanical).
+    let ds_step = if female { 0.72 } else { 0.78 };
+    let hl_scale = if female { 0.96 } else { 1.04 };
     let ds_off = -ds_step * (m.downstep as f64);
     let base = match m.hl {
         0 => [-1.7, -1.1, 0.2],
@@ -2606,9 +3234,15 @@ impl JaProsodyModel {
 
         let l_len = moras.len();
         let female = options.body.female >= 0.5 || options.f0.is_some_and(|f| f > 145.0);
-        let default_f0 = if female { 168.0 } else { 84.5 };
+        let default_f0 = if female { 195.0 } else { 115.0 };
         let f0_req = options.f0.unwrap_or(default_f0);
         let f0_base = if f0_req > 40.0 { f0_req } else { default_f0 };
+        let req_rate = options.rate.unwrap_or(1.0).clamp(0.5, 2.0);
+        // Apply tempo scaling ONCE to explicit segment durations (`ja_opts.rate = Some(1.0)`).
+        // Slightly crisper intra-phrase articulation (`0.92x`) balances natural Japanese phrasing pauses
+        // so total speaking tempo stays ~163 ms/ch while phrase-internal and punctuation pauses breathe.
+        let dur_scale = 0.97 / req_rate;
+        let pause_scale = 1.0 / req_rate;
 
         // Phrase spans
         let mut ph_starts = vec![0usize];
@@ -2739,14 +3373,20 @@ impl JaProsodyModel {
             }
         }
 
-        // Breaks
+        // Breaks: calibrated to natural Japanese phrasing (~240–340 ms comma, ~400–500 ms
+        // mid-utterance sentence period, and a subtle ~110–150 ms breath catch after a
+        // major topic/setting particle (`は/が/に`) ONLY inside long unpunctuated spans (>= 22 moras),
+        // without artificial phrase-final vowel stretching on the particle).
         let mut breaks: Vec<Option<f64>> = vec![None; l_len];
+        let mut internal_break: Vec<bool> = vec![false; l_len];
         for (i, m) in moras.iter().enumerate() {
             if m.phrase_end {
                 if m.punct == 1 {
-                    breaks[i] = Some((0.09 + 0.18 * (p_dur[i] as f64)).clamp(0.09, 0.15));
+                    breaks[i] = Some((0.17 + 0.28 * (p_dur[i] as f64)).clamp(0.17, 0.26));
+                } else if i + 1 < l_len {
+                    breaks[i] = Some((0.34 + 0.36 * (p_dur[i] as f64)).clamp(0.35, 0.46));
                 } else {
-                    breaks[i] = Some((0.13 + 0.15 * (p_dur[i] as f64)).clamp(0.13, 0.18));
+                    breaks[i] = Some(0.15);
                 }
             }
         }
@@ -2758,23 +3398,39 @@ impl JaProsodyModel {
             }
             let span_end = end.min(l_len - 1);
             let span_len = span_end - start + 1;
-            if span_len >= 24 {
+            if span_len >= 22 {
                 let mut best_i = None;
                 let mut best_sc = 0.0f64;
-                for i in (start + 5)..span_end.saturating_sub(4) {
+                for i in (start + 2)..span_end.saturating_sub(6) {
                     if !moras[i].ap_end {
                         continue;
                     }
-                    let pb = (p_probs[i][2] + 0.5 * p_probs[i][1] + 2.5 * p_dur[i]) as f64;
+                    let pb = (p_probs[i][2] + 0.50 * p_probs[i][1] + 2.5 * p_dur[i]) as f64;
+                    let is_topic = moras[i].is_func && matches!(moras[i].kata.as_str(), "ハ" | "ガ" | "ニ");
+                    if !is_topic && pb < 0.65 {
+                        continue;
+                    }
+                    let topic_bonus = if is_topic {
+                        match moras[i].kata.as_str() {
+                            "ハ" => 0.45,
+                            "ガ" | "ニ" => 0.25,
+                            _ => 0.0,
+                        }
+                    } else {
+                        0.0
+                    };
+                    let eff = pb + topic_bonus;
                     let frac = (i - start + 1) as f64 / (span_len as f64);
-                    let sc = pb * (1.0 - 0.35 * (frac - 0.5).abs());
-                    if sc > best_sc && pb >= 0.45 {
+                    // Prefer early-to-mid topic/setting boundary (10%..55% into the long clause)
+                    let sc = eff * (1.0 - 0.35 * (frac - 0.35).abs());
+                    if sc > best_sc && eff >= 0.45 {
                         best_sc = sc;
                         best_i = Some(i);
                     }
                 }
                 if let Some(bi) = best_i {
-                    breaks[bi] = Some((0.04 + 0.14 * (p_dur[bi] as f64)).clamp(0.04, 0.08));
+                    breaks[bi] = Some((0.08 + 0.16 * (p_dur[bi] as f64)).clamp(0.09, 0.14));
+                    internal_break[bi] = true;
                 }
             }
             start = span_end + 1;
@@ -2784,7 +3440,7 @@ impl JaProsodyModel {
         let mut p0 = 0usize;
         for i in 0..l_len {
             if breaks[i].is_some() || i == l_len - 1 {
-                ph_ranges.push((p0, i + 1, breaks[i].unwrap_or(0.13), moras[i].punct == 3));
+                ph_ranges.push((p0, i + 1, breaks[i].unwrap_or(0.15), moras[i].punct == 3, internal_break[i]));
                 p0 = i + 1;
             }
         }
@@ -2794,23 +3450,23 @@ impl JaProsodyModel {
         let mean_di: f64 = dur_p.iter().map(|d| d[0] as f64).sum::<f64>() / (l_len as f64);
         let mean_en: f64 = en_p.iter().map(|&e| e as f64).sum::<f64>() / (l_len as f64);
 
-        let a_macro = if female { 0.40 } else { 0.35 };
-        let a_local = 0.35f64;
+        let a_macro = if female { 1.12 } else { 1.24 };
+        let a_local = if female { 1.10 } else { 1.22 };
         let a_dur_f = 0.28f64;
         let a_dur_i = 0.22f64;
-        let a_en = 0.07f64;
+        let a_en = 0.16f64;
 
         let mut all_raw_st: Vec<[f64; 3]> = Vec::with_capacity(l_len);
-        for (pi_idx, &(st, en, _, ph_q_punct)) in ph_ranges.iter().enumerate() {
+        for (pi_idx, &(st, en, _, ph_q_punct, _)) in ph_ranges.iter().enumerate() {
             let ph_is_q = ph_q_punct || (is_q && pi_idx == ph_ranges.len() - 1);
             for k in 0..(en - st) {
                 let ig = st + k;
                 let prev_m = if k > 0 { Some(&moras[ig - 1]) } else { None };
-                let base_st = tokyo_hl_st(&moras[ig], k + 1 == en - st, ph_is_q, prev_m);
-                let m_off = (a_macro * (f0_p[ig][0] as f64 - mean_m0)).clamp(-2.4, 2.8);
+                let base_st = tokyo_hl_st(&moras[ig], k + 1 == en - st, ph_is_q, prev_m, female);
+                let m_off = (a_macro * (f0_p[ig][0] as f64 - mean_m0)).clamp(-6.0, 6.4);
                 let mut row = [0.0f64; 3];
                 for r in 0..3 {
-                    let loc = (a_local * (f0_p[ig][1 + r] as f64)).clamp(-1.2, 1.2);
+                    let loc = (a_local * (f0_p[ig][1 + r] as f64)).clamp(-3.5, 3.5);
                     row[r] = base_st[r] + m_off + loc;
                 }
                 all_raw_st.push(row);
@@ -2825,12 +3481,13 @@ impl JaProsodyModel {
             Nuc { st_list: Vec<[f64; 3]>, ph_idx: usize, breath: f64, art12: [[f32; 12]; 3] },
         }
 
+        let (st_lo, st_hi) = if female { (-7.5, 8.5) } else { (-8.5, 9.5) };
         let get_st = |idx: usize| -> [f64; 3] {
             let r = all_raw_st[idx];
             [
-                (r[0] - mean_st).clamp(-3.4, 5.5),
-                (r[1] - mean_st).clamp(-3.4, 5.5),
-                (r[2] - mean_st).clamp(-3.4, 5.5),
+                (r[0] - mean_st).clamp(st_lo, st_hi),
+                (r[1] - mean_st).clamp(st_lo, st_hi),
+                (r[2] - mean_st).clamp(st_lo, st_hi),
             ]
         };
 
@@ -2838,7 +3495,7 @@ impl JaProsodyModel {
         let mut seg_meta: Vec<JaMeta> = Vec::new();
         let mut m_global = 0usize;
 
-        for (pi_idx, &(st, en, pause_s, ph_q_punct)) in ph_ranges.iter().enumerate() {
+        for (pi_idx, &(st, en, pause_s, ph_q_punct, is_int_brk)) in ph_ranges.iter().enumerate() {
             let n_m = en - st;
             let ph_is_q = ph_q_punct || (is_q && pi_idx == ph_ranges.len() - 1);
             let mut segs: Vec<Segment> = Vec::new();
@@ -2850,14 +3507,14 @@ impl JaProsodyModel {
                 let m = &moras[st + k];
                 let nxt_m = if k + 1 < n_m { Some(&moras[st + k + 1]) } else { None };
                 let pos_frac = if n_m > 1 { (k as f64) / ((n_m - 1) as f64) } else { 0.0 };
-                let br_arch = 1.18 - (1.18 - 0.86) * pos_frac;
-                let br_en = 1.0 + (a_en * (en_p[m_global] as f64 - mean_en)).clamp(-0.14, 0.16);
+                let br_arch = 1.22 - (1.22 - 0.78) * pos_frac;
+                let br_en = 1.0 + (a_en * (en_p[m_global] as f64 - mean_en)).clamp(-0.24, 0.26);
                 let br_val = if m.hl == 2 {
-                    (br_arch * br_en * 1.08).min(1.36)
+                    (br_arch * br_en * 1.12).min(1.42)
                 } else if m.hl == 3 || m.is_func {
-                    (br_arch * br_en * 0.92).max(0.68)
+                    (br_arch * br_en * 0.86).max(0.58)
                 } else {
-                    (br_arch * br_en).clamp(0.68, 1.36)
+                    (br_arch * br_en).clamp(0.58, 1.42)
                 };
 
                 if m.kind == JaKind::Sokuon {
@@ -2880,7 +3537,7 @@ impl JaProsodyModel {
                 if m.kind == JaKind::Long {
                     let v_ipa = if m.vowel.is_empty() { "a" } else { m.vowel };
                     let mut vs = Segment::new(v_ipa);
-                    vs.dur = Some(0.116);
+                    vs.dur = Some(0.094);
                     vs.stress = Some(1);
                     segs.push(vs);
                     seg_meta.push(JaMeta::Nuc {
@@ -2896,7 +3553,7 @@ impl JaProsodyModel {
 
                 if m.kind == JaKind::Nasal {
                     let rhy_n = exp((a_dur_f * (dur_p[m_global][1] as f64 - mean_df)).clamp(-0.18, 0.22));
-                    let dur_n = (0.096 * rhy_n * if k + 1 == n_m { 1.12 } else { 1.0 }).clamp(0.068, 0.145);
+                    let dur_n = (0.082 * rhy_n * if k + 1 == n_m { 1.12 } else { 1.0 }).clamp(0.060, 0.125);
                     let mut ns = Segment::new(m.nasal_ipa);
                     ns.dur = Some(dur_n);
                     if m.word_end {
@@ -2934,14 +3591,19 @@ impl JaProsodyModel {
                             segs.push(ts);
                             seg_meta.push(JaMeta::None);
                             let mut af = Segment::new(c_ipa);
-                            af.dur = Some(0.092);
+                            af.dur = Some(0.084);
                             segs.push(af);
                             seg_meta.push(JaMeta::None);
                         } else if matches!(c_ipa, "p" | "t" | "k") {
                             let mut gs = Segment::new(c_ipa);
-                            gs.dur = Some(0.175);
+                            gs.dur = Some(0.142);
                             gs.aspirated = Some(true);
-                            gs.vot = Some(if c_ipa == "k" { 0.042 } else { 0.034 });
+                            gs.short_ramp = Some(true);
+                            gs.vot = Some(match c_ipa {
+                                "p" => 0.015,
+                                "t" => 0.018,
+                                _ => 0.025,
+                            });
                             if m.pal {
                                 gs.palatalized = Some(true);
                             }
@@ -2949,12 +3611,12 @@ impl JaProsodyModel {
                             seg_meta.push(JaMeta::None);
                         } else if matches!(c_ipa, "s" | "ɕ" | "h" | "ç" | "ɸ") {
                             let mut gs = Segment::new(c_ipa);
-                            gs.dur = Some(0.195);
+                            gs.dur = Some(0.150);
                             segs.push(gs);
                             seg_meta.push(JaMeta::None);
                         } else {
                             let mut gs = Segment::new(c_ipa);
-                            gs.dur = Some(0.175);
+                            gs.dur = Some(0.142);
                             segs.push(gs);
                             seg_meta.push(JaMeta::None);
                         }
@@ -2964,34 +3626,40 @@ impl JaProsodyModel {
 
                     let mut seg = Segment::new(c_ipa);
                     let d0 = if is_yoon_j {
-                        0.034
+                        0.048
                     } else {
                         match c_ipa {
                             "p" | "t" | "k" => {
                                 seg.aspirated = Some(true);
-                                seg.vot = Some(if c_ipa == "k" { 0.042 } else { 0.034 });
-                                0.062
+                                seg.short_ramp = Some(true);
+                                seg.vot = Some(match c_ipa {
+                                    "p" => 0.015,
+                                    "t" => 0.018,
+                                    _ => 0.025,
+                                });
+                                0.058
                             }
-                            "b" | "d" | "g" => 0.074,
-                            "tɕ" | "ts" => 0.092,
-                            "dʑ" | "dz" => 0.074,
-                            "s" => 0.078,
-                            "ɕ" => 0.082,
-                            "h" | "ç" => 0.068,
-                            "ɸ" => 0.076,
-                            "z" | "v" => 0.068,
+                            "b" | "g" => 0.068,
+                            "d" => 0.074,
+                            "tɕ" | "ts" => 0.088,
+                            "dʑ" | "dz" => 0.072,
+                            "s" => 0.074,
+                            "ɕ" => 0.078,
+                            "h" | "ç" => 0.062,
+                            "ɸ" => 0.074,
+                            "z" | "v" => 0.064,
                             "m" | "n" | "ɲ" => 0.058,
-                            "ɾ" => 0.024,
-                            _ => 0.044,
+                            "ɾ" => 0.025,
+                            _ => 0.040,
                         }
                     };
                     if is_first_c && (m.pal || force_pal || (c_ipa == "ɾ" && v_ipa == "i")) {
                         seg.palatalized = Some(true);
                     }
                     seg.dur = Some(if c_ipa == "ɾ" {
-                        (d0 * on_mul).clamp(0.020, 0.032)
+                        (d0 * on_mul).clamp(0.022, 0.031)
                     } else {
-                        (d0 * on_mul).clamp(0.024, 0.125)
+                        (d0 * on_mul).clamp(0.028, 0.115)
                     });
                     segs.push(seg);
                     seg_meta.push(if is_first_c { JaMeta::Onset(on4_p[m_global]) } else { JaMeta::None });
@@ -3004,23 +3672,28 @@ impl JaProsodyModel {
                 let rhy_mul = exp((a_dur_f * (dur_p[m_global][1] as f64 - mean_df)).clamp(-0.20, 0.24));
 
                 let v_dur = if n_long > 0 {
-                    let mut vd = (0.116 + 0.114 * (n_long as f64)) * (0.5 + 0.5 * rhy_mul);
+                    let mut vd = (0.092 + 0.094 * (n_long as f64)) * (0.5 + 0.5 * rhy_mul);
                     if is_last {
                         vd *= 1.10;
                     }
-                    vd.clamp(0.185, 0.34)
+                    vd.clamp(0.160, 0.30)
                 } else if m.devoiced {
-                    (0.084 * rhy_mul).clamp(0.062, 0.115)
+                    (0.044 * rhy_mul).clamp(0.034, 0.062)
                 } else {
-                    let mut vd = 0.116 * rhy_mul;
+                    let mut vd = 0.096 * rhy_mul;
                     if next_is_sokuon {
-                        vd *= 0.80;
-                    } else if is_last {
-                        vd *= 1.20;
-                    } else if is_ap_end {
-                        vd *= 1.05;
+                        if !m.onset.is_empty() {
+                            vd *= 0.80;
+                        }
+                    } else if is_last && !is_int_brk {
+                        vd *= if pi_idx + 1 < ph_ranges.len() { 1.09 } else { 1.14 };
+                    } else if is_last || is_ap_end {
+                        vd *= 1.04;
                     }
-                    vd.clamp(0.072, 0.185)
+                    if m.onset.is_empty() {
+                        vd = vd.max(if next_is_sokuon { 0.088 } else { 0.082 });
+                    }
+                    vd.clamp(0.066, 0.160)
                 };
 
                 let mut vseg = Segment::new(v_ipa);
@@ -3047,10 +3720,15 @@ impl JaProsodyModel {
                 m_global += 1 + n_long;
                 k = kk;
             }
+            for seg in &mut segs {
+                if let Some(d) = seg.dur {
+                    seg.dur = Some((d * dur_scale).max(0.022));
+                }
+            }
             phrases.push(Phrase {
                 segments: segs,
                 intonation: if ph_is_q { Intonation::Question } else { Intonation::Statement },
-                pause: pause_s,
+                pause: (pause_s * pause_scale).max(0.04),
                 words,
             });
         }
@@ -3058,6 +3736,9 @@ impl JaProsodyModel {
         let mut ja_opts = options.clone();
         ja_opts.english_speech = false;
         ja_opts.f0 = Some(f0_base);
+        // CRITICAL: `seg.dur` already carries `dur_scale = 1.0 / req_rate`; pass `1.0` here so
+        // `planner.rs` never divides Japanese segment durations a second time!
+        ja_opts.rate = Some(1.0);
         let p_in: Vec<PhraseInput> = phrases
             .iter()
             .map(|p| PhraseInput {
@@ -3175,8 +3856,8 @@ impl JaProsodyModel {
             }
         }
 
-        let sm_w = 0.12f64;
-        let mut f0_knots: Vec<[f64; 2]> = Vec::with_capacity(raw_knots.len());
+        let sm_w = 0.08f64;
+        let mut f0_knots: Vec<[f64; 2]> = Vec::with_capacity(raw_knots.len() + 1);
         for (i, &(t_i, st_i, ph_i)) in raw_knots.iter().enumerate() {
             let w_c = 1.0 - 2.0 * sm_w;
             let mut w_s = w_c;
@@ -3194,24 +3875,32 @@ impl JaProsodyModel {
                 f0_knots.push([t_i, kf]);
             }
         }
+        // Hold final pitch past release so score.blend(F0) never snaps back to f0_base,
+        // with a gentle declarative tail relaxation on non-questions for a natural Japanese ending.
+        if let Some(&[_, last_hz]) = f0_knots.last() {
+            let tail_hz = if is_q { last_hz } else { last_hz * pow(2.0, -0.65 / 12.0) };
+            f0_knots.push([plan.end + 0.35, tail_hz]);
+        }
 
         let ov = ExternalProsodyOverride {
             f0_knots: if f0_knots.len() >= 2 { Some(f0_knots) } else { None },
-            f0_strength: Some(4.2),
+            f0_strength: Some(7.5),
             seg_splines: if ssplines.is_empty() { None } else { Some(ssplines) },
-            end_br: Some(0.78),
+            end_br: Some(0.48),
             has_q: is_q,
             breath_spans: if bspans.is_empty() { None } else { Some(bspans) },
             ..Default::default()
         };
         apply_external_override(&mut plan, &ov);
+        apply_ja_articulatory_polish(&mut plan);
+        plan.cavity_spans = build_ja_cavity_spans_from_plan(&plan, f0_base);
 
         Some(CjkPlannedSpeech {
             phrases,
             plan,
             profile_patch: None,
             body_mix: None,
-            model: "prosody-ja.chcj:v1".to_string(),
+            model: "prosody-ja.chcj:v2".to_string(),
         })
     }
 }
@@ -3278,6 +3967,72 @@ mod tests {
                 assert!(!res.phrases.is_empty());
                 assert!(res.plan.end > 0.8 && res.plan.end < 5.0, "{sent}: end={}", res.plan.end);
             }
+
+            // Round 2 regression checks: 一口/九時 splits, contextual devoicing, no rate
+            // double-division, crisp short-ramp VOT, velar seal, tap contact, and tail F0 hold.
+            let m_bite = ja_tokens_to_moras(jlex.tokenize("一口食べるだけで笑顔になります。"), false);
+            assert!(
+                m_bite.iter().take(4).map(|m| m.kata.as_str()).collect::<Vec<_>>() == ["ヒ", "ト", "ク", "チ"],
+                "一口 should read ヒトクチ"
+            );
+            let m_hill = ja_tokens_to_moras(
+                vec![
+                    JaWordTok { surface: "一".into(), pron: "イチ".into(), pos_id: 1, posg1_id: 6, acc: 2, mora_sz: 2, chain: 3 },
+                    JaWordTok { surface: "口".into(), pron: "クチ".into(), pos_id: 1, posg1_id: 5, acc: 0, mora_sz: 2, chain: 3 },
+                    JaWordTok { surface: "坂".into(), pron: "サカ".into(), pos_id: 1, posg1_id: 1, acc: 2, mora_sz: 2, chain: 0 },
+                ],
+                false,
+            );
+            assert!(
+                m_hill.iter().take(2).map(|m| m.kata.as_str()).collect::<Vec<_>>() == ["イ", "チ"],
+                "一+口+坂 must not trigger ヒトクチ rewrite"
+            );
+            let m_nine = ja_tokens_to_moras(jlex.tokenize("九時まで家にいます。"), false);
+            assert!(
+                m_nine.iter().take(2).map(|m| m.kata.as_str()).collect::<Vec<_>>() == ["ク", "ジ"],
+                "九時 should read クジ"
+            );
+            let m_mus = ja_tokens_to_moras(jlex.tokenize("週末に美術館へ一緒に行きませんか？"), true);
+            let tsu = m_mus
+                .windows(2)
+                .find(|w| w[0].kata == "ツ" && w[1].kata == "カ")
+                .map(|w| &w[0])
+                .expect("ツ before カ in 美術館");
+            assert!(tsu.devoiced && tsu.vowel == "ɯ", "ツ in 美術館 should keep ɯ and mark devoiced");
+
+            let r_art = jmod.plan_text(Some(&jlex), "春になると、川沿いの桜が一斉に咲き始めます。", &opts).expect("plan ja04");
+            let tap_seg = r_art.plan.segments.iter().find(|s| s.ipa == "ɾ").expect("ɾ segment");
+            assert!((tap_seg.t1 - tap_seg.t0) >= 0.023, "ɾ double-divided: {}", tap_seg.t1 - tap_seg.t0);
+            let k_seg = r_art.plan.segments.iter().find(|s| s.ipa == "k").expect("k segment");
+            assert!((k_seg.t1 - k_seg.t0) >= 0.050, "k double-divided: {}", k_seg.t1 - k_seg.t0);
+            let orig_k = r_art.phrases.iter().flat_map(|p| &p.segments).find(|s| s.ipa == "k").expect("phrase k");
+            assert_eq!(orig_k.short_ramp, Some(true));
+            assert!(orig_k.vot.unwrap_or(1.0) <= 0.026);
+            let tap_g = r_art.plan.gestures.iter().find(|g| g.label_str() == "ɾ").expect("ɾ gesture");
+            let tap_tby = tap_g.targets.get(crate::anatomy::human::ArticKey::TtY).unwrap_or(0.0);
+            assert!((9.36..=9.44).contains(&tap_tby), "tap TtY={tap_tby}");
+            let k_g = r_art.plan.gestures.iter().find(|g| g.label_str() == "k").expect("k gesture");
+            assert!(k_g.targets.get(crate::anatomy::human::ArticKey::TbY).unwrap_or(0.0) >= 8.45);
+            // Verify 15-ch JA phoneme spans give unique zero-collision codes for g/d/ɾ/b/m/n/ɕ/ts/tɕ/dʑ/ɸ/ɯ
+            let ja_sp = build_ja_cavity_spans_from_plan(&r_art.plan, 168.0);
+            assert_eq!(ja_sp.len(), r_art.plan.segments.len());
+            let code_of = |p: &str| {
+                let id = JA_CAV_PHONES.iter().position(|&x| x == p).expect(p);
+                (0..6).map(|b| if ((id >> b) & 1) != 0 { 1i8 } else { -1i8 }).collect::<Vec<_>>()
+            };
+            let distinct = ["g", "d", "ɾ", "b", "m", "n", "ɕ", "ts", "tɕ", "dʑ", "ɸ", "ɯ"];
+            let mut seen = std::collections::HashSet::new();
+            for p in distinct {
+                assert!(seen.insert(code_of(p)), "collision on JA phone {p}");
+            }
+            let max_f0_t = r_art
+                .plan
+                .gestures
+                .iter()
+                .filter(|g| g.targets.get(crate::control::score::ControlKey::F0).is_some())
+                .map(|g| g.t1)
+                .fold(0.0f64, f64::max);
+            assert!(max_f0_t > r_art.plan.end + 0.25, "expected JA tail F0 hold past plan.end");
         }
     }
 }

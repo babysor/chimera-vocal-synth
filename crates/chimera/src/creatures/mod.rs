@@ -1,6 +1,7 @@
 //! Non-human creatures: their airways, sources, playable parameters and calls.
 pub mod alligator;
 pub mod asym_glottis;
+pub mod bio_cavity;
 pub mod build;
 pub mod cat;
 pub mod elephant;
@@ -13,6 +14,7 @@ pub mod types;
 pub mod voice;
 pub mod wolf;
 
+pub use bio_cavity::{BioCavityState, BioCavityWeights};
 pub use types::{CreatureDef, CreatureSim};
 pub use voice::{CreatureTelemetry, CreatureVoice};
 

@@ -7,12 +7,14 @@
 //! allocate nothing. Parameters and calls are addressed by index ([`CreatureDef::param_index`],
 //! [`CreatureDef::call_index`]).
 
+use super::bio_cavity::{BioCavityState, BioCavityWeights, pack_ctrl, species_index};
 use super::types::{CallTarget, CreatureDef, CreatureSim, Curve, GateTimes};
 use crate::airway::decimator::Decimator;
 use crate::airway::network::tiny;
 use crate::math::{PI, exp, js_max, js_min, js_round, js_sign, pow, sqrt, tanh};
 use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
+use std::sync::Arc;
 
 /// Per tube: areas (cm²) and acoustic pressure RMS (dyn/cm², static pressure removed) per node.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -140,6 +142,10 @@ pub struct CreatureVoice {
     sub: u32,
     /// master trim (performer)
     pub level: f64,
+    /// optional `CHBC0001` streaming Bio-Cavity state (active at 48 kHz when weights are loaded)
+    bio_cavity: Option<BioCavityState>,
+    bio_cavity_enabled: bool,
+    bio_ctrl: [f32; 10],
 }
 
 impl CreatureVoice {
@@ -189,12 +195,44 @@ impl CreatureVoice {
             rms_count: 0,
             sub: 0,
             level: 1.0,
+            bio_cavity: None,
+            bio_cavity_enabled: true,
+            bio_ctrl: [0.0; 10],
         };
         v.sim.control(&v.value, 0.0, v.ctrl_every as f64 / v.fs);
         if let Some(net) = v.sim.net_mut() {
             net.snap_to_targets();
         }
         v
+    }
+
+    /// Attach or clear optional `CHBC0001` 8-species streaming Bio-Cavity weights (active at 48 kHz).
+    pub fn set_bio_cavity_weights(&mut self, w: Option<Arc<BioCavityWeights>>) {
+        if let Some(weights) = w
+            && (self.fs_out - 48000.0).abs() <= 100.0
+            && let Some(sp) = species_index(self.def.id)
+        {
+            self.bio_cavity = Some(BioCavityState::new(weights, sp));
+        } else {
+            self.bio_cavity = None;
+        }
+    }
+
+    /// Enable or bypass the loaded Bio-Cavity without dropping weights.
+    pub fn set_bio_cavity_enabled(&mut self, on: bool) {
+        self.bio_cavity_enabled = on;
+        if let Some(bc) = self.bio_cavity.as_mut() {
+            bc.reset();
+        }
+    }
+
+    /// Algorithmic lookahead latency (48 kHz samples) of the active Bio-Cavity, or 0 when inactive.
+    pub fn bio_cavity_latency_samples(&self) -> usize {
+        if self.bio_cavity_enabled {
+            self.bio_cavity.as_ref().map_or(0, |bc| bc.latency_samples_48k())
+        } else {
+            0
+        }
     }
 
     /// Performer parameter values (what the player set), by param index.
@@ -365,6 +403,7 @@ impl CreatureVoice {
         tiny(&mut self.dc_y);
         self.sim.flush_tiny();
         self.sim.control(&self.value, self.gate, dt);
+        pack_ctrl(self.def, self.gate, &self.value, &mut self.bio_ctrl);
         let every = self.ctrl_every;
         if let Some(net) = self.sim.net_mut() {
             net.begin_block(every);
@@ -412,6 +451,18 @@ impl CreatureVoice {
                     }
                     if !v.is_finite() {
                         v = 0.0;
+                    }
+                    if self.bio_cavity_enabled
+                        && let Some(bc) = self.bio_cavity.as_mut()
+                    {
+                        v = bc.process_sample(v, &self.bio_ctrl);
+                        let bv = v.abs();
+                        if bv > 0.85 {
+                            v = js_sign(v) * (0.85 + 0.15 * tanh((bv - 0.85) / 0.15));
+                        }
+                        if !v.is_finite() {
+                            v = 0.0;
+                        }
                     }
                     *o = v as f32;
                     self.out_acc += v * v;

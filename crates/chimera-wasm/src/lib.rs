@@ -350,7 +350,136 @@ pub unsafe extern "C" fn engine_set_cavity_cjk_lora(h: *mut Handle, ptr: *const 
     }
 }
 
-/// Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese).
+/// Load or clear optional dedicated native Mandarin `CHCV0008` cavity weights (`cavity-zh.chcv.gz` gunzipped).
+/// Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_zh(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_zh_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_zh_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Load dedicated native Mandarin `CHCV0008` in DSP-only mode (for WebGPU execution).
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_zh_dsp_only(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_zh_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes_dsp_only(slice) {
+        Ok(w) => {
+            h.engine.set_zh_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Load or clear optional dedicated native Japanese `CHCV0008` cavity weights (`cavity-ja.chcv.gz` gunzipped).
+/// Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_ja(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_ja_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_ja_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Load dedicated native Japanese `CHCV0008` in DSP-only mode (for WebGPU execution).
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_ja_dsp_only(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_ja_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes_dsp_only(slice) {
+        Ok(w) => {
+            h.engine.set_ja_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Load or clear optional dedicated native Singing `CHCV0008` cavity weights (`cavity-sing.chcv.gz` gunzipped).
+/// Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_sing(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_sing_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_sing_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Load dedicated native Singing `CHCV0008` in DSP-only mode (for WebGPU execution).
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_cavity_sing_dsp_only(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_sing_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::cavity::CavityWeights::from_bytes_dsp_only(slice) {
+        Ok(w) => {
+            h.engine.set_sing_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Select active cavity language/mode (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese, `3` = Singing).
 ///
 /// # Safety
 /// `h` must be a live handle.
@@ -840,6 +969,37 @@ pub unsafe extern "C" fn engine_beat_step(h: *mut Handle) -> f64 {
 }
 
 // ------------------------------------------------------------------ creatures
+
+/// Load or clear optional `CHBC0001` 8-species streaming Bio-Cavity weights for Bestiary creatures.
+/// Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid for reads when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_bio_cavity_weights(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.engine.set_bio_cavity_weights(None);
+        return 1;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::creatures::bio_cavity::BioCavityWeights::from_bytes(slice) {
+        Ok(w) => {
+            h.engine.set_bio_cavity_weights(Some(w));
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Enable or bypass loaded Bio-Cavity weights for Bestiary creatures (0 = pure FDTD, 1 = Bio-Cavity).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_bio_cavity_enabled(h: *mut Handle, on: u32) {
+    handle!(h).engine.set_bio_cavity_enabled(on != 0);
+}
 
 /// Switch to a creature: `{"id": …, "params": {name: value}}` as UTF-8 JSON at `ptr..ptr+len`.
 /// Allocates (not real-time). The result buffer (`chimera_result_ptr`) receives what the worklet

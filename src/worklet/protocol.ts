@@ -42,6 +42,8 @@ export type ToWorklet =
   | { type: "speakStreamStop"; minStreamId: number }
   /** switch the active voice: "human" or a creature id */
   | { type: "creature"; id: string; params?: Record<string, number> }
+  | { type: "bioCavityWeights"; bytes: Uint8Array | null }
+  | { type: "bioCavityEnabled"; on: boolean }
   | { type: "cparams"; values: Record<string, number> }
   | { type: "call"; id: string; pitch?: number; amp?: number }
   | { type: "stopCall" }

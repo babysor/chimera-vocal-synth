@@ -43,6 +43,11 @@ const V6_IN_GAIN_FEMALE: f64 = 1.756;
 const V6_IN_GAIN_MALE: f64 = 1.311;
 const V6_AIR_GAIN_FEMALE: f64 = 1.35;
 const V6_AIR_GAIN_MALE: f64 = 0.52;
+/// Calibrated gain for sustained singing FDTD (`pressure = 9.0`, ~2.5x speech RMS) so 24 kHz
+/// `x24` lands cleanly inside Vocos-24k's unclipped studio dynamic range (`RMS ~0.175`).
+const SING_IN_GAIN: f64 = 0.68;
+const SING_AIR_GAIN_FEMALE: f64 = 0.35;
+const SING_AIR_GAIN_MALE: f64 = 0.15;
 const V8_EMO_OUT_GAIN: [f64; 5] = [1.0, 1.12, 1.16, 0.84, 1.14];
 const V8_EMO_AIR_MUL: [f64; 5] = [1.0, 1.08, 1.12, 0.86, 1.08];
 const V8_EMO_NOM_F0_ST: [f64; 5] = [0.0, 2.9, 0.45, -0.65, 2.6];
@@ -221,7 +226,139 @@ const FLAG_HAS_NSF_S2: u16 = 1 << 1;
 const FLAG_HAS_CFG_NULL: u16 = 1 << 2;
 const FLAG_SKIP_NC_S1: u16 = 1 << 3;
 const FLAG_HAS_EMO_FILM: u16 = 1 << 4;
+const FLAG_USE_X24_F0: u16 = 1 << 5;
+const FLAG_SMOOTH_F0: u16 = 1 << 6;
+const FLAG_JA_PHON_SPANS: u16 = 1 << 7;
+const FLAG_RFM_TRANSIENT_PRESERVE: u16 = 1 << 8;
+const FLAG_SOFT_AIR: u16 = 1 << 9;
+/// Wide singing pitch range (`55..1150 Hz`, C2–D6) in `viterbi_yin_24k`, `build_f0_vec`,
+/// and `build_multiscale_harm_guide`. Never set on spoken EN/ZH/JA (bit-identical).
+const FLAG_SINGING_F0: u16 = 1 << 10;
+const FLAG_NO_DEFOG: u16 = 1 << 11;
 const EMOF_MAGIC: &[u8; 8] = b"EMOF0001";
+
+/// Frequency-selective per-frame transient preservation weights `[w_lo, w_hi]` for `CHCV0008`
+/// models that set `FLAG_RFM_TRANSIENT_PRESERVE` (bit 8). Blends RFM low-band `lo` back toward
+/// Stage-1 `m_s1_sh` on voiceless/stop closures (low bins `0..16`, weight `0.28`) and consonant
+/// transitions/bursts (mid-high bins `16..n_lo`, ramp `16..28`, weight `0.60`), preserving voiced
+/// vowel warmth while recovering stop/affricate/geminate articulation. Strictly skipped when the
+/// flag is unset (100% bit-identical EN Neutral / EMOF0001 / ZH).
+fn compute_rfm_transient_blend(
+    cond_tc: &[f32],
+    n_cond: usize,
+    mel_raw: &[f32],
+    vo_vy: &[f32],
+    t_len: usize,
+    ja_phon_spans: bool,
+) -> Vec<f32> {
+    if t_len == 0 {
+        return Vec::new();
+    }
+    const B_LO: f32 = 0.28;
+    const B_HI: f32 = 0.60;
+    let mut raw_lo = vec![0.0f32; t_len];
+    let mut raw_hi = vec![0.0f32; t_len];
+    let mut flux = vec![0.0f32; t_len];
+    for t in 1..t_len {
+        let cur = &mel_raw[t * N_MELS..(t + 1) * N_MELS];
+        let prev = &mel_raw[(t - 1) * N_MELS..t * N_MELS];
+        let mut s = 0.0f32;
+        for m in 0..N_MELS {
+            s += (cur[m].max(MEL_MIN) - prev[m].max(MEL_MIN)).abs();
+        }
+        flux[t] = s / (N_MELS as f32);
+    }
+    if t_len > 1 {
+        flux[0] = flux[1];
+    }
+    for t in 0..t_len {
+        let vo = vo_vy.get(t).copied().unwrap_or(0.0);
+        let uv = ((0.45 - vo) / 0.30).clamp(0.0, 1.0);
+        let uv_strict = ((0.30 - vo) / 0.25).clamp(0.0, 1.0);
+        let fw = ((flux[t] - 0.55) / 0.45).clamp(0.0, 1.0);
+        let mut cons_sp = 0.0f32;
+        let mut vl_stop_sp = 0.0f32;
+        if n_cond >= 19 && (t + 1) * n_cond <= cond_tc.len() {
+            let c = &cond_tc[t * n_cond..(t + 1) * n_cond];
+            if ja_phon_spans {
+                // `JA_CAV_PHONES` layout: c[17] = role (+1 onset, 0 vowel, -1 coda/nasal),
+                // c[18] = voicing (+1 voiced, -0.5 devoiced, -1 voiceless obstruent).
+                if c[17].abs() > 0.5 {
+                    cons_sp = 1.0;
+                }
+                if c[18] < -0.5 {
+                    vl_stop_sp = 1.0;
+                }
+            } else {
+                for ch in 12..19 {
+                    if c[ch] > 0.5 {
+                        cons_sp = 1.0;
+                        break;
+                    }
+                }
+                for ch in 13..16 {
+                    if c[ch] > 0.5 {
+                        vl_stop_sp = 1.0;
+                        break;
+                    }
+                }
+            }
+        }
+        raw_hi[t] = (0.85 * cons_sp).max(uv).max(0.85 * fw);
+        raw_lo[t] = uv_strict.max(vl_stop_sp);
+    }
+    let mut out = vec![0.0f32; t_len * 2];
+    for t in 0..t_len {
+        let tm = t.saturating_sub(1);
+        let tp = (t + 1).min(t_len - 1);
+        let sm_lo = (raw_lo[tm] + raw_lo[t] + raw_lo[tp]) * (1.0 / 3.0);
+        let sm_hi = (raw_hi[tm] + raw_hi[t] + raw_hi[tp]) * (1.0 / 3.0);
+        out[2 * t] = (B_LO * sm_lo).clamp(0.0, 1.0);
+        out[2 * t + 1] = (B_HI * sm_hi).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// Pure 3-tap voiced median filter (`med3`, zero Gaussian blur).
+/// Kills single-frame FDTD/YIN octave/boundary glitches while preserving 100% of
+/// Mandarin Tone 2/3/4 pitch agility when `FLAG_SMOOTH_F0` is set
+/// (never runs on EN/JA where `flags & FLAG_SMOOTH_F0 == 0`).
+fn smooth_f0_voiced_in_place(f0: &mut [f32], vo: &[f32]) {
+    let n = f0.len().min(vo.len());
+    if n < 3 {
+        return;
+    }
+    let mut vm = vec![false; n];
+    let mut n_voiced = 0usize;
+    for i in 0..n {
+        if vo[i] > 0.35 && f0[i] > 40.0 {
+            vm[i] = true;
+            n_voiced += 1;
+        }
+    }
+    if n_voiced < 3 {
+        return;
+    }
+    let mut out = f0[..n].to_vec();
+    let mut buf = [0.0f32; 3];
+    for i in 0..n {
+        if !vm[i] {
+            continue;
+        }
+        let lo = i.saturating_sub(1);
+        let hi = (i + 2).min(n);
+        let mut cnt = 0usize;
+        for j in lo..hi {
+            if vm[j] {
+                buf[cnt] = f0[j];
+                cnt += 1;
+            }
+        }
+        buf[..cnt].sort_by(|a, b| a.total_cmp(b));
+        out[i] = buf[cnt / 2];
+    }
+    f0[..n].copy_from_slice(&out);
+}
 
 /// Compact FP16 Zero-Init Emotion FiLM Adapter (`EMOF0001`, 8 banks = 4 emotions x 2 genders,
 /// ~330 KB FP16). Every modulation is `y * (1 + k * gamma) + k * beta`; strictly skipped when
@@ -2119,6 +2256,7 @@ impl Chcv8Weights {
     }
 
     pub fn has_cpu_weights(&self) -> bool { self.s1.is_some() && self.s2.is_some() }
+    pub fn has_ja_phon_spans(&self) -> bool { (self.flags & FLAG_JA_PHON_SPANS) != 0 }
     #[allow(dead_code)]
     pub fn has_rfm(&self) -> bool { self.has_rfm }
     #[allow(dead_code)]
@@ -2169,10 +2307,14 @@ impl Chcv8Weights {
         } else {
             None
         };
-        let (in_gain, air_gain) = if fem {
+        let soft_air = (self.flags & FLAG_SOFT_AIR) != 0;
+        let singing_f0 = (self.flags & FLAG_SINGING_F0) != 0;
+        let (in_gain, air_gain) = if singing_f0 {
+            (SING_IN_GAIN, if fem { SING_AIR_GAIN_FEMALE } else { SING_AIR_GAIN_MALE })
+        } else if fem {
             (V6_IN_GAIN_FEMALE, V6_AIR_GAIN_FEMALE)
         } else {
-            (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE)
+            (V6_IN_GAIN_MALE, if soft_air { 0.08 } else { V6_AIR_GAIN_MALE })
         };
         let emo_on = cjk_ctx.is_none() && emo_active(emo_id, emo_intensity);
         // Keep x_hi on nominal `in_gain` so Sad low RMS never amplifies 12-24 kHz noise floor.
@@ -2204,14 +2346,17 @@ impl Chcv8Weights {
         };
         let m_s1_sh = apply_dct_sharp(&m_s1, t_len, &self.m_dct, dt_sharp_eff);
 
+        let use_x24_f0 = (self.flags & FLAG_USE_X24_F0) != 0;
+        let smooth_f0 = (self.flags & FLAG_SMOOTH_F0) != 0;
+        let (fmax_yin, fmax_harm) = if singing_f0 { (1150.0, 1150.0) } else { (380.0, 400.0) };
         let (m_final, f0_vo_opt, emo_post) = if let Some(ref rfm) = self.rfm {
-            let (f0_vy, vo_vy, emo_post) = if cjk_ctx.is_some() {
-                // CJK extracts pitch directly from x24 (exact match to 16-0 PyTorch eval, skips draft Vocos!)
-                let (f0_x, vo_x) = viterbi_yin_24k(&x24, t_len);
+            let (mut f0_vy, vo_vy, emo_post) = if cjk_ctx.is_some() || use_x24_f0 {
+                // CJK / use_x24_f0 extracts pitch directly from x24 (skips draft Vocos!)
+                let (f0_x, vo_x) = viterbi_yin_24k_range(&x24, t_len, 55.0, fmax_yin);
                 (f0_x, vo_x, None)
             } else {
                 let y_draft = s2.decode(&m_s1_sh, t_len, x24.len(), None, None, None);
-                let (f0_d, vo_d) = viterbi_yin_24k(&y_draft, t_len);
+                let (f0_d, vo_d) = viterbi_yin_24k_range(&y_draft, t_len, 55.0, fmax_yin);
                 let (f0_vy, vo_vy) = if emo_on {
                     fuse_emo_f0(&x24, &f0_d, &vo_d, voice_cond, emo_id, emo_intensity)
                 } else {
@@ -2230,7 +2375,10 @@ impl Chcv8Weights {
                 };
                 (f0_vy, vo_vy, emo_post)
             };
-            let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
+            if smooth_f0 {
+                smooth_f0_voiced_in_place(&mut f0_vy, &vo_vy);
+            }
+            let (f0_vec, harm3) = build_multiscale_harm_guide_max(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo, fmax_harm);
             let env = mat_apply_frames(&self.l_env, &m_s1, t_len, true);
             let mut hi_in = vec![0.0f32; t_len * self.n_hi];
             for t in 0..t_len {
@@ -2257,6 +2405,27 @@ impl Chcv8Weights {
                     }
                 }
             }
+            if (self.flags & FLAG_RFM_TRANSIENT_PRESERVE) != 0 {
+                let tp = compute_rfm_transient_blend(
+                    &cond_tc,
+                    self.fstem.n_cond,
+                    &mel_raw,
+                    &vo_vy,
+                    t_len,
+                    (self.flags & FLAG_JA_PHON_SPANS) != 0,
+                );
+                for t in 0..t_len {
+                    let w_lo = tp[2 * t];
+                    let w_hi = tp[2 * t + 1];
+                    let lo_row = &mut lo[t * self.n_lo..(t + 1) * self.n_lo];
+                    let s1_row = &m_s1_sh[t * N_MELS..(t + 1) * N_MELS];
+                    for f in 0..self.n_lo {
+                        let rf = (((f as f32) - 16.0) / 12.0).clamp(0.0, 1.0);
+                        let a = ((1.0 - rf) * w_lo + rf * w_hi).clamp(0.0, 1.0);
+                        lo_row[f] += a * (s1_row[f] - lo_row[f]);
+                    }
+                }
+            }
             let mut merged = m_s1_sh.clone();
             for t in 0..t_len {
                 for f in 0..self.n_lo {
@@ -2269,7 +2438,7 @@ impl Chcv8Weights {
                     merged[t * N_MELS + f] = alpha * lo[t * self.n_lo + f] + (1.0 - alpha) * m_s1_sh[t * N_MELS + f];
                 }
             }
-            if cjk_ctx.map_or(true, |(c, _, _)| c.apply_defog()) {
+            if (self.flags & FLAG_NO_DEFOG) == 0 && cjk_ctx.map_or(true, |(c, _, _)| c.apply_defog()) {
                 apply_mel_defog(&mut merged, t_len);
             }
             (merged, Some((f0_vy, vo_vy)), emo_post)
@@ -2315,7 +2484,7 @@ impl Chcv8Weights {
             1.0
         };
         let scale = (emo_gain / in_gain) as f32;
-        if emo_on {
+        if emo_on || singing_f0 {
             for v in y48.iter_mut() { *v = soft_limit_emo(*v * scale); }
         } else {
             for v in y48.iter_mut() { *v *= scale; }
@@ -2359,10 +2528,14 @@ impl Chcv8Weights {
             None
         };
         let is_cjk = cavity_lang > 0;
-        let (in_gain, air_gain) = if fem {
+        let soft_air = (self.flags & FLAG_SOFT_AIR) != 0;
+        let singing_f0 = (self.flags & FLAG_SINGING_F0) != 0;
+        let (in_gain, air_gain) = if singing_f0 {
+            (SING_IN_GAIN, if fem { SING_AIR_GAIN_FEMALE } else { SING_AIR_GAIN_MALE })
+        } else if fem {
             (V6_IN_GAIN_FEMALE, V6_AIR_GAIN_FEMALE)
         } else {
-            (V6_IN_GAIN_MALE, V6_AIR_GAIN_MALE)
+            (V6_IN_GAIN_MALE, if soft_air { 0.08 } else { V6_AIR_GAIN_MALE })
         };
         let emo_on = !is_cjk && emo_active(emo_id, emo_intensity);
         let (x24, x_hi) = kaiser_split_48(x48, in_gain as f32, &self.kaiser_lp);
@@ -2430,10 +2603,16 @@ impl Chcv8Weights {
             };
             (Vec::new(), m_s1_sh, env, hi)
         };
-        // For CJK (cavity_lang > 0), precompute exact x24 pitch guide right in Stage 1 so WebGPU skips draft Vocos!
-        let (cond_in, f0_vec, harm3) = if is_cjk && has_rfm {
-            let (f0_vy, vo_vy) = viterbi_yin_24k(&x24, t_len);
-            let (f0_v, h3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
+        // For CJK or `FLAG_USE_X24_F0` (bit 5), precompute exact x24 pitch guide right in Stage 1 so WebGPU skips draft Vocos!
+        let use_x24_f0 = (self.flags & FLAG_USE_X24_F0) != 0;
+        let smooth_f0 = (self.flags & FLAG_SMOOTH_F0) != 0;
+        let (fmax_yin, fmax_harm) = if singing_f0 { (1150.0, 1150.0) } else { (380.0, 400.0) };
+        let (cond_in, f0_vec, harm3) = if (is_cjk || use_x24_f0) && has_rfm {
+            let (mut f0_vy, vo_vy) = viterbi_yin_24k_range(&x24, t_len, 55.0, fmax_yin);
+            if smooth_f0 {
+                smooth_f0_voiced_in_place(&mut f0_vy, &vo_vy);
+            }
+            let (f0_v, h3) = build_multiscale_harm_guide_max(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo, fmax_harm);
             let cin = if !skip_s1 {
                 let n_lo = self.n_lo;
                 let n_hi = self.n_hi;
@@ -2507,19 +2686,24 @@ impl Chcv8Weights {
             return Err(format!("CHCV0008 draft_raw_head len {} != expected {need}", draft_raw_head.len()));
         }
         let y_draft = raw_head_to_pcm24(draft_raw_head, sess.t_len, sess.x24_len, None);
-        let (f0_d, vo_d) = viterbi_yin_24k(&y_draft, sess.t_len);
+        let singing_f0 = (self.flags & FLAG_SINGING_F0) != 0;
+        let (fmax_yin, fmax_harm) = if singing_f0 { (1150.0, 1150.0) } else { (380.0, 400.0) };
+        let (f0_d, vo_d) = viterbi_yin_24k_range(&y_draft, sess.t_len, 55.0, fmax_yin);
         let emo_on = emo_active(sess.emo_id, sess.emo_intensity);
-        let (f0_vy, vo_vy) = if emo_on {
+        let (mut f0_vy, vo_vy) = if emo_on {
             fuse_emo_f0(&sess.x24_raw, &f0_d, &vo_d, &sess.voice_cond, sess.emo_id, sess.emo_intensity)
         } else {
             (f0_d, vo_d)
         };
+        if (self.flags & FLAG_SMOOTH_F0) != 0 {
+            smooth_f0_voiced_in_place(&mut f0_vy, &vo_vy);
+        }
         sess.emo_post = if emo_on && ((self.flags & FLAG_HAS_EMO_FILM) == 0 || sess.emo_id == 2) {
             build_emo_stft_post(sess.emo_id, sess.emo_intensity, &sess.x24_raw, &y_draft, sess.t_len, sess.seed)
         } else {
             None
         };
-        let (f0_vec, harm3) = build_multiscale_harm_guide(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo);
+        let (f0_vec, harm3) = build_multiscale_harm_guide_max(&f0_vy, &vo_vy, &self.mel_hz_lo, &self.df_hz_lo, fmax_harm);
         if !sess.skip_s1 {
             let t_len = sess.t_len;
             let n_lo = self.n_lo;
@@ -2560,7 +2744,7 @@ impl Chcv8Weights {
         }
         let y24 = raw_head_to_pcm24(final_raw_head, sess.t_len, sess.x24_len, sess.emo_post.as_ref());
         let mut y48 = kaiser_merge_48(&y24, &sess.x_hi, sess.air_gain, &self.kaiser_lp);
-        if emo_active(sess.emo_id, sess.emo_intensity) {
+        if emo_active(sess.emo_id, sess.emo_intensity) || (self.flags & FLAG_SINGING_F0) != 0 {
             for v in y48.iter_mut() {
                 *v = soft_limit_emo(*v * sess.scale);
             }
@@ -2924,18 +3108,23 @@ fn istft_24k_ola(stft_re: &[f32], stft_im: &[f32], t_len: usize, out_len: usize)
 /// Pure-Rust Viterbi-DP FFT-YIN pitch tracker (exact mirror of `step4_eval_max_2seed.py`:
 /// `0.0%` octave errors across 84–241 Hz).
 pub(crate) fn viterbi_yin_24k(w24: &[f32], n_frames: usize) -> (Vec<f32>, Vec<f32>) {
+    viterbi_yin_24k_range(w24, n_frames, 55.0, 380.0)
+}
+
+/// Configurable-range Viterbi-DP FFT-YIN pitch tracker (`55..380 Hz` for speech,
+/// `55..1150 Hz` when `FLAG_SINGING_F0` is set for full C2–D6 singing range).
+pub(crate) fn viterbi_yin_24k_range(w24: &[f32], n_frames: usize, fmin: f64, fmax: f64) -> (Vec<f32>, Vec<f32>) {
     if n_frames == 0 {
         return (Vec::new(), Vec::new());
     }
     const WIN: usize = 1024;
     const HALF: usize = WIN / 2;
-    const FMIN: f64 = 55.0;
-    const FMAX: f64 = 380.0;
     const K: usize = 6;
     const S: usize = K + 1;
+    let singing = fmax > 500.0;
 
-    let tau_min = ((SR_24 / FMAX) as usize).max(2);
-    let tau_max = ((SR_24 / FMIN) as usize).min(WIN / 2);
+    let tau_min = ((SR_24 / fmax) as usize).max(2);
+    let tau_max = ((SR_24 / fmin) as usize).min(WIN / 2);
     let w_eff = WIN - tau_max;
     let mut xp = vec![0.0f32; w24.len() + 2 * HALF];
     xp[HALF..HALF + w24.len()].copy_from_slice(w24);
@@ -3020,13 +3209,22 @@ pub(crate) fn viterbi_yin_24k(w24: &[f32], n_frames: usize) -> (Vec<f32>, Vec<f3
                 mins.push((cm[bt], SR_24 / (bt as f64)));
             }
         }
-        mins.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if singing {
+            mins.sort_by(|a, b| {
+                let ca = a.0 + 0.06 * ((SR_24 / a.1) / (tau_max as f64));
+                let cb = b.0 + 0.06 * ((SR_24 / b.1) / (tau_max as f64));
+                ca.total_cmp(&cb)
+            });
+        } else {
+            mins.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         cand_cost[k * S] = 0.36;
+        let tau_pen = if singing { 0.06 } else { 0.025 };
         for (j, &(cm_v, f0_v)) in mins.iter().take(K).enumerate() {
             let col = j + 1;
             cand_f0[k * S + col] = f0_v as f32;
             cand_cm[k * S + col] = cm_v as f32;
-            cand_cost[k * S + col] = (cm_v + 0.025 * ((SR_24 / f0_v) / (tau_max as f64))) as f32;
+            cand_cost[k * S + col] = (cm_v + tau_pen * ((SR_24 / f0_v) / (tau_max as f64))) as f32;
         }
     }
 
@@ -3049,7 +3247,11 @@ pub(crate) fn viterbi_yin_24k(w24: &[f32], n_frames: usize) -> (Vec<f32>, Vec<f3
                 } else {
                     let f_prv = cand_f0[(k - 1) * S + p] as f64;
                     let d_oct = log2(f_cur / f_prv).abs();
-                    2.2 * d_oct + 3.5 * (d_oct - 0.25).max(0.0)
+                    if singing {
+                        1.6 * d_oct + 2.0 * (d_oct - 0.35).max(0.0)
+                    } else {
+                        2.2 * d_oct + 3.5 * (d_oct - 0.25).max(0.0)
+                    }
                 };
                 let val = prev + tr + (cand_cost[k * S + s] as f64);
                 if val < best_v { best_v = val; best_p = p; }
@@ -3087,13 +3289,17 @@ pub(crate) fn viterbi_yin_24k(w24: &[f32], n_frames: usize) -> (Vec<f32>, Vec<f3
 }
 
 fn build_f0_vec(f0_hz: &[f32], vo: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    build_f0_vec_max(f0_hz, vo, 400.0)
+}
+
+fn build_f0_vec_max(f0_hz: &[f32], vo: &[f32], fmax_clamp: f64) -> (Vec<f32>, Vec<f32>) {
     let t_len = f0_hz.len();
     let mut v_idx = Vec::new();
     let mut v_lf = Vec::new();
     for (t, &f) in f0_hz.iter().enumerate() {
         if f > 40.0 {
             v_idx.push(t);
-            v_lf.push(log2((f as f64).clamp(50.0, 400.0) / 120.0) as f32);
+            v_lf.push(log2((f as f64).clamp(50.0, fmax_clamp) / 120.0) as f32);
         }
     }
     let mut log_cont = vec![0.0f32; t_len];
@@ -3136,12 +3342,22 @@ fn build_f0_vec(f0_hz: &[f32], vo: &[f32]) -> (Vec<f32>, Vec<f32>) {
 
 /// 3-scale alias-free Gaussian harmonic guide `[T, 3 * n_lo]` matching `RFMV3Max`.
 pub(crate) fn build_multiscale_harm_guide(f0_hz: &[f32], vo: &[f32], mel_hz_lo: &[f32], df_hz_lo: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    build_multiscale_harm_guide_max(f0_hz, vo, mel_hz_lo, df_hz_lo, 400.0)
+}
+
+pub(crate) fn build_multiscale_harm_guide_max(
+    f0_hz: &[f32],
+    vo: &[f32],
+    mel_hz_lo: &[f32],
+    df_hz_lo: &[f32],
+    fmax_clamp: f64,
+) -> (Vec<f32>, Vec<f32>) {
     let t_len = f0_hz.len();
     let n_lo = mel_hz_lo.len();
-    let (f0_vec, log_cont) = build_f0_vec(f0_hz, vo);
+    let (f0_vec, log_cont) = build_f0_vec_max(f0_hz, vo, fmax_clamp);
     let mut harm3 = vec![0.0f32; t_len * 3 * n_lo];
     for t in 0..t_len {
-        let f0_c = (120.0 * pow(2.0, log_cont[t] as f64)).clamp(50.0, 400.0);
+        let f0_c = (120.0 * pow(2.0, log_cont[t] as f64)).clamp(50.0, fmax_clamp);
         let v_soft = f0_vec[t * 4 + 2] as f64;
         for f in 0..n_lo {
             let ratio = (mel_hz_lo[f] as f64) / f0_c;
@@ -3336,6 +3552,33 @@ mod tests {
                 }
             }
             assert!(good * 100 >= total * 95, "f0={target_f0}: only {good}/{total} within 3%");
+        }
+    }
+
+    #[test]
+    fn viterbi_yin_singing_range_tracks_e2_to_c6_without_octave_errors() {
+        for target_f0 in [82.4f64, 146.8, 261.6, 440.0, 659.3, 880.0, 1046.5] {
+            let len = 12_000usize;
+            let mut w = vec![0.0f32; len];
+            for i in 0..len {
+                let t = (i as f64) / SR_24;
+                let s = 0.6 * sin(TAU * target_f0 * t)
+                    + 0.4 * sin(TAU * 2.0 * target_f0 * t)
+                    + 0.25 * sin(TAU * 3.0 * target_f0 * t)
+                    + 0.15 * sin(TAU * 4.0 * target_f0 * t);
+                w[i] = (s * 0.2) as f32;
+            }
+            let n_fr = len / HOP_24 + 1;
+            let (f0, vo) = viterbi_yin_24k_range(&w, n_fr, 55.0, 1150.0);
+            let mut good = 0usize;
+            let mut total = 0usize;
+            for k in 5..n_fr - 5 {
+                total += 1;
+                if vo[k] > 0.5 && (f0[k] as f64 - target_f0).abs() / target_f0 < 0.03 {
+                    good += 1;
+                }
+            }
+            assert!(good * 100 >= total * 95, "sing f0={target_f0}: only {good}/{total} within 3%");
         }
     }
 

@@ -263,6 +263,11 @@ struct SpokenPropagation {
     emotion_intensity: f32,
     cavity_lang: u8,
     cjk_lora: Option<Arc<super::cavity::ChclWeights>>,
+    zh_cavity: Option<Arc<CavityWeights>>,
+    ja_cavity: Option<Arc<CavityWeights>>,
+    sing_cavity: Option<Arc<CavityWeights>>,
+    /// Dedicated zero-alloc streaming `CHCV0002..CHCV0004` WOLA cavity for Singing (`cavity_lang == 3`).
+    sing_wola: Option<CausalWolaCavity>,
     text_spans: Vec<[f64; 17]>,
 }
 
@@ -325,6 +330,10 @@ impl SpokenPropagation {
             emotion_intensity: 0.0,
             cavity_lang: 0,
             cjk_lora: None,
+            zh_cavity: None,
+            ja_cavity: None,
+            sing_cavity: None,
+            sing_wola: None,
             text_spans: Vec::new(),
         }
     }
@@ -341,11 +350,53 @@ impl SpokenPropagation {
         self.cavity_enabled && self.cavity.as_ref().is_some_and(|c| c.is_v5_active())
     }
     fn has_active_noncausal_cavity(&self) -> bool {
-        self.cavity_enabled && self.cavity.as_ref().is_some_and(|c| c.is_noncausal_active())
+        if !self.cavity_enabled {
+            return false;
+        }
+        if self.cavity_lang == 3 {
+            return (self.fs_out - 48_000.0).abs() <= 1.0
+                && self.sing_cavity.as_ref().is_some_and(|w| w.v8.is_some());
+        }
+        self.cavity.as_ref().is_some_and(|c| c.is_noncausal_active())
+    }
+    fn has_active_sing_cavity(&self) -> bool {
+        self.cavity_enabled
+            && self.cavity_lang == 3
+            && (self.fs_out - 48_000.0).abs() <= 1.0
+            && self.sing_cavity.as_ref().is_some_and(|w| w.v8.is_some())
+    }
+    #[inline]
+    fn has_streaming_sing_cavity(&self) -> bool {
+        self.cavity_enabled && self.cavity_lang == 3 && self.sing_wola.is_some()
+    }
+    #[inline]
+    fn step_sing_cavity(&mut self, x: f64, t_sec: f64) -> f64 {
+        if let Some(cav) = self.sing_wola.as_mut() {
+            cav.step_at(x, t_sec)
+        } else {
+            x
+        }
+    }
+    fn sing_cavity_latency_samples(&self) -> usize {
+        if !self.has_streaming_sing_cavity() {
+            return 0;
+        }
+        self.sing_wola.as_ref().map_or(0, |c| c.latency_samples())
     }
     fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
         if !self.cavity_enabled {
             return None;
+        }
+        if self.cavity_lang == 3 {
+            if (self.fs_out - 48_000.0).abs() > 1.0 {
+                return None;
+            }
+            let w8 = self.sing_cavity.as_ref().and_then(|w| w.v8.as_ref())?;
+            if !w8.has_cpu_weights() {
+                return None;
+            }
+            let vc = self.voice_cond.encode();
+            return Some(w8.process_phrase_48k_lang(x48, t0_sec, &vc, 0, 0.0, &self.text_spans, seed, 0, None));
         }
         self.cavity.as_ref().and_then(|c| c.process_phrase_noncausal(x48, t0_sec, seed))
     }
@@ -353,12 +404,30 @@ impl SpokenPropagation {
         if !self.cavity_enabled {
             return None;
         }
+        if self.cavity_lang == 3 {
+            if (self.fs_out - 48_000.0).abs() > 1.0 {
+                return None;
+            }
+            let w8 = self.sing_cavity.as_ref().and_then(|w| w.v8.as_ref())?;
+            let vc = self.voice_cond.encode();
+            return w8.gpu_stage1_prep(x48, t0_sec, &vc, 0, 0.0, &self.text_spans, seed, skip_s1, 0, None);
+        }
         self.cavity.as_ref().and_then(|c| c.chcv8_gpu_stage1(x48, t0_sec, seed, skip_s1))
     }
     fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
+        if self.cavity_lang == 3 {
+            let w8 = self.sing_cavity.as_ref().and_then(|w| w.v8.as_ref())
+                .ok_or_else(|| "CHCV0008 singing inactive".to_string())?;
+            return w8.gpu_stage2_from_draft_head(sess, draft_raw_head);
+        }
         self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage2(sess, draft_raw_head)
     }
     fn chcv8_gpu_stage3(&self, sess: &super::cavity::Chcv8GpuSession, final_raw_head: &[f32]) -> Result<Vec<f32>, String> {
+        if self.cavity_lang == 3 {
+            let w8 = self.sing_cavity.as_ref().and_then(|w| w.v8.as_ref())
+                .ok_or_else(|| "CHCV0008 singing inactive".to_string())?;
+            return w8.gpu_stage3_finish(sess, final_raw_head);
+        }
         self.cavity.as_ref().ok_or_else(|| "CHCV0008 inactive".to_string())?.chcv8_gpu_stage3(sess, final_raw_head)
     }
     fn cavity_latency_samples(&self) -> usize {
@@ -373,6 +442,9 @@ impl SpokenPropagation {
         let emo_int = self.emotion_intensity;
         let lang = self.cavity_lang;
         let cjk = self.cjk_lora.clone();
+        let zh = self.zh_cavity.clone();
+        let ja = self.ja_cavity.clone();
+        let sing = self.sing_cavity.clone();
         let fs_out = self.fs_out;
         let spans = if self.text_spans.is_empty() { None } else { Some(self.text_spans.clone()) };
         self.cavity = weights.map(|w| {
@@ -384,6 +456,9 @@ impl SpokenPropagation {
             }
             cav.set_cavity_lang(lang);
             cav.set_cjk_lora_weights(cjk);
+            cav.set_zh_cavity_weights(zh);
+            cav.set_ja_cavity_weights(ja);
+            cav.set_sing_cavity_weights(sing);
             if let Some(sp) = spans.as_deref() {
                 cav.set_text_spans(sp);
             }
@@ -394,7 +469,7 @@ impl SpokenPropagation {
         self.cavity_lang
     }
     fn set_cavity_lang(&mut self, lang: u8) {
-        self.cavity_lang = lang.min(2);
+        self.cavity_lang = lang.min(3);
         if let Some(cav) = self.cavity.as_mut() {
             cav.set_cavity_lang(self.cavity_lang);
         }
@@ -405,9 +480,48 @@ impl SpokenPropagation {
             cav.set_cjk_lora_weights(lora);
         }
     }
+    fn set_zh_cavity_weights(&mut self, zh: Option<Arc<CavityWeights>>) {
+        self.zh_cavity = zh.clone();
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_zh_cavity_weights(zh);
+        }
+    }
+    fn set_ja_cavity_weights(&mut self, ja: Option<Arc<CavityWeights>>) {
+        self.ja_cavity = ja.clone();
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_ja_cavity_weights(ja);
+        }
+    }
+    fn set_sing_cavity_weights(&mut self, sing: Option<Arc<CavityWeights>>) {
+        self.sing_cavity = sing.clone();
+        if let Some(cav) = self.cavity.as_mut() {
+            cav.set_sing_cavity_weights(sing.clone());
+        }
+        let cond = self.voice_cond;
+        let fs_out = self.fs_out;
+        let spans = if self.text_spans.is_empty() { None } else { Some(self.text_spans.clone()) };
+        // Build zero-alloc streaming WOLA cavity when `sing` is a phase-preserving CHCV0002..CHCV0004 blob
+        // (or non-48 kHz fallback of a CHCV0008 blob).
+        self.sing_wola = sing.and_then(|w| {
+            let is_nc_48k = w.v8.is_some() && (fs_out - 48_000.0).abs() <= 1.0;
+            if is_nc_48k {
+                return None;
+            }
+            let mut cav = CausalWolaCavity::new(fs_out, w, cond.is_female, cond.f0_hz);
+            cav.set_voice_cond_full(cond);
+            cav.set_cavity_lang(3);
+            if let Some(sp) = spans.as_deref() {
+                cav.set_text_spans(sp);
+            }
+            Some(cav)
+        });
+    }
     fn set_cavity_voice_cond_full(&mut self, cond: CavityVoiceCond) {
         self.voice_cond = cond;
         if let Some(cav) = self.cavity.as_mut() {
+            cav.set_voice_cond_full(cond);
+        }
+        if let Some(cav) = self.sing_wola.as_mut() {
             cav.set_voice_cond_full(cond);
         }
     }
@@ -432,10 +546,16 @@ impl SpokenPropagation {
         if let Some(cav) = self.cavity.as_mut() {
             cav.set_text_spans(spans);
         }
+        if let Some(cav) = self.sing_wola.as_mut() {
+            cav.set_text_spans(spans);
+        }
     }
     fn clear_cavity_spans(&mut self) {
         self.text_spans.clear();
         if let Some(cav) = self.cavity.as_mut() {
+            cav.clear_text_spans();
+        }
+        if let Some(cav) = self.sing_wola.as_mut() {
             cav.clear_text_spans();
         }
     }
@@ -474,6 +594,9 @@ impl SpokenPropagation {
         self.ring.fill(0.0);
         self.pos = 0;
         if let Some(cav) = self.cavity.as_mut() {
+            cav.reset();
+        }
+        if let Some(cav) = self.sing_wola.as_mut() {
             cav.reset();
         }
     }
@@ -1465,18 +1588,24 @@ impl HumanVoice {
 
     /// Algorithmic streaming latency of the active acoustic cavity in output samples (0 when inactive or `CHCV0008`).
     pub fn cavity_latency_samples(&self) -> usize {
-        if self.spoken { self.propagation.cavity_latency_samples() } else { 0 }
+        if self.spoken {
+            self.propagation.cavity_latency_samples()
+        } else {
+            self.propagation.sing_cavity_latency_samples()
+        }
     }
 
-    /// True when a `CHCV0008` whole-phrase non-causal acoustic cavity is loaded and active at 48 kHz.
+    /// True when a `CHCV0008` whole-phrase non-causal acoustic cavity is loaded and active at 48 kHz
+    /// (spoken EN/ZH/JA or dedicated singing `cavity_lang == 3`).
     pub fn has_noncausal_cavity(&self) -> bool {
-        self.spoken && self.propagation.has_active_noncausal_cavity()
+        (self.spoken && self.propagation.has_active_noncausal_cavity())
+            || (!self.spoken && self.propagation.has_active_sing_cavity())
     }
 
     /// Apply `CHCV0008` whole-phrase non-causal processing to raw 48 kHz FDTD audio (`sample-0` aligned).
-    /// Returns `None` when `CHCV0008` is inactive (non-48 kHz, streaming V2..V7, or non-spoken mode).
+    /// Returns `None` when `CHCV0008` is inactive (non-48 kHz, streaming V2..V7, or disabled).
     pub fn process_noncausal_phrase(&self, x48: &[f32], t0_sec: f64, seed: u32) -> Option<Vec<f32>> {
-        if !self.spoken {
+        if !self.has_noncausal_cavity() {
             return None;
         }
         self.propagation.process_noncausal_phrase(x48, t0_sec, seed)
@@ -1484,7 +1613,7 @@ impl HumanVoice {
 
     /// Stage 1 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
     pub fn chcv8_gpu_stage1(&self, x48: &[f32], t0_sec: f64, seed: u32, skip_s1: bool) -> Option<super::cavity::Chcv8GpuSession> {
-        if !self.spoken {
+        if !self.has_noncausal_cavity() {
             return None;
         }
         self.propagation.chcv8_gpu_stage1(x48, t0_sec, seed, skip_s1)
@@ -1492,7 +1621,7 @@ impl HumanVoice {
 
     /// Stage 2 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
     pub fn chcv8_gpu_stage2(&self, sess: &mut super::cavity::Chcv8GpuSession, draft_raw_head: &[f32]) -> Result<(), String> {
-        if !self.spoken {
+        if !self.has_noncausal_cavity() {
             return Err("CHCV0008 inactive".to_string());
         }
         self.propagation.chcv8_gpu_stage2(sess, draft_raw_head)
@@ -1500,7 +1629,7 @@ impl HumanVoice {
 
     /// Stage 3 of the hybrid WASM-DSP + WebGPU-Neural `CHCV0008` pipeline.
     pub fn chcv8_gpu_stage3(&self, sess: &super::cavity::Chcv8GpuSession, final_raw_head: &[f32]) -> Result<Vec<f32>, String> {
-        if !self.spoken {
+        if !self.has_noncausal_cavity() {
             return Err("CHCV0008 inactive".to_string());
         }
         self.propagation.chcv8_gpu_stage3(sess, final_raw_head)
@@ -1587,6 +1716,21 @@ impl HumanVoice {
     /// Attach or clear optional `CHCL0003` CJK LoRA acoustic cavity adapter weights.
     pub fn set_cjk_lora_weights(&mut self, lora: Option<Arc<super::cavity::ChclWeights>>) {
         self.propagation.set_cjk_lora_weights(lora);
+    }
+
+    /// Attach or clear optional dedicated native Mandarin `CHCV0008` cavity weights (`cavity_lang == 1`).
+    pub fn set_zh_cavity_weights(&mut self, zh: Option<Arc<CavityWeights>>) {
+        self.propagation.set_zh_cavity_weights(zh);
+    }
+
+    /// Attach or clear optional dedicated native Japanese `CHCV0008` cavity weights (`cavity_lang == 2`).
+    pub fn set_ja_cavity_weights(&mut self, ja: Option<Arc<CavityWeights>>) {
+        self.propagation.set_ja_cavity_weights(ja);
+    }
+
+    /// Attach or clear optional dedicated native Singing `CHCV0008` cavity weights (`cavity_lang == 3`).
+    pub fn set_sing_cavity_weights(&mut self, sing: Option<Arc<CavityWeights>>) {
+        self.propagation.set_sing_cavity_weights(sing);
     }
 
     fn cavity_f0_hz(&self) -> f64 {
@@ -2518,7 +2662,12 @@ impl HumanVoice {
                     v = if self.spoken {
                         self.propagation.step(hp, self.clock)
                     } else {
-                        if self.sing_prop.active { self.sing_prop.step(hp) } else { hp }
+                        let s = if self.sing_prop.active { self.sing_prop.step(hp) } else { hp };
+                        if self.propagation.has_streaming_sing_cavity() {
+                            self.propagation.step_sing_cavity(s, self.clock)
+                        } else {
+                            s
+                        }
                     };
                     // output limiter: a peak envelope held for longer than a glottal period, so a loud
                     // sung vowel is turned down by a steady gain instead of being squared off; only a

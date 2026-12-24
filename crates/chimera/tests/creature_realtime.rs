@@ -87,3 +87,41 @@ fn every_call_key_resolves() {
         }
     }
 }
+
+#[test]
+fn warm_creature_voice_with_bio_cavity_does_not_allocate() {
+    use chimera::creatures::BioCavityWeights;
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use std::path::Path;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/data/bio-cavity.chbc.gz");
+    if !path.is_file() {
+        return;
+    }
+    let gz = std::fs::read(&path).expect("read bio-cavity.chbc.gz");
+    let mut raw = Vec::new();
+    GzDecoder::new(&gz[..]).read_to_end(&mut raw).expect("gunzip bio-cavity");
+    let weights = BioCavityWeights::from_bytes(&raw).expect("parse CHBC0001");
+
+    chimera::creatures::init();
+    for def in CREATURES.iter() {
+        let mut v = CreatureVoice::new(def, 48000.0, &[(0, def.params[0].default)]);
+        v.set_bio_cavity_weights(Some(weights.clone()));
+        let mut tel = v.new_telemetry();
+        let mut buf = vec![0.0f32; 4096];
+        v.play_call(0, None, 1.0);
+        v.render(&mut buf[..1024]);
+        v.telemetry(&mut tel);
+        let before = allocs();
+        v.set_gate(1.0);
+        v.render(&mut buf);
+        v.set_params(&[(0, def.params[0].max)]);
+        v.render(&mut buf[..512]);
+        v.telemetry(&mut tel);
+        v.stop_call();
+        v.set_gate(0.0);
+        v.render(&mut buf);
+        assert_eq!(allocs() - before, 0, "{} with Bio-Cavity allocated on the audio path", def.id);
+    }
+}

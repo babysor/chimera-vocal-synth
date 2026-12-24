@@ -106,6 +106,12 @@ export class AudioEngine {
   private cavityVersion = 0;
   private cjkLoraWeightsSent: Uint8Array | null = null;
   private cjkLoraVersion = 0;
+  private zhCavityWeightsSent: Uint8Array | null = null;
+  private zhCavityVersion = 0;
+  private jaCavityWeightsSent: Uint8Array | null = null;
+  private jaCavityVersion = 0;
+  private singCavityWeightsSent: Uint8Array | null = null;
+  private singCavityVersion = 0;
   error: string | null = null;
 
   /** The human voice's clock now (s), extrapolated from the latest telemetry; null if none. */
@@ -193,6 +199,15 @@ export class AudioEngine {
         if (this.cjkLoraWeightsSent) {
           this.speakClient.setCavityCjkLora(this.cjkLoraVersion, this.cjkLoraWeightsSent);
         }
+        if (this.zhCavityWeightsSent) {
+          this.speakClient.setCavityZh(this.zhCavityVersion, this.zhCavityWeightsSent);
+        }
+        if (this.jaCavityWeightsSent) {
+          this.speakClient.setCavityJa(this.jaCavityVersion, this.jaCavityWeightsSent);
+        }
+        if (this.singCavityWeightsSent) {
+          this.speakClient.setCavitySing(this.singCavityVersion, this.singCavityWeightsSent);
+        }
       } catch (e) {
         console.warn("speak worker unavailable, falling back to AudioWorklet:", e);
         this.speakClient?.dispose();
@@ -205,6 +220,10 @@ export class AudioEngine {
     } else if (this.cavityWeightsSent && !inPlugin) {
       node.port.postMessage({ type: "cavityWeights", bytes: this.cavityWeightsSent } satisfies ToWorklet);
       node.port.postMessage({ type: "cavityEnabled", on: this.cachedUseCavity } satisfies ToWorklet);
+    }
+    if (this.bioCavityWeightsSent && !inPlugin) {
+      node.port.postMessage({ type: "bioCavityWeights", bytes: this.bioCavityWeightsSent } satisfies ToWorklet);
+      node.port.postMessage({ type: "bioCavityEnabled", on: this.cachedUseBioCavity } satisfies ToWorklet);
     }
     const master = ctx.createGain();
     master.gain.value = 0.8;
@@ -474,6 +493,12 @@ export class AudioEngine {
     if (this.cjkLoraWeightsSent) {
       this.speakClient.setCavityCjkLora(this.cjkLoraVersion, this.cjkLoraWeightsSent);
     }
+    if (this.zhCavityWeightsSent) {
+      this.speakClient.setCavityZh(this.zhCavityVersion, this.zhCavityWeightsSent);
+    }
+    if (this.jaCavityWeightsSent) {
+      this.speakClient.setCavityJa(this.jaCavityVersion, this.jaCavityWeightsSent);
+    }
     this.speakClient.speak({
       streamId,
       planId: id,
@@ -502,6 +527,61 @@ export class AudioEngine {
     return id;
   }
 
+  /**
+   * Render and stream a Sing tune asynchronously in the dedicated 48 kHz Web Worker + WebGPU
+   * (`CHCV0008` `cavity-sing.chcv.gz`), falling back transparently to AudioWorklet pure-FDTD
+   * when no Web Worker or singing cavity weights are loaded.
+   */
+  scheduleSong(
+    plan: {
+      gestures: import("../wasm/types.ts").Gesture[];
+      segments: import("../wasm/types.ts").PlannedSegment[];
+      end: number;
+      cavitySpans?: number[][];
+    },
+    sourceOverride?: Partial<VoiceSource>,
+  ): number {
+    if (inPlugin || !this.speakClient || !this.node || !this.singCavityWeightsSent) {
+      return this.schedule(plan, true);
+    }
+    this.flushPending();
+    const id = ++this.speakId;
+    const streamId = ++this.speakStreamId;
+    this.speakActiveStreamId = streamId;
+    this.speakWaitingForStart = true;
+    this.speakLastStartAt = performance.now();
+    this.speakFirstAudioMs = -1;
+    this.send({ type: "speakStreamStop", minStreamId: streamId });
+    this.send({ type: "stopSpeech" });
+    this.speakClient.setCavitySing(this.singCavityVersion, this.singCavityWeightsSent);
+    this.speakClient.speak({
+      streamId,
+      planId: id,
+      state: {
+        body: { ...this.cachedBody },
+        source: { ...this.cachedSource, pressure: 9.0, tension: 0.55, voiced: true, ...sourceOverride },
+        artic: { ...this.cachedArtic },
+        tipFree: this.cachedTipFree,
+        spokenEnglish: false,
+        useCavity: true,
+        cavityLang: 3,
+        cavityEmotion: 0,
+        cavityEmotionIntensity: 0,
+        voiceProfile: null,
+        speechTuning: null,
+        cavityVersion: this.singCavityVersion,
+      },
+      gestures: plan.gestures,
+      segments: plan.segments,
+      end: plan.end,
+      cavitySpans: plan.cavitySpans,
+      lead: 0.01,
+      tail: 0.4,
+      renderMode: "auto",
+    });
+    return id;
+  }
+
   private cancelSpeakStream(): void {
     if (this.speakActiveStreamId === 0 && !this.speakWaitingForStart) return;
     const next = ++this.speakStreamId;
@@ -513,7 +593,10 @@ export class AudioEngine {
 
   /** Switch voice ("human" or a creature id), starting the creature from the given settings. */
   setCreature(id: string, params?: Record<string, number>): void {
-    if (id !== "human") this.cancelSpeakStream();
+    if (id !== "human") {
+      this.cancelSpeakStream();
+      void this.ensureBioCavityLoaded();
+    }
     // settings still waiting for the next frame belong to the previous creature
     this.pendingCParams = null;
     this.send({ type: "creature", id, params });
@@ -691,6 +774,45 @@ export class AudioEngine {
 
   private cavityWeightsSent: Uint8Array | null = null;
   private cachedUseCavity = true;
+  private bioCavityWeightsSent: Uint8Array | null = null;
+  private bioCavityLoadStarted = false;
+  private cachedUseBioCavity = true;
+
+  /** Lazily fetch & decompress optional `data/bio-cavity.chbc.gz` once when entering Bestiary. */
+  private async ensureBioCavityLoaded(): Promise<void> {
+    if (inPlugin || this.bioCavityLoadStarted || typeof fetch !== "function") return;
+    this.bioCavityLoadStarted = true;
+    try {
+      const base = import.meta.env.BASE_URL ?? "/";
+      const resp = await fetch(`${base}data/bio-cavity.chbc.gz`);
+      if (!resp.ok) return;
+      let bytes: Uint8Array;
+      if (typeof DecompressionStream === "function" && resp.body) {
+        const ds = new DecompressionStream("gzip");
+        const buf = await new Response(resp.body.pipeThrough(ds)).arrayBuffer();
+        bytes = new Uint8Array(buf);
+      } else {
+        bytes = new Uint8Array(await resp.arrayBuffer());
+      }
+      // Verify CHBC0001 magic before uploading to AudioWorklet
+      if (bytes.length > 16 && bytes[0] === 0x43 && bytes[1] === 0x48 && bytes[2] === 0x42 && bytes[3] === 0x43) {
+        this.bioCavityWeightsSent = bytes;
+        if (this.node) {
+          this.send({ type: "bioCavityWeights", bytes });
+          this.send({ type: "bioCavityEnabled", on: this.cachedUseBioCavity });
+        }
+      }
+    } catch {
+      // Quietly fall back to pure FDTD if unavailable
+    }
+  }
+
+  /** Enable or bypass loaded Bio-Cavity weights for Bestiary creatures without dropping them. */
+  setBioCavityEnabled(on: boolean): void {
+    if (inPlugin) return;
+    this.cachedUseBioCavity = on;
+    this.send({ type: "bioCavityEnabled", on });
+  }
 
   /**
    * Spoken-English voice profile (CLI `say_phrases`). Off restores the constructor voice.
@@ -740,10 +862,43 @@ export class AudioEngine {
     }
   }
 
-  /** Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese). */
+  /** Load or clear optional dedicated native Mandarin `CHCV0008` acoustic cavity weights. */
+  setCavityZh(bytes: Uint8Array | null): void {
+    if (inPlugin) return;
+    if (bytes === this.zhCavityWeightsSent) return;
+    this.zhCavityWeightsSent = bytes;
+    this.zhCavityVersion++;
+    if (this.speakClient) {
+      this.speakClient.setCavityZh(this.zhCavityVersion, bytes);
+    }
+  }
+
+  /** Load or clear optional dedicated native Japanese `CHCV0008` acoustic cavity weights. */
+  setCavityJa(bytes: Uint8Array | null): void {
+    if (inPlugin) return;
+    if (bytes === this.jaCavityWeightsSent) return;
+    this.jaCavityWeightsSent = bytes;
+    this.jaCavityVersion++;
+    if (this.speakClient) {
+      this.speakClient.setCavityJa(this.jaCavityVersion, bytes);
+    }
+  }
+
+  /** Load or clear optional dedicated native Singing `CHCV0008` acoustic cavity weights (`cavity-sing.chcv.gz`). */
+  setCavitySing(bytes: Uint8Array | null): void {
+    if (inPlugin) return;
+    if (bytes === this.singCavityWeightsSent) return;
+    this.singCavityWeightsSent = bytes;
+    this.singCavityVersion++;
+    if (this.speakClient) {
+      this.speakClient.setCavitySing(this.singCavityVersion, bytes);
+    }
+  }
+
+  /** Select active cavity language/mode (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese, `3` = Singing). */
   setCavityLang(lang: number): void {
     if (inPlugin) return;
-    this.cachedCavityLang = Math.max(0, Math.min(2, lang | 0));
+    this.cachedCavityLang = Math.max(0, Math.min(3, lang | 0));
   }
 
   /** Set the spoken-English cavity emotion id (0=neutral, 1=happy, 2=angry, 3=sad, 4=surprise) and optional intensity (0.0..1.5). */

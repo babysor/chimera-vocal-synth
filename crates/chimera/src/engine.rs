@@ -12,6 +12,7 @@
 use crate::anatomy::human::{ArticPatch, BodyMix, BodyName};
 use crate::control::beat_player::BeatPlayer;
 use crate::control::score::{Gesture, GestureScore};
+use crate::creatures::bio_cavity::BioCavityWeights;
 use crate::creatures::types::CreatureDef;
 use crate::creatures::voice::{CreatureTelemetry, CreatureVoice};
 use crate::phonetics::beatbox::{BeatStep, MAX_SOUND_GESTURES};
@@ -63,17 +64,26 @@ pub struct Engine {
     cavity_weights: Option<Arc<CavityWeights>>,
     /// optional `CHCL0003` CJK LoRA acoustic cavity adapter weights (carried across body switches)
     cjk_lora_weights: Option<Arc<crate::voice::cavity::ChclWeights>>,
-    /// active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese)
+    /// optional dedicated native Mandarin `CHCV0008` cavity weights (carried across body switches)
+    zh_cavity_weights: Option<Arc<CavityWeights>>,
+    /// optional dedicated native Japanese `CHCV0008` cavity weights (carried across body switches)
+    ja_cavity_weights: Option<Arc<CavityWeights>>,
+    /// optional dedicated native Singing `CHCV0008` cavity weights (carried across body switches)
+    sing_cavity_weights: Option<Arc<CavityWeights>>,
+    /// active cavity language/mode (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese, `3` = Singing)
     cavity_lang: u8,
     /// fast bypass switch for `cavity_weights` (default `true`; carried across body switches)
     cavity_enabled: bool,
+    /// optional `CHBC0001` 8-species streaming Bio-Cavity weights (carried across creature switches)
+    bio_cavity_weights: Option<Arc<BioCavityWeights>>,
+    bio_cavity_enabled: bool,
 }
 
 impl Engine {
     pub fn new(sample_rate: f64) -> Engine {
         crate::init();
         let body = BodyMix::MALE;
-        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, cavity_weights: None, cjk_lora_weights: None, cavity_lang: 0, cavity_enabled: true }
+        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, cavity_weights: None, cjk_lora_weights: None, zh_cavity_weights: None, ja_cavity_weights: None, sing_cavity_weights: None, cavity_lang: 0, cavity_enabled: true, bio_cavity_weights: None, bio_cavity_enabled: true }
     }
 
     fn make_voice(fs: f64, body: BodyMix) -> HumanVoice {
@@ -104,6 +114,15 @@ impl Engine {
         if let Some(l) = self.cjk_lora_weights.clone() {
             next.set_cjk_lora_weights(Some(l));
         }
+        if let Some(z) = self.zh_cavity_weights.clone() {
+            next.set_zh_cavity_weights(Some(z));
+        }
+        if let Some(j) = self.ja_cavity_weights.clone() {
+            next.set_ja_cavity_weights(Some(j));
+        }
+        if let Some(s) = self.sing_cavity_weights.clone() {
+            next.set_sing_cavity_weights(Some(s));
+        }
         if let Some(w) = self.cavity_weights.clone() {
             next.set_cavity_weights(Some(w));
         }
@@ -128,9 +147,27 @@ impl Engine {
         self.voice.set_cjk_lora_weights(lora);
     }
 
-    /// Select active cavity language (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese).
+    /// Attach or clear optional dedicated native Mandarin `CHCV0008` acoustic cavity weights.
+    pub fn set_zh_cavity_weights(&mut self, zh: Option<Arc<CavityWeights>>) {
+        self.zh_cavity_weights = zh.clone();
+        self.voice.set_zh_cavity_weights(zh);
+    }
+
+    /// Attach or clear optional dedicated native Japanese `CHCV0008` acoustic cavity weights.
+    pub fn set_ja_cavity_weights(&mut self, ja: Option<Arc<CavityWeights>>) {
+        self.ja_cavity_weights = ja.clone();
+        self.voice.set_ja_cavity_weights(ja);
+    }
+
+    /// Attach or clear optional dedicated native Singing `CHCV0008` acoustic cavity weights (`cavity_lang == 3`).
+    pub fn set_sing_cavity_weights(&mut self, sing: Option<Arc<CavityWeights>>) {
+        self.sing_cavity_weights = sing.clone();
+        self.voice.set_sing_cavity_weights(sing);
+    }
+
+    /// Select active cavity language/mode (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese, `3` = Singing).
     pub fn set_cavity_lang(&mut self, lang: u8) {
-        self.cavity_lang = lang.min(2);
+        self.cavity_lang = lang.min(3);
         self.voice.set_cavity_lang(self.cavity_lang);
     }
 
@@ -217,11 +254,31 @@ impl Engine {
 
     // ---------------------------------------------------------------- creatures
 
+    /// Load or clear optional `CHBC0001` 8-species streaming Bio-Cavity weights for creatures.
+    pub fn set_bio_cavity_weights(&mut self, weights: Option<Arc<BioCavityWeights>>) {
+        self.bio_cavity_weights = weights.clone();
+        if let Some(c) = self.creature.as_mut() {
+            c.set_bio_cavity_weights(weights);
+        }
+    }
+
+    /// Enable or bypass loaded Bio-Cavity weights for creatures.
+    pub fn set_bio_cavity_enabled(&mut self, on: bool) {
+        self.bio_cavity_enabled = on;
+        if let Some(c) = self.creature.as_mut() {
+            c.set_bio_cavity_enabled(on);
+        }
+    }
+
     /// Play a creature instead of the human voice (`None`: back to the human), starting from
     /// these settings (param index, value). Returns its definition. Allocates (a new airway).
     pub fn set_creature(&mut self, def: Option<&'static CreatureDef>, initial: &[(usize, f64)]) -> Option<&'static CreatureDef> {
         self.creature = def.map(|d| {
             let mut c = CreatureVoice::new(d, self.sample_rate, initial);
+            c.set_bio_cavity_enabled(self.bio_cavity_enabled);
+            if let Some(w) = self.bio_cavity_weights.clone() {
+                c.set_bio_cavity_weights(Some(w));
+            }
             c.set_gate(self.gate_level);
             c
         });

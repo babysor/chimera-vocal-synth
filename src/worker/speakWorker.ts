@@ -121,6 +121,15 @@ let loadedCavityVersion = 0;
 let loadedCjkLoraVersion = 0;
 let cachedCjkLoraBytes: Uint8Array | null = null;
 let wasmHasCpuCjkLora = false;
+let loadedZhCavityVersion = 0;
+let cachedZhCavityBytes: Uint8Array | null = null;
+let wasmHasCpuZhCavity = false;
+let loadedJaCavityVersion = 0;
+let cachedJaCavityBytes: Uint8Array | null = null;
+let wasmHasCpuJaCavity = false;
+let loadedSingCavityVersion = 0;
+let cachedSingCavityBytes: Uint8Array | null = null;
+let wasmHasCpuSingCavity = false;
 let minStreamId = 0;
 let active: ActiveJob | null = null;
 let tickQueued = false;
@@ -128,8 +137,17 @@ let tickQueued = false;
 // Optional WebGPU accelerator for `CHCV0008` (S1 + RFM + Vocos-24k). Transparently falls back to
 // WASM SIMD128 if WebGPU is unavailable, software-only, lost, or errors during execution.
 let gpuEngine: Chcv8WebGpuEngine | null = null;
+let zhGpuEngine: Chcv8WebGpuEngine | null = null;
+let zhGpuInitSeq = 0;
+let zhGpuInitPromise: Promise<void> | null = null;
+let jaGpuEngine: Chcv8WebGpuEngine | null = null;
+let jaGpuInitSeq = 0;
+let jaGpuInitPromise: Promise<void> | null = null;
+let singGpuEngine: Chcv8WebGpuEngine | null = null;
+let singGpuInitSeq = 0;
+let singGpuInitPromise: Promise<void> | null = null;
 
-// Lazy-loaded 100% browser-side `CHVC0002` Voice Clone engine (shares WebGPU device when available,
+// Lazy-loaded 100% browser-side `CHVC0001` Voice Clone engine (shares WebGPU device when available,
 // transparent pure-TS CPU fallback otherwise). Never loaded unless user enrolls or speaks a clone.
 let vcGpuEngine: VoiceCloneWebGpuEngine | null = null;
 let vcCpuEngine: VoiceCloneCpuEngine | null = null;
@@ -150,6 +168,7 @@ async function ensureVoiceCloneEngine(
       throw new Error(`Voice clone model not found at ${modelUrl} (HTTP ${resp.status})`);
     }
     const raw = await maybeGunzip(new Uint8Array(await resp.arrayBuffer()));
+    // Wait briefly if primary Chcv8WebGpuEngine is initializing so we can share its GPUDevice
     if (gpuInitPromise) {
       try {
         await gpuInitPromise;
@@ -267,6 +286,231 @@ function loadWasmCjkLora(bytes: Uint8Array | null): boolean {
   x.chimera_free(p, bytes.length);
   wasmHasCpuCjkLora = ok;
   return ok;
+}
+
+function loadWasmZhCavityFull(bytes: Uint8Array | null): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_zh !== "function") return false;
+  if (!bytes || bytes.length === 0) {
+    x.engine_set_cavity_zh(h, 0, 0);
+    wasmHasCpuZhCavity = false;
+    return true;
+  }
+  const p = x.chimera_alloc(bytes.length);
+  new Uint8Array(mem(), p, bytes.length).set(bytes);
+  const ok = x.engine_set_cavity_zh(h, p, bytes.length) !== 0;
+  x.chimera_free(p, bytes.length);
+  wasmHasCpuZhCavity = ok;
+  return ok;
+}
+
+function loadWasmZhCavityDspOnly(bytes: Uint8Array): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_zh_dsp_only !== "function") {
+    return loadWasmZhCavityFull(bytes);
+  }
+  const v4Len = new DataView(bytes.buffer, bytes.byteOffset + 8, 4).getUint32(0, true);
+  const prefixLen = Math.min(bytes.length, 12 + v4Len + 512 * 1024);
+  const p = x.chimera_alloc(prefixLen);
+  new Uint8Array(mem(), p, prefixLen).set(bytes.subarray(0, prefixLen));
+  const ok = x.engine_set_cavity_zh_dsp_only(h, p, prefixLen) !== 0;
+  x.chimera_free(p, prefixLen);
+  if (!ok) return loadWasmZhCavityFull(bytes);
+  wasmHasCpuZhCavity = false;
+  return true;
+}
+
+function disposeZhGpuEngine(): void {
+  zhGpuInitSeq++;
+  zhGpuInitPromise = null;
+  if (zhGpuEngine) {
+    try {
+      zhGpuEngine.dispose();
+    } catch {
+      // Ignore cleanup errors on already-lost GPU devices.
+    }
+    zhGpuEngine = null;
+  }
+}
+
+function startZhGpuEngineInit(bytes: Uint8Array): void {
+  disposeZhGpuEngine();
+  const seq = zhGpuInitSeq;
+  zhGpuInitPromise = Chcv8WebGpuEngine.create(bytes)
+    .then((eng) => {
+      if (seq !== zhGpuInitSeq) {
+        eng?.dispose();
+        return;
+      }
+      zhGpuEngine = eng;
+      if (eng) {
+        console.info(`[CHCV0008-ZH] WebGPU ready: ${eng.adapterName} (f16=${eng.hasShaderF16}, s1=${eng.hasS1})`);
+        eng.device.lost.then((info) => {
+          console.warn("[CHCV0008-ZH] WebGPU device lost:", info?.message ?? "unknown");
+          if (zhGpuEngine === eng) zhGpuEngine = null;
+        });
+      }
+      if ((!eng || !eng.hasS1) && !wasmHasCpuZhCavity && cachedZhCavityBytes) {
+        loadWasmZhCavityFull(cachedZhCavityBytes);
+      }
+    })
+    .catch((err) => {
+      if (seq === zhGpuInitSeq) {
+        console.warn("[CHCV0008-ZH] WebGPU init failed; using WASM CPU fallback:", err);
+        zhGpuEngine = null;
+        if (!wasmHasCpuZhCavity && cachedZhCavityBytes) {
+          loadWasmZhCavityFull(cachedZhCavityBytes);
+        }
+      }
+    });
+}
+
+function loadWasmJaCavityFull(bytes: Uint8Array | null): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_ja !== "function") return false;
+  if (!bytes || bytes.length === 0) {
+    x.engine_set_cavity_ja(h, 0, 0);
+    wasmHasCpuJaCavity = false;
+    return true;
+  }
+  const p = x.chimera_alloc(bytes.length);
+  new Uint8Array(mem(), p, bytes.length).set(bytes);
+  const ok = x.engine_set_cavity_ja(h, p, bytes.length) !== 0;
+  x.chimera_free(p, bytes.length);
+  wasmHasCpuJaCavity = ok;
+  return ok;
+}
+
+function loadWasmJaCavityDspOnly(bytes: Uint8Array): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_ja_dsp_only !== "function") {
+    return loadWasmJaCavityFull(bytes);
+  }
+  const v4Len = new DataView(bytes.buffer, bytes.byteOffset + 8, 4).getUint32(0, true);
+  const prefixLen = Math.min(bytes.length, 12 + v4Len + 512 * 1024);
+  const p = x.chimera_alloc(prefixLen);
+  new Uint8Array(mem(), p, prefixLen).set(bytes.subarray(0, prefixLen));
+  const ok = x.engine_set_cavity_ja_dsp_only(h, p, prefixLen) !== 0;
+  x.chimera_free(p, prefixLen);
+  if (!ok) return loadWasmJaCavityFull(bytes);
+  wasmHasCpuJaCavity = false;
+  return true;
+}
+
+function disposeJaGpuEngine(): void {
+  jaGpuInitSeq++;
+  jaGpuInitPromise = null;
+  if (jaGpuEngine) {
+    try {
+      jaGpuEngine.dispose();
+    } catch {
+      // Ignore cleanup errors on already-lost GPU devices.
+    }
+    jaGpuEngine = null;
+  }
+}
+
+function startJaGpuEngineInit(bytes: Uint8Array): void {
+  disposeJaGpuEngine();
+  const seq = jaGpuInitSeq;
+  jaGpuInitPromise = Chcv8WebGpuEngine.create(bytes)
+    .then((eng) => {
+      if (seq !== jaGpuInitSeq) {
+        eng?.dispose();
+        return;
+      }
+      jaGpuEngine = eng;
+      if (eng) {
+        console.info(`[CHCV0008-JA] WebGPU ready: ${eng.adapterName} (f16=${eng.hasShaderF16}, s1=${eng.hasS1})`);
+        eng.device.lost.then((info) => {
+          console.warn("[CHCV0008-JA] WebGPU device lost:", info?.message ?? "unknown");
+          if (jaGpuEngine === eng) jaGpuEngine = null;
+        });
+      }
+      if ((!eng || !eng.hasS1) && !wasmHasCpuJaCavity && cachedJaCavityBytes) {
+        loadWasmJaCavityFull(cachedJaCavityBytes);
+      }
+    })
+    .catch((err) => {
+      if (seq === jaGpuInitSeq) {
+        console.warn("[CHCV0008-JA] WebGPU init failed; using WASM CPU fallback:", err);
+        jaGpuEngine = null;
+        if (!wasmHasCpuJaCavity && cachedJaCavityBytes) {
+          loadWasmJaCavityFull(cachedJaCavityBytes);
+        }
+      }
+    });
+}
+
+function loadWasmSingCavityFull(bytes: Uint8Array | null): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_sing !== "function") return false;
+  if (!bytes || bytes.length === 0) {
+    x.engine_set_cavity_sing(h, 0, 0);
+    wasmHasCpuSingCavity = false;
+    return true;
+  }
+  const p = x.chimera_alloc(bytes.length);
+  new Uint8Array(mem(), p, bytes.length).set(bytes);
+  const ok = x.engine_set_cavity_sing(h, p, bytes.length) !== 0;
+  x.chimera_free(p, bytes.length);
+  wasmHasCpuSingCavity = ok;
+  return ok;
+}
+
+function loadWasmSingCavityDspOnly(bytes: Uint8Array): boolean {
+  if (!x || !h || typeof x.engine_set_cavity_sing_dsp_only !== "function") {
+    return loadWasmSingCavityFull(bytes);
+  }
+  const v4Len = new DataView(bytes.buffer, bytes.byteOffset + 8, 4).getUint32(0, true);
+  const prefixLen = Math.min(bytes.length, 12 + v4Len + 512 * 1024);
+  const p = x.chimera_alloc(prefixLen);
+  new Uint8Array(mem(), p, prefixLen).set(bytes.subarray(0, prefixLen));
+  const ok = x.engine_set_cavity_sing_dsp_only(h, p, prefixLen) !== 0;
+  x.chimera_free(p, prefixLen);
+  if (!ok) return loadWasmSingCavityFull(bytes);
+  wasmHasCpuSingCavity = false;
+  return true;
+}
+
+function disposeSingGpuEngine(): void {
+  singGpuInitSeq++;
+  singGpuInitPromise = null;
+  if (singGpuEngine) {
+    try {
+      singGpuEngine.dispose();
+    } catch {
+      // Ignore cleanup errors on already-lost GPU devices.
+    }
+    singGpuEngine = null;
+  }
+}
+
+function startSingGpuEngineInit(bytes: Uint8Array): void {
+  disposeSingGpuEngine();
+  const seq = singGpuInitSeq;
+  singGpuInitPromise = Chcv8WebGpuEngine.create(bytes)
+    .then((eng) => {
+      if (seq !== singGpuInitSeq) {
+        eng?.dispose();
+        return;
+      }
+      singGpuEngine = eng;
+      if (eng) {
+        console.info(`[CHCV0008-SING] WebGPU ready: ${eng.adapterName} (f16=${eng.hasShaderF16}, s1=${eng.hasS1})`);
+        eng.device.lost.then((info) => {
+          console.warn("[CHCV0008-SING] WebGPU device lost:", info?.message ?? "unknown");
+          if (singGpuEngine === eng) singGpuEngine = null;
+        });
+      }
+      if ((!eng || !eng.hasS1) && !wasmHasCpuSingCavity && cachedSingCavityBytes) {
+        loadWasmSingCavityFull(cachedSingCavityBytes);
+      }
+    })
+    .catch((err) => {
+      if (seq === singGpuInitSeq) {
+        console.warn("[CHCV0008-SING] WebGPU init failed; using WASM CPU fallback:", err);
+        singGpuEngine = null;
+        if (!wasmHasCpuSingCavity && cachedSingCavityBytes) {
+          loadWasmSingCavityFull(cachedSingCavityBytes);
+        }
+      }
+    });
 }
 
 function loadWasmCavityFull(bytes: Uint8Array): boolean {
@@ -432,15 +676,33 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
           const tc0 = performance.now();
 
           // Try hardware WebGPU path (100% of neural FLOPs on GPU when S1-V9 is eligible, exact DSP in WASM).
-          const eng = gpuEngine;
+          const useNativeZh = job.cavityLang === 1 && cachedZhCavityBytes !== null;
+          const useNativeJa = job.cavityLang === 2 && cachedJaCavityBytes !== null;
+          const useNativeSing = job.cavityLang === 3 && cachedSingCavityBytes !== null;
+          const useNativeCjk = useNativeZh || useNativeJa || useNativeSing;
+          if (useNativeZh && !zhGpuEngine && zhGpuInitPromise) {
+            await zhGpuInitPromise;
+            if (isStale()) return;
+          }
+          if (useNativeJa && !jaGpuEngine && jaGpuInitPromise) {
+            await jaGpuInitPromise;
+            if (isStale()) return;
+          }
+          if (useNativeSing && !singGpuEngine && singGpuInitPromise) {
+            await singGpuInitPromise;
+            if (isStale()) return;
+          }
+          const eng = useNativeZh ? zhGpuEngine : useNativeJa ? jaGpuEngine : useNativeSing ? singGpuEngine : gpuEngine;
           if (eng && typeof ex.engine_chcv8_gpu_begin === "function") {
             try {
-              const isCjk = job.cavityLang > 0;
+              const isCjk = !useNativeCjk && job.cavityLang > 0;
               const useGpuS1 = eng.hasS1;
               if (isCjk && (!useGpuS1 || !eng.hasCjkLora)) {
                 // Fall back cleanly to WASM CPU when CJK LoRA isn't ready on GPU.
                 throw new Error("CJK WebGPU LoRA unavailable");
               }
+              const emoIdEff = useNativeCjk ? 0 : job.cavityEmotion;
+              const emoIntEff = useNativeCjk ? 0.0 : job.cavityEmotionIntensity;
               const tLen = ex.engine_chcv8_gpu_begin(h, p, totalLen, 0.0, 1234, useGpuS1 ? 1 : 0) >>> 0;
               if (tLen > 0) {
                 const hasRfm = (ex.engine_chcv8_gpu_has_rfm(h) | 0) !== 0;
@@ -450,13 +712,15 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
 
                 let finalHead: Float32Array;
                 let envMel: Float32Array | null = null;
-                if (isCjk && hasRfm) {
-                  // Single-pass folded CJK S1 + RFM + SymVocos (skips draft Vocos completely!).
+                if ((isCjk || (eng.useX24F0 && useGpuS1)) && hasRfm) {
+                  // Single-pass S1 + RFM + SymVocos using x24 F0 (skips draft Vocos completely!).
                   const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
                   const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
                   const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
                   const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
-                  finalHead = await eng.runCjkS1RfmVocos(uPadded, melRaw, f0Vec, harm3, r0!, tLen, job.cavityLang);
+                  finalHead = isCjk
+                    ? await eng.runCjkS1RfmVocos(uPadded, melRaw, f0Vec, harm3, r0!, tLen, job.cavityLang)
+                    : await eng.runSinglePassS1RfmVocos(uPadded, melRaw, f0Vec, harm3, r0!, tLen);
                   if (isStale()) {
                     if (x && h) x.engine_chcv8_gpu_clear(h);
                     return;
@@ -465,7 +729,7 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                   if (useGpuS1) {
                     const uPadded = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 5), ex.engine_chcv8_gpu_buf_len(h, 5));
                     const melRaw = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 6), ex.engine_chcv8_gpu_buf_len(h, 6));
-                    finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                    finalHead = await eng.runS1AndDraftVocos(uPadded, melRaw, tLen, emoIdEff, emoIntEff);
                   } else {
                     const mS1Sh = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 0), ex.engine_chcv8_gpu_buf_len(h, 0));
                     envMel = hasRfm
@@ -490,10 +754,10 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                     const harm3 = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 4), ex.engine_chcv8_gpu_buf_len(h, 4));
                     if (useGpuS1) {
                       const f0Vec = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 7), ex.engine_chcv8_gpu_buf_len(h, 7));
-                      finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                      finalHead = await eng.runRfmAndFinalVocosFromF0(f0Vec, harm3, r0!, tLen, emoIdEff, emoIntEff);
                     } else {
                       const condIn = readWasmF32Copy(ex.engine_chcv8_gpu_buf_ptr(h, 3), ex.engine_chcv8_gpu_buf_len(h, 3));
-                      finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen, job.cavityEmotion, job.cavityEmotionIntensity);
+                      finalHead = await eng.runRfmAndFinalVocos(condIn, harm3, envMel!, r0!, tLen, emoIdEff, emoIntEff);
                     }
                     if (isStale()) {
                       if (x && h) x.engine_chcv8_gpu_clear(h);
@@ -517,18 +781,35 @@ async function runPhraseNoncausalAsync(job: ActiveJob): Promise<void> {
                 x.engine_chcv8_gpu_clear(h);
               }
               if (gpuEngine === eng) disposeGpuEngine();
+              if (zhGpuEngine === eng) disposeZhGpuEngine();
+              if (jaGpuEngine === eng) disposeJaGpuEngine();
+              if (singGpuEngine === eng) disposeSingGpuEngine();
               applied = false;
             }
           }
 
           if (!applied) {
             if (isStale()) return;
-            if (!wasmHasCpuCavity) {
-              await requestCpuCavityWeights(loadedCavityVersion);
-              if (isStale()) return;
-            }
-            if (job.cavityLang > 0 && cachedCjkLoraBytes && !wasmHasCpuCjkLora) {
-              loadWasmCjkLora(cachedCjkLoraBytes);
+            if (useNativeZh) {
+              if (cachedZhCavityBytes && !wasmHasCpuZhCavity) {
+                loadWasmZhCavityFull(cachedZhCavityBytes);
+              }
+            } else if (useNativeJa) {
+              if (cachedJaCavityBytes && !wasmHasCpuJaCavity) {
+                loadWasmJaCavityFull(cachedJaCavityBytes);
+              }
+            } else if (useNativeSing) {
+              if (cachedSingCavityBytes && !wasmHasCpuSingCavity) {
+                loadWasmSingCavityFull(cachedSingCavityBytes);
+              }
+            } else {
+              if (!wasmHasCpuCavity) {
+                await requestCpuCavityWeights(loadedCavityVersion);
+                if (isStale()) return;
+              }
+              if (job.cavityLang > 0 && cachedCjkLoraBytes && !wasmHasCpuCjkLora) {
+                loadWasmCjkLora(cachedCjkLoraBytes);
+              }
             }
             applied = ex.engine_process_noncausal_phrase(h, p, totalLen, 0.0, 1234) !== 0;
             if (applied) job.backend = "wasm-cpu";
@@ -1047,6 +1328,9 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
     switch (m.type) {
       case "init": {
         disposeGpuEngine();
+        disposeZhGpuEngine();
+        disposeJaGpuEngine();
+        disposeSingGpuEngine();
         resolvePendingCpuWeights(false);
         wasmHasCpuCavity = false;
         if (x && h) x.engine_free(h);
@@ -1059,6 +1343,15 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         loadedCjkLoraVersion = 0;
         cachedCjkLoraBytes = null;
         wasmHasCpuCjkLora = false;
+        loadedZhCavityVersion = 0;
+        cachedZhCavityBytes = null;
+        wasmHasCpuZhCavity = false;
+        loadedJaCavityVersion = 0;
+        cachedJaCavityBytes = null;
+        wasmHasCpuJaCavity = false;
+        loadedSingCavityVersion = 0;
+        cachedSingCavityBytes = null;
+        wasmHasCpuSingCavity = false;
         postMain({ type: "ready", sampleRate: workerRate, noncausal: hasNoncausalCavity() });
         break;
       }
@@ -1124,6 +1417,75 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         // otherwise defer until CPU fallback is actually needed.
         if (!cachedCjkLoraBytes || (!gpuEngine && !gpuInitPromise)) {
           loadWasmCjkLora(cachedCjkLoraBytes);
+        }
+        break;
+      }
+      case "cavityZh": {
+        if (!x || !h) break;
+        if (m.version === loadedZhCavityVersion) break;
+        loadedZhCavityVersion = m.version;
+        cachedZhCavityBytes = m.bytes && m.bytes.length > 0 ? m.bytes : null;
+        wasmHasCpuZhCavity = false;
+        disposeZhGpuEngine();
+        if (!cachedZhCavityBytes) {
+          loadWasmZhCavityFull(null);
+        } else if (
+          isChcv8Blob(cachedZhCavityBytes) &&
+          typeof navigator !== "undefined" &&
+          "gpu" in navigator &&
+          typeof x.engine_set_cavity_zh_dsp_only === "function"
+        ) {
+          if (loadWasmZhCavityDspOnly(cachedZhCavityBytes)) {
+            startZhGpuEngineInit(cachedZhCavityBytes);
+          }
+        } else {
+          loadWasmZhCavityFull(cachedZhCavityBytes);
+        }
+        break;
+      }
+      case "cavityJa": {
+        if (!x || !h) break;
+        if (m.version === loadedJaCavityVersion) break;
+        loadedJaCavityVersion = m.version;
+        cachedJaCavityBytes = m.bytes && m.bytes.length > 0 ? m.bytes : null;
+        wasmHasCpuJaCavity = false;
+        disposeJaGpuEngine();
+        if (!cachedJaCavityBytes) {
+          loadWasmJaCavityFull(null);
+        } else if (
+          isChcv8Blob(cachedJaCavityBytes) &&
+          typeof navigator !== "undefined" &&
+          "gpu" in navigator &&
+          typeof x.engine_set_cavity_ja_dsp_only === "function"
+        ) {
+          if (loadWasmJaCavityDspOnly(cachedJaCavityBytes)) {
+            startJaGpuEngineInit(cachedJaCavityBytes);
+          }
+        } else {
+          loadWasmJaCavityFull(cachedJaCavityBytes);
+        }
+        break;
+      }
+      case "cavitySing": {
+        if (!x || !h) break;
+        if (m.version === loadedSingCavityVersion) break;
+        loadedSingCavityVersion = m.version;
+        cachedSingCavityBytes = m.bytes && m.bytes.length > 0 ? m.bytes : null;
+        wasmHasCpuSingCavity = false;
+        disposeSingGpuEngine();
+        if (!cachedSingCavityBytes) {
+          loadWasmSingCavityFull(null);
+        } else if (
+          isChcv8Blob(cachedSingCavityBytes) &&
+          typeof navigator !== "undefined" &&
+          "gpu" in navigator &&
+          typeof x.engine_set_cavity_sing_dsp_only === "function"
+        ) {
+          if (loadWasmSingCavityDspOnly(cachedSingCavityBytes)) {
+            startSingGpuEngineInit(cachedSingCavityBytes);
+          }
+        } else {
+          loadWasmSingCavityFull(cachedSingCavityBytes);
         }
         break;
       }

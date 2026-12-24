@@ -58,6 +58,77 @@ import {
 
 const UNIFORM_STRIDE = 256; // Guaranteed WebGPU minUniformBufferOffsetAlignment
 const UNIFORM_U32S = UNIFORM_STRIDE / 4; // 64 u32s per slot
+
+/** Bit-exact mirror of Rust `cavity_v8.rs::compute_rfm_transient_blend` (`FLAG_RFM_TRANSIENT_PRESERVE`, bit 8). */
+function computeRfmTransientBlend(
+  uPadded: Float32Array,
+  uDim: number,
+  melRaw: Float32Array,
+  f0Vec: Float32Array,
+  tLen: number,
+  jaPhonSpans = false,
+): Float32Array {
+  if (tLen <= 0) return new Float32Array(0);
+  const MEL_MIN = -12.5;
+  const B_LO = 0.28;
+  const B_HI = 0.60;
+  const nCond = uDim - 300;
+  const rawLo = new Float32Array(tLen);
+  const rawHi = new Float32Array(tLen);
+  const flux = new Float32Array(tLen);
+  for (let t = 1; t < tLen; t++) {
+    let s = 0;
+    const cOff = t * 100;
+    const pOff = (t - 1) * 100;
+    for (let m = 0; m < 100; m++) {
+      const a = Math.max(melRaw[cOff + m], MEL_MIN);
+      const b = Math.max(melRaw[pOff + m], MEL_MIN);
+      s += Math.abs(a - b);
+    }
+    flux[t] = s / 100;
+  }
+  if (tLen > 1) flux[0] = flux[1];
+  for (let t = 0; t < tLen; t++) {
+    const vo = 4 * t + 3 < f0Vec.length ? f0Vec[4 * t + 3] : 0;
+    const uv = Math.max(0, Math.min(1, (0.45 - vo) / 0.30));
+    const uvStrict = Math.max(0, Math.min(1, (0.30 - vo) / 0.25));
+    const fw = Math.max(0, Math.min(1, (flux[t] - 0.55) / 0.45));
+    let consSp = 0;
+    let vlStopSp = 0;
+    const cBase = (t + 2) * uDim + 300;
+    if (nCond >= 19 && cBase + 19 <= uPadded.length) {
+      if (jaPhonSpans) {
+        if (Math.abs(uPadded[cBase + 17]) > 0.5) consSp = 1;
+        if (uPadded[cBase + 18] < -0.5) vlStopSp = 1;
+      } else {
+        for (let ch = 12; ch < 19; ch++) {
+          if (uPadded[cBase + ch] > 0.5) {
+            consSp = 1;
+            break;
+          }
+        }
+        for (let ch = 13; ch < 16; ch++) {
+          if (uPadded[cBase + ch] > 0.5) {
+            vlStopSp = 1;
+            break;
+          }
+        }
+      }
+    }
+    rawHi[t] = Math.max(0.85 * consSp, uv, 0.85 * fw);
+    rawLo[t] = Math.max(uvStrict, vlStopSp);
+  }
+  const out = new Float32Array(tLen * 2);
+  for (let t = 0; t < tLen; t++) {
+    const tm = t > 0 ? t - 1 : 0;
+    const tp = t + 1 < tLen ? t + 1 : tLen - 1;
+    const smLo = (rawLo[tm] + rawLo[t] + rawLo[tp]) / 3;
+    const smHi = (rawHi[tm] + rawHi[t] + rawHi[tp]) / 3;
+    out[2 * t] = Math.max(0, Math.min(1, B_LO * smLo));
+    out[2 * t + 1] = Math.max(0, Math.min(1, B_HI * smHi));
+  }
+  return out;
+}
 const UNIFORM_SLOTS = 2048; // 512 KB — comfortably holds an entire S1 + 12-step RFM + Vocos phrase
 const FOLD_UNIFORM_BASE = UNIFORM_SLOTS; // Dedicated non-overlapping slots [2048..2303] for GPU LoRA folding
 const FOLD_UNIFORM_SLOTS = 256;
@@ -195,6 +266,11 @@ export class Chcv8WebGpuEngine {
 
   get hasS1(): boolean {
     return this.parsed.s1 !== null;
+  }
+
+  /** True when the CHCV0008 blob sets header bit `FLAG_USE_X24_F0` (`1 << 5`), skipping draft Vocos. */
+  get useX24F0(): boolean {
+    return (this.parsed.flags & 32) !== 0;
   }
 
   get hasCjkLora(): boolean {
@@ -1324,6 +1400,108 @@ export class Chcv8WebGpuEngine {
     );
   }
 
+  /** Single-pass native `S1 + RFM + SymVocos` using precomputed `x24` F0 (`flags & 8`, skips draft Vocos). */
+  async runSinglePassS1RfmVocos(
+    uPadded: Float32Array,
+    melRaw: Float32Array,
+    f0Vec: Float32Array,
+    harm3: Float32Array,
+    r0: Float32Array,
+    tLen: number,
+  ): Promise<Float32Array> {
+    const s1 = this.parsed.s1;
+    const rfm = this.parsed.rfm;
+    if (!s1 || !rfm) {
+      throw new Error("CHCV0008 single-pass S1+RFM unavailable");
+    }
+    if (this.activeCjkLang !== -1 || this.activeCjkBank !== -1) {
+      this.applyCjkBank(0, false);
+    }
+
+    const s = this.ensureScratch(tLen);
+    const tPad = tLen + 6;
+    const tH = tLen + 2;
+    const nLo = rfm.nLo;
+    const nEl = tLen * nLo;
+
+    this.device.queue.writeBuffer(s.uPadded, 0, uPadded, 0, tPad * s1.uDim);
+    this.device.queue.writeBuffer(s.melRaw, 0, melRaw, 0, tLen * N_MELS);
+    this.device.queue.writeBuffer(s.f0Buf, 0, f0Vec, 0, tLen * 4);
+    this.device.queue.writeBuffer(s.harm3, 0, harm3, 0, tLen * 3 * nLo);
+    this.device.queue.writeBuffer(s.rBuf, 0, r0, 0, nEl);
+    this.uniformSlot = 0;
+
+    {
+      const startSlot = this.uniformSlot;
+      const enc = this.device.createCommandEncoder({ label: "chcv8.s1SinglePass" });
+      const pass = enc.beginComputePass({ label: "pass.s1SinglePass" });
+
+      this.encConv1d(pass, s1.inConv, 1, tPad, s.uPadded, s.bufB, s.bufD, tH);
+      this.encLn(pass, s1.inLn, 1, tH, s.bufD, s.bufA, NO_TMOD, EPS_1E5_BITS);
+
+      if (s1.ext) {
+        this.encLn(pass, s1.ext.bwdLn, 1, tLen, s.bufA, s.bufB);
+        this.encUniGru(pass, s1.ext.bwdGru0, tLen, s.bufB, s.bufC, s.bufD, false, true);
+        this.encUniGru(pass, s1.ext.bwdGru1, tLen, s.bufD, s.bufC, s.bufE, false, true);
+      }
+
+      this.encUniGru(pass, s1.fwdGru0, tH, s.bufA, s.bufC, s.bufD, false, false);
+      this.encUniGru(pass, s1.fwdGru1, tH, s.bufD, s.bufC, s.bufA, true, false);
+
+      if (s1.ext) {
+        const uBwd = this.pushU([tH, tLen, s1.d, s1.ext.bwdGammaOff]);
+        pass.setPipeline(this.pipeS1AddBwdGamma);
+        pass.setBindGroup(0, this.bgAux(s.bufE, s.bufB, s.bufC, s.bufA, s.bufD), [uBwd]);
+        pass.dispatchWorkgroups(ceilDiv(tH * s1.d, 256), 1, 1);
+      }
+
+      for (let bi = 0; bi < s1.baseBlocks.length; bi++) {
+        this.encConvNeXt(pass, s1.baseBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, NO_TMOD);
+      }
+      this.encLn(pass, s1.outLn, 1, tLen, s.bufA, s.bufB, NO_TMOD);
+      this.encGemm(pass, s1.outProj, tLen, s.bufB, s.bufE, 0, 0);
+
+      const nMelEl = tLen * N_MELS;
+      if (s1.ext) {
+        for (let bi = 0; bi < s1.ext.symBlocks.length; bi++) {
+          this.encConvNeXt(pass, s1.ext.symBlocks[bi], 1, tH, s.bufA, s.bufB, s.bufC, NO_TMOD);
+        }
+        this.encLn(pass, s1.ext.symOutLn, 1, tLen, s.bufA, s.bufB, NO_TMOD);
+        this.encGemm(pass, s1.ext.symOutProj, tLen, s.bufB, s.bufC, 0, 0);
+        const uDelta = this.pushU([nMelEl, 1, NO_TMOD, 0]);
+        pass.setPipeline(this.pipeS1MelDelta);
+        pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      } else {
+        const uDelta = this.pushU([nMelEl, 0, NO_TMOD, 0]);
+        pass.setPipeline(this.pipeS1MelDelta);
+        pass.setBindGroup(0, this.bgAux(s.melRaw, s.bufE, s.bufC, s.mS1, s.bufD), [uDelta]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      {
+        const uDct = this.pushU([tLen, s1.mDctOff, s1.lEnvOff, 0]);
+        pass.setPipeline(this.pipeS1DctEnv);
+        pass.setBindGroup(0, this.bgAux(s.mS1, s.bufA, s.bufB, s.bufD, s.envMel), [uDct]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      {
+        const uDt = this.pushU([tLen, f32Bits(this.parsed.dtSharp), 0, 0]);
+        pass.setPipeline(this.pipeS1DtSharp);
+        pass.setBindGroup(0, this.bgAux(s.bufD, s.bufA, s.bufB, s.mS1Sh, s.bufE), [uDt]);
+        pass.dispatchWorkgroups(ceilDiv(nMelEl, 256), 1, 1);
+      }
+      pass.end();
+      this.flushUniforms(startSlot);
+      this.device.queue.submit([enc.finish()]);
+    }
+
+    const tpWeights = (this.parsed.flags & 256) !== 0
+      ? computeRfmTransientBlend(uPadded, s1.uDim, melRaw, f0Vec, tLen, (this.parsed.flags & 128) !== 0)
+      : undefined;
+    const applyDefog = (this.parsed.flags & 2048) === 0;
+    return this.executeRfmAndFinalVocos(rfm, s, tLen, true, 0, 0, undefined, undefined, applyDefog, undefined, tpWeights);
+  }
+
   private executeRfmAndFinalVocos(
     rfm: RfmGpuDesc,
     s: ScratchBuffers,
@@ -1335,6 +1513,7 @@ export class Chcv8WebGpuEngine {
     dtSharpOverride?: number,
     applyDefog = true,
     nStepsOverride?: number,
+    tpWeights?: Float32Array,
   ): Promise<Float32Array> {
     const nLo = rfm.nLo;
     const nEl = tLen * nLo;
@@ -1415,11 +1594,15 @@ export class Chcv8WebGpuEngine {
 
     // 3. Merge final Mel (with 4-bin crossfade seam) + final SymVocosW decode + readback
     {
+      const useTp = tpWeights !== undefined && tpWeights.length >= tLen * 2;
+      if (useTp) {
+        this.device.queue.writeBuffer(s.bufD, 0, tpWeights, 0, tLen * 2);
+      }
       const startSlot = this.uniformSlot;
       const enc = this.device.createCommandEncoder({ label: "chcv8.finalVocos" });
       const pass = enc.beginComputePass({ label: "pass.finalVocos" });
       const dtSharpEff = dtSharpOverride ?? emoDtSharp(this.parsed.dtSharp, emoId, emoIntensity);
-      const uMerge = this.pushU([tLen, nLo, f32Bits(dtSharpEff), 0]);
+      const uMerge = this.pushU([tLen, nLo, f32Bits(dtSharpEff), useTp ? 1 : 0]);
       pass.setPipeline(this.pipeMergeMel);
       pass.setBindGroup(0, this.bgAux(s.rBuf, s.envMel, s.mS1Sh, s.bufE, s.bufD), [uMerge]);
       pass.dispatchWorkgroups(ceilDiv(tLen * N_MELS, 256), 1, 1);

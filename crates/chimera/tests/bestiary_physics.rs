@@ -192,3 +192,84 @@ fn all_eight_upgraded_creatures_hold_across_device_sample_rates() {
         }
     }
 }
+
+#[test]
+fn bio_cavity_contract_block_invariance_silence_and_rate_fallback() {
+    use chimera::creatures::BioCavityWeights;
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use std::path::Path;
+
+    // Reject truncated / invalid blobs cleanly
+    assert!(BioCavityWeights::from_bytes(b"BAD!").is_err());
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../public/data/bio-cavity.chbc.gz");
+    if !path.is_file() {
+        return;
+    }
+    let gz = std::fs::read(&path).expect("read bio-cavity.chbc.gz");
+    let mut raw = Vec::new();
+    GzDecoder::new(&gz[..]).read_to_end(&mut raw).expect("gunzip bio-cavity");
+    let weights = BioCavityWeights::from_bytes(&raw).expect("parse CHBC0001");
+
+    // 1. Block-size invariance (128 vs 37 vs 512) must be bit-identical
+    let cat = creature_by_id("cat").unwrap();
+    let render_blocks = |bs: usize| -> Vec<f32> {
+        let mut v = CreatureVoice::new(cat, FS, &[]);
+        v.set_bio_cavity_weights(Some(weights.clone()));
+        v.play_call_id("meow", None, 1.0);
+        let mut out = vec![0.0f32; (0.8 * FS) as usize];
+        for blk in out.chunks_mut(bs) {
+            v.render(blk);
+        }
+        out
+    };
+    let a = render_blocks(128);
+    let b = render_blocks(37);
+    let c = render_blocks(512);
+    assert_eq!(a, b, "Bio-Cavity output differed between block sizes 128 and 37");
+    assert_eq!(a, c, "Bio-Cavity output differed between block sizes 128 and 512");
+    assert!(a.iter().all(|x| x.is_finite()), "Bio-Cavity emitted non-finite samples");
+    let (pk, rms) = peak_and_rms(&a);
+    assert!(rms > 0.01 && pk <= 1.0, "Bio-Cavity cat meow out of range: rms={rms:.4}, pk={pk:.3}");
+
+    // 2. Exact silence decay & zero idle hiss after call finishes
+    let mut v = CreatureVoice::new(cat, FS, &[]);
+    v.set_bio_cavity_weights(Some(weights.clone()));
+    v.play_call_id("meow", None, 1.0);
+    let mut tail = vec![0.0f32; (3.0 * FS) as usize];
+    for blk in tail.chunks_mut(128) {
+        v.render(blk);
+    }
+    let end_pk = tail[tail.len() - 4096..].iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    assert!(end_pk == 0.0, "Bio-Cavity did not decay to exact 0.0 silence (end_pk={end_pk:.3e})");
+
+    // 3. Non-48 kHz sample rates cleanly bypass without NaN
+    for &fs in &[16000.0, 44100.0, 96000.0] {
+        let mut v = CreatureVoice::new(cat, fs, &[]);
+        v.set_bio_cavity_weights(Some(weights.clone()));
+        assert_eq!(v.bio_cavity_latency_samples(), 0, "Bio-Cavity should bypass at {fs} Hz");
+        v.play_call_id("meow", None, 1.0);
+        let mut out = vec![0.0f32; (0.4 * fs) as usize];
+        for blk in out.chunks_mut(128) {
+            v.render(blk);
+        }
+        assert!(out.iter().all(|x| x.is_finite()), "Non-finite at {fs} Hz");
+    }
+
+    // 4. All 8 species render cleanly with Bio-Cavity active at 48 kHz
+    for id in ["songbird", "seal", "alligator", "elephant", "wolf", "cat", "elk", "frog"] {
+        let def = creature_by_id(id).unwrap();
+        let mut v = CreatureVoice::new(def, FS, &[]);
+        v.set_bio_cavity_weights(Some(weights.clone()));
+        assert!(v.bio_cavity_latency_samples() > 0, "{id} did not activate Bio-Cavity at 48 kHz");
+        v.play_call(0, None, 1.0);
+        let mut out = vec![0.0f32; (0.6 * FS) as usize];
+        for blk in out.chunks_mut(128) {
+            v.render(blk);
+        }
+        assert!(out.iter().all(|x| x.is_finite()), "{id} non-finite with Bio-Cavity");
+        let (_, r) = peak_and_rms(&out);
+        assert!(r > 0.005, "{id} too quiet with Bio-Cavity (rms={r:.4})");
+    }
+}

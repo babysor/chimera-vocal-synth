@@ -166,6 +166,25 @@ class ChimeraProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case "bioCavityWeights": {
+        if (typeof x.engine_set_bio_cavity_weights === "function") {
+          if (!m.bytes || m.bytes.length === 0) {
+            x.engine_set_bio_cavity_weights(h, 0, 0);
+          } else {
+            const p = x.chimera_alloc(m.bytes.length);
+            new Uint8Array(this.mem, p, m.bytes.length).set(m.bytes);
+            x.engine_set_bio_cavity_weights(h, p, m.bytes.length);
+            x.chimera_free(p, m.bytes.length);
+          }
+        }
+        break;
+      }
+      case "bioCavityEnabled": {
+        if (typeof x.engine_set_bio_cavity_enabled === "function") {
+          x.engine_set_bio_cavity_enabled(h, m.on ? 1 : 0);
+        }
+        break;
+      }
       case "cavityEmotion": {
         if (typeof x.engine_set_cavity_emotion === "function") {
           x.engine_set_cavity_emotion(h, m.emoId | 0);

@@ -76,7 +76,7 @@ export interface SpeakRequestPayload {
   lead?: number;
   tail?: number;
   renderMode?: SpeakRenderMode;
-  /** Optional local WebGPU/CPU `CHVC0002` speaker pack for custom cloned voices (undefined for all built-in voices). */
+  /** Optional local WebGPU/CPU `CHVC0001` speaker pack for custom cloned voices (undefined for all built-in voices). */
   voiceClonePack?: VoiceClonePackPayload;
   /** Asset URL for lazy-loading `/data/voice-clone.chvc.gz` on first clone use. */
   voiceCloneModelUrl?: string;
@@ -88,6 +88,9 @@ export type ToSpeakWorker =
   | { type: "cavityWeights"; version: number; bytes: Uint8Array | null }
   | { type: "cavityWeightsCpu"; version: number; bytes: Uint8Array }
   | { type: "cavityCjkLora"; version: number; bytes: Uint8Array | null }
+  | { type: "cavityZh"; version: number; bytes: Uint8Array | null }
+  | { type: "cavityJa"; version: number; bytes: Uint8Array | null }
+  | { type: "cavitySing"; version: number; bytes: Uint8Array | null }
   | {
       type: "enrollVoiceClone";
       reqId: number;

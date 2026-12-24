@@ -490,7 +490,7 @@ class PersistentEngineDaemon:
     ) -> Path:
         female = float(body_mix.get("female", 0.0)) >= 0.5 or (f0_hz is not None and f0_hz > 145.0)
         f0_req = float(f0_hz) if (f0_hz is not None and f0_hz > 40.0) else (
-            float(profile["f0Hz"]) if (isinstance(profile, dict) and profile.get("f0Hz")) else (168.0 if female else 84.5)
+            float(profile["f0Hz"]) if (isinstance(profile, dict) and profile.get("f0Hz")) else (192.0 if female else 105.0)
         )
         ja_rate = round(max(0.65, min(1.5, speed)), 4)
 

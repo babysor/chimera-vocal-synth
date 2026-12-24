@@ -201,9 +201,27 @@ export class EnglishG2P {
 
   private _cjkLoraBytes: Uint8Array | null = null;
   private cjkLoraLoading: Promise<Uint8Array | null> | null = null;
+  private _zhCavityBytes: Uint8Array | null = null;
+  private zhCavityLoading: Promise<Uint8Array | null> | null = null;
+  private _jaCavityBytes: Uint8Array | null = null;
+  private jaCavityLoading: Promise<Uint8Array | null> | null = null;
+  private _singCavityBytes: Uint8Array | null = null;
+  private singCavityLoading: Promise<Uint8Array | null> | null = null;
 
   get cjkLoraBytes(): Uint8Array | null {
     return this._cjkLoraBytes;
+  }
+
+  get zhCavityBytes(): Uint8Array | null {
+    return this._zhCavityBytes;
+  }
+
+  get jaCavityBytes(): Uint8Array | null {
+    return this._jaCavityBytes;
+  }
+
+  get singCavityBytes(): Uint8Array | null {
+    return this._singCavityBytes;
   }
 
   /** Lazy-load optional `CHCL0003` CJK LoRA acoustic cavity adapter (`cavity-cjk-lora.chcl.gz`). */
@@ -221,6 +239,57 @@ export class EnglishG2P {
       },
     );
     return this.cjkLoraLoading;
+  }
+
+  /** Lazy-load optional dedicated native Mandarin `CHCV0008` cavity (`cavity-zh.chcv.gz`). */
+  loadZhCavity(url = "/data/cavity-zh.chcv.gz"): Promise<Uint8Array | null> {
+    if (this._zhCavityBytes) return Promise.resolve(this._zhCavityBytes);
+    if (this.zhCavityLoading) return this.zhCavityLoading;
+    this.zhCavityLoading = fetchGzBytes(url).then(
+      (bytes) => {
+        this._zhCavityBytes = bytes;
+        return bytes;
+      },
+      () => {
+        this.zhCavityLoading = null;
+        return null;
+      },
+    );
+    return this.zhCavityLoading;
+  }
+
+  /** Lazy-load optional dedicated native Japanese `CHCV0008` cavity (`cavity-ja.chcv.gz`). */
+  loadJaCavity(url = "/data/cavity-ja.chcv.gz"): Promise<Uint8Array | null> {
+    if (this._jaCavityBytes) return Promise.resolve(this._jaCavityBytes);
+    if (this.jaCavityLoading) return this.jaCavityLoading;
+    this.jaCavityLoading = fetchGzBytes(url).then(
+      (bytes) => {
+        this._jaCavityBytes = bytes;
+        return bytes;
+      },
+      () => {
+        this.jaCavityLoading = null;
+        return null;
+      },
+    );
+    return this.jaCavityLoading;
+  }
+
+  /** Lazy-load optional dedicated native Singing `CHCV0008` cavity (`cavity-sing.chcv.gz`). */
+  loadSingCavity(url = "/data/cavity-sing.chcv.gz"): Promise<Uint8Array | null> {
+    if (this._singCavityBytes) return Promise.resolve(this._singCavityBytes);
+    if (this.singCavityLoading) return this.singCavityLoading;
+    this.singCavityLoading = fetchGzBytes(url).then(
+      (bytes) => {
+        this._singCavityBytes = bytes;
+        return bytes;
+      },
+      () => {
+        this.singCavityLoading = null;
+        return null;
+      },
+    );
+    return this.singCavityLoading;
   }
 
   setDictionaryText(text: string): void {

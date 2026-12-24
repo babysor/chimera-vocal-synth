@@ -3,11 +3,13 @@
 //!
 //! Usage: `cargo run --release -q -p chimera --example render_calls -- <outdir> [id ...]`
 
+use chimera::creatures::bio_cavity::BioCavityWeights;
 use chimera::creatures::{CREATURES, CreatureVoice, creature_by_id};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 const FS: f64 = 48000.0;
@@ -47,6 +49,16 @@ fn main() {
         CREATURES.iter().map(|c| c.id).collect()
     };
 
+    let bio_weights: Option<Arc<BioCavityWeights>> = env::var("CHIMERA_BIO_CAVITY").ok().and_then(|p| {
+        if p.is_empty() {
+            return None;
+        }
+        let raw = fs::read(&p).unwrap_or_else(|e| panic!("read CHIMERA_BIO_CAVITY {p}: {e}"));
+        let w = BioCavityWeights::from_bytes(&raw).unwrap_or_else(|e| panic!("parse CHIMERA_BIO_CAVITY {p}: {e}"));
+        println!("Loaded CHBC0001 Bio-Cavity from {p} ({:.2} MB raw)", raw.len() as f64 / 1e6);
+        Some(w)
+    });
+
     let gap = vec![0.0f32; (0.55 * FS) as usize];
     for id in ids {
         let def = creature_by_id(id).unwrap_or_else(|| panic!("unknown creature {id}"));
@@ -54,15 +66,23 @@ fn main() {
         let t0 = Instant::now();
         for (ci, call) in def.calls.iter().enumerate() {
             let mut v = CreatureVoice::new(def, FS, &[]);
+            if let Some(w) = bio_weights.clone() {
+                v.set_bio_cavity_weights(Some(w));
+            }
             // 40 ms clean preroll so initial target smoothing never clicks
             let mut pre = vec![0.0f32; (0.04 * FS) as usize];
             v.render(&mut pre);
             v.play_call(ci, None, 1.0);
-            let dur = call.keys.last().map_or(1.0, |k| k.t) + 0.45;
+            let extra_lat = v.bio_cavity_latency_samples();
+            let dur = call.keys.last().map_or(1.0, |k| k.t) + 0.45 + extra_lat as f64 / FS;
             let n = (dur * FS).round() as usize;
             let mut buf = vec![0.0f32; n];
             for block in buf.chunks_mut(128) {
                 v.render(block);
+            }
+            // Trim initial lookahead latency so output aligns cleanly with t=0
+            if extra_lat > 0 && extra_lat < buf.len() {
+                buf.drain(..extra_lat);
             }
             let bad = buf.iter().filter(|x| !x.is_finite()).count();
             let peak = buf.iter().fold(0.0f64, |m, &x| m.max((x as f64).abs()));
