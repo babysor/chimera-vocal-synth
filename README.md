@@ -37,7 +37,7 @@
 - **Play**: drag the tongue, lips, and jaw in a live cutaway of the head; vowel pad, encoders, computer keyboard, and Web MIDI.
 - **Sing**: type words and fit lyrics to a tune or live MIDI across EN, TR, FI, KO (Hangul), JA (kana), and RU; **Record video** exports a 9:16 clip; runs 100% pure-FDTD ([docs/language-front-ends.md](docs/language-front-ends.md)).
 - **Beatbox**: pads and step sequencer where every drum is an articulatory gesture.
-- **Bestiary**: songbird (two-voice Gardner–Mindlin syrinx), seal, alligator, and elephant.
+- **Bestiary (8 Pure-FDTD Species)**: songbird (closed-loop dual-voice Gardner–Mindlin syrinx + OEC), domestic cat (25 Hz bidirectional purr + feline meow/hiss), American alligator (Steinecke–Herzel asymmetric 4-mass chaos + body radiation), African elephant (pharyngeal pouch infrasonic rumble + flared trunk brass valve), grey wolf (rounded-muzzle howl + subharmonic growl), American bullfrog (compliant elastic gular-sac membrane), Rocky Mountain elk (flow-coupled biphonic bugle + descending larynx), and Weddell seal (jittered underwater pulse trills).
 - **Voice Cloning**: invert 2–15 s reference audio into an **87-parameter physical anatomy `.voice.json` (~700 B)** plus an optional single-stage native 24 kHz `CHCV8` speaker-adaptation runtime.
 - **Duet** (`?show=<id>`): two 3D heads replay a pre-rendered song.
 
@@ -57,7 +57,7 @@ flowchart LR
     subgraph Engine["CHIMERA Core · Rust / WASM SIMD128 / WebGPU"]
         Plan["Gestural Score & Articulator Dynamics"]
         Anat["2D/3D Anatomical Geometry → Area Function"]
-        Src["Sources\nPlan-A Velvet / Birkholz–Titze Dynamic Zipper Glottis\nGardner–Mindlin Syrinx · Flow-Induced Valves"]
+        Src["Sources\nPlan-A Velvet / Birkholz–Titze Dynamic Zipper Glottis\nAsymmetric 4-Mass Larynx · Closed-Loop Syrinx · Flow Valves"]
         FDTD["Branched Staggered-Grid FDTD Airway\n96–192 kHz · Borda–Carnot · Kolmogorov Jet\nSoft Walls · 650 Hz Mucosa · Side Cavities"]
         Prop["Flanagan Lip Radiation + 3D Head Baffle + Trachea/Torso\nSpoken Mode: CHCV0008 (S1-V9 + RFM + Vocos-24k) + EMOF0001 + CHCL0003"]
     end
