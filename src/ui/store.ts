@@ -154,6 +154,7 @@ function sendState(s: State) {
       engine.setSpeechTuning?.(sp.tuning);
     }
   }
+  if (s.mode === "sing") singMod?.applySingVoice(s.body);
   if (s.mode === "bestiary") engine.setCreature(s.creature, s.cparams[s.creature]);
   if (s.mode === "beatbox") {
     engine.setMic(s.mic);
@@ -237,8 +238,13 @@ export const useStore = create<State>((set, get) => ({
       if (poseBeforeBeat) get().setArtic(poseBeforeBeat.artic, poseBeforeBeat.tipFree);
       poseBeforeBeat = null;
     }
-    if (prev === "sing") singMod?.stopSinging();
-    if (m === "sing") void loadSing();
+    if (prev === "sing") {
+      singMod?.stopSinging();
+      engine.clearVoiceProfile?.();
+    }
+    if (m === "sing") void loadSing().then((mod) => {
+      if (get().mode === "sing") mod.applySingVoice(get().body);
+    });
     // speech and song breathe by themselves: a held breath would drone under them
     if (m === "speak" || m === "sing") set({ hold: false });
     if (m === "beatbox") {
@@ -384,6 +390,8 @@ export const useStore = create<State>((set, get) => ({
         engine.setSpeechTuning?.(sp.tuning);
       }
       engine.setSource({ f0 });
+    } else if (get().mode === "sing") {
+      singMod?.applySingVoice(b);
     }
   },
   previewBody: (b) => set({ body: b }),

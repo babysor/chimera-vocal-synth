@@ -142,6 +142,11 @@ pub struct SongOptions {
     pub t0: f64,
     /// vibrato depth (cents) on held vowels
     pub vibrato: f64,
+    /// Expressive singing dynamics (pitch-coupled breath arch, duration-scaled vibrato bloom,
+    /// subtle ascending-leap onset scoop, and phoneme `cavity_spans`). Defaults to `false` to keep
+    /// legacy pure-FDTD song planning goldens bit-identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expressive: bool,
 }
 
 /// A bend's blending strength against the note's own pitch (6): it wins while it lasts.
@@ -399,16 +404,98 @@ pub fn plan_song(notes: &[SungNote], o: &SongOptions) -> Plan {
                 gestures.push(Gesture::new(t - 0.03, t + held, 0.02, release, 40.0, hold).label("coda held"));
                 gestures.push(Gesture::new(t - 0.03, t + velum, 0.02, 0.05, 4.0, Targets::default().with(ArticKey::Velum, 0.45)).label("velum"));
             }
-            for (a, b) in vowel_spans {
-                if b - a > 0.3 {
-                    gestures.push(vibrato_gesture(a, b, o.vibrato, None));
+            if o.expressive {
+                // Compute phrase median MIDI for pitch-coupled subglottal support (Titze PTP law).
+                let mut midis: Vec<f64> = (i..=j).map(|k| notes[k].midi).collect();
+                midis.sort_by(|a, b| a.total_cmp(b));
+                let med_midi = midis[midis.len() / 2];
+                let phr_len = (j - i + 1) as f64;
+                for (idx_in_phr, &(a, b)) in vowel_spans.iter().enumerate() {
+                    let k = i + idx_in_phr;
+                    let dur = b - a;
+                    let rel_pos = if phr_len > 1.0 { (idx_in_phr as f64) / (phr_len - 1.0) } else { 0.5 };
+                    // Gentle phrase arch + pitch support: higher climactic notes get ~+12% breath,
+                    // phrase-final held notes taper gracefully. On long sustained vowels (>= 0.65 s),
+                    // shape a musical messa di voce (soft onset -> warm core bloom -> smooth release).
+                    let pitch_boost = ((notes[k].midi - med_midi) * 0.014).clamp(-0.07, 0.14);
+                    let arch = 0.05 * crate::math::sin(crate::math::PI * rel_pos);
+                    let end_taper = if k == j && dur > 0.45 { -0.04 } else { 0.0 };
+                    let br = (1.0 + pitch_boost + arch + end_taper).clamp(0.86, 1.18);
+                    if dur >= 0.65 {
+                        let mid_a = a + 0.22 * dur;
+                        let mid_b = a + 0.72 * dur;
+                        let tail_br = if k == j { (br * 0.88).clamp(0.76, 1.12) } else { (br * 0.94).clamp(0.82, 1.14) };
+                        gestures.push(
+                            Gesture::new(a, mid_a + 0.06, 0.05, 0.10, 2.2, Targets::default().with(ControlKey::BREATH, (br * 0.95).clamp(0.82, 1.15)))
+                                .label("sing breath"),
+                        );
+                        gestures.push(
+                            Gesture::new(mid_a, mid_b, 0.14, 0.16, 2.4, Targets::default().with(ControlKey::BREATH, (br * 1.05).clamp(0.88, 1.22)))
+                                .label("sing breath"),
+                        );
+                        gestures.push(
+                            Gesture::new(mid_b - 0.06, b, 0.12, 0.12, 2.2, Targets::default().with(ControlKey::BREATH, tail_br))
+                                .label("sing breath"),
+                        );
+                    } else {
+                        gestures.push(
+                            Gesture::new(a, b, 0.06, 0.09, 2.2, Targets::default().with(ControlKey::BREATH, br))
+                                .label("sing breath"),
+                        );
+                    }
+                    // Subtle musical ascending-leap scoop (>= 3 st, held >= 0.35 s, no explicit bend).
+                    if idx_in_phr > 0
+                        && !melisma(&notes[k].syl)
+                        && notes[k].syl.pitch.is_empty()
+                        && dur >= 0.35
+                        && notes[k].midi - notes[k - 1].midi >= 3.0
+                    {
+                        let scoop_hz = hz_of(k) * crate::math::pow(2.0, -1.1 / 12.0);
+                        gestures.push(
+                            Gesture::new(a - 0.015, a + 0.045, 0.012, 0.035, 18.0, Targets::default().with(ControlKey::F0, scoop_hz))
+                                .label("scoop"),
+                        );
+                    }
+                    // Natural vibrato bloom scaled by note duration (short notes stay focused,
+                    // long/final notes bloom smoothly).
+                    if dur > 0.30 && o.vibrato > 0.0 {
+                        let dur_scale = ((dur - 0.25) / 0.55).clamp(0.55, 1.12);
+                        let final_mul = if k == j && dur > 0.60 { 1.08 } else { 1.0 };
+                        let depth = o.vibrato * dur_scale * final_mul;
+                        let delay = js_min(0.24, js_max(0.16, 0.26 * dur));
+                        let ramp_in = js_min(0.32, js_max(0.16, 0.35 * (dur - delay)));
+                        gestures.push(
+                            Gesture::new(a + delay, b, ramp_in, 0.07, 4.0, Targets::default().with(ControlKey::VIBRATO, depth))
+                                .label("vibrato"),
+                        );
+                    }
+                }
+            } else {
+                for (a, b) in vowel_spans {
+                    if b - a > 0.3 {
+                        gestures.push(vibrato_gesture(a, b, o.vibrato, None));
+                    }
                 }
             }
             end = js_max(end, plan.end);
         }
         i = j + 1;
     }
-    Plan { gestures, segments, end, src_spans: Vec::new(), cavity_spans: Vec::new() }
+    let mut out_plan = Plan { gestures, segments, end, src_spans: Vec::new(), cavity_spans: Vec::new() };
+    if o.expressive && !out_plan.segments.is_empty() {
+        let ph = super::english::Phrase {
+            segments: out_plan
+                .segments
+                .iter()
+                .map(|s| Segment { ipa: s.ipa.clone(), stress: s.stress, ..Default::default() })
+                .collect(),
+            intonation: Intonation::Flat,
+            pause: 0.0,
+            words: Vec::new(),
+        };
+        out_plan.cavity_spans = super::conformer::build_cavity_text_spans(&[ph], &out_plan);
+    }
+    out_plan
 }
 
 /// Where the tongue body heads in a closing rhyme's vowel before its nasal coda closes, and how
@@ -665,4 +752,35 @@ pub fn plan_note_off(syl: &Syllable, midi: f64, body: BodyMix) -> Vec<Gesture> {
     let mut out = Vec::new();
     plan_note_off_into(&syl.into(), midi, body, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phonetics::syllables::lyrics_to_syllables;
+    use crate::phonetics::english::EnglishG2P;
+
+    #[test]
+    fn expressive_plan_adds_breath_arch_scoop_and_cavity_spans_while_legacy_stays_clean() {
+        let g = EnglishG2P::new();
+        let syls = lyrics_to_syllables("hello my friend", &g);
+        // Ascending 5-semitone leap on a sustained note triggers onset scoop + phrase breath arch.
+        let notes = vec![
+            SungNote { midi: 60.0, beats: 1.0, syl: syls[0].clone() },
+            SungNote { midi: 65.0, beats: 1.5, syl: syls[1 % syls.len()].clone() },
+            SungNote { midi: 67.0, beats: 2.0, syl: syls[2 % syls.len()].clone() },
+        ];
+        let legacy = plan_song(&notes, &SongOptions { body: BodyMix::FEMALE, bpm: 90.0, t0: 0.3, vibrato: 35.0, expressive: false });
+        let expr = plan_song(&notes, &SongOptions { body: BodyMix::FEMALE, bpm: 90.0, t0: 0.3, vibrato: 35.0, expressive: true });
+
+        let has_label = |plan: &Plan, lbl: &str| plan.gestures.iter().any(|g| g.label.as_ref().map(|l| l.as_str()) == Some(lbl));
+        assert!(legacy.cavity_spans.is_empty(), "legacy plan_song must not emit cavity_spans");
+        assert!(!has_label(&legacy, "scoop"));
+        assert!(!has_label(&legacy, "sing breath"));
+
+        assert!(!expr.cavity_spans.is_empty(), "expressive plan_song should emit cavity_spans");
+        assert!(has_label(&expr, "scoop"), "ascending leap >= 3 st should add onset scoop");
+        assert!(has_label(&expr, "sing breath"), "expressive plan should shape phrase breath arch");
+        assert!(has_label(&expr, "vibrato"), "sustained notes should bloom vibrato");
+    }
 }

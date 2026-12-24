@@ -512,6 +512,251 @@ impl SpokenPropagation {
         self.directivity.copy_coeffs(Biquad::high_shelf(self.fs_out, 4800.0, gain_db, 0.707));
     }
 }
+
+/// Lightweight 0-alloc Schroeder allpass diffuser (`|g| < 1`, unconditionally passive & flat magnitude)
+/// used on the singing studio-booth reflection bus so sustained harmonics dissolve without comb ringing.
+#[derive(Clone, Debug)]
+struct AllpassLine {
+    buf: Vec<f64>,
+    pos: usize,
+    delay: usize,
+    g: f64,
+}
+
+impl AllpassLine {
+    fn new(fs_out: f64, delay_sec: f64, g: f64) -> Self {
+        let d = (crate::math::js_round(delay_sec * fs_out) as usize).max(1);
+        let len = (d + 2).next_power_of_two().max(16);
+        Self { buf: vec![0.0; len], pos: 0, delay: d.min(len - 1), g }
+    }
+    #[inline]
+    fn step(&mut self, x: f64) -> f64 {
+        let mask = self.buf.len() - 1;
+        let d = self.buf[self.pos.wrapping_sub(self.delay) & mask];
+        let y = -self.g * x + d;
+        self.buf[self.pos] = x + self.g * y;
+        self.pos = (self.pos + 1) & mask;
+        y
+    }
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.pos = 0;
+    }
+}
+
+/// Pure-physical studio singing radiation & vocal-booth propagation stage (0-alloc, 16–96 kHz).
+/// Completely independent of `SpokenPropagation` and bypassed with zero overhead when inactive.
+#[derive(Clone, Debug)]
+struct SingPropagation {
+    fs_out: f64,
+    active: bool,
+    low_db: f64,
+    box_db: f64,
+    ring_db: f64,
+    air_db: f64,
+    deess_db: f64,
+    wet: f64,
+    low: Biquad,
+    box_mid: Biquad,
+    ring: Biquad,
+    air: Biquad,
+    deess: Biquad,
+    hf_lp: Biquad,
+    air_lp: Biquad,
+    ring_buf: Vec<f64>,
+    pos: usize,
+    taps: [(usize, f64); 12],
+    ap1: AllpassLine,
+    ap2: AllpassLine,
+}
+
+impl SingPropagation {
+    const RAW_TAPS: [(f64, f64); 12] = [
+        (0.0037, 0.24),
+        (0.0061, -0.22),
+        (0.0089, 0.20),
+        (0.0113, -0.18),
+        (0.0149, 0.16),
+        (0.0181, -0.14),
+        (0.0227, 0.12),
+        (0.0269, -0.10),
+        (0.0313, 0.085),
+        (0.0359, -0.070),
+        (0.0397, 0.055),
+        (0.0439, -0.045),
+    ];
+
+    fn new(fs_out: f64) -> Self {
+        let max_d = (0.048 * fs_out).ceil() as usize + 4;
+        let ring_len = max_d.next_power_of_two().max(64);
+        let mut taps = [(1usize, 0.0f64); 12];
+        for (i, &(ts, _)) in Self::RAW_TAPS.iter().enumerate() {
+            let d = (crate::math::js_round(ts * fs_out) as usize).clamp(1, ring_len - 1);
+            taps[i] = (d, 0.0);
+        }
+        Self {
+            fs_out,
+            active: false,
+            low_db: 0.0,
+            box_db: 0.0,
+            ring_db: 0.0,
+            air_db: 0.0,
+            deess_db: 0.0,
+            wet: 0.0,
+            low: Biquad::bypass(),
+            box_mid: Biquad::bypass(),
+            ring: Biquad::bypass(),
+            air: Biquad::bypass(),
+            deess: Biquad::bypass(),
+            hf_lp: if fs_out > 29700.0 { Biquad::lowpass2(fs_out, 13500.0) } else { Biquad::bypass() },
+            air_lp: if fs_out > 12000.0 { Biquad::lowpass2(fs_out, 5200.0) } else { Biquad::bypass() },
+            ring_buf: vec![0.0; ring_len],
+            pos: 0,
+            taps,
+            ap1: AllpassLine::new(fs_out, 0.0051, 0.42),
+            ap2: AllpassLine::new(fs_out, 0.0117, 0.38),
+        }
+    }
+
+    fn update_active(&mut self) {
+        self.active = self.low_db.abs() > 1e-4
+            || self.box_db.abs() > 1e-4
+            || self.ring_db.abs() > 1e-4
+            || self.air_db.abs() > 1e-4
+            || self.deess_db.abs() > 1e-4
+            || self.wet > 1e-4;
+    }
+
+    fn set_low_db(&mut self, db: f64) {
+        self.low_db = clamp(db, -6.0, 6.0);
+        self.low.copy_coeffs(if self.low_db.abs() > 1e-4 {
+            Biquad::low_shelf(self.fs_out, 180.0, self.low_db, 0.707)
+        } else {
+            Biquad::bypass()
+        });
+        self.update_active();
+    }
+
+    fn set_box_db(&mut self, db: f64) {
+        self.box_db = clamp(db, -8.0, 3.0);
+        self.box_mid.copy_coeffs(if self.box_db.abs() > 1e-4 {
+            Biquad::peaking(self.fs_out, 720.0, 0.85, self.box_db)
+        } else {
+            Biquad::bypass()
+        });
+        self.update_active();
+    }
+
+    fn set_ring_db(&mut self, db: f64) {
+        self.ring_db = clamp(db, -4.0, 8.0);
+        self.ring.copy_coeffs(if self.ring_db.abs() > 1e-4 {
+            Biquad::peaking(self.fs_out, 2850.0, 0.95, self.ring_db)
+        } else {
+            Biquad::bypass()
+        });
+        self.update_active();
+    }
+
+    fn set_air_db(&mut self, db: f64) {
+        self.air_db = clamp(db, -4.0, 10.0);
+        self.air.copy_coeffs(if self.air_db.abs() > 1e-4 {
+            Biquad::high_shelf(self.fs_out, 5500.0, self.air_db, 0.707)
+        } else {
+            Biquad::bypass()
+        });
+        self.update_active();
+    }
+
+    fn set_deess_db(&mut self, db: f64) {
+        self.deess_db = clamp(db, -6.0, 0.0);
+        self.deess.copy_coeffs(if self.deess_db.abs() > 1e-4 {
+            Biquad::peaking(self.fs_out, 7200.0, 1.4, self.deess_db)
+        } else {
+            Biquad::bypass()
+        });
+        self.update_active();
+    }
+
+    fn set_wet(&mut self, wet: f64) {
+        self.wet = clamp(wet, 0.0, 0.35);
+        for (i, &(_, amp)) in Self::RAW_TAPS.iter().enumerate() {
+            self.taps[i].1 = self.wet * amp;
+        }
+        self.update_active();
+    }
+
+    fn clear(&mut self) {
+        self.low_db = 0.0;
+        self.box_db = 0.0;
+        self.ring_db = 0.0;
+        self.air_db = 0.0;
+        self.deess_db = 0.0;
+        self.wet = 0.0;
+        self.low = Biquad::bypass();
+        self.box_mid = Biquad::bypass();
+        self.ring = Biquad::bypass();
+        self.air = Biquad::bypass();
+        self.deess = Biquad::bypass();
+        for t in &mut self.taps {
+            t.1 = 0.0;
+        }
+        self.reset();
+        self.active = false;
+    }
+
+    fn reset(&mut self) {
+        self.low.reset();
+        self.box_mid.reset();
+        self.ring.reset();
+        self.air.reset();
+        self.deess.reset();
+        self.hf_lp.reset();
+        self.air_lp.reset();
+        self.ring_buf.fill(0.0);
+        self.pos = 0;
+        self.ap1.reset();
+        self.ap2.reset();
+    }
+
+    fn flush_tiny(&mut self) {
+        crate::airway::network::tiny(&mut self.low.z1);
+        crate::airway::network::tiny(&mut self.low.z2);
+        crate::airway::network::tiny(&mut self.box_mid.z1);
+        crate::airway::network::tiny(&mut self.box_mid.z2);
+        crate::airway::network::tiny(&mut self.ring.z1);
+        crate::airway::network::tiny(&mut self.ring.z2);
+        crate::airway::network::tiny(&mut self.air.z1);
+        crate::airway::network::tiny(&mut self.air.z2);
+        crate::airway::network::tiny(&mut self.deess.z1);
+        crate::airway::network::tiny(&mut self.deess.z2);
+        crate::airway::network::tiny(&mut self.hf_lp.z1);
+        crate::airway::network::tiny(&mut self.hf_lp.z2);
+        crate::airway::network::tiny(&mut self.air_lp.z1);
+        crate::airway::network::tiny(&mut self.air_lp.z2);
+    }
+
+    #[inline]
+    fn step(&mut self, x: f64) -> f64 {
+        let mut y = self.low.step(x);
+        y = self.box_mid.step(y);
+        y = self.ring.step(y);
+        y = self.air.step(y);
+        y = self.deess.step(y);
+        y = self.hf_lp.step(y);
+        if self.wet <= 1e-4 {
+            return y;
+        }
+        let mask = self.ring_buf.len() - 1;
+        self.ring_buf[self.pos] = y;
+        let mut refl = 0.0;
+        for &(d, g) in &self.taps {
+            refl += g * self.ring_buf[self.pos.wrapping_sub(d) & mask];
+        }
+        self.pos = (self.pos + 1) & mask;
+        let diff = self.ap2.step(self.ap1.step(self.air_lp.step(refl)));
+        y + diff
+    }
+}
 /// Adult male anatomy: pure male sits at `open_phase = 0`, female/child at `0.13`.
 /// Using `< 0.065` (`female < 0.50`) keeps blended male presets (`p_mf 0.179`, `p_mh 0.428`) on the
 /// male vocal-tract path instead of accidentally inheriting female tract damping & directivity.
@@ -965,6 +1210,12 @@ pub struct HumanVoice {
     v2_tuning: SpokenV2Tuning,
     /// Pure-physical 3D torso/booth propagation stage (bypassed when `!spoken`).
     propagation: SpokenPropagation,
+    /// Pure-physical studio singing radiation & vocal-booth propagation stage (bypassed when inactive).
+    sing_prop: SingPropagation,
+    /// Sundberg high-pitch formant tuning strength (`0.0` = off, bit-identical).
+    sing_jaw_tune: f64,
+    /// Chest→Mix→Head glottal open-quotient slope above passaggio (`0.0` = off, bit-identical).
+    sing_passaggio_oq: f64,
     /// Speaker resting epilarynx setting (tracked for `CHCV0002` zero-overhead conditioning).
     epilarynx_rest: f64,
     /// Optional per-syllable glottal source dynamics spans `[t0, t1, d_oq, d_asym, d_asp]`.
@@ -1068,6 +1319,9 @@ impl HumanVoice {
             sonorant_shade_scale: 1.0,
             v2_tuning: SpokenV2Tuning::default(),
             propagation: SpokenPropagation::new(fs_out),
+            sing_prop: SingPropagation::new(fs_out),
+            sing_jaw_tune: 0.0,
+            sing_passaggio_oq: 0.0,
             epilarynx_rest: if male_presence { 0.8397 } else { 0.59 },
             src_spans: Vec::new(),
         };
@@ -1500,6 +1754,9 @@ impl HumanVoice {
             self.glottis.threshold = 2.5 * CM_H2O;
         }
         if on {
+            self.sing_jaw_tune = 0.0;
+            self.sing_passaggio_oq = 0.0;
+            self.sing_prop.clear();
             let k2 = self.airway.body.scale * self.airway.body.scale;
             self.glottis.params.abduct_scale = k2;
             // Titze (1992): thinner/shorter female vocal folds have a slightly higher phonation
@@ -1977,6 +2234,30 @@ impl HumanVoice {
         if let Some(v) = p.sonorant_shade_scale {
             self.sonorant_shade_scale = clamp(v, 0.0, 1.80);
         }
+        if let Some(v) = p.sing_jaw_tune {
+            self.sing_jaw_tune = clamp(v, 0.0, 0.45);
+        }
+        if let Some(v) = p.sing_passaggio_oq {
+            self.sing_passaggio_oq = clamp(v, -0.12, 0.22);
+        }
+        if let Some(v) = p.sing_box_db {
+            self.sing_prop.set_box_db(v);
+        }
+        if let Some(v) = p.sing_ring_db {
+            self.sing_prop.set_ring_db(v);
+        }
+        if let Some(v) = p.sing_air_db {
+            self.sing_prop.set_air_db(v);
+        }
+        if let Some(v) = p.sing_low_db {
+            self.sing_prop.set_low_db(v);
+        }
+        if let Some(v) = p.sing_booth_wet {
+            self.sing_prop.set_wet(v);
+        }
+        if let Some(v) = p.sing_deess_db {
+            self.sing_prop.set_deess_db(v);
+        }
         self.airway.set_profile_glottal_slit_scale(p.glottal_slit_scale);
         self.airway.set_profile_aspiration_hz(p.aspiration_hz);
         self.airway.set_profile_voiced_noise_scale(p.voiced_noise_scale);
@@ -2016,6 +2297,9 @@ impl HumanVoice {
         self.propagation.set_chest_tilt(0.0);
         self.propagation.set_chest_freq_hz(200.0);
         self.propagation.set_directivity_db(0.0);
+        self.sing_jaw_tune = 0.0;
+        self.sing_passaggio_oq = 0.0;
+        self.sing_prop.clear();
         self.airway.reset_profile_scales();
         let spoken = self.spoken;
         self.set_spoken_english(spoken);
@@ -2231,7 +2515,11 @@ impl HumanVoice {
                     let hp = v - self.dc_x + self.dc_coef * self.dc_y;
                     self.dc_x = v;
                     self.dc_y = hp;
-                    v = if self.spoken { self.propagation.step(hp, self.clock) } else { hp };
+                    v = if self.spoken {
+                        self.propagation.step(hp, self.clock)
+                    } else {
+                        if self.sing_prop.active { self.sing_prop.step(hp) } else { hp }
+                    };
                     // output limiter: a peak envelope held for longer than a glottal period, so a loud
                     // sung vowel is turned down by a steady gain instead of being squared off; only a
                     // rising level touches the soft clip
@@ -2331,6 +2619,16 @@ impl HumanVoice {
             self.airway.set_glottal_drive(self.active_voicing(), self.glottis.params.abduction);
         }
         let mut x = self.effective_artic();
+        if !self.spoken && self.sing_jaw_tune > 0.0 {
+            let pass_hz = if self.male_presence { 260.0 } else { 440.0 };
+            let hi = clamp(crate::math::log2(js_max(40.0, self.f0) / pass_hz), 0.0, 2.0);
+            if hi > 0.0 {
+                let open_vowel = smoothstep(0.15, 0.45, x.jaw);
+                let tune = self.sing_jaw_tune * hi * open_vowel;
+                x.jaw = clamp(x.jaw + tune, 0.0, 1.5);
+                x.larynx = clamp(x.larynx - 0.35 * tune, -1.6, 1.8);
+            }
+        }
         if self.spoken && !self.male_presence && self.v2_tuning.high_f0_larynx > 0.0 && self.f0 > 195.0 {
             let hi_oct = crate::math::log2(self.f0 / 195.0);
             let lift = clamp(self.v2_tuning.high_f0_larynx * hi_oct, 0.0, 0.45);
@@ -2373,6 +2671,9 @@ impl HumanVoice {
         crate::airway::network::tiny(&mut self.dc_y);
         crate::airway::network::tiny(&mut self.lim_env);
         crate::airway::network::tiny(&mut self.lung_flow);
+        if self.sing_prop.active {
+            self.sing_prop.flush_tiny();
+        }
         self.p_lung = self.source.pressure * CM_H2O * self.gate;
         if self.p_lung == 0.0 {
             crate::airway::network::tiny(&mut self.p_lung_now);
@@ -2420,6 +2721,15 @@ impl HumanVoice {
         };
         self.glottis.params.closure_sharpness = sharp;
         self.glottis.params.skew = skew;
+        if !self.spoken && self.sing_passaggio_oq != 0.0 {
+            let pass_hz = if self.male_presence { 260.0 } else { 440.0 };
+            let hi = clamp(crate::math::log2(js_max(40.0, self.f0) / pass_hz), 0.0, 2.0);
+            let base_oq = clamp(0.78 - 0.36 * self.source.tension + self.effective_open_phase() + self.open_quotient_offset, 0.25, 0.95);
+            self.glottis.params.open_quotient = clamp(base_oq + self.sing_passaggio_oq * hi, 0.25, 0.95);
+            if hi > 0.0 {
+                self.glottis.params.closure_sharpness = clamp(sharp * (1.0 - 0.45 * self.sing_passaggio_oq * hi), 0.05, 0.98);
+            }
+        }
         let son = if self.spoken { SONORANT_SHADE_SCALE * self.sonorant_shade_scale * self.sonorant_shade() } else { 0.0 };
         if son > 0.0 {
             self.glottis.params.closure_sharpness *= 1.0 - SONORANT_SHARP_CUT * son;

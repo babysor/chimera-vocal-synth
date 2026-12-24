@@ -114,7 +114,7 @@ macro_rules! define_voice_profile {
 }
 
 /// Number of scalar engine parameters packed into the WASM value area for `engine_set_voice_profile`.
-pub const VOICE_PROFILE_WASM_LEN: usize = 105;
+pub const VOICE_PROFILE_WASM_LEN: usize = 113;
 
 define_voice_profile! {
     engine: [
@@ -237,6 +237,15 @@ define_voice_profile! {
         (102, chest_freq_hz,     110.0,   340.0),
         (103, sonorant_shade_scale, 0.0,     1.80),
         (104, glottal_slit_scale,  0.50,     1.80),
+        // ---- Studio Singing: pitch-coupled physiology (#1) & acoustic radiation/booth stage (#2) (slots 105..112) ----
+        (105, sing_jaw_tune,       0.0,      0.45),
+        (106, sing_passaggio_oq,  -0.12,     0.22),
+        (107, sing_box_db,        -8.0,      3.0),
+        (108, sing_ring_db,       -4.0,      8.0),
+        (109, sing_air_db,        -4.0,     10.0),
+        (110, sing_low_db,        -6.0,      6.0),
+        (111, sing_booth_wet,      0.0,      0.35),
+        (112, sing_deess_db,      -6.0,      0.0),
     ],
     planner: [
         (f0_hz,            60.0,  340.0),
@@ -503,6 +512,57 @@ impl VoiceProfile {
         out.f0_per_cm = Some(clamp(f0_per_cm0 + spec.f0_per_cm_delta * k, 0.0, 1.60));
         out
     }
+
+    /// Pure-physical studio singing voice profile smoothly interpolated across the Male/Female
+    /// body axis (`FE_p12_booth03` at `female = 1.0`, `ME_p12_ring` at `female = 0.0`).
+    ///
+    /// Calibrated on GTSinger studio pro singers (EN/ZH/JA), Chimera's 12 demo songs, and unseen
+    /// chest→passaggio→head songs: eliminates 500–1 kHz boxy honk, adds smooth mucosal formant
+    /// damping, Sundberg high-pitch formant tuning (`sing_jaw_tune`), Chest→Mix→Head glottal
+    /// register transition (`sing_passaggio_oq`), balanced Singer's Formant ring, studio acoustic
+    /// radiation & whisper-subtle diffused booth early reflections while preserving 100% pure-FDTD
+    /// coherent harmonic phase (0 cents pitch error, 0 ms latency, 0 neural weights).
+    pub fn studio_singing_for(body: BodyMix) -> Self {
+        let f = clamp(body.female, 0.0, 1.0);
+        let lerp = |m: f64, fm: f64| m + (fm - m) * f;
+        Self {
+            name: Some("studio-singing".to_string()),
+            pressure: Some(lerp(7.8, 7.2)),
+            tension: Some(lerp(0.40, 0.30)),
+            breathiness: Some(lerp(0.20, 0.24)),
+            brightness: Some(lerp(0.26, 0.22)),
+            oq_delta: Some(lerp(0.03, 0.09)),
+            epilarynx: Some(lerp(0.88, 0.74)),
+            pharynx_wall_r: Some(lerp(1.45, 1.00)),
+            oral_wall_r: Some(lerp(1.30, 1.00)),
+            mucosa_r: Some(lerp(0.90, 0.95)),
+            oral_mucosa: Some(lerp(0.48, 0.50)),
+            lip_radiation: Some(lerp(1.40, 1.28)),
+            lip_baffle: Some(lerp(0.70, 0.85)),
+            pharynx_area_scale: Some(lerp(0.74, 0.80)),
+            oral_area_taper: Some(lerp(-0.24, -0.16)),
+            tract_cos1: Some(lerp(0.16, 0.0)),
+            tract_cos2: Some(lerp(0.16, 0.0)),
+            open_aspiration: Some(lerp(0.50, 0.70)),
+            open_asp_low: Some(lerp(0.06, 0.05)),
+            jitter_floor: Some(0.0008),
+            shimmer_floor: Some(lerp(0.006, 0.005)),
+            sing_jaw_tune: Some(lerp(0.16, 0.20)),
+            sing_passaggio_oq: Some(lerp(0.04, 0.06)),
+            sing_box_db: Some(lerp(-2.2, -3.0)),
+            sing_ring_db: Some(lerp(2.5, 0.8)),
+            sing_air_db: Some(lerp(1.4, 4.0)),
+            sing_low_db: Some(lerp(1.0, -0.8)),
+            sing_booth_wet: Some(lerp(0.0, 0.03)),
+            ..Default::default()
+        }
+    }
+
+    /// Default studio singing profile (adult female). Use [`Self::studio_singing_for`] for
+    /// body-matched Male/Female interpolation.
+    pub fn studio_singing() -> Self {
+        Self::studio_singing_for(BodyMix::FEMALE)
+    }
 }
 
 /// Pure-physical spoken English emotion overlays calibrated against UTMOST (`eMOS` / `V/A/D` / `CAT`).
@@ -728,5 +788,23 @@ impl Emotion {
                 f0_per_cm_delta: 0.17,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_singing_for_interpolates_smoothly_and_stays_in_safe_bounds() {
+        let m = VoiceProfile::studio_singing_for(BodyMix::MALE);
+        let f = VoiceProfile::studio_singing_for(BodyMix::FEMALE);
+        let mid = VoiceProfile::studio_singing_for(BodyMix::new(0.5, 0.0));
+        assert_eq!(m, m.clamped(), "male studio singing profile must be within safe physical bounds");
+        assert_eq!(f, f.clamped(), "female studio singing profile must be within safe physical bounds");
+        assert_eq!(mid, mid.clamped(), "blended studio singing profile must be within safe physical bounds");
+        assert!((m.epilarynx.unwrap() - 0.88).abs() < 1e-9);
+        assert!((f.epilarynx.unwrap() - 0.74).abs() < 1e-9);
+        assert!((mid.epilarynx.unwrap() - 0.81).abs() < 1e-9);
     }
 }

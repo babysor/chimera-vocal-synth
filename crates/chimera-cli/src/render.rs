@@ -996,8 +996,108 @@ fn build_cached_plan(
     let f0 = base_f0 * f0_scale;
     let tail = align.tail.unwrap_or(0.3);
 
-    // Pure-Rust Mandarin (`lang == "zh"`) or Japanese (`lang == "ja"`) neural prosody path
+    // Pure-Rust Singing path (`lang == "sing"`): supports either exact timed `sing_phrases`
+    // (for score-aligned rendering) or `demo_song` (built-in `DEMO_SONGS` by name).
     let lang_str = item.get("lang").and_then(|v| v.as_str()).unwrap_or("");
+    if lang_str == "sing" {
+        let t0 = align.t0.unwrap_or(0.05);
+        let expressive = item.get("expressive").and_then(|v| v.as_bool()).unwrap_or(false);
+        let (mut plan, phrases, inputs) = if let Some(sp) = item.get("sing_phrases") {
+            let phs: Vec<Phrase> = serde_json::from_value(sp.clone())
+                .map_err(|e| format!("plan {id}: sing_phrases: {e}"))?;
+            let inps: Vec<PhraseInput> = phs
+                .iter()
+                .map(|p| PhraseInput {
+                    segments: p.segments.clone(),
+                    intonation: Some(chimera::phonetics::Intonation::Flat),
+                    pause: Some(p.pause),
+                })
+                .collect();
+            let mut pl = plan_phrases(
+                &inps,
+                &PlanOptions {
+                    body: mix,
+                    t0,
+                    f0: Some(f0),
+                    intonation: Some(chimera::phonetics::Intonation::Flat),
+                    sung: Some(true),
+                    english_speech: false,
+                    ..Default::default()
+                },
+            );
+            if let Some(track) = align.f0_track.as_ref() {
+                apply_f0_track(&mut pl.gestures, track);
+            }
+            pl.cavity_spans = build_cavity_text_spans(&phs, &pl);
+            (pl, phs, inps)
+        } else if let Some(song_name) = item.get("demo_song").and_then(|v| v.as_str()) {
+            let song = DEMO_SONGS
+                .iter()
+                .find(|s| s.name == song_name)
+                .ok_or_else(|| format!("plan {id}: unknown demo_song {song_name:?}"))?;
+            let zh_lex = if song.lyrics.chars().any(is_han) { zh()? } else { MandarinLexicon::new() };
+            let syl = lyrics_in(song.lyrics, g, &zh_lex, Lang::En);
+            let octave = if mix.child >= 0.5 {
+                song.octave.child
+            } else if mix.female >= 0.5 {
+                song.octave.female
+            } else {
+                song.octave.male
+            };
+            let notes = demo_song_notes(song, &syl, octave * 12.0)?;
+            let vibrato = item.get("vibrato").and_then(|v| v.as_f64()).unwrap_or(35.0);
+            let mut pl = plan_song(
+                &notes,
+                &SongOptions {
+                    body: mix,
+                    bpm: song.bpm,
+                    t0: align.t0.unwrap_or(0.3),
+                    vibrato,
+                    expressive,
+                },
+            );
+            if pl.cavity_spans.is_empty() && !pl.segments.is_empty() {
+                let ph = Phrase {
+                    segments: pl
+                        .segments
+                        .iter()
+                        .map(|s| chimera::phonetics::Segment {
+                            ipa: s.ipa.clone(),
+                            stress: s.stress,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    intonation: chimera::phonetics::Intonation::Flat,
+                    pause: 0.0,
+                    words: Vec::new(),
+                };
+                pl.cavity_spans = build_cavity_text_spans(&[ph], &pl);
+            }
+            (pl, Vec::new(), Vec::new())
+        } else {
+            return Err(format!("plan {id}: lang=sing requires sing_phrases or demo_song"));
+        };
+        if let Some(ov) = align.external_override.as_ref() {
+            apply_external_override(&mut plan, ov);
+        }
+        return Ok((
+            id,
+            CachedPlan {
+                mix,
+                f0: base_f0,
+                f0_scale,
+                tail: align.tail.unwrap_or(0.35),
+                phrases,
+                inputs,
+                align,
+                english_speech: false,
+                plan,
+                default_profile_patch: None,
+            },
+        ));
+    }
+
+    // Pure-Rust Mandarin (`lang == "zh"`) or Japanese (`lang == "ja"`) neural prosody path
     if item.get("phrases").is_none() && align.external_override.is_none() && (lang_str == "zh" || lang_str == "ja") {
         let rate_opt = align.rate.or(Some(1.0));
         let t0 = align.t0.unwrap_or(0.05);
@@ -1853,11 +1953,14 @@ pub fn turkish(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The demo songs, and a live-style key sequence. `render song [outdir] [body]`
+/// The demo songs, and a live-style key sequence. `render song [outdir] [body] [--studio] [--expressive]`
 pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let out_dir = arg(a, 0, "out/song");
     let body_name = arg(a, 1, "male");
     let b = body(body_name)?;
+    let b_mix = body_mix(body_name)?;
+    let studio = a.iter().any(|s| s == "--studio");
+    let expressive = studio || a.iter().any(|s| s == "--expressive");
     // the dictionaries once for every song (CMUdict was read again for each of them); the
     // Mandarin lexicon only when a demo song has Han characters
     let g = g2p()?;
@@ -1885,6 +1988,9 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
             tension: Some(0.55),
             ..Default::default()
         });
+        if expressive {
+            v.apply_voice_profile(&VoiceProfile::studio_singing_for(b_mix));
+        }
         let plan = plan_song(
             &notes,
             &SongOptions {
@@ -1892,7 +1998,7 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 bpm: song.bpm,
                 t0: 0.3,
                 vibrato: 35.0,
-                ..Default::default()
+                expressive,
             },
         );
         v.schedule(&plan.gestures);

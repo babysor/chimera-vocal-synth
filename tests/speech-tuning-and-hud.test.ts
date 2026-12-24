@@ -147,7 +147,7 @@ describe("engine_set_speech_tuning (WASM)", () => {
     const { CLONED_VOICE_PRESETS, presetBodyMix, profilePlanExtras } = await import("../src/ui/voicePresets.ts");
     const { VOICE_PROFILE_KEYS } = await import("../src/wasm/types.ts");
     const { planPhrases, tokenizeIpa } = await import("../src/wasm/engine.ts");
-    expect(VOICE_PROFILE_KEYS.length).toBe(105);
+    expect(VOICE_PROFILE_KEYS.length).toBe(113);
     expect(VOICE_PROFILE_KEYS[85]).toBe("tailOq");
     expect(VOICE_PROFILE_KEYS[86]).toBe("oqDyn");
     expect(VOICE_PROFILE_KEYS[87]).toBe("foldLengthScale");

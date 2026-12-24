@@ -222,3 +222,45 @@ fn restating_the_source_during_a_scored_note_changes_nothing() {
     let first = plain.iter().zip(&restated).position(|(a, b)| a.to_bits() != b.to_bits());
     assert_eq!(first, None, "the same source, set again, changed the sound");
 }
+
+#[test]
+fn studio_singing_holds_across_sample_rates_and_bodies() {
+    use chimera::anatomy::human::BodyMix;
+    use chimera::voice::profile::VoiceProfile;
+    for (body, mix, hi_f0) in [(BodyName::Male, BodyMix::MALE, 392.0), (BodyName::Female, BodyMix::FEMALE, 784.0)] {
+        let prof = VoiceProfile::studio_singing_for(mix);
+        for fs in [16000.0, 24000.0, 44100.0, 48000.0, 96000.0] {
+            let mut e = Engine::new(fs);
+            e.set_body(body);
+            e.set_voice_profile(&prof);
+            e.set_source(&SourcePatch::f0(hi_f0));
+            e.set_gate(1.0);
+            let mut out = vec![0.0f32; (fs as usize) / 2];
+            for chunk in out.chunks_mut(128) {
+                e.render(chunk);
+            }
+            assert!(out.iter().all(|x| x.is_finite()), "studio singing NaN at {fs} Hz ({body:?})");
+            let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.01, "studio singing silent at {fs} Hz ({body:?}): peak {peak}");
+        }
+    }
+    // Block-size invariance with active #1 passaggio + #2 singing radiation & diffused booth.
+    let render_blocks = |blk: usize| {
+        let mut e = Engine::new(48000.0);
+        e.set_body(BodyName::Female);
+        e.set_voice_profile(&VoiceProfile::studio_singing_for(BodyMix::FEMALE));
+        e.set_source(&SourcePatch::f0(659.25));
+        e.set_gate(1.0);
+        let mut out = vec![0.0f32; 12000];
+        for chunk in out.chunks_mut(blk) {
+            e.render(chunk);
+        }
+        out
+    };
+    let ref_out = render_blocks(128);
+    for blk in [1usize, 37, 1024] {
+        let got = render_blocks(blk);
+        let diff = ref_out.iter().zip(&got).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(diff, None, "studio singing block size {blk} differed from 128 at sample {diff:?}");
+    }
+}

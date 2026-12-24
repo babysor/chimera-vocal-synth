@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { inPlugin } from "../../audio/pluginBridge.ts";
 import { useStore } from "../store.ts";
-import { useSing, playTune, stopSinging, soundingSyllable, sungNow, TUNES, ensureDictionary } from "../singing.ts";
+import { useSing, playTune, stopSinging, soundingSyllable, sungNow, TUNES, ensureDictionary, applySingVoice } from "../singing.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { canRecord, Clip } from "../../song/record.ts";
 import { mouthWords } from "../mouthWords.ts";
@@ -153,6 +153,8 @@ function SingActions() {
   const playing = useSing((s) => s.playing);
   const tune = useSing((s) => s.tune);
   const setTune = useSing((s) => s.setTune);
+  const studioCavity = useSing((s) => s.studioCavity);
+  const setStudioCavity = useSing((s) => s.setStudioCavity);
   const [pending, setPending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [clip, setClip] = useState<{ file: File; url: string } | null>(null);
@@ -242,6 +244,17 @@ function SingActions() {
           if ((playing || pending) && !recording) sing(id);
         }}
       />
+      <Chip
+        toggle
+        on={studioCavity}
+        onClick={() => {
+          setStudioCavity(!studioCavity);
+          applySingVoice(useStore.getState().body);
+        }}
+        title="Studio singing physics and expressive phrasing (pure FDTD, 0 ms latency). Turn off for classic FDTD."
+      >
+        Studio voice
+      </Chip>
       {canRecord() && (
         <Chip toggle={false} onClick={() => (recording ? stop() : sing(tune, true))} title="Sing it again and record the face into a video">
           {recording ? "Cancel" : "Record video"}

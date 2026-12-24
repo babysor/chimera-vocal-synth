@@ -1216,7 +1216,7 @@ fn chassis_v8_female_dynamic_range_and_stability() {
 
 #[test]
 fn chassis_v9_p0_p1_p2_controls_stability_clear_and_effect() {
-    assert_eq!(VOICE_PROFILE_WASM_LEN, 105);
+    assert_eq!(VOICE_PROFILE_WASM_LEN, 113);
 
     // 1. WASM slot roundtrip for slots 87..98
     let mut buf = vec![f64::NAN; VOICE_PROFILE_WASM_LEN];

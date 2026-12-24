@@ -15,7 +15,7 @@ import { g2p, zh } from "./speech.ts";
 import { hasHan, lyricsToSyllables, type Lang, type Syllable } from "../wasm/engine.ts";
 import { planSong, planNoteOn, planNoteOff, planMelisma } from "../wasm/engine.ts";
 import { EXHALE_LABEL } from "../wasm/engine.ts";
-import type { Gesture } from "../wasm/types.ts";
+import type { Gesture, VoiceProfile } from "../wasm/types.ts";
 import { nearestBody, type BodyMix } from "./body.ts";
 import { TUNES } from "../song/tunes.ts";
 import { fitSong, la } from "../song/fit.ts";
@@ -59,6 +59,8 @@ interface SingState {
   playing: string | null;
   /** index in `syllables` of the one the tune is singing (−1: none, or the tune sings "la") */
   at: number;
+  /** use native Singing `CHCV0008` WebGPU studio acoustic cavity (false = 100% pure-FDTD) */
+  studioCavity: boolean;
   setLyrics: (text: string) => void;
   setLang: (lang: Lang) => void;
   setCursor: (i: number) => void;
@@ -66,6 +68,7 @@ interface SingState {
   setTune: (id: string) => void;
   setTempo: (x: number) => void;
   setKey: (semitones: number) => void;
+  setStudioCavity: (on: boolean) => void;
 }
 
 const KEPT = "chimera-sing";
@@ -74,8 +77,8 @@ const KEPT = "chimera-sing";
  * the last session's words and their language, tune, tempo and key (anything missing or odd: the
  * defaults). Not in the plugin: the project keeps its words, and every instance shares this storage.
  */
-function kept(): { lyrics: string; lang: Lang; tune: string; tempo: number; key: number } {
-  const d = { lyrics: DEFAULT_LYRICS, lang: "en" as Lang, tune: TUNES[0].id, tempo: 1, key: 0 };
+function kept(): { lyrics: string; lang: Lang; tune: string; tempo: number; key: number; studioCavity: boolean } {
+  const d = { lyrics: DEFAULT_LYRICS, lang: "en" as Lang, tune: TUNES[0].id, tempo: 1, key: 0, studioCavity: true };
   if (inPlugin) return d;
   try {
     const k = JSON.parse(localStorage.getItem(KEPT) ?? "null") as Record<string, unknown> | null;
@@ -86,6 +89,7 @@ function kept(): { lyrics: string; lang: Lang; tune: string; tempo: number; key:
       tune: TUNES.some((t) => t.id === k.tune) ? (k.tune as string) : d.tune,
       tempo: typeof k.tempo === "number" && k.tempo >= 0.5 && k.tempo <= 1.5 ? k.tempo : d.tempo,
       key: typeof k.key === "number" && Math.abs(k.key) <= 12 ? Math.round(k.key) : d.key,
+      studioCavity: typeof k.studioCavity === "boolean" ? k.studioCavity : d.studioCavity,
     };
   } catch {
     return d; // no storage here (a private window): start fresh
@@ -107,6 +111,7 @@ export const useSing = create<SingState>((set, get) => ({
   key: atLoad.key,
   playing: null,
   at: -1,
+  studioCavity: atLoad.studioCavity,
   setLyrics: (text) => {
     if (inPlugin) {
       // Rust reads the lyrics: the syllables and the cursor come back with the next polls
@@ -157,14 +162,15 @@ export const useSing = create<SingState>((set, get) => ({
   },
   setTempo: (x) => set({ tempo: x }),
   setKey: (semitones) => set({ key: semitones }),
+  setStudioCavity: (on) => set({ studioCavity: on }),
 }));
 
 useSing.subscribe((s, p) => {
   if (s.lang !== p.lang && useLatinLang.getState().lang !== s.lang) useLatinLang.getState().setLang(s.lang);
   if (inPlugin) return;
-  if (s.lyrics === p.lyrics && s.lang === p.lang && s.tune === p.tune && s.tempo === p.tempo && s.key === p.key) return;
+  if (s.lyrics === p.lyrics && s.lang === p.lang && s.tune === p.tune && s.tempo === p.tempo && s.key === p.key && s.studioCavity === p.studioCavity) return;
   try {
-    localStorage.setItem(KEPT, JSON.stringify({ lyrics: s.lyrics, lang: s.lang, tune: s.tune, tempo: s.tempo, key: s.key }));
+    localStorage.setItem(KEPT, JSON.stringify({ lyrics: s.lyrics, lang: s.lang, tune: s.tune, tempo: s.tempo, key: s.key, studioCavity: s.studioCavity }));
   } catch {
     // not kept: the session still works
   }
@@ -325,8 +331,56 @@ export function clearPluginNotes(): void {
   pluginNote = -1;
 }
 
+/**
+ * Pure-physical studio singing voice profile smoothly interpolated across Male/Female
+ * (`FE_p12_booth03` at `female = 1`, `ME_p12_ring` at `female = 0`), matching Rust's
+ * `VoiceProfile::studio_singing_for(body)` (0 ms latency, 0 neural weights, 100% pure FDTD).
+ */
+export function studioSingingProfile(body: BodyMix): VoiceProfile {
+  const f = Math.max(0, Math.min(1, body.female));
+  const lerp = (m: number, fm: number) => m + (fm - m) * f;
+  return {
+    name: "studio-singing",
+    pressure: lerp(7.8, 7.2),
+    tension: lerp(0.4, 0.3),
+    breathiness: lerp(0.2, 0.24),
+    brightness: lerp(0.26, 0.22),
+    oqDelta: lerp(0.03, 0.09),
+    epilarynx: lerp(0.88, 0.74),
+    pharynxWallR: lerp(1.45, 1.0),
+    oralWallR: lerp(1.3, 1.0),
+    mucosaR: lerp(0.9, 0.95),
+    oralMucosa: lerp(0.48, 0.5),
+    lipRadiation: lerp(1.4, 1.28),
+    lipBaffle: lerp(0.7, 0.85),
+    pharynxAreaScale: lerp(0.74, 0.8),
+    oralAreaTaper: lerp(-0.24, -0.16),
+    tractCos1: lerp(0.16, 0.0),
+    tractCos2: lerp(0.16, 0.0),
+    openAspiration: lerp(0.5, 0.7),
+    openAspLow: lerp(0.06, 0.05),
+    jitterFloor: 0.0008,
+    shimmerFloor: lerp(0.006, 0.005),
+    singJawTune: lerp(0.16, 0.2),
+    singPassaggioOq: lerp(0.04, 0.06),
+    singBoxDb: lerp(-2.2, -3.0),
+    singRingDb: lerp(2.5, 0.8),
+    singAirDb: lerp(1.4, 4.0),
+    singLowDb: lerp(1.0, -0.8),
+    singBoothWet: lerp(0.0, 0.03),
+  };
+}
+
+/** Apply or clear the pure-physical studio singing profile on the active AudioWorklet voice. */
+export function applySingVoice(body: BodyMix): void {
+  if (inPlugin) return;
+  if (useSing.getState().studioCavity) engine.setVoiceProfile(studioSingingProfile(body));
+  else engine.clearVoiceProfile();
+}
+
 export function singNoteOn(midi: number, velocity: number, body: BodyMix): void {
   stopDemo();
+  applySingVoice(body);
   keys = keys.filter((k) => k !== midi).concat(midi);
   const st = useSing.getState();
   const syls = st.syllables.length ? st.syllables : [AH];
@@ -428,6 +482,8 @@ export async function playTune(id: string, body: BodyMix, ready?: () => Promise<
     }
   if (hasHan(useSing.getState().lyrics)) await zh.load().catch(() => {});
   if (token !== demoToken) return false;
+  const useStudio = !inPlugin && useSing.getState().studioCavity;
+  applySingVoice(body);
   const st = useSing.getState();
   // read again: the dictionary may have arrived since the words were typed
   const own = lyricsToSyllables(st.lyrics, st.lang);
@@ -444,7 +500,7 @@ export async function playTune(id: string, body: BodyMix, ready?: () => Promise<
   if (!notes.length) return false;
   const bpm = tune.bpm * st.tempo;
   const t0 = 0.35;
-  const plan = planSong(notes, { body, bpm, t0, vibrato: st.vibrato });
+  const plan = planSong(notes, { body, bpm, t0, vibrato: st.vibrato, expressive: useStudio });
   hooks.onStart?.();
   const beat = 60 / bpm;
   let t = t0;

@@ -842,7 +842,7 @@ export function planPhrases(
   });
 }
 
-export function planSong(notes: SungNote[], options: { body: BodyMix; bpm: number; t0: number; vibrato: number }): Plan {
+export function planSong(notes: SungNote[], options: { body: BodyMix; bpm: number; t0: number; vibrato: number; expressive?: boolean }): Plan {
   return call("planSong", { notes, options });
 }
 

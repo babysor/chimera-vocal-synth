@@ -267,6 +267,14 @@ export interface VoiceProfile {
   chestFreqHz?: number;
   sonorantShadeScale?: number;
   glottalSlitScale?: number;
+  singJawTune?: number;
+  singPassaggioOq?: number;
+  singBoxDb?: number;
+  singRingDb?: number;
+  singAirDb?: number;
+  singLowDb?: number;
+  singBoothWet?: number;
+  singDeessDb?: number;
   phoneShift?: Record<string, Record<string, number>>;
   vowelTbXx?: number;
   vowelTbYy?: number;
@@ -332,6 +340,7 @@ export const VOICE_PROFILE_KEYS: readonly string[] = [
   "foldLengthScale", "foldOpenPhaseBias", "glottalReturnAsym", "subglottalCouple", "chestTilt", "chestSubharm",
   "dynJawCos1", "dynJawCos2", "dynJawCos3", "dynTbxCos1", "dynTbxCos2", "dynOpenDamp",
   "aspirationHz", "voicedNoiseScale", "directivityDb", "chestFreqHz", "sonorantShadeScale", "glottalSlitScale",
+  "singJawTune", "singPassaggioOq", "singBoxDb", "singRingDb", "singAirDb", "singLowDb", "singBoothWet", "singDeessDb",
 ];
 
 export interface VoiceTelemetry {
