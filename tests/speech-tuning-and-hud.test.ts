@@ -886,4 +886,99 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(studioSrc).not.toContain('{ id: "tr"');
     expect(studioSrc).not.toContain('{ id: "fi"');
   });
+
+  test("first-time offline model download progress notice is localized and wired", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { uiText } = await import("../src/ui/i18n.ts");
+
+    for (const locale of ["zh", "en", "ja"] as const) {
+      const s = uiText(locale);
+      expect(s.firstDownloadTitle.length).toBeGreaterThan(0);
+      expect(s.firstDownloadHint.length).toBeGreaterThan(0);
+      expect(s.firstDownloadInit.length).toBeGreaterThan(0);
+      expect(s.downloadingShort.length).toBeGreaterThan(0);
+    }
+
+    const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
+    const studioCss = readFileSync(new URL("../src/ui/speakStudio.css", import.meta.url), "utf8");
+    expect(studioSrc).toContain("subscribeAssetDownload");
+    expect(studioSrc).toContain("getAssetDownloadState");
+    expect(studioSrc).toContain("st-dl-notice");
+    expect(studioCss).toContain(".st-dl-notice");
+    expect(studioCss).toContain(".st-dl-fill");
+  });
+
+  test("INT8 default and Full FP16 model precision switcher and content-hash versioning are wired", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { uiText } = await import("../src/ui/i18n.ts");
+    const { versionedDataUrl } = await import("../src/wasm/engine.ts");
+
+    expect(versionedDataUrl("/data/prosody-en.chcf.gz", { "prosody-en.chcf.gz": "abc1234567" })).toBe(
+      "/data/prosody-en.chcf.gz?v=abc1234567",
+    );
+    expect(versionedDataUrl("/data/prosody-en.chcf.gz?v=already", { "prosody-en.chcf.gz": "abc1234567" })).toBe(
+      "/data/prosody-en.chcf.gz?v=already",
+    );
+
+    for (const locale of ["zh", "en", "ja"] as const) {
+      const s = uiText(locale);
+      expect(s.modelQualityLabel.length).toBeGreaterThan(0);
+      expect(s.modelQ8Label.length).toBeGreaterThan(0);
+      expect(s.modelQ8Title.length).toBeGreaterThan(0);
+      expect(s.modelF16Label.length).toBeGreaterThan(0);
+      expect(s.modelF16Title.length).toBeGreaterThan(0);
+    }
+
+    const engineSrc = readFileSync(new URL("../src/wasm/engine.ts", import.meta.url), "utf8");
+    const speechSrc = readFileSync(new URL("../src/ui/speech.ts", import.meta.url), "utf8");
+    const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
+    const studioCss = readFileSync(new URL("../src/ui/speakStudio.css", import.meta.url), "utf8");
+    expect(uiText("zh").firstDownloadTitle).toContain("韵律");
+    expect(uiText("zh").modelQualityLabel).toContain("韵律");
+    expect(uiText("en").modelQualityLabel).toContain("Prosody");
+    expect(uiText("ja").modelQualityLabel).toContain("韻律");
+    expect(engineSrc).toContain("prosody-en-f16.chcf.gz");
+    expect(engineSrc).toContain("loadProsodyFor");
+    expect(speechSrc).toContain('return "q8"');
+    expect(speechSrc).toContain("setModelPrecision");
+    expect(studioSrc).toContain("modelPrecision");
+    expect(studioSrc).toContain("setModelPrecision");
+    expect(studioSrc).toContain("st-model-seg");
+    expect(studioCss).toContain(".st-model-row");
+    expect(studioCss).toContain(".st-model-seg");
+  });
+
+  test("Bestiary renders in-place 3D creature stage and voice accessories are wired inside SpeakStudio", async () => {
+    const { readFileSync, existsSync } = await import("node:fs");
+    const { uiText } = await import("../src/ui/i18n.ts");
+    const { getVoiceAccessory } = await import("../src/ui/render/voiceAccessories.ts");
+
+    expect(getVoiceAccessory("default")).toBeNull();
+    expect(getVoiceAccessory("zh_qinghe")?.kind).toBe("pearl_set");
+    expect(getVoiceAccessory("ml")?.kind).toBe("monocle_stache");
+    expect(getVoiceAccessory("ja_haruka")?.kind).toBe("sakura_clip");
+
+    for (const locale of ["zh", "en", "ja"] as const) {
+      const s = uiText(locale);
+      expect(s.backToHuman.length).toBeGreaterThan(0);
+      expect(s.creatureBreathe.length).toBeGreaterThan(0);
+      expect(s.creatureBreatheTitle.length).toBeGreaterThan(0);
+      expect(s.creatureSpeciesTitle.length).toBeGreaterThan(0);
+      expect(s.creatureControlsTitle.length).toBeGreaterThan(0);
+    }
+
+    const appSrc = readFileSync(new URL("../src/ui/App.tsx", import.meta.url), "utf8");
+    const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
+    const c3dUrl = new URL("../src/ui/components/CreatureView3D.tsx", import.meta.url);
+    expect(existsSync(c3dUrl)).toBe(true);
+    const c3dSrc = readFileSync(c3dUrl, "utf8");
+    expect(appSrc).toContain('mode === "speak" || mode === "bestiary"');
+    expect(studioSrc).toContain("CreatureView3D");
+    expect(studioSrc).toContain("VoiceAccessoryIcon");
+    expect(studioSrc).toContain("st-creature-fab");
+    expect(studioSrc).toContain("st-creature-grid");
+    expect(studioSrc).toContain("st-creature-calls");
+    expect(c3dSrc).toContain("ExtrudeGeometry");
+    expect(c3dSrc).toContain("OrbitControls");
+  });
 });

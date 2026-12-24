@@ -5,10 +5,11 @@
  * - Right: Focused speech composer (language, text, examples, speak, rate, emotion) + visual voice cards + voice cloning
  * - Slide-over "Advanced / Lab" drawer (closed by default) housing the 12 physics sliders & airway diagnostics
  */
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./speakStudio.css";
 import { useStore } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
+import { canRecord, formatFileSize, formatRecordDuration, recordingFileBase, StageRecorder } from "../song/record.ts";
 import { speakingF0 } from "./body.ts";
 import {
   CLONED_VOICE_PRESETS,
@@ -52,10 +53,49 @@ import {
   useSpeech,
 } from "./speech.ts";
 import { skippedLines } from "./skipped.ts";
-import { tokenizeIpa, type Emotion } from "../wasm/engine.ts";
+import { CREATURES, creatureById, getAssetDownloadState, subscribeAssetDownload, tokenizeIpa, type CreatureDef, type Emotion } from "../wasm/engine.ts";
+import { orderedCreatures } from "./creatureVisuals.ts";
+import { useLiveCreature } from "./creatureLive.ts";
 import { setUiLang, uiText, useUiLang, type UiLang } from "./i18n.ts";
+import { VoiceAccessoryIcon } from "./components/VoiceAccessoryIcon.tsx";
 
 const AnatomyView3D = lazy(() => import("./components/AnatomyView3D.tsx").then((m) => ({ default: m.AnatomyView3D })));
+const CreatureView3D = lazy(() => import("./components/CreatureView3D.tsx").then((m) => ({ default: m.CreatureView3D })));
+const CreatureView = lazy(() => import("./components/CreatureView.tsx").then((m) => ({ default: m.CreatureView })));
+
+/** Cute animal-face toggle icon shared between the human composer and creature header. */
+function CreatureSwitchIcon() {
+  return (
+    <svg className="st-creature-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path
+        d="M5.2 9.4 4.3 4.6c-.1-.5.5-.9 1-.6l4 2.4a8.2 8.2 0 0 1 5.4 0l4-2.4c.5-.3 1.1.1 1 .6l-.9 4.8c.8 1.2 1.2 2.5 1.2 4 0 4-3.6 6.8-8 6.8s-8-2.8-8-6.8c0-1.5.4-2.8 1.2-4Z"
+        fill="currentColor"
+        fillOpacity="0.16"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinejoin="round"
+      />
+      <circle cx="9.1" cy="12.7" r="1.25" fill="currentColor" />
+      <circle cx="14.9" cy="12.7" r="1.25" fill="currentColor" />
+      <circle cx="6.8" cy="14.7" r="1.15" fill="#ff7b93" fillOpacity="0.65" />
+      <circle cx="17.2" cy="14.7" r="1.15" fill="#ff7b93" fillOpacity="0.65" />
+      <path
+        d="M10.9 14.3h2.2l-1.1 1.1-1.1-1.1Zm-1.2 2c.6.8 1.7.8 2.3 0 .6.8 1.7.8 2.3 0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function formatCreatureParam(v: number, p: CreatureDef["params"][number]): string {
+  const digits = p.digits ?? (p.max - p.min <= 2 ? 2 : v < 100 && p.log ? 1 : 0);
+  const unit = p.unit ? ` ${p.unit}` : "";
+  return `${v.toFixed(digits)}${unit}`;
+}
 
 type StudioLang = "en" | "zh" | "ja";
 
@@ -159,7 +199,10 @@ function VoiceCardButton({ preset, active, uiLang, genderLabel, onSelect, onDele
     <div className={`st-voice-card${active ? " active" : ""}${preset.custom ? " custom" : ""}`}>
       <button type="button" className="st-voice-card-btn" onClick={onSelect} aria-pressed={active}>
         <div className="st-voice-card-top">
-          <span className="st-voice-name">{meta.name}</span>
+          <span className="st-voice-name-wrap">
+            {!preset.custom && <VoiceAccessoryIcon presetId={preset.id} lang={uiLang} />}
+            <span className="st-voice-name">{meta.name}</span>
+          </span>
           <span className={`st-voice-dot${active ? " on" : ""}`} aria-hidden="true" />
         </div>
         <div className="st-voice-card-meta">
@@ -200,10 +243,24 @@ export function SpeakStudio() {
   const setSource = useStore((s) => s.setSource);
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
+  const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
+  const creature = useStore((s) => s.creature);
+  const cparams = useStore((s) => s.cparams);
+  const hold = useStore((s) => s.hold);
+  const setCreature = useStore((s) => s.setCreature);
+  const setCParam = useStore((s) => s.setCParam);
+  const playCall = useStore((s) => s.playCall);
+  const toggleBreath = useStore((s) => s.toggleBreath);
+  const isBestiary = mode === "bestiary";
+  const activeCreature = creatureById(creature);
+  const liveCreature = useLiveCreature(isBestiary ? creature : "");
+  const creatureSounding = isBestiary && Boolean(liveCreature?.call || (liveCreature && liveCreature.gate > 0.05));
   const start = useStore((s) => s.start);
   const uiLang = useUiLang();
   const t = uiText(uiLang);
+  const dl = useSyncExternalStore(subscribeAssetDownload, getAssetDownloadState, getAssetDownloadState);
+  const dlPct = dl.totalBytes > 0 ? Math.min(100, Math.round((dl.loadedBytes / dl.totalBytes) * 100)) : null;
 
   const {
     text,
@@ -213,6 +270,8 @@ export function SpeakStudio() {
     voicePresetId,
     emotion,
     emotionIntensity,
+    modelPrecision,
+    modelSwitching,
     tuning,
     accent,
     phraseTaper,
@@ -220,6 +279,7 @@ export function SpeakStudio() {
     setVoicePreset,
     setEmotion,
     setEmotionIntensity,
+    setModelPrecision,
     setTuning,
     setPlanner,
     resetTuning,
@@ -245,6 +305,15 @@ export function SpeakStudio() {
   const viewHoverRef = useRef(false);
   const viewCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
+  const stageViewportRef = useRef<HTMLDivElement>(null);
+  const recSupported = useMemo(() => canRecord(), []);
+  const [recState, setRecState] = useState<"idle" | "starting" | "recording" | "saving">("idle");
+  const [recMs, setRecMs] = useState(0);
+  const [recClip, setRecClip] = useState<{ file: File; url: string; durationMs: number; ext: "mp4" | "webm" } | null>(null);
+  const [recPreviewOpen, setRecPreviewOpen] = useState(false);
+  const [recError, setRecError] = useState<string | null>(null);
+  const recorderRef = useRef<StageRecorder | null>(null);
+  const recStartAtRef = useRef(0);
 
   const cancelViewClose = () => {
     if (viewCloseTimerRef.current !== null) {
@@ -354,6 +423,114 @@ export function SpeakStudio() {
     cancelLabClose();
     cancelViewClose();
   }, []);
+
+  const getStageCanvases = (): HTMLCanvasElement[] => {
+    const vp = stageViewportRef.current;
+    if (!vp) return [];
+    const list: HTMLCanvasElement[] = [];
+    const primary = vp.querySelector<HTMLCanvasElement>(".anatomy canvas");
+    if (primary) list.push(primary);
+    return list;
+  };
+
+  const stopRecording = async (notice?: string) => {
+    const rec = recorderRef.current;
+    if (!rec) return;
+    recorderRef.current = null;
+    setRecState("saving");
+    const durationMs = Math.max(0, performance.now() - recStartAtRef.current);
+    try {
+      const file = await rec.stop(recordingFileBase());
+      const url = URL.createObjectURL(file);
+      setRecClip({ file, url, durationMs, ext: rec.ext });
+      setRecPreviewOpen(false);
+      setRecError(notice ?? null);
+    } catch (err) {
+      setRecError(uiText().recError(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setRecState("idle");
+    }
+  };
+
+  const startRecording = async () => {
+    if (recState !== "idle") return;
+    setRecError(null);
+    setRecPreviewOpen(false);
+    setRecClip(null);
+    setRecState("starting");
+    try {
+      await start();
+      await engine.start();
+      if (!useStore.getState().started) {
+        setRecError(uiText().recNoAudio);
+        setRecState("idle");
+        return;
+      }
+      const audio = engine.recordStream();
+      if (!audio) {
+        setRecError(uiText().recNoAudio);
+        setRecState("idle");
+        return;
+      }
+      if (!getStageCanvases().length) {
+        setRecError(uiText().recNoCanvas);
+        setRecState("idle");
+        return;
+      }
+      const rec = new StageRecorder(getStageCanvases, audio, {
+        onUnexpectedStop: () => {
+          if (recorderRef.current === rec) {
+            recorderRef.current = null;
+            setRecState("idle");
+            setRecError(uiText().recError("recorder stopped"));
+          }
+        },
+      });
+      recorderRef.current = rec;
+      recStartAtRef.current = performance.now();
+      setRecMs(0);
+      setRecState("recording");
+    } catch (err) {
+      setRecError(uiText().recError(err instanceof Error ? err.message : String(err)));
+      setRecState("idle");
+    }
+  };
+
+  useEffect(() => {
+    if (recState !== "recording") return;
+    const id = setInterval(() => {
+      setRecMs(Math.max(0, performance.now() - recStartAtRef.current));
+    }, 200);
+    return () => clearInterval(id);
+  }, [recState]);
+
+  useEffect(
+    () =>
+      engine.onRebuilt(() => {
+        if (recorderRef.current) void stopRecording(uiText().recRebuiltNotice);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  useEffect(() => () => void (recClip && URL.revokeObjectURL(recClip.url)), [recClip]);
+
+  useEffect(
+    () => () => {
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!recPreviewOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setRecPreviewOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [recPreviewOpen]);
 
   const [trans, setTrans] = useState(currentPlan()?.transcription ?? "");
   const [tags, setTags] = useState<string[]>([]);
@@ -670,27 +847,13 @@ export function SpeakStudio() {
       <header className="st-bar">
         <div className="st-brand">
           <span className="st-title">
-            UNIVERSAL <span className="st-title-accent">THROAT</span>
+            <span>UNIVERSAL</span>
+            <span className="st-title-accent">THROAT</span>
           </span>
           <span className="st-brand-sub">{t.brandLead}</span>
         </div>
 
         <div className="st-right-bar">
-          <button
-            type="button"
-            className="st-ghost-btn st-bestiary-btn"
-            onClick={() => setMode("bestiary")}
-            title={t.modes.bestiary}
-          >
-            <svg className="st-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M8 2.2c-2.6 0-4.7 1.7-5.4 4.1-.5 1.8.2 3.8 1.7 4.9.5.4.8 1 .8 1.6V14h5.8v-1.2c0-.6.3-1.2.8-1.6 1.5-1.1 2.2-3.1 1.7-4.9C12.7 3.9 10.6 2.2 8 2.2zm-2 5.3a1 1 0 110-2 1 1 0 010 2zm4 0a1 1 0 110-2 1 1 0 010 2zm-3.4 2.8c.4-.4 1-.6 1.4-.6s1 .2 1.4.6l-.9.9c-.2-.2-.4-.2-.5-.2s-.3 0-.5.2l-.9-.9z"
-              />
-            </svg>
-            <span>{t.modes.bestiary}</span>
-          </button>
-
           <label className="st-vol" title={t.volumeFull}>
             <svg className="st-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <path
@@ -749,26 +912,56 @@ export function SpeakStudio() {
       <main className="st-main">
         {/* Left: Full-bleed Clean 3D Vocal Anatomy Hero */}
         <section className="st-stage" aria-label="Live 3D vocal anatomy">
-          <div className="st-stage-viewport">
+          <div className="st-stage-viewport" ref={stageViewportRef}>
             <Suspense fallback={null}>
-              <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
+              {isBestiary ? (
+                view.threeD ? <CreatureView3D /> : <CreatureView />
+              ) : (
+                <Face slots={speechSlots} info={speechInfo} overlay={speechWords} />
+              )}
             </Suspense>
 
-            {/* Minimal live indicator — only visible while speaking */}
-            {isSpeaking && (
+            {/* Minimal live indicator — only visible while speaking / calling */}
+            {(isBestiary ? creatureSounding : isSpeaking) && (
               <div className="st-stage-live" aria-live="polite">
                 <span className="st-live-dot" />
                 <span>{t.live}</span>
               </div>
             )}
 
-            {/* Floating corner View Settings popover (hover to open, click to pin) */}
-            <div
-              className="st-view-corner"
-              ref={viewMenuRef}
-              onPointerEnter={openViewHover}
-              onPointerLeave={scheduleViewClose}
-            >
+            {/* Floating corner Record + View Settings controls */}
+            <div className="st-stage-tools" data-layout="overlay">
+              {recSupported && (
+                <button
+                  type="button"
+                  className={`st-rec-btn${recState === "recording" ? " recording" : ""}`}
+                  onClick={() => (recState === "recording" ? void stopRecording() : void startRecording())}
+                  disabled={recState === "starting" || recState === "saving"}
+                  title={recState === "recording" ? t.recStopTitle : t.recStartTitle}
+                  aria-pressed={recState === "recording"}
+                >
+                  <span className="st-rec-dot" aria-hidden="true" />
+                  {recState === "starting" ? (
+                    <span>{t.recStarting}</span>
+                  ) : recState === "saving" ? (
+                    <span>{t.recSaving}</span>
+                  ) : recState === "recording" ? (
+                    <>
+                      <span className="st-rec-timer">{formatRecordDuration(recMs)}</span>
+                      <span>{t.recStop}</span>
+                    </>
+                  ) : (
+                    <span>{t.recStart}</span>
+                  )}
+                </button>
+              )}
+
+              <div
+                className="st-view-corner"
+                ref={viewMenuRef}
+                onPointerEnter={openViewHover}
+                onPointerLeave={scheduleViewClose}
+              >
               <button
                 type="button"
                 className={`st-view-trigger${viewMenuOpen ? " on" : ""}${viewPinned ? " pinned" : ""}`}
@@ -879,32 +1072,232 @@ export function SpeakStudio() {
                   </div>
                 </div>
               )}
+              </div>
             </div>
 
+            {/* Recorded clip tray (preview, save, share) */}
+            {recClip && (
+              <div className="st-rec-tray" data-layout="overlay" aria-live="polite">
+                {recPreviewOpen && (
+                  <div className="st-rec-preview-box">
+                    <video className="st-rec-video" src={recClip.url} controls playsInline autoPlay />
+                  </div>
+                )}
+                <div className="st-rec-bar">
+                  <span className="st-rec-meta">
+                    {recClip.ext.toUpperCase()} · {formatRecordDuration(recClip.durationMs)} · {formatFileSize(recClip.file.size)}
+                  </span>
+                  <div className="st-rec-actions">
+                    <button
+                      type="button"
+                      className={`st-chip${recPreviewOpen ? " on" : ""}`}
+                      onClick={() => setRecPreviewOpen((v) => !v)}
+                    >
+                      {recPreviewOpen ? t.recHidePreview : t.recPreview}
+                    </button>
+                    <a className="st-rec-save" href={recClip.url} download={recClip.file.name}>
+                      {t.recSave}
+                    </a>
+                    {typeof navigator.canShare === "function" && navigator.canShare({ files: [recClip.file] }) && (
+                      <button
+                        type="button"
+                        className="st-chip"
+                        onClick={() => void navigator.share({ files: [recClip.file] }).catch(() => {})}
+                      >
+                        {t.recShare}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="st-icon-close"
+                      onClick={() => {
+                        setRecPreviewOpen(false);
+                        setRecClip(null);
+                      }}
+                      aria-label={t.recDismiss}
+                      title={t.recDismiss}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {recError && !recClip && (
+              <div className="st-rec-error" data-layout="overlay" role="alert">
+                <span>{recError}</span>
+                <button
+                  type="button"
+                  className="st-icon-close"
+                  onClick={() => setRecError(null)}
+                  aria-label={t.recDismiss}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {/* Subtle interaction hint when overlays are clean */}
-            {realistic && view.threeD && !view.partsMap && !view.calipers && (
+            {realistic && view.threeD && !view.partsMap && !view.calipers && !recClip && !recError && (
               <span className="st-stage-hint">{t.stageHint}</span>
             )}
           </div>
         </section>
 
-        {/* Right: Focused Consumer-Grade Speech Studio */}
+        {/* Right: Focused Consumer-Grade Speech Studio / In-Place Creature Controls */}
         <aside className="st-workspace">
+          {isBestiary && activeCreature ? (
+            <>
+              <section className="st-card st-composer st-creature-composer" aria-label={activeCreature.name}>
+                <div className="st-creature-head">
+                  <div className="st-creature-title-group">
+                    <h2 className="st-creature-name">{activeCreature.name}</h2>
+                    <span className="st-creature-latin">{activeCreature.latin}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="st-creature-fab st-creature-fab-inline on"
+                    onClick={() => setMode("speak")}
+                    title={t.backToHuman}
+                    aria-label={t.backToHuman}
+                    aria-pressed={true}
+                  >
+                    <CreatureSwitchIcon />
+                  </button>
+                </div>
+                {activeCreature.blurb && <p className="st-creature-blurb">{activeCreature.blurb}</p>}
+                <div className="st-creature-calls">
+                  {activeCreature.calls.map((c) => {
+                    const playing = liveCreature?.call === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`st-call-btn${playing ? " playing" : ""}`}
+                        title={c.hint}
+                        onClick={() => {
+                          if (playing) engine.stopCall();
+                          else playCall(c.id);
+                        }}
+                      >
+                        {playing ? t.stop : c.name}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`st-chip${hold ? " on" : ""}`}
+                    onClick={() => void toggleBreath()}
+                    title={t.creatureBreatheTitle}
+                    aria-pressed={hold}
+                  >
+                    {t.creatureBreathe}
+                  </button>
+                </div>
+              </section>
+
+              <section className="st-card st-voices" aria-label={t.creatureSpeciesTitle}>
+                <div className="st-section-head">
+                  <div className="st-section-title-group">
+                    <h2 className="st-section-title">{t.creatureSpeciesTitle}</h2>
+                  </div>
+                </div>
+                <div className="st-creature-grid">
+                  {orderedCreatures(CREATURES).map((c) => {
+                    const active = c.id === creature;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`st-creature-card${active ? " active" : ""}`}
+                        onClick={() => setCreature(c.id)}
+                        aria-pressed={active}
+                        title={c.blurb}
+                      >
+                        <span className="st-creature-emoji" aria-hidden="true">{c.visual.emoji}</span>
+                        <span className="st-creature-card-name">{c.name}</span>
+                        <span className="st-creature-card-latin">{c.latin}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="st-card st-creature-params-card" aria-label={t.creatureControlsTitle}>
+                <div className="st-section-head">
+                  <div className="st-section-title-group">
+                    <h2 className="st-section-title">{t.creatureControlsTitle}</h2>
+                  </div>
+                </div>
+                {activeCreature.role && <p className="st-creature-role">{activeCreature.role}</p>}
+                <div className="st-creature-param-list">
+                  {activeCreature.params.map((p) => {
+                    const calling = Boolean(liveCreature?.call);
+                    const mine = cparams[activeCreature.id]?.[p.key] ?? p.default;
+                    const cur = calling ? (liveCreature?.params[p.key] ?? mine) : mine;
+                    const useLog = Boolean(p.log && p.min > 0 && p.max > p.min);
+                    const norm = useLog
+                      ? (Math.log(Math.max(p.min, cur)) - Math.log(p.min)) / (Math.log(p.max) - Math.log(p.min))
+                      : (cur - p.min) / Math.max(1e-9, p.max - p.min);
+                    const pct = Math.max(0, Math.min(100, norm * 100));
+                    return (
+                      <label key={p.key} className="st-creature-param-row">
+                        <div className="st-creature-param-head">
+                          <span>{p.label}</span>
+                          <span className="st-rate-val">{formatCreatureParam(cur, p)}</span>
+                        </div>
+                        <input
+                          className="st-slider"
+                          type="range"
+                          min={0}
+                          max={1000}
+                          step={1}
+                          value={Math.round(Math.max(0, Math.min(1, norm)) * 1000)}
+                          style={{ "--pct": `${pct}%` } as React.CSSProperties}
+                          onChange={(e) => {
+                            const tNorm = Number(e.target.value) / 1000;
+                            const nextVal = useLog
+                              ? p.min * Math.pow(p.max / p.min, tNorm)
+                              : p.min + (p.max - p.min) * tNorm;
+                            setCParam(p.key, nextVal);
+                          }}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          ) : (
+            <>
           {/* 1. Core Speech Composer */}
           <section className="st-card st-composer" aria-label={t.synthTitle}>
-            <textarea
-              className="st-textarea"
-              value={text}
-              onChange={(e) => edit({ text: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void speak();
-                e.stopPropagation();
-              }}
-              rows={3}
-              spellCheck={!ipa}
-              lang={ipa ? undefined : studioLang === "zh" ? "zh-CN" : studioLang === "ja" ? "ja" : studioLang}
-              placeholder={ipa ? t.placeholderIpa : t.placeholderText}
-            />
+            <div className="st-input-wrap">
+              <textarea
+                className="st-textarea"
+                value={text}
+                onChange={(e) => edit({ text: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void speak();
+                  e.stopPropagation();
+                }}
+                rows={3}
+                spellCheck={!ipa}
+                lang={ipa ? undefined : studioLang === "zh" ? "zh-CN" : studioLang === "ja" ? "ja" : studioLang}
+                placeholder={ipa ? t.placeholderIpa : t.placeholderText}
+              />
+              <button
+                type="button"
+                className="st-creature-fab"
+                onClick={() => setMode("bestiary")}
+                title={t.modes.bestiary}
+                aria-label={t.modes.bestiary}
+                data-layout="overlay"
+              >
+                <CreatureSwitchIcon />
+              </button>
+            </div>
 
             {/* Quick clickable example prompts */}
             <div className="st-examples" role="group" aria-label={t.examplesPlaceholder}>
@@ -927,7 +1320,13 @@ export function SpeakStudio() {
                 className={`st-speak-btn${isSpeaking ? " playing" : ""}`}
                 onClick={toggleSpeak}
               >
-                {busy ? t.preparing : isSpeaking ? t.stop : t.speak}
+                {busy && dl.active && dl.phase === "downloading"
+                  ? `${t.downloadingShort}${dlPct !== null ? ` ${dlPct}%` : "…"}`
+                  : busy
+                    ? t.preparing
+                    : isSpeaking
+                      ? t.stop
+                      : t.speak}
               </button>
 
               <div className="st-action-right">
@@ -952,6 +1351,58 @@ export function SpeakStudio() {
                   title={t.placeholderIpa}
                 >
                   {t.ipaInputToggle}
+                </button>
+              </div>
+            </div>
+
+            {dl.active && (
+              <div className="st-dl-notice" role="status" aria-live="polite">
+                <div className="st-dl-head">
+                  <span className="st-dl-title">
+                    <span className="st-dl-dot" aria-hidden="true" />
+                    {dl.phase === "initializing" ? t.firstDownloadInit : t.firstDownloadTitle}
+                  </span>
+                  {dl.phase === "downloading" && dl.loadedBytes > 0 && (
+                    <span className="st-dl-stat">
+                      {dl.totalBytes > 0
+                        ? `${(dl.loadedBytes / 1048576).toFixed(1)} / ${(dl.totalBytes / 1048576).toFixed(1)} MB · ${dlPct}%`
+                        : `${(dl.loadedBytes / 1048576).toFixed(1)} MB`}
+                    </span>
+                  )}
+                </div>
+                <div className="st-dl-track" aria-hidden="true">
+                  <div
+                    className={`st-dl-fill${dl.phase === "initializing" || dlPct === null ? " indeterminate" : ""}`}
+                    style={dl.phase === "downloading" && dlPct !== null ? { width: `${dlPct}%` } : undefined}
+                  />
+                </div>
+                <div className="st-dl-hint">{t.firstDownloadHint}</div>
+              </div>
+            )}
+
+            {/* Offline acoustic cavity model precision toggle (INT8 default vs Full FP16) */}
+            <div className="st-model-row">
+              <span className="st-model-label">{t.modelQualityLabel}</span>
+              <div className="st-model-seg" role="group" aria-label={t.modelQualityLabel}>
+                <button
+                  type="button"
+                  className={`st-model-opt${modelPrecision === "q8" ? " on" : ""}`}
+                  aria-pressed={modelPrecision === "q8"}
+                  disabled={modelSwitching && modelPrecision !== "q8"}
+                  title={t.modelQ8Title}
+                  onClick={() => void setModelPrecision("q8")}
+                >
+                  {t.modelQ8Label}
+                </button>
+                <button
+                  type="button"
+                  className={`st-model-opt${modelPrecision === "f16" ? " on" : ""}`}
+                  aria-pressed={modelPrecision === "f16"}
+                  disabled={modelSwitching && modelPrecision !== "f16"}
+                  title={t.modelF16Title}
+                  onClick={() => void setModelPrecision("f16")}
+                >
+                  {t.modelF16Label}
                 </button>
               </div>
             </div>
@@ -1215,6 +1666,8 @@ export function SpeakStudio() {
               )}
             </div>
           </section>
+            </>
+          )}
         </aside>
       </main>
 

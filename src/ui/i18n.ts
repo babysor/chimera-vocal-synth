@@ -246,6 +246,35 @@ export interface StudioStrings {
   transcriptionLabel: string;
   voiceGender: Record<"male" | "female" | "child", string>;
   emotionShort: Record<"neutral" | "happy" | "angry" | "sad" | "surprise", string>;
+  firstDownloadTitle: string;
+  firstDownloadHint: string;
+  firstDownloadInit: string;
+  downloadingShort: string;
+  modelQualityLabel: string;
+  modelQ8Label: string;
+  modelQ8Title: string;
+  modelF16Label: string;
+  modelF16Title: string;
+  backToHuman: string;
+  creatureBreathe: string;
+  creatureBreatheTitle: string;
+  creatureSpeciesTitle: string;
+  creatureControlsTitle: string;
+  recStart: string;
+  recStop: string;
+  recStarting: string;
+  recSaving: string;
+  recStartTitle: string;
+  recStopTitle: string;
+  recPreview: string;
+  recHidePreview: string;
+  recSave: string;
+  recShare: string;
+  recDismiss: string;
+  recError: (msg: string) => string;
+  recNoAudio: string;
+  recNoCanvas: string;
+  recRebuiltNotice: string;
 }
 
 const STRINGS: Record<UiLang, StudioStrings> = {
@@ -399,6 +428,35 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       sad: "悲伤",
       surprise: "惊讶",
     },
+    firstDownloadTitle: "首次加载离线韵律模型",
+    firstDownloadHint: "用于控制物理声道的韵律模型，仅首次下载，完成后本地缓存下次秒开",
+    firstDownloadInit: "正在解压并初始化韵律控制模型…",
+    downloadingShort: "加载韵律中",
+    modelQualityLabel: "韵律模型",
+    modelQ8Label: "INT8 轻量 (44MB)",
+    modelQ8Title: "默认 INT8 量化韵律控制模型（44.5 MB）：驱动物理声道，下载更快、近乎无损",
+    modelF16Label: "FP16 满血 (80MB)",
+    modelF16Title: "满血 FP16 韵律控制模型（80 MB）：最高精度驱动物理声道，首次需额外下载",
+    backToHuman: "返回人声声道",
+    creatureBreathe: "持续发声",
+    creatureBreatheTitle: "保持气流持续发声，拖动下方物理参数实时塑形",
+    creatureSpeciesTitle: "生物声道 (8 物种)",
+    creatureControlsTitle: "物理参数",
+    recStart: "录制",
+    recStop: "停止",
+    recStarting: "启动中…",
+    recSaving: "生成中…",
+    recStartTitle: "录制左侧声道画面与合成语音（MP4/WebM）",
+    recStopTitle: "停止录制并保存视频",
+    recPreview: "预览",
+    recHidePreview: "收起",
+    recSave: "保存视频",
+    recShare: "分享",
+    recDismiss: "关闭录制结果",
+    recError: (msg) => `录制失败：${msg}`,
+    recNoAudio: "音频引擎未就绪，无法采集声音",
+    recNoCanvas: "未找到可录制的舞台画布",
+    recRebuiltNotice: "音频采样率已自动调整，当前录制已保存。",
   },
   en: {
     brandLead: "VOCAL PHYSICS ENGINE",
@@ -550,6 +608,35 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       sad: "Sad",
       surprise: "Surprise",
     },
+    firstDownloadTitle: "First-time offline prosody model download",
+    firstDownloadHint: "Prosody control model that drives the physical vocal tract · cached locally after first download",
+    firstDownloadInit: "Unpacking & initializing prosody control model…",
+    downloadingShort: "Loading prosody",
+    modelQualityLabel: "Prosody Model",
+    modelQ8Label: "INT8 Lite (44MB)",
+    modelQ8Title: "Default INT8 prosody control model (44.5 MB): drives the physical tract, faster download",
+    modelF16Label: "FP16 Full (80MB)",
+    modelF16Title: "Full-precision FP16 prosody control model (80 MB): maximum fidelity (extra one-time download)",
+    backToHuman: "Back to human voice",
+    creatureBreathe: "Breathe",
+    creatureBreatheTitle: "Keep breath on and shape the sound live with sliders",
+    creatureSpeciesTitle: "Species (8 Physical Models)",
+    creatureControlsTitle: "Physical Controls",
+    recStart: "Record",
+    recStop: "Stop",
+    recStarting: "Starting…",
+    recSaving: "Saving…",
+    recStartTitle: "Record stage video & synthesized audio (MP4/WebM)",
+    recStopTitle: "Stop recording and save video",
+    recPreview: "Preview",
+    recHidePreview: "Hide",
+    recSave: "Save",
+    recShare: "Share",
+    recDismiss: "Dismiss recording",
+    recError: (msg) => `Recording failed: ${msg}`,
+    recNoAudio: "Audio engine is not ready for capture",
+    recNoCanvas: "Stage canvas not found",
+    recRebuiltNotice: "Audio rate changed; recording saved.",
   },
   ja: {
     brandLead: "声道物理エンジン",
@@ -701,6 +788,35 @@ const STRINGS: Record<UiLang, StudioStrings> = {
       sad: "悲しみ",
       surprise: "驚き",
     },
+    firstDownloadTitle: "初回オフライン韻律モデルをダウンロード中",
+    firstDownloadHint: "物理声道を制御する韻律モデル（初回のみ・完了後はローカルキャッシュで即起動）",
+    firstDownloadInit: "韻律制御モデルを展開・初期化中…",
+    downloadingShort: "韻律読込中",
+    modelQualityLabel: "韻律モデル",
+    modelQ8Label: "INT8 軽量 (44MB)",
+    modelQ8Title: "デフォルト INT8 韻律制御モデル（44.5 MB）：物理声道を駆動・高速ダウンロード",
+    modelF16Label: "FP16 フル (80MB)",
+    modelF16Title: "フル精度 FP16 韻律制御モデル（80 MB）：最高精度（初回のみ追加ダウンロード）",
+    backToHuman: "人声声道に戻る",
+    creatureBreathe: "持続発声",
+    creatureBreatheTitle: "気流を保ったまま下の物理パラメータでリアルタイム調整",
+    creatureSpeciesTitle: "生物声道 (8種)",
+    creatureControlsTitle: "物理パラメータ",
+    recStart: "録画",
+    recStop: "停止",
+    recStarting: "開始中…",
+    recSaving: "保存中…",
+    recStartTitle: "声道映像と合成音声を録画（MP4/WebM）",
+    recStopTitle: "録画を停止して動画を生成",
+    recPreview: "プレビュー",
+    recHidePreview: "閉じる",
+    recSave: "保存",
+    recShare: "共有",
+    recDismiss: "録画結果を閉じる",
+    recError: (msg) => `録画に失敗しました：${msg}`,
+    recNoAudio: "音声エンジンの準備ができていません",
+    recNoCanvas: "録画対象のステージが見つかりません",
+    recRebuiltNotice: "サンプルレート変更のため録画を保存しました。",
   },
 };
 

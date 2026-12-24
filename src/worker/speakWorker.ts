@@ -147,12 +147,84 @@ let singGpuEngine: Chcv8WebGpuEngine | null = null;
 let singGpuInitSeq = 0;
 let singGpuInitPromise: Promise<void> | null = null;
 
-// Lazy-loaded 100% browser-side `CHVC0001` Voice Clone engine (shares WebGPU device when available,
+// Lazy-loaded 100% browser-side `CHVC0002` Voice Clone engine (shares WebGPU device when available,
 // transparent pure-TS CPU fallback otherwise). Never loaded unless user enrolls or speaks a clone.
 let vcGpuEngine: VoiceCloneWebGpuEngine | null = null;
 let vcCpuEngine: VoiceCloneCpuEngine | null = null;
 let vcModelUrlLoaded = "";
 let vcInitPromise: Promise<{ gpu: VoiceCloneWebGpuEngine | null; cpu: VoiceCloneCpuEngine | null }> | null = null;
+
+const VC_CACHE_NAME = "ut-data-v1";
+const _vcEnv = (import.meta as { env?: { BASE_URL?: string } }).env;
+const VC_LOCAL_DATA_BASE = `${_vcEnv?.BASE_URL ?? "/"}data/`;
+const VC_DATA_VERSIONS: Readonly<Record<string, string>> =
+  typeof __UT_DATA_VERSIONS__ !== "undefined" && __UT_DATA_VERSIONS__ ? __UT_DATA_VERSIONS__ : {};
+
+function versionedVoiceCloneUrl(url: string): string {
+  if (/[?&]v=/.test(url)) return url;
+  const ver = VC_DATA_VERSIONS["voice-clone.chvc.gz"];
+  if (!ver) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${ver}`;
+}
+
+async function fetchVoiceCloneBundle(modelUrl: string): Promise<Uint8Array> {
+  const targetUrl = versionedVoiceCloneUrl(modelUrl);
+  const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+  const localFallback = versionedVoiceCloneUrl(
+    origin
+      ? new URL(`${VC_LOCAL_DATA_BASE}voice-clone.chvc.gz`, origin).href
+      : `${VC_LOCAL_DATA_BASE}voice-clone.chvc.gz`,
+  );
+
+  const tryFetchCached = async (url: string): Promise<ArrayBuffer> => {
+    if (typeof caches !== "undefined") {
+      try {
+        const cache = await caches.open(VC_CACHE_NAME);
+        const cached = await cache.match(url);
+        if (cached && cached.ok) return await cached.arrayBuffer();
+      } catch {
+        // Cache API unavailable; fall through to network fetch.
+      }
+    }
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Voice clone model not found at ${url} (HTTP ${resp.status})`);
+    }
+    const buf = await resp.arrayBuffer();
+    if (typeof caches !== "undefined") {
+      try {
+        const cache = await caches.open(VC_CACHE_NAME);
+        await cache.put(
+          url,
+          new Response(buf.slice(0), { status: 200, headers: { "Content-Type": "application/octet-stream" } }),
+        );
+        const keys = await cache.keys();
+        for (const req of keys) {
+          if (req.url === url || req.url.endsWith(url)) continue;
+          const clean = req.url.split(/[?#]/, 1)[0] ?? "";
+          if (clean.endsWith("/voice-clone.chvc.gz") || clean === "voice-clone.chvc.gz") {
+            await cache.delete(req);
+          }
+        }
+      } catch {
+        // Ignore cache write/evict errors.
+      }
+    }
+    return buf;
+  };
+
+  let buf: ArrayBuffer;
+  try {
+    buf = await tryFetchCached(targetUrl);
+  } catch (err) {
+    if (localFallback !== targetUrl) {
+      buf = await tryFetchCached(localFallback);
+    } else {
+      throw err;
+    }
+  }
+  return maybeGunzip(new Uint8Array(buf));
+}
 
 async function ensureVoiceCloneEngine(
   modelUrl = "/data/voice-clone.chvc.gz",
@@ -163,11 +235,7 @@ async function ensureVoiceCloneEngine(
   if (vcInitPromise && vcModelUrlLoaded === modelUrl) return vcInitPromise;
   vcModelUrlLoaded = modelUrl;
   vcInitPromise = (async () => {
-    const resp = await fetch(modelUrl);
-    if (!resp.ok) {
-      throw new Error(`Voice clone model not found at ${modelUrl} (HTTP ${resp.status})`);
-    }
-    const raw = await maybeGunzip(new Uint8Array(await resp.arrayBuffer()));
+    const raw = await fetchVoiceCloneBundle(modelUrl);
     // Wait briefly if primary Chcv8WebGpuEngine is initializing so we can share its GPUDevice
     if (gpuInitPromise) {
       try {

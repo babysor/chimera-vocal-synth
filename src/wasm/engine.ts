@@ -73,6 +73,125 @@ export function skippedIpa(text: string): SkippedIpa {
  * English text → phonemes: CMUdict once loaded (fetched and gunzipped here, parsed by the
  * engine), letter-to-sound rules until then. One dictionary per page (the engine keeps it).
  */
+const _env = (import.meta as { env?: { BASE_URL?: string; VITE_DATA_BASE?: string } }).env;
+const LOCAL_DATA_BASE = `${_env?.BASE_URL ?? "/"}data/`;
+const _cdnBase = (_env?.VITE_DATA_BASE ?? "").trim();
+const DATA_BASE = _cdnBase ? (_cdnBase.endsWith("/") ? _cdnBase : `${_cdnBase}/`) : LOCAL_DATA_BASE;
+const DATA_CACHE_NAME = "ut-data-v1";
+const FULL_PROSODY_CDN_URL = "https://noiz.ai/public/universal-throat/v2/prosody-en-f16.chcf.gz";
+const DATA_VERSIONS: Readonly<Record<string, string>> =
+  typeof __UT_DATA_VERSIONS__ !== "undefined" && __UT_DATA_VERSIONS__ ? __UT_DATA_VERSIONS__ : {};
+
+/** Extract the bare filename from a relative or absolute data URL (ignoring query/hash). */
+function dataFilenameFromUrl(url: string): string {
+  const clean = url.split(/[?#]/, 1)[0] ?? "";
+  const slash = clean.lastIndexOf("/");
+  return slash >= 0 ? clean.slice(slash + 1) : clean;
+}
+
+/** Append a content-hash `?v=<hash>` query param for known `public/data/*` files so updates bust Cache Storage & CDN. */
+export function versionedDataUrl(url: string, versions: Readonly<Record<string, string>> = DATA_VERSIONS): string {
+  if (/[?&]v=/.test(url)) return url;
+  const name = dataFilenameFromUrl(url);
+  const ver = name ? versions[name] : undefined;
+  if (!ver) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}v=${ver}`;
+}
+
+/** Remove older cached versions of the same data file so browser Cache Storage doesn't accumulate stale models. */
+async function evictStaleCachedVersions(cache: Cache, currentUrl: string): Promise<void> {
+  const currentBase = currentUrl.split(/[?#]/, 1)[0];
+  const currentFile = dataFilenameFromUrl(currentUrl);
+  if (!currentFile) return;
+  try {
+    const keys = await cache.keys();
+    for (const req of keys) {
+      const reqUrl = req.url;
+      if (reqUrl === currentUrl || reqUrl.endsWith(currentUrl)) continue;
+      const reqBase = reqUrl.split(/[?#]/, 1)[0];
+      if (reqBase === currentBase || dataFilenameFromUrl(reqUrl) === currentFile) {
+        await cache.delete(req);
+      }
+    }
+  } catch {
+    // Ignore cache enumeration errors.
+  }
+}
+
+/** Spoken acoustic-cavity weight precision: `"q8"` (default 44.5 MB INT8) or `"f16"` (80 MB Full FP16). */
+export type ModelPrecision = "q8" | "f16";
+
+export function prosodyUrlForPrecision(precision: ModelPrecision): string {
+  return precision === "f16" ? `${DATA_BASE}prosody-en-f16.chcf.gz` : `${DATA_BASE}prosody-en.chcf.gz`;
+}
+
+/** Resolved URL for the browser-side WebGPU voice-clone bundle (`voice-clone.chvc.gz`), honoring CDN `VITE_DATA_BASE`, `BASE_URL`, and content hash. */
+export function voiceCloneModelUrl(): string {
+  const versioned = versionedDataUrl(`${DATA_BASE}voice-clone.chvc.gz`);
+  if (/^https?:\/\//i.test(versioned)) return versioned;
+  return typeof window !== "undefined" ? new URL(versioned, window.location.origin).href : versioned;
+}
+
+export interface AssetDownloadState {
+  active: boolean;
+  phase: "idle" | "downloading" | "initializing";
+  loadedBytes: number;
+  totalBytes: number;
+}
+
+type ActiveDownloadEntry = {
+  loaded: number;
+  total: number;
+  phase: "downloading" | "initializing";
+};
+
+const activeDownloads = new Map<string, ActiveDownloadEntry>();
+const downloadListeners = new Set<() => void>();
+let downloadSnapshot: AssetDownloadState = {
+  active: false,
+  phase: "idle",
+  loadedBytes: 0,
+  totalBytes: 0,
+};
+let lastDownloadEmitMs = 0;
+
+function emitAssetDownload(force = false): void {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  if (!force && activeDownloads.size > 0 && now - lastDownloadEmitMs < 80) return;
+  lastDownloadEmitMs = now;
+  if (activeDownloads.size === 0) {
+    if (!downloadSnapshot.active) return;
+    downloadSnapshot = { active: false, phase: "idle", loadedBytes: 0, totalBytes: 0 };
+  } else {
+    let loadedBytes = 0;
+    let totalBytes = 0;
+    let hasDownloading = false;
+    for (const entry of activeDownloads.values()) {
+      loadedBytes += entry.loaded;
+      totalBytes += entry.total;
+      if (entry.phase === "downloading") hasDownloading = true;
+    }
+    downloadSnapshot = {
+      active: true,
+      phase: hasDownloading ? "downloading" : "initializing",
+      loadedBytes,
+      totalBytes,
+    };
+  }
+  for (const fn of downloadListeners) fn();
+}
+
+export function getAssetDownloadState(): AssetDownloadState {
+  return downloadSnapshot;
+}
+
+export function subscribeAssetDownload(fn: () => void): () => void {
+  downloadListeners.add(fn);
+  return () => {
+    downloadListeners.delete(fn);
+  };
+}
+
 export class EnglishG2P {
   private loading: Promise<void> | null = null;
   private isLoaded = false;
@@ -82,6 +201,9 @@ export class EnglishG2P {
   private isProsodyLoaded = false;
   private semanticLoading: Promise<void> | null = null;
   private isSemanticLoaded = false;
+  private _prosodyPrecision: ModelPrecision | null = null;
+  private _loadingPrecision: ModelPrecision | null = null;
+  private _prosodyLoadSeq = 0;
   private _cavityBytes: Uint8Array | null = null;
 
   get loaded(): boolean {
@@ -96,6 +218,10 @@ export class EnglishG2P {
     return this.isSemanticLoaded;
   }
 
+  get prosodyPrecision(): ModelPrecision | null {
+    return this._prosodyPrecision;
+  }
+
   get cavityBytes(): Uint8Array | null {
     return this._cavityBytes;
   }
@@ -105,10 +231,10 @@ export class EnglishG2P {
    *  neural semantic encoder (`sem-en.chsm.gz`).
    *  Missing neural weights fall back quietly to rule-based LTS / planning. */
   load(
-    url = "/data/cmudict.txt.gz",
-    prosodyUrl = "/data/prosody-en.chcf.gz",
-    neuralG2pUrl = "/data/g2p-en.chgp.gz",
-    semanticUrl = "/data/sem-en.chsm.gz",
+    url = `${DATA_BASE}cmudict.txt.gz`,
+    prosodyUrl = `${DATA_BASE}prosody-en.chcf.gz`,
+    neuralG2pUrl = `${DATA_BASE}g2p-en.chgp.gz`,
+    semanticUrl = `${DATA_BASE}sem-en.chsm.gz`,
   ): Promise<void> {
     const dictDone = this.isLoaded
       ? Promise.resolve()
@@ -126,7 +252,7 @@ export class EnglishG2P {
   }
 
   /** Load the gzipped pure-Rust CHGP0001 neural OOV G2P weights into WASM. */
-  loadNeuralG2p(url = "/data/g2p-en.chgp.gz"): Promise<void> {
+  loadNeuralG2p(url = `${DATA_BASE}g2p-en.chgp.gz`): Promise<void> {
     if (this.isNeuralG2pLoaded) return Promise.resolve();
     if (this.neuralG2pLoading) return this.neuralG2pLoading;
     this.neuralG2pLoading = fetchGzBytes(url).then(
@@ -145,22 +271,46 @@ export class EnglishG2P {
   }
 
   /** Load the gzipped pure-Rust CHCF0001 English prosody & coarticulation weights into WASM. */
-  loadProsody(url = "/data/prosody-en.chcf.gz"): Promise<void> {
-    if (this.isProsodyLoaded) return Promise.resolve();
-    if (this.prosodyLoading) return this.prosodyLoading;
-    this.prosodyLoading = fetchGzBytes(url).then(
-      (bytes) => this.setProsodyBytes(bytes),
-      (e) => {
-        this.prosodyLoading = null;
-        throw e;
-      },
-    );
+  loadProsody(url = `${DATA_BASE}prosody-en.chcf.gz`): Promise<void> {
+    const precision: ModelPrecision = url.includes("-f16") ? "f16" : "q8";
+    if (this.isProsodyLoaded && this._prosodyPrecision === precision) return Promise.resolve();
+    if (this.prosodyLoading && this._loadingPrecision === precision) return this.prosodyLoading;
+    const seq = ++this._prosodyLoadSeq;
+    this._loadingPrecision = precision;
+    this.prosodyLoading = fetchGzBytes(url, true)
+      .catch((err) => {
+        if (precision === "f16" && DATA_BASE === LOCAL_DATA_BASE && url.startsWith(LOCAL_DATA_BASE)) {
+          return fetchGzBytes(FULL_PROSODY_CDN_URL, true);
+        }
+        throw err;
+      })
+      .then(
+        (bytes) => {
+          if (seq === this._prosodyLoadSeq) {
+            this.setProsodyBytes(bytes, precision);
+            this._loadingPrecision = null;
+          }
+        },
+        (e) => {
+          if (seq === this._prosodyLoadSeq) {
+            this.prosodyLoading = null;
+            this._loadingPrecision = null;
+          }
+          throw e;
+        },
+      );
     return this.prosodyLoading;
   }
 
-  setProsodyBytes(bytes: Uint8Array): void {
+  /** Load prosody & cavity weights for the requested precision (`"q8"` default or `"f16"` full). */
+  loadProsodyFor(precision: ModelPrecision = "q8"): Promise<void> {
+    return this.loadProsody(prosodyUrlForPrecision(precision));
+  }
+
+  setProsodyBytes(bytes: Uint8Array, precision: ModelPrecision = "q8"): void {
     const { cavityOffset: cavOff, cavityLen: cavLen } = loadEnProsodyBytes(bytes);
     this.isProsodyLoaded = true;
+    this._prosodyPrecision = precision;
     this._cavityBytes =
       cavLen > 0 && cavOff >= 0 && cavOff + cavLen <= bytes.length
         ? bytes.slice(cavOff, cavOff + cavLen)
@@ -170,12 +320,15 @@ export class EnglishG2P {
   clearProsody(): void {
     call("enProsodyClear");
     this.isProsodyLoaded = false;
+    this._prosodyPrecision = null;
+    this._loadingPrecision = null;
+    this._prosodyLoadSeq++;
     this._cavityBytes = null;
     this.prosodyLoading = null;
   }
 
   /** Load the gzipped pure-Rust CHSM0001 neural semantic encoder weights into WASM. */
-  loadSemantic(url = "/data/sem-en.chsm.gz"): Promise<void> {
+  loadSemantic(url = `${DATA_BASE}sem-en.chsm.gz`): Promise<void> {
     if (this.isSemanticLoaded) return Promise.resolve();
     if (this.semanticLoading) return this.semanticLoading;
     this.semanticLoading = fetchGzBytes(url).then(
@@ -225,10 +378,10 @@ export class EnglishG2P {
   }
 
   /** Lazy-load optional `CHCL0003` CJK LoRA acoustic cavity adapter (`cavity-cjk-lora.chcl.gz`). */
-  loadCjkCavityLora(url = "/data/cavity-cjk-lora.chcl.gz"): Promise<Uint8Array | null> {
+  loadCjkCavityLora(url = `${DATA_BASE}cavity-cjk-lora.chcl.gz`): Promise<Uint8Array | null> {
     if (this._cjkLoraBytes) return Promise.resolve(this._cjkLoraBytes);
     if (this.cjkLoraLoading) return this.cjkLoraLoading;
-    this.cjkLoraLoading = fetchGzBytes(url).then(
+    this.cjkLoraLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         this._cjkLoraBytes = bytes;
         return bytes;
@@ -242,10 +395,10 @@ export class EnglishG2P {
   }
 
   /** Lazy-load optional dedicated native Mandarin `CHCV0008` cavity (`cavity-zh.chcv.gz`). */
-  loadZhCavity(url = "/data/cavity-zh.chcv.gz"): Promise<Uint8Array | null> {
+  loadZhCavity(url = `${DATA_BASE}cavity-zh.chcv.gz`): Promise<Uint8Array | null> {
     if (this._zhCavityBytes) return Promise.resolve(this._zhCavityBytes);
     if (this.zhCavityLoading) return this.zhCavityLoading;
-    this.zhCavityLoading = fetchGzBytes(url).then(
+    this.zhCavityLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         this._zhCavityBytes = bytes;
         return bytes;
@@ -259,10 +412,10 @@ export class EnglishG2P {
   }
 
   /** Lazy-load optional dedicated native Japanese `CHCV0008` cavity (`cavity-ja.chcv.gz`). */
-  loadJaCavity(url = "/data/cavity-ja.chcv.gz"): Promise<Uint8Array | null> {
+  loadJaCavity(url = `${DATA_BASE}cavity-ja.chcv.gz`): Promise<Uint8Array | null> {
     if (this._jaCavityBytes) return Promise.resolve(this._jaCavityBytes);
     if (this.jaCavityLoading) return this.jaCavityLoading;
-    this.jaCavityLoading = fetchGzBytes(url).then(
+    this.jaCavityLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         this._jaCavityBytes = bytes;
         return bytes;
@@ -276,10 +429,10 @@ export class EnglishG2P {
   }
 
   /** Lazy-load optional dedicated native Singing `CHCV0008` cavity (`cavity-sing.chcv.gz`). */
-  loadSingCavity(url = "/data/cavity-sing.chcv.gz"): Promise<Uint8Array | null> {
+  loadSingCavity(url = `${DATA_BASE}cavity-sing.chcv.gz`): Promise<Uint8Array | null> {
     if (this._singCavityBytes) return Promise.resolve(this._singCavityBytes);
     if (this.singCavityLoading) return this.singCavityLoading;
-    this.singCavityLoading = fetchGzBytes(url).then(
+    this.singCavityLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         this._singCavityBytes = bytes;
         return bytes;
@@ -319,16 +472,128 @@ async function fetchGzText(url: string): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-/** Gzipped bytes, inflated when the file still carries a gzip header. */
-async function fetchGzBytes(url: string): Promise<Uint8Array> {
+/** Fetch bytes with persistent Cache Storage caching and optional streamed progress tracking. */
+async function fetchCachedArrayBuffer(url: string, trackProgress = false): Promise<ArrayBuffer> {
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(DATA_CACHE_NAME);
+      const cached = await cache.match(url);
+      if (cached && cached.ok) {
+        return await cached.arrayBuffer();
+      }
+    } catch {
+      // Cache API unavailable or blocked; fall through to network fetch.
+    }
+  }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+
+  if (trackProgress && res.body) {
+    const total = Number(res.headers.get("content-length") ?? 0) || 0;
+    const entry: ActiveDownloadEntry = { loaded: 0, total, phase: "downloading" };
+    activeDownloads.set(url, entry);
+    emitAssetDownload(true);
+    try {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          loaded += value.byteLength;
+          entry.loaded = loaded;
+          emitAssetDownload(false);
+        }
+      }
+      const merged = new Uint8Array(new ArrayBuffer(loaded));
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      if (typeof caches !== "undefined") {
+        try {
+          const cache = await caches.open(DATA_CACHE_NAME);
+          cache
+            .put(url, new Response(merged, { status: 200, headers: { "Content-Type": "application/octet-stream" } }))
+            .then(() => evictStaleCachedVersions(cache, url))
+            .catch(() => {});
+        } catch {
+          // Ignore cache write errors (quota, private browsing, opaque response).
+        }
+      }
+      entry.loaded = loaded;
+      entry.total = total || loaded;
+      entry.phase = "initializing";
+      emitAssetDownload(true);
+      return merged.buffer;
+    } catch (err) {
+      activeDownloads.delete(url);
+      emitAssetDownload(true);
+      throw err;
+    }
   }
-  return bytes;
+
+  if (trackProgress) {
+    const total = Number(res.headers.get("content-length") ?? 0) || 0;
+    activeDownloads.set(url, { loaded: 0, total, phase: "downloading" });
+    emitAssetDownload(true);
+  }
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(DATA_CACHE_NAME);
+      cache
+        .put(url, res.clone())
+        .then(() => evictStaleCachedVersions(cache, url))
+        .catch(() => {});
+    } catch {
+      // Ignore cache write errors (quota, private browsing, opaque response).
+    }
+  }
+  try {
+    const buf = await res.arrayBuffer();
+    if (trackProgress) {
+      activeDownloads.set(url, { loaded: buf.byteLength, total: buf.byteLength, phase: "initializing" });
+      emitAssetDownload(true);
+    }
+    return buf;
+  } catch (err) {
+    if (trackProgress) {
+      activeDownloads.delete(url);
+      emitAssetDownload(true);
+    }
+    throw err;
+  }
+}
+
+/** Gzipped bytes, inflated when the file still carries a gzip header. */
+async function fetchGzBytes(rawUrl: string, trackProgress = false): Promise<Uint8Array> {
+  let usedUrl = versionedDataUrl(rawUrl);
+  let buf: ArrayBuffer;
+  try {
+    buf = await fetchCachedArrayBuffer(usedUrl, trackProgress);
+  } catch (err) {
+    if (DATA_BASE !== LOCAL_DATA_BASE && rawUrl.startsWith(DATA_BASE)) {
+      usedUrl = versionedDataUrl(`${LOCAL_DATA_BASE}${rawUrl.slice(DATA_BASE.length)}`);
+      buf = await fetchCachedArrayBuffer(usedUrl, trackProgress);
+    } else {
+      throw err;
+    }
+  }
+  try {
+    const bytes = new Uint8Array(buf);
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    return bytes;
+  } finally {
+    if (trackProgress && activeDownloads.delete(usedUrl)) {
+      emitAssetDownload(true);
+    }
+  }
 }
 
 function bytesToB64(bytes: Uint8Array): string {
@@ -359,7 +624,7 @@ export class MandarinLexicon {
     return this.isProsodyLoaded;
   }
 
-  load(url = "/data/mandarin.txt.gz"): Promise<void> {
+  load(url = `${DATA_BASE}mandarin.txt.gz`): Promise<void> {
     if (this.isLoaded) return Promise.resolve();
     if (this.loading) return this.loading;
     this.loading = fetchGzText(url).then(
@@ -376,7 +641,7 @@ export class MandarinLexicon {
   }
 
   /** Character segmentation for spoken sandhi and rhythm. Missing file: the lexicon's own sandhi. */
-  loadSegmenter(url = "/data/nlp-zh.bin.gz"): Promise<void> {
+  loadSegmenter(url = `${DATA_BASE}nlp-zh.bin.gz`): Promise<void> {
     if (this.segmenterLoaded) return Promise.resolve();
     if (this.segmenterLoading) return this.segmenterLoading;
     this.segmenterLoading = fetchGzBytes(url).then(
@@ -393,10 +658,10 @@ export class MandarinLexicon {
   }
 
   /** Lazy-load pure-Rust CHCZ0001 Mandarin neural prosody weights (`prosody-zh.chcz.gz`). */
-  loadProsody(url = "/data/prosody-zh.chcz.gz"): Promise<void> {
+  loadProsody(url = `${DATA_BASE}prosody-zh.chcz.gz`): Promise<void> {
     if (this.isProsodyLoaded) return Promise.resolve();
     if (this.prosodyLoading) return this.prosodyLoading;
-    this.prosodyLoading = fetchGzBytes(url).then(
+    this.prosodyLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         call("zhProsodyLoad", { b64: bytesToB64(bytes) });
         this.isProsodyLoaded = true;
@@ -464,7 +729,7 @@ export class JapaneseSegmenter {
     return this.isProsodyLoaded;
   }
 
-  load(url = "/data/nlp-ja.bin.gz"): Promise<void> {
+  load(url = `${DATA_BASE}nlp-ja.bin.gz`): Promise<void> {
     if (this.isLoaded) return Promise.resolve();
     if (this.loading) return this.loading;
     this.loading = fetchGzBytes(url).then(
@@ -481,10 +746,10 @@ export class JapaneseSegmenter {
   }
 
   /** Lazy-load pure-Rust JLEX0001 Japanese kanji/reading/accent lexicon (`ja-lexicon.bin.gz`). */
-  loadLexicon(url = "/data/ja-lexicon.bin.gz"): Promise<void> {
+  loadLexicon(url = `${DATA_BASE}ja-lexicon.bin.gz`): Promise<void> {
     if (this.isLexLoaded) return Promise.resolve();
     if (this.lexLoading) return this.lexLoading;
-    this.lexLoading = fetchGzBytes(url).then(
+    this.lexLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         call("jaLexiconLoad", { b64: bytesToB64(bytes) });
         this.isLexLoaded = true;
@@ -498,10 +763,10 @@ export class JapaneseSegmenter {
   }
 
   /** Lazy-load pure-Rust CHCJ0001 Japanese neural prosody weights (`prosody-ja.chcj.gz`). */
-  loadProsody(url = "/data/prosody-ja.chcj.gz"): Promise<void> {
+  loadProsody(url = `${DATA_BASE}prosody-ja.chcj.gz`): Promise<void> {
     if (this.isProsodyLoaded) return Promise.resolve();
     if (this.prosodyLoading) return this.prosodyLoading;
-    this.prosodyLoading = fetchGzBytes(url).then(
+    this.prosodyLoading = fetchGzBytes(url, true).then(
       (bytes) => {
         call("jaProsodyLoad", { b64: bytesToB64(bytes) });
         this.isProsodyLoaded = true;
@@ -915,7 +1180,7 @@ let singProsodyLoaded = false;
 let singProsodyLoading: Promise<boolean> | null = null;
 
 /** Lazy-load pure-Rust `CHSP0001` neural singing micro-prosody (`public/data/prosody-sing.chsp.gz`, ~131 KB). */
-export function loadSingProsody(url = "/data/prosody-sing.chsp.gz"): Promise<boolean> {
+export function loadSingProsody(url = `${DATA_BASE}prosody-sing.chsp.gz`): Promise<boolean> {
   if (singProsodyLoaded) return Promise.resolve(true);
   if (singProsodyLoading) return singProsodyLoading;
   singProsodyLoading = fetchGzBytes(url).then(
