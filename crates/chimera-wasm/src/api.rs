@@ -16,6 +16,7 @@ use chimera::phonetics::conformer::{
 };
 use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
+use chimera::phonetics::sing_prosody::SingProsodyModel;
 use chimera::phonetics::english::{EnglishG2P, Phrase};
 use chimera::phonetics::linear_tagger::LinearModel;
 use chimera::phonetics::mandarin::MandarinLexicon;
@@ -57,6 +58,8 @@ struct State {
     ja_lex: Option<JaLexicon>,
     /// spoken-Japanese pure-Rust neural prosody (`public/data/prosody-ja.chcj.gz`)
     ja_prosody: Option<JaProsodyModel>,
+    /// pure-Rust singing neural micro-prosody & expression (`public/data/prosody-sing.chsp.gz`)
+    sing_prosody: Option<SingProsodyModel>,
 }
 
 thread_local! {
@@ -459,7 +462,31 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             let intensity = arg::<Option<f64>>(req, "intensity")?.unwrap_or(1.0);
             to_json(&prof.apply_emotion_with_intensity(emo, is_female, intensity))
         }
-        "planSong" => to_json(&sing::plan_song(&arg::<Vec<SungNote>>(req, "notes")?, &arg::<SongOptions>(req, "options")?)),
+        "planSong" => {
+            let notes = arg::<Vec<SungNote>>(req, "notes")?;
+            let opts = arg::<SongOptions>(req, "options")?;
+            let plan = if opts.expressive {
+                let mut scales = chimera::phonetics::sing_prosody::SingProsodyScales::default();
+                if let Some(k) = arg::<Option<f64>>(req, "prosodyStrength")? {
+                    scales.f0 *= k;
+                    scales.breath *= k;
+                    scales.vibrato *= k;
+                }
+                sing::plan_song_with_prosody_scales(&notes, &opts, st.sing_prosody.as_ref(), scales)
+            } else {
+                sing::plan_song(&notes, &opts)
+            };
+            to_json(&plan)
+        }
+        "singProsodyLoad" => {
+            let raw = decode_b64(&arg::<String>(req, "b64")?)?;
+            st.sing_prosody = Some(SingProsodyModel::from_bytes(&raw)?);
+            Ok(json!({ "ok": true }))
+        }
+        "singProsodyClear" => {
+            st.sing_prosody = None;
+            Ok(json!({ "ok": true }))
+        }
         "planNoteOn" => to_json(&sing::plan_note_on(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, &arg::<NoteOnOptions>(req, "options")?)),
         "planNoteOff" => to_json(&sing::plan_note_off(&arg::<Syllable>(req, "syl")?, arg(req, "midi")?, arg::<BodyMix>(req, "body")?)),
         "planMelisma" => to_json(&sing::plan_melisma(arg(req, "midi")?, &arg::<MelismaOptions>(req, "options")?)),

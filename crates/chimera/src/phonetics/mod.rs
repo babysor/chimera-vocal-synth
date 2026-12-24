@@ -23,6 +23,7 @@ pub mod pos_tagger;
 pub mod russian;
 pub mod semantic;
 pub mod sing;
+pub mod sing_prosody;
 pub mod songs;
 pub mod syllables;
 pub mod turkish;

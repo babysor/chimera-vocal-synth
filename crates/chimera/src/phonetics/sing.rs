@@ -198,6 +198,33 @@ fn medial_glide(syl: &Syllable) -> f64 {
 
 /// Plan a whole melody: one utterance per phrase, so each phrase gets its own breath.
 pub fn plan_song(notes: &[SungNote], o: &SongOptions) -> Plan {
+    plan_song_with_prosody(notes, o, None, 0.0)
+}
+
+/// Plan a whole melody with an optional pure-Rust [`super::sing_prosody::SingProsodyModel`]
+/// (`CHSP0001`). When `prosody` is `None`, falls back to the built-in expressive rules (`o.expressive`)
+/// or legacy planning (`!o.expressive`).
+pub fn plan_song_with_prosody(
+    notes: &[SungNote],
+    o: &SongOptions,
+    prosody: Option<&super::sing_prosody::SingProsodyModel>,
+    prosody_strength: f64,
+) -> Plan {
+    plan_song_with_prosody_scales(
+        notes,
+        o,
+        prosody,
+        super::sing_prosody::SingProsodyScales { f0: prosody_strength, breath: prosody_strength, vibrato: prosody_strength },
+    )
+}
+
+/// Plan a whole melody with per-channel [`super::sing_prosody::SingProsodyScales`].
+pub fn plan_song_with_prosody_scales(
+    notes: &[SungNote],
+    o: &SongOptions,
+    prosody: Option<&super::sing_prosody::SingProsodyModel>,
+    scales: super::sing_prosody::SingProsodyScales,
+) -> Plan {
     let beat = 60.0 / o.bpm;
     let mut gestures: Vec<Gesture> = Vec::new();
     let mut segments: Vec<PlannedSegment> = Vec::new();
@@ -405,6 +432,9 @@ pub fn plan_song(notes: &[SungNote], o: &SongOptions) -> Plan {
                 gestures.push(Gesture::new(t - 0.03, t + velum, 0.02, 0.05, 4.0, Targets::default().with(ArticKey::Velum, 0.45)).label("velum"));
             }
             if o.expressive {
+                if let Some(model) = prosody {
+                    model.emit_phrase_gestures_tuned(&notes[i..=j], &vowel_spans, o.body, o.vibrato, scales, &mut gestures);
+                } else {
                 // Compute phrase median MIDI for pitch-coupled subglottal support (Titze PTP law).
                 let mut midis: Vec<f64> = (i..=j).map(|k| notes[k].midi).collect();
                 midis.sort_by(|a, b| a.total_cmp(b));
@@ -469,6 +499,7 @@ pub fn plan_song(notes: &[SungNote], o: &SongOptions) -> Plan {
                                 .label("vibrato"),
                         );
                     }
+                }
                 }
             } else {
                 for (a, b) in vowel_spans {

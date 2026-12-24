@@ -13,7 +13,7 @@ import { inPlugin, setParam } from "../audio/pluginBridge.ts";
 import { useLatinLang } from "./latinLang.ts";
 import { g2p, zh } from "./speech.ts";
 import { hasHan, lyricsToSyllables, type Lang, type Syllable } from "../wasm/engine.ts";
-import { planSong, planNoteOn, planNoteOff, planMelisma } from "../wasm/engine.ts";
+import { planSong, planNoteOn, planNoteOff, planMelisma, loadSingProsody } from "../wasm/engine.ts";
 import { EXHALE_LABEL } from "../wasm/engine.ts";
 import type { Gesture, VoiceProfile } from "../wasm/types.ts";
 import { nearestBody, type BodyMix } from "./body.ts";
@@ -481,8 +481,9 @@ export async function playTune(id: string, body: BodyMix, ready?: () => Promise<
       // letter-to-sound rules
     }
   if (hasHan(useSing.getState().lyrics)) await zh.load().catch(() => {});
-  if (token !== demoToken) return false;
   const useStudio = !inPlugin && useSing.getState().studioCavity;
+  if (useStudio) await loadSingProsody().catch(() => false);
+  if (token !== demoToken) return false;
   applySingVoice(body);
   const st = useSing.getState();
   // read again: the dictionary may have arrived since the words were typed

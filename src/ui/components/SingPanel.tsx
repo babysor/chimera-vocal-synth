@@ -251,7 +251,7 @@ function SingActions() {
           setStudioCavity(!studioCavity);
           applySingVoice(useStore.getState().body);
         }}
-        title="Studio singing physics and expressive phrasing (pure FDTD, 0 ms latency). Turn off for classic FDTD."
+        title="Studio singing physics, passaggio tuning, and CHSP0001 neural singing prosody (pure FDTD, 0 ms latency). Turn off for classic FDTD."
       >
         Studio voice
       </Chip>

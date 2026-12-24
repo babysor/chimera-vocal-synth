@@ -842,6 +842,40 @@ export function planPhrases(
   });
 }
 
+let singProsodyLoaded = false;
+let singProsodyLoading: Promise<boolean> | null = null;
+
+/** Lazy-load pure-Rust `CHSP0001` neural singing micro-prosody (`public/data/prosody-sing.chsp.gz`, ~131 KB). */
+export function loadSingProsody(url = "/data/prosody-sing.chsp.gz"): Promise<boolean> {
+  if (singProsodyLoaded) return Promise.resolve(true);
+  if (singProsodyLoading) return singProsodyLoading;
+  singProsodyLoading = fetchGzBytes(url).then(
+    (bytes) => {
+      call("singProsodyLoad", { b64: bytesToB64(bytes) });
+      singProsodyLoaded = true;
+      return true;
+    },
+    () => {
+      singProsodyLoading = null;
+      return false;
+    },
+  );
+  return singProsodyLoading;
+}
+
+/** Load uncompressed `CHSP0001` bytes directly into WASM (used by tests / offline callers). */
+export function loadSingProsodyBytes(bytes: Uint8Array): void {
+  call("singProsodyLoad", { b64: bytesToB64(bytes) });
+  singProsodyLoaded = true;
+}
+
+/** Clear loaded `CHSP0001` singing prosody weights back to rule-based expressive singing. */
+export function clearSingProsody(): void {
+  call("singProsodyClear", {});
+  singProsodyLoaded = false;
+  singProsodyLoading = null;
+}
+
 export function planSong(notes: SungNote[], options: { body: BodyMix; bpm: number; t0: number; vibrato: number; expressive?: boolean }): Plan {
   return call("planSong", { notes, options });
 }

@@ -24,7 +24,7 @@ use chimera::phonetics::planner::{
 };
 use chimera::phonetics::sing::{
     LegatoFrom, NoteOnOptions, SongOptions, SungNote, midi_to_hz, plan_note_off, plan_note_on,
-    plan_song,
+    plan_song, plan_song_with_prosody_scales,
 };
 use chimera::phonetics::songs::{DEMO_SONGS, DemoSong};
 use chimera::phonetics::japanese::{self, is_kana};
@@ -160,6 +160,7 @@ struct CjkProsodyBundle {
     zh_prosody: Option<chimera::phonetics::cjk_prosody::ZhProsodyModel>,
     ja_lex: Option<chimera::phonetics::cjk_prosody::JaLexicon>,
     ja_prosody: Option<chimera::phonetics::cjk_prosody::JaProsodyModel>,
+    sing_prosody: Option<chimera::phonetics::sing_prosody::SingProsodyModel>,
 }
 
 fn load_cjk_prosody_bundle(a: &[String]) -> CjkProsodyBundle {
@@ -200,6 +201,14 @@ fn load_cjk_prosody_bundle(a: &[String]) -> CjkProsodyBundle {
         if let Ok(lb) = gunzip_bytes(&ja_lex_p.to_string_lossy()) {
             if let Ok(l) = chimera::phonetics::cjk_prosody::JaLexicon::from_bytes(&lb) {
                 b.ja_lex = Some(l);
+            }
+        }
+    }
+    let sing_p = data_dir.join("prosody-sing.chsp.gz");
+    if sing_p.is_file() {
+        if let Ok(sb) = gunzip_bytes(&sing_p.to_string_lossy()) {
+            if let Ok(m) = chimera::phonetics::sing_prosody::SingProsodyModel::from_bytes(&sb) {
+                b.sing_prosody = Some(m);
             }
         }
     }
@@ -1046,7 +1055,13 @@ fn build_cached_plan(
             };
             let notes = demo_song_notes(song, &syl, octave * 12.0)?;
             let vibrato = item.get("vibrato").and_then(|v| v.as_f64()).unwrap_or(35.0);
-            let mut pl = plan_song(
+            let sp_str = item.get("sing_prosody_strength").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sp_f0 = item.get("sing_prosody_f0").and_then(|v| v.as_f64()).unwrap_or(sp_str);
+            let sp_br = item.get("sing_prosody_br").and_then(|v| v.as_f64()).unwrap_or(sp_str);
+            let sp_vb = item.get("sing_prosody_vb").and_then(|v| v.as_f64()).unwrap_or(sp_str);
+            let any_sp = sp_f0 > 0.0 || sp_br > 0.0 || sp_vb > 0.0;
+            let sp_mod = if expressive && any_sp { cjk.sing_prosody.as_ref() } else { None };
+            let mut pl = plan_song_with_prosody_scales(
                 &notes,
                 &SongOptions {
                     body: mix,
@@ -1055,6 +1070,8 @@ fn build_cached_plan(
                     vibrato,
                     expressive,
                 },
+                sp_mod,
+                chimera::phonetics::sing_prosody::SingProsodyScales { f0: sp_f0, breath: sp_br, vibrato: sp_vb },
             );
             if pl.cavity_spans.is_empty() && !pl.segments.is_empty() {
                 let ph = Phrase {
@@ -1961,6 +1978,14 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let b_mix = body_mix(body_name)?;
     let studio = a.iter().any(|s| s == "--studio");
     let expressive = studio || a.iter().any(|s| s == "--expressive");
+    let sing_prosody = if expressive {
+        let p = repo_path("public/data/prosody-sing.chsp.gz");
+        gunzip_bytes(&p)
+            .ok()
+            .and_then(|b| chimera::phonetics::sing_prosody::SingProsodyModel::from_bytes(&b).ok())
+    } else {
+        None
+    };
     // the dictionaries once for every song (CMUdict was read again for each of them); the
     // Mandarin lexicon only when a demo song has Han characters
     let g = g2p()?;
@@ -1991,7 +2016,7 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
         if expressive {
             v.apply_voice_profile(&VoiceProfile::studio_singing_for(b_mix));
         }
-        let plan = plan_song(
+        let plan = plan_song_with_prosody_scales(
             &notes,
             &SongOptions {
                 body: body_name.into(),
@@ -2000,6 +2025,8 @@ pub fn song(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 vibrato: 35.0,
                 expressive,
             },
+            sing_prosody.as_ref(),
+            chimera::phonetics::sing_prosody::SingProsodyScales::default(),
         );
         v.schedule(&plan.gestures);
         let n = js_round(FS * (plan.end + 0.4)) as usize;
