@@ -6,7 +6,7 @@
 //! [`oral_gestures_into`] (the beat sequencer) build into a caller's `Vec` and allocate nothing
 //! once it has capacity, for up to [`INLINE_SEGMENTS`] segments.
 
-use super::durations::{KlattScale, SegInfo, inherent_ms, speech_durations};
+use super::durations::{KlattScale, SegInfo, consonant_floor, inherent_ms, speech_durations};
 use super::english::{base_of, kept_len, kept_shift, spoken_shift};
 use super::inventory::{Glottal, Manner, PhonemeDef, Voicing, dental_closure, phoneme};
 use super::syllables::is_english_onset;
@@ -572,6 +572,19 @@ pub struct PlanOptions {
     /// keep the question's [`SPOKEN_DECL`] instead of stepping to [`STMT_DECL`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub question_chain: bool,
+    /// Use exact `min(1, weight/2)` + `strength=6` aspiration threshold inversion (false = legacy).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vot_fix: bool,
+    /// Keep utterance-final stop burst breath window un-clipped past `breath_end` (false = legacy).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_burst_fix: bool,
+    /// Support transglottal flow through a spoken English voiced velar closure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v6_event_plan: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v7_stop_release: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub v8_cons_timing: bool,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -804,13 +817,13 @@ fn english_stop_aspirates(input: &[Segment], i: usize, body: BodyMix) -> bool {
 
 pub fn plan_utterance(input: &[Segment], o: &PlanOptions) -> Plan {
     let mut plan = Plan::default();
-    plan.end = plan_utterance_into(input, o, Some(&mut plan), false).end;
+    plan.end = plan_utterance_into(input, o, Some(&mut plan), false, false).end;
     plan
 }
 
 /// With no output, stop once the segment clock is known. The pitch-span preview and
 /// the emitted plan then apply exactly the same timing rules, including split vowels.
-fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut Plan>, share_r_lead: bool) -> Timing {
+fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut Plan>, share_r_lead: bool, join_flat: bool) -> Timing {
     let body = o.body;
     let spoken = o.sung != Some(true);
     let english_speech = o.english_speech && spoken && o.open_end != Some(true);
@@ -877,16 +890,16 @@ fn plan_utterance_into(input: &[Segment], o: &PlanOptions, output: Option<&mut P
         p.segments.reserve(input.len());
         (&mut p.gestures, &mut p.segments)
     }).unzip();
-    plan_timed_inner(timed, o, gestures, segments, false)
+    plan_timed_inner(timed, o, gestures, segments, false, join_flat)
 }
 
 /// [`plan_utterance`] after the durations are known: appends the gestures to `gestures` and, if
 /// given, the timeline to `planned` (which allocates, for its strings).
 pub fn plan_timed<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: &mut Vec<Gesture>, planned: Option<&mut Vec<PlannedSegment>>) -> Timing {
-    plan_timed_inner(input, o, Some(gestures), planned, true)
+    plan_timed_inner(input, o, Some(gestures), planned, true, false)
 }
 
-fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: Option<&mut Vec<Gesture>>, mut planned: Option<&mut Vec<PlannedSegment>>, is_live: bool) -> Timing {
+fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanOptions, gestures: Option<&mut Vec<Gesture>>, mut planned: Option<&mut Vec<PlannedSegment>>, is_live: bool, join_flat: bool) -> Timing {
     let rate = o.rate.unwrap_or(1.0);
     let body = o.body;
     let spoken = !is_live && o.sung != Some(true);
@@ -1078,8 +1091,23 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 }
             }
             if let (Some(d), Some(shift)) = (s.def.as_mut(), o.phone_shift.as_ref().filter(|_| spoken).and_then(|m| m.get(s.ipa))) {
+                let deferred_sonorant = d.voicing == Voicing::Voiced
+                    && matches!(d.manner, Manner::Approximant | Manner::Lateral | Manner::Nasal);
                 for (k, dx) in shift {
                     if let Some(k) = ArticKey::from_name(k) {
+                        if deferred_sonorant
+                            && matches!(
+                                k,
+                                ArticKey::TbX
+                                    | ArticKey::TbY
+                                    | ArticKey::Jaw
+                                    | ArticKey::LipProt
+                                    | ArticKey::Root
+                                    | ArticKey::Larynx
+                            )
+                        {
+                            continue;
+                        }
                         if let Some(x) = d.targets.get(k) {
                             d.targets.set(k, x + dx);
                         }
@@ -1495,7 +1523,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // uses 30 ms: a 60 ms lead phonated a schwa Whisper heard as "a" before
     // "strong". Citation words and singing keep 60 ms.
     let first_piece = o.decl_origin.is_none_or(|origin| (o.t0 - origin).abs() < 1e-3);
-    let onset_lead = if !first_piece && o.english_speech && o.short_juncture {
+    let onset_lead = if join_flat {
+        0.0
+    } else if !first_piece && o.english_speech && o.short_juncture {
         SHORT_JUNCTURE_LEAD
     } else if connected_en && first_piece {
         0.030
@@ -1509,6 +1539,9 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let mut d = s.dur / rate;
         if s.vowel.is_none() {
             d *= dur_scale;
+            if o.v8_cons_timing && o.english_speech && spoken {
+                d = d.max(consonant_floor(s.ipa, o.v6_event_plan));
+            }
         }
         // Heard cap. Phrase-final ×1.4 and a voiced fricative's ×1.6, then the reading rate,
         // stretched "served"'s /ɝ/ to ~345 ms against TSP's ~170 ms. 310 ms trims only that
@@ -1761,11 +1794,25 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
         let next_vowel = i < segs.len() - 1 && segs[i + 1].vowel.is_some();
         let prev_seg = if i > 0 { Some(&segs[i - 1]) } else { None };
         let closes_sides = segs.get(i + 1).and_then(|n| n.def.as_ref()).and_then(|d| sides_close_lead(d, spoken));
-        let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| oral_gestures_into(def, tg, a, b, speed, label, gestures);
+        let reading_english = spoken && o.english_speech && !o.ipa_input;
+        let expand_g = o.v6_event_plan && reading_english && def.manner == Manner::Stop
+            && def.place == "velar" && def.voicing == Voicing::Voiced;
+        let mut add_oral = |tg: &ArticPatch, a: f64, b: f64, speed: f64, label: &str| {
+            if expand_g {
+                // Use the actual hold (including pre-placed stops), after vowel conditioning.
+                let mut seal = *tg;
+                if let Some(y) = seal.get(ArticKey::TbY) {
+                    seal.set(ArticKey::TbY, (y + 0.08).min(8.85));
+                }
+                oral_gestures_into(def, &seal, a, b, speed, label, gestures);
+                gestures.push(Gesture::new(a, b, 0.018, 0.025, 2.0, one(ArticKey::Larynx, -0.10)).label("g-expand"));
+            } else {
+                oral_gestures_into(def, tg, a, b, speed, label, gestures);
+            }
+        };
         // Where a stop's oral hold ends: through a same-organ stop (Exp 208), through a
         // homorganic nasal across a word (nasal plosion), early onto a tip affricate
         // (Exp 206), early onto a homorganic fricative groove (Exp 207), else t1.
-        let reading_english = spoken && o.english_speech && !o.ipa_input;
         let stop_end = |closure_at: f64| stop_hold_end(&segs, &times, i, def, t1, spoken, o.english_speech, reading_english, closure_at);
         match def.manner {
             Manner::Stop if pre_placed_behind_closure(&segs, i) => {
@@ -2356,10 +2403,21 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // alone, and so is singing.
                 if aspirated && s.vot.is_none() && s.short_ramp != Some(true) && o.english_speech && spoken && o.open_end != Some(true) {
                     if let Some(vdur) = unstressed_nucleus_dur(&segs, &times, i) {
-                        let (p, r) = unstressed_aspiration_tail(vdur, rate);
+                        let (p, r) = unstressed_aspiration_tail(vdur, rate, o.vot_fix || o.v7_stop_release);
                         past = p;
                         ramp_out = r;
                     }
+                }
+                if o.v7_stop_release && reading_english && def.manner == Manner::Stop
+                    && (s.vot.is_some() || (aspirated && unstressed_nucleus_dur(&segs, &times, i).is_none())) {
+                    // Solve hold + u * realized ramp = requested release-to-modal interval.
+                    // The planner shortens this ramp by rate only for accelerated speech.
+                    let target = js_max(0.0, s.vot.unwrap_or(default_vot)) / rate;
+                    // u = acos(2 * 0.08 / (3 * abduction) - 1) / pi.
+                    let u = if !aspirated { 0.774 } else if s.short_ramp == Some(true) { 0.825 } else { 0.801 };
+                    let divisor = js_max(1.0, rate);
+                    ramp_out = js_min(ramp_out, target * divisor / u);
+                    past = js_max(0.0, target - u * ramp_out / divisor);
                 }
                 let abd = if aspirated {
                     if s.short_ramp == Some(true) { 0.36 } else { ASPIRATED_ABDUCTION }
@@ -2757,8 +2815,8 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // is a weighted mean. Other codas (/p k s f/) keep the small bump and no extra abduction.
     if phrase_breath && !sonorant {
         if let Some(last_i) = segs.len().checked_sub(1) {
-            let burst_phone = segs[last_i].def.is_some_and(|d| d.ipa == "t" || (d.manner == Manner::Affricate && d.voicing == Voicing::Voiceless));
-            let burst_owned = connected_en && steep_fade && burst_phone;
+            let burst_phone = segs[last_i].def.is_some_and(|d| d.ipa == "t" || (o.v7_stop_release && matches!(d.ipa, "p" | "k")) || (d.manner == Manner::Affricate && d.voicing == Voicing::Voiceless));
+            let burst_owned = (connected_en && steep_fade || o.v7_stop_release && spoken && o.english_speech) && burst_phone;
             if !burst_owned {
                 let t0 = js_max(times[last_i].t0, breath_a);
                 let t1 = js_min(times[last_i].t1, breath_end);
@@ -2772,8 +2830,8 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
     // Experiment 234: the steep fade starved the /t/ burst of
     // "faced us" and "parked". Hold breath through that closure and release, then let the
     // plateau fade the voiced tail. Citation words and non-statements are not on this path.
-    if connected_en && (steep_fade || short_tail) {
-        push_final_burst_breath(gestures, &segs, &times, breath_a, breath_end);
+    if connected_en && (steep_fade || short_tail) || o.v7_stop_release && spoken && o.english_speech {
+        push_final_burst_breath(gestures, &segs, &times, breath_a, breath_end, o.final_burst_fix, o.v7_stop_release);
     }
     // Experiment 226: spoken English eases a vowel or sonorant ending out with a tiny abduction
     // (0.025 cm² over the last 90 ms) before the exhale, instead of holding a pressed closure
@@ -4094,7 +4152,7 @@ fn fit_short_english_ramps(gestures: &mut [Gesture], segs: &[Seg<'_>], times: &[
 /// Hold lung pressure through a connected-speech voiceless stop or affricate that would
 /// otherwise release into the steep phrase-final breath fade. The gesture ends with the
 /// burst; the declination plateau underneath still drops the voiced quarter.
-fn push_final_burst_breath(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[Span], breath_a: f64, breath_end: f64) {
+fn push_final_burst_breath(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times: &[Span], breath_a: f64, breath_end: f64, final_burst_fix: bool, v7: bool) {
     let span = breath_end - breath_a;
     if span < 0.05 {
         return;
@@ -4107,7 +4165,7 @@ fn push_final_burst_breath(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times:
         }
         // /t/ and voiceless affricates only. A strong hold on final /p/ turned
         // "rope" into "robe"; /k/ closures were not the codas Whisper dropped.
-        let burst = def.ipa == "t" || (def.manner == Manner::Affricate && def.voicing == Voicing::Voiceless);
+        let burst = def.ipa == "t" || (v7 && matches!(def.ipa, "p" | "k")) || (def.manner == Manner::Affricate && def.voicing == Voicing::Voiceless);
         if !burst {
             continue;
         }
@@ -4123,7 +4181,11 @@ fn push_final_burst_breath(gestures: &mut Vec<Gesture>, segs: &[Seg<'_>], times:
         // Ending at the phonological boundary left that window on the 0.66 plateau
         // ("faced us" 2–8 kHz stayed ~0.44 against 0.69 before the fade).
         let bt0 = js_max(breath_a + 0.008, t0);
-        let bt1 = js_min(breath_end - 0.008, t1 + 0.028);
+        let bt1 = if final_burst_fix || v7 {
+            t1 + 0.025
+        } else {
+            js_min(breath_end - 0.008, t1 + 0.028)
+        };
         if bt1 <= bt0 + 0.012 {
             continue;
         }
@@ -4207,23 +4269,25 @@ fn unstressed_nucleus_dur(segs: &[Seg<'_>], times: &[Span], i: usize) -> Option<
 /// that tail would leave the nucleus under [`UNSTRESSED_MODAL_LEFT`] of modal voice,
 /// the hold shortens first, down to a 4 ms voiceless burst and a 12 ms close.
 /// The ramp is what `shorten_timing` divides when `rate > 1`; below rate 1 it plays as stored.
-fn unstressed_aspiration_tail(vowel_dur: f64, rate: f64) -> (f64, f64) {
+fn unstressed_aspiration_tail(vowel_dur: f64, rate: f64, vot_fix: bool) -> (f64, f64) {
     let rate = if rate > 1e-6 { rate } else { 1.0 };
-    const PAST0: f64 = 0.0194;
+    // Exact min(1, weight/2) with strength=6 shifts modal/voicing thresholds from 0.641 -> 0.801 (0.08 cm²) and 0.31 -> 0.659 (0.22 cm²).
+    let past0 = if vot_fix { 0.0096 } else { 0.0194 };
+    let modal_frac = if vot_fix { 0.801 } else { ASP_MODAL_FRAC };
     const RAMP0: f64 = 0.028;
-    let mut past = PAST0 / rate;
+    let mut past = past0 / rate;
     let mut ramp_final = if rate > 1.0 { RAMP0 / rate } else { RAMP0 };
-    let modal_at = past + ASP_MODAL_FRAC * ramp_final;
+    let modal_at = past + modal_frac * ramp_final;
     let cap = vowel_dur - UNSTRESSED_MODAL_LEFT;
     if modal_at > cap {
         // 18 ms was the old floor. A ~50 ms unstressed nucleus (TSP's mean) cannot
         // keep 40 ms of modal voice behind an 18 ms close; 12 ms still clears the
         // anti-click floor and leaves the nucleus voiced.
         let min_ramp = if rate > 1.0 { 0.012 / rate } else { 0.012 };
-        past = cap - ASP_MODAL_FRAC * ramp_final;
+        past = cap - modal_frac * ramp_final;
         if past < 0.004 {
             past = 0.004;
-            ramp_final = js_max(min_ramp, (cap - past) / ASP_MODAL_FRAC);
+            ramp_final = js_max(min_ramp, (cap - past) / modal_frac);
         }
     }
     let ramp_store = if rate > 1.0 { ramp_final * rate } else { ramp_final };
@@ -4479,10 +4543,18 @@ fn rhotic_shares_juncture_lead(left: Option<&PhraseInput>, right: &PhraseInput, 
         && is_vowel(&vowel.ipa, o.body)
 }
 
+fn joined_flat(p: &PhraseInput, o: &PlanOptions) -> bool {
+    o.v8_cons_timing && o.english_speech && o.sung != Some(true) && o.open_end != Some(true)
+        && p.intonation == Some(Intonation::Flat) && p.pause == Some(0.0)
+}
+
 /// At an automatic /t | t/ cut the next breath can start preparing during the preceding closure.
 /// Keep both segment durations and the second stop's complete breath-to-release sequence.
 fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing, o: &PlanOptions) -> f64 {
     let pause = p.pause.unwrap_or(0.25);
+    if joined_flat(p, o) {
+        return 0.0;
+    }
     if o.english_speech
         && !o.ipa_input
         && o.sung != Some(true)
@@ -4539,14 +4611,17 @@ fn gap_after_phrase(p: &PhraseInput, next: Option<&PhraseInput>, timing: Timing,
 /// follows, and does not take a continuation rise or a nuclear fall.
 pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
     let linked = o.english_speech && phrases.iter().any(|p| p.intonation == Some(Intonation::Flat));
-    let share_r_lead = |i: usize| rhotic_shares_juncture_lead(i.checked_sub(1).map(|j| &phrases[j]), &phrases[i], o);
+    // The preview and emitted clock must agree. Without a lead there is
+    // also no preparatory rhotic time to subtract from the next segment.
+    let join = |i: usize| i > 0 && joined_flat(&phrases[i - 1], o);
+    let share_r_lead = |i: usize| !join(i) && rhotic_shares_juncture_lead(i.checked_sub(1).map(|j| &phrases[j]), &phrases[i], o);
     let mut durations = Vec::new();
     let mut starts = Vec::new();
     if linked {
         let mut t = o.t0;
         for (i, p) in phrases.iter().enumerate() {
             let tone = p.intonation.unwrap_or(Intonation::Statement);
-            let preview = plan_utterance_into(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() }, None, share_r_lead(i));
+            let preview = plan_utterance_into(&p.segments, &PlanOptions { t0: 0.0, intonation: Some(tone), onset_reset: false, ..o.clone() }, None, share_r_lead(i), join(i));
             starts.push(t);
             durations.push(preview.end);
             t += preview.end + gap_after_phrase(p, phrases.get(i + 1), preview, o);
@@ -4595,7 +4670,7 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
         if i > 0 && phrases[i - 1].intonation == Some(Intonation::Flat) && prev_gap < 0.05 {
             opts.short_juncture = true;
         }
-        let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all), share_r_lead(i));
+        let timing = plan_utterance_into(&p.segments, &opts, Some(&mut all), share_r_lead(i), join(i));
         let gap = gap_after_phrase(p, phrases.get(i + 1), timing, o);
         t = timing.end + gap;
         prev_gap = gap;
@@ -4603,4 +4678,87 @@ pub fn plan_phrases(phrases: &[PhraseInput], o: &PlanOptions) -> Plan {
         reset = tone == Intonation::Continuation;
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v8_closure_and_frication_survive_cluster_rate_and_style_compression() {
+        let phones = ["ɑ", "s", "p", "t", "k", "b", "d", "g", "z", "ʃ", "ʒ", "ɑ"].map(Segment::new);
+        let base = PlanOptions {
+            english_speech: true, rate: Some(2.4), dur_scale: Some(0.45), ..Default::default()
+        };
+        let legacy = plan_utterance(&phones, &base);
+        assert!(legacy.segments[2].t1 - legacy.segments[2].t0 < 0.048);
+        let opts = PlanOptions { v8_cons_timing: true, ..base };
+        let plan = plan_utterance(&phones, &opts);
+        assert_eq!(plan.segments.len(), phones.len());
+        for (s, minimum) in plan.segments[1..11].iter().zip([
+            0.058, 0.048, 0.048, 0.048, 0.040, 0.040, 0.040, 0.048, 0.058, 0.048,
+        ]) {
+            assert!(s.t1 - s.t0 >= minimum - 1e-12, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn v8_flat_zero_pause_has_no_extra_lead_or_female_overlap() {
+        for body in [BodyMix::MALE, BodyMix::FEMALE] {
+            let opts = PlanOptions { body, english_speech: true, v8_cons_timing: true, ..Default::default() };
+            for (last, first) in [("ɑ", "p"), ("z", "h"), ("t", "t"), ("k", "ɹ")] {
+                let mut left = Segment::new(last);
+                left.word_end = Some(true);
+                let phrases = [
+                    PhraseInput { segments: vec![Segment::new("ɑ"), left], intonation: Some(Intonation::Flat), pause: Some(0.0) },
+                    PhraseInput { segments: vec![Segment::new(first), Segment::new("ɑ")], ..Default::default() },
+                ];
+                let plan = plan_phrases(&phrases, &opts);
+                assert_eq!(plan.segments[1].t1, plan.segments[2].t0, "{body:?} {last} | {first}");
+            }
+        }
+    }
+
+    #[test]
+    fn v7_releases_support_final_places_and_time_the_modal_crossing() {
+        let opts = PlanOptions { english_speech: true, t0: 0.05, v7_stop_release: true, ..Default::default() };
+        for ipa in ["p", "t", "k", "tʃ"] {
+            let plan = plan_utterance(&[Segment::new("ɑ"), Segment::new(ipa)], &opts);
+            let end = plan.segments.last().unwrap().t1;
+            assert!(plan.gestures.iter().any(|g| g.label_str() == "burst-breath" && g.t1 > end), "{ipa}");
+        }
+        let mut p = Segment::new("p");
+        p.vot = Some(0.024);
+        p.aspirated = Some(true);
+        let plan = plan_utterance(&[p, Segment::new("ɑ")], &opts);
+        let aspiration = plan.gestures.iter().find(|g| g.label_str() == "aspiration").unwrap();
+        let delay = aspiration.t1 + 0.801 * aspiration.ramp_out - plan.segments[0].t1;
+        assert!((delay - 0.024).abs() < 1e-8, "{delay}");
+    }
+
+    #[test]
+    fn v6_event_plan_expands_only_spoken_english_g() {
+        let plan = |ipa: &str, opts: &PlanOptions| plan_utterance(&[Segment::new(ipa), Segment::new("ɑ")], opts);
+        let legacy = PlanOptions { english_speech: true, t0: 0.05, ..Default::default() };
+        let enabled = PlanOptions { v6_event_plan: true, ..legacy.clone() };
+        let old = plan("g", &legacy);
+        let new = plan("g", &enabled);
+        let seal = |p: &Plan| p.gestures.iter().filter(|g| g.label_str() == "g")
+            .find_map(|g| g.targets.get(ArticKey::TbY)).unwrap();
+        assert!((seal(&new) - seal(&old) - 0.08).abs() < 1e-10);
+        assert!(seal(&new) <= 8.85);
+        assert!(!old.gestures.iter().any(|g| g.label_str() == "g-expand"));
+        let expand = new.gestures.iter().find(|g| g.label_str() == "g-expand").unwrap();
+        assert_eq!(expand.targets.get(ArticKey::Larynx), Some(-0.10));
+        assert!(expand.t1 > expand.t0);
+        // Unset target slots contain NaN, so compare the serialized plans.
+        let encoded = |ipa: &str, opts: &PlanOptions| serde_json::to_vec(&plan(ipa, opts)).unwrap();
+        assert_eq!(encoded("k", &legacy), encoded("k", &enabled));
+        for opts in [
+            PlanOptions { sung: Some(true), ..legacy.clone() },
+            PlanOptions { english_speech: false, ..legacy },
+        ] {
+            assert_eq!(encoded("g", &opts), encoded("g", &PlanOptions { v6_event_plan: true, ..opts.clone() }));
+        }
+    }
 }

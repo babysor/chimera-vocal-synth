@@ -106,7 +106,7 @@ fn melismas_preserve_diphthong_offglide_share() {
     assert_eq!(syls[0].offglide_share, Some(0.60));
     assert_eq!(syls[1].offglide_share, Some(0.60));
     let notes: Vec<SungNote> = syls.iter().cloned().map(|syl| SungNote { midi: 64.0, beats: 1.0, syl }).collect();
-    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("female"), bpm: 120.0, t0: 0.3, vibrato: 0.0 });
+    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("female"), bpm: 120.0, t0: 0.3, vibrato: 0.0, expressive: false });
     // Second note (melisma) carries the opening diphthong's 60% off-glide onto `œ`
     let y_seg = plan.segments.iter().filter(|s| s.ipa == "y").last().expect("y on second note");
     let oe_seg = plan.segments.iter().filter(|s| s.ipa == "œ").last().expect("œ on second note");
@@ -118,7 +118,7 @@ fn melismas_preserve_diphthong_offglide_share() {
     // the continuation syllable alone) must still keep the 60% off-glide share (~180 ms y / ~270 ms œ).
     let after_rest = plan_song(
         &[SungNote { midi: 64.0, beats: 1.0, syl: syls[1].clone() }],
-        &SongOptions { body: BodyMix::from("female"), bpm: 120.0, t0: 1.3, vibrato: 0.0 },
+        &SongOptions { body: BodyMix::from("female"), bpm: 120.0, t0: 1.3, vibrato: 0.0, expressive: false },
     );
     let ry = after_rest.segments.iter().find(|s| s.ipa == "y").expect("y after rest");
     let roe = after_rest.segments.iter().find(|s| s.ipa == "œ").expect("œ after rest");
@@ -133,7 +133,7 @@ fn short_ramp_is_finnish_opt_in_and_ipa_oe_duration_is_unchanged() {
     //    but must keep the standard 45 ms aspiration ramp-out (not Finnish's short ramp).
     let zh = lyrics_in("mā pà", &|_: &str, _| Vec::new(), &Default::default(), Lang::En);
     let notes: Vec<SungNote> = zh.into_iter().map(|syl| SungNote { midi: 64.0, beats: 0.125, syl }).collect();
-    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("male"), bpm: 120.0, t0: 0.3, vibrato: 0.0 });
+    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("male"), bpm: 120.0, t0: 0.3, vibrato: 0.0, expressive: false });
     let asp = plan.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("aspiration")).expect("Mandarin aspiration");
     assert!((asp.ramp_out - 0.045).abs() < 1e-6, "Mandarin ramp_out changed: {}", asp.ramp_out);
 
@@ -148,7 +148,7 @@ fn short_ramp_is_finnish_opt_in_and_ipa_oe_duration_is_unchanged() {
     assert!(fi_asp.ramp_out < 0.025, "expected Finnish short aspiration ramp_out, got {}", fi_asp.ramp_out);
 
     let fi_notes: Vec<SungNote> = lyrics_to_syllables("tuli").into_iter().map(|syl| SungNote { midi: 64.0, beats: 0.5, syl }).collect();
-    let fi_sing = plan_song(&fi_notes, &SongOptions { body: BodyMix::from("male"), bpm: 120.0, t0: 0.3, vibrato: 0.0 });
+    let fi_sing = plan_song(&fi_notes, &SongOptions { body: BodyMix::from("male"), bpm: 120.0, t0: 0.3, vibrato: 0.0, expressive: false });
     let fi_sing_asp = fi_sing.gestures.iter().find(|g| g.label.as_ref().map(|l| l.as_str()) == Some("aspiration")).expect("Finnish sung aspiration");
     assert!(fi_sing_asp.ramp_out < 0.025, "expected Finnish sung short aspiration ramp_out, got {}", fi_sing_asp.ramp_out);
 
@@ -216,7 +216,7 @@ fn finnish_lyrics_plan_as_a_song_with_balanced_opening_diphthongs() {
     assert_eq!(syls[8].onset[0].dur, Some(0.165));
 
     let notes: Vec<SungNote> = syls.into_iter().map(|syl| SungNote { midi: 64.0, beats: 0.5, syl }).collect();
-    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("female"), bpm: 80.0, t0: 0.25, vibrato: 30.0 });
+    let plan = plan_song(&notes, &SongOptions { body: BodyMix::from("female"), bpm: 80.0, t0: 0.25, vibrato: 30.0, expressive: false });
     // `kier` planned as i (~104ms) + ɛ (~156ms), both well above MIN_VOWEL!
     let pair = plan.segments.windows(2).find(|w| w[0].ipa == "i" && w[1].ipa == "ɛ").expect("ie diphthong");
     assert!(pair[0].t1 - pair[0].t0 > 0.08);

@@ -704,6 +704,12 @@ impl HumanVocalTract {
         v(xx * k, yy * k)
     }
 
+    /// Local ∂template_y/∂body_y for contact displacement and normal velocity.
+    #[inline]
+    pub(crate) fn inverse_vertical_scale(&self, template_y: f64) -> f64 {
+        if template_y < 7.0 { 1.0 / (self.k * self.body.pharynx) } else { 1.0 / self.k }
+    }
+
     /// Inverse of `p()`: body coordinates → template coordinates (for direct manipulation).
     pub fn un_p(&self, x: f64, y: f64) -> Vec2 {
         let k = self.k;
@@ -1229,7 +1235,12 @@ impl HumanVocalTract {
                 g.area = a_p * pow(g.d, b_p);
             } else if g.region == 2 {
                 let ahead = smoothstep(0.0, 0.4 * k, g.mid.x - tip.x);
-                g.area = lerp(a_o * pow(g.d, b_o), a_h * pow(g.d, b_h), ahead);
+                if b_o == b_h {
+                    let pd = pow(g.d, b_o);
+                    g.area = lerp(a_o * pd, a_h * pd, ahead);
+                } else {
+                    g.area = lerp(a_o * pow(g.d, b_o), a_h * pow(g.d, b_h), ahead);
+                }
             } else {
                 // behind the incisors: dental arch; in front: elliptical lip slit of width lipW
                 let u = clamp((g.mid.x - teeth_x) / (0.45 * k), 0.0, 1.0);
@@ -1339,65 +1350,91 @@ impl HumanVocalTract {
     /// exact closures). Returns (phLen, orLen).
     #[allow(clippy::too_many_arguments)]
     pub fn resample(&self, a: &HumanArtic, f: &HumanFrame, out_ph: &mut [f64], out_or: &mut [f64], min_ph: Option<&mut [f64]>, min_or: Option<&mut [f64]>) -> (f64, f64) {
+        self.resample_sections::<false>(a, f, out_ph, out_or, min_ph, min_or, &mut [], &mut [])
+    }
+
+    /// As in `resample`, with arithmetic areas for volume and compliance. A point
+    /// seal blocks the series path but does not empty the gas on either side.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resample_dual(
+        &self, a: &HumanArtic, f: &HumanFrame, out_ph: &mut [f64], out_or: &mut [f64],
+        min_ph: Option<&mut [f64]>, min_or: Option<&mut [f64]>, vol_ph: &mut [f64], vol_or: &mut [f64],
+    ) -> (f64, f64) {
+        self.resample_sections::<true>(a, f, out_ph, out_or, min_ph, min_or, vol_ph, vol_or)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resample_sections<const DUAL: bool>(
+        &self, a: &HumanArtic, f: &HumanFrame, out_ph: &mut [f64], out_or: &mut [f64],
+        min_ph: Option<&mut [f64]>, min_or: Option<&mut [f64]>, vol_ph: &mut [f64], vol_or: &mut [f64],
+    ) -> (f64, f64) {
         let epi_len = 2.4 * self.k * self.body.pharynx;
         let g = &f.grid;
+        let g_len = g.len();
+        let g_last = g_len - 1;
+        let g0_s = g[0].s;
+        let g0_a = g[0].area;
+        let gl_s = g[g_last].s;
+        let gl_a = g[g_last].area;
         // the epilarynx's last few millimetres flare into the pharynx (no step at its top)
         let flare = 0.1 * epi_len;
-        let area_at = |s: f64| -> f64 {
+        let area_at = |s: f64, cur: &mut usize| -> f64 {
             if s <= epi_len - flare {
                 return self.epilarynx_area(a, s, epi_len);
             }
             if s <= epi_len {
-                return lerp(self.epilarynx_area(a, s, epi_len), g[0].area, (s - (epi_len - flare)) / flare);
+                return lerp(self.epilarynx_area(a, s, epi_len), g0_a, (s - (epi_len - flare)) / flare);
             }
-            if s <= g[0].s {
-                return g[0].area;
+            if s <= g0_s {
+                return g0_a;
             }
-            // binary search
-            let mut lo = 0usize;
-            let mut hi = g.len() - 1;
-            if s >= g[hi].s {
-                return g[hi].area;
+            if s >= gl_s {
+                return gl_a;
             }
-            while hi - lo > 1 {
-                let m = (lo + hi) >> 1;
-                if g[m].s <= s {
-                    lo = m;
-                } else {
-                    hi = m;
-                }
+            let mut lo = *cur;
+            while lo + 1 < g_last && g[lo + 1].s <= s {
+                lo += 1;
             }
+            *cur = lo;
+            let hi = lo + 1;
             let t = (s - g[lo].s) / js_max(1e-9, g[hi].s - g[lo].s);
             lerp(g[lo].area, g[hi].area, t)
         };
-        let fill = |s0: f64, s1: f64, out: &mut [f64], mut mins: Option<&mut [f64]>| {
+        let fill = |s0: f64, s1: f64, out: &mut [f64], mut mins: Option<&mut [f64]>, vol: &mut [f64], cur: &mut usize| {
             let n = out.len();
             let d = (s1 - s0) / n as f64;
             let sub = 8;
-            let mut gi = 0usize;
+            let mut gi = *cur;
             for i in 0..n {
                 let mut inv = 0.0;
+                let mut sum = 0.0;
                 let mut closed = false;
                 let mut mn = f64::INFINITY;
                 for jj in 0..sub {
-                    let area = area_at(s0 + d * (i as f64 + (jj as f64 + 0.5) / sub as f64));
+                    let area = area_at(s0 + d * (i as f64 + (jj as f64 + 0.5) / sub as f64), cur);
+                    if DUAL {
+                        sum += area;
+                    }
                     if area < mn {
                         mn = area;
                     }
                     if area <= 1e-5 {
                         closed = true;
-                        break;
+                        if !DUAL {
+                            break;
+                        }
+                    } else {
+                        inv += 1.0 / area;
                     }
-                    inv += 1.0 / area;
                 }
                 // actual grid samples inside the section (a point closure must seal the section)
                 let a0 = s0 + d * i as f64;
                 let a1 = s0 + d * (i as f64 + 1.0) + if i == n - 1 { 1e-6 } else { 0.0 };
-                while gi < g.len() && g[gi].s < a0 {
+                while gi < g_len && g[gi].s < a0 {
                     gi += 1;
                 }
                 let mut q = gi;
-                while q < g.len() && g[q].s <= a1 {
+                while q < g_len && g[q].s <= a1 {
                     if g[q].area < mn {
                         mn = g[q].area;
                     }
@@ -1407,14 +1444,18 @@ impl HumanVocalTract {
                     q += 1;
                 }
                 out[i] = if closed { 0.0 } else { sub as f64 / inv };
+                if DUAL {
+                    vol[i] = js_max(0.0, sum / sub as f64);
+                }
                 if let Some(m) = mins.as_deref_mut() {
                     m[i] = if closed { 0.0 } else { js_min(mn, out[i]) };
                 }
             }
         };
         let sp = f.pharynx_length;
-        fill(0.0, sp, out_ph, min_ph);
-        fill(sp, f.lip_s, out_or, min_or);
+        let mut cur = 0usize;
+        fill(0.0, sp, out_ph, min_ph, vol_ph, &mut cur);
+        fill(sp, f.lip_s, out_or, min_or, vol_or, &mut cur);
         (sp, f.lip_s - sp)
     }
 }
@@ -1556,4 +1597,32 @@ pub fn clamp_to_wall(points: &[Vec2], wall: &[Vec2]) -> Vec<Vec2> {
             if pr.signed < 0.0 && pr.dist < 1.5 { v(pr.x, pr.y) } else { *p }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod resample_tests {
+    use super::*;
+
+    #[test]
+    fn dual_resample_keeps_air_behind_point_seals() {
+        let tract = HumanVocalTract::new(BODY_MALE);
+        let frame = HumanFrame {
+            pharynx_length: 4.0,
+            lip_s: 7.0,
+            grid: [(4.0, 1.0), (4.5, 0.0), (5.0, 1.0), (5.0625, 0.0), (6.0, 1.0), (7.0, 2.0)]
+                .into_iter().map(|(s, area)| GridSample { s, area, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let (mut ph, mut oral, mut mins) = ([0.0; 2], [0.0; 3], [0.0; 3]);
+        tract.resample(&NEUTRAL, &frame, &mut ph, &mut oral, None, Some(&mut mins));
+        let legacy = (ph, oral, mins);
+        let (mut vp, mut vo) = ([0.0; 2], [0.0; 3]);
+        tract.resample_dual(&NEUTRAL, &frame, &mut ph, &mut oral, None, Some(&mut mins), &mut vp, &mut vo);
+        assert_eq!((ph, oral, mins), legacy);
+        assert_eq!(&oral[..2], &[0.0, 0.0]);
+        assert_eq!(vo[0], 0.5); // only a grid point is closed
+        assert!((vo[1] - 7.0 / 15.0).abs() < 1e-14); // first subsample closed
+        assert_eq!(vo[2], 1.5);
+        assert!(oral[2] > 0.0 && oral[2] < vo[2]);
+    }
 }

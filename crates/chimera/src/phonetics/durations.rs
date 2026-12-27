@@ -11,6 +11,18 @@ use super::inventory::Manner;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Minimum realized segment times in seconds. Reuse the full-prosody
+/// closure/frication budgets and the stronger V6 event-plan stop budgets.
+pub(super) fn consonant_floor(ipa: &str, event_plan: bool) -> f64 {
+    match super::english::base_of(ipa) {
+        "p" | "t" | "k" => if event_plan { 0.052 } else { 0.048 },
+        "b" | "d" | "g" => if event_plan { 0.042 } else { 0.040 },
+        "s" | "ʃ" => 0.058,
+        "z" | "ʒ" => 0.048,
+        _ => 0.0,
+    }
+}
+
 /// Floor (ms) for an English unstressed vowel between a voiceless stop or affricate and
 /// the next stop or affricate. The release and early closure both cut into the nucleus.
 const BETWEEN_STOPS_MIN_MS: f64 = 100.0;

@@ -116,6 +116,42 @@ fn the_longest_syllable_does_not_allocate() {
     assert_eq!(counts(), before);
 }
 
+/// Offline planning and scheduling precede the measured audio callback.
+#[test]
+fn v8_repeated_physical_closures_are_finite_and_do_not_allocate() {
+    use chimera::phonetics::planner::{PlanOptions, plan_utterance};
+    use chimera::voice::human_voice::{HumanVoice, SpokenV2Tuning};
+
+    let body = BodyMix::new(0.5, 0.0);
+    let plan = plan_utterance(
+        &["s", "t", "ɑ", "p", "ɑ", "k", "ɑ", "m", "b", "ɑ", "s", "t"].map(Segment::new),
+        &PlanOptions {
+            body, english_speech: true, t0: 0.05, rate: Some(1.8), f0: Some(145.0),
+            v8_cons_timing: true, ..Default::default()
+        },
+    );
+    let mut voice = HumanVoice::new(48_000.0, body.body(), 2);
+    voice.set_telemetry(false);
+    voice.set_cavity_enabled(false);
+    voice.set_spoken_fold_contact(1.0);
+    voice.set_v2_tuning(SpokenV2Tuning {
+        v6_dual_area: 1.0, v6_rad_align: 1.0, v7_stop_release: 1.0, v7_ou_perturb: 1.0,
+        v8_cons_move: 1.0, v8_fold_contact: 1.0, v8_cons_timing: 1.0, ..Default::default()
+    });
+    voice.schedule(&plan.gestures);
+    let mut buf = [0.0_f32; 128];
+    let mut audible = false;
+    let blocks = ((plan.end + 0.08) * 48_000.0 / buf.len() as f64).ceil() as usize;
+    let before = counts();
+    for _ in 0..blocks {
+        voice.render(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
+        audible |= buf.iter().any(|s| s.abs() > 1e-6);
+    }
+    assert_eq!(counts(), before, "V8 allocations or frees during render");
+    assert!(audible);
+}
+
 /// The counter works: the same planning through the browser's `Vec` API is seen allocating.
 #[test]
 fn the_counter_sees_allocations() {

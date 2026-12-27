@@ -326,6 +326,7 @@ impl GestureScore {
     pub fn clear(&mut self) {
         self.gestures.clear();
         self.end = 0.0;
+        self.dropped = 0;
     }
 
     /// End every gesture with this tag at time t. One not yet begun is dropped; one still ramping
@@ -370,6 +371,28 @@ impl GestureScore {
         &self.gestures
     }
 
+    /// Group the English planner's contiguous declination plateaus by their
+    /// edges, not their overlapping ramp windows. Query only at phrase changes.
+    pub(crate) fn next_breath(&self, after_end: f64) -> Option<(f64, f64)> {
+        let mut breaths = self.gestures.iter().filter(|g| g.label_str() == "breath").peekable();
+        let mut next: Option<(f64, f64)> = None;
+        while let Some(first) = breaths.next() {
+            let start = first.t0 - first.ramp_in;
+            let mut end = first.t1;
+            for _ in 1..4 {
+                if let Some(g) = breaths.next_if(|g| (g.t0 - end).abs() <= 1e-8) {
+                    end = g.t1;
+                } else {
+                    break;
+                }
+            }
+            if end > after_end + 1e-8 && next.is_none_or(|(a, _)| start < a) {
+                next = Some((start, end));
+            }
+        }
+        next
+    }
+
     /// Active gestures at time t (for visualisation), in score order.
     pub fn active_at(&self, t: f64) -> impl Iterator<Item = &Gesture> + '_ {
         self.gestures.iter().filter(move |g| activation(g, t) > 0.0)
@@ -409,7 +432,11 @@ impl GestureScore {
         for g in &self.gestures {
             // quick reject: entirely outside its window (activation 0, speed window closed)
             let lo = g.t0 - g.ramp_in;
-            let in_speed = g.speed.is_some_and(|s| s != 0.0) && t >= lo && t <= g.end();
+            let hi = g.end();
+            if t < lo || t > hi {
+                continue;
+            }
+            let in_speed = g.speed.is_some_and(|s| s != 0.0);
             let act = activation(g, t);
             if act <= 0.0 && !in_speed {
                 continue;
@@ -465,5 +492,18 @@ mod tests {
         let long = "ʃʃʃʃʃʃʃʃʃʃʃʃʃʃ"; // 2 bytes each
         assert_eq!(Label::new(long).as_str().len(), 24);
         assert_eq!(Label::new("aaaaaaaaaaaaaaaaaaaaaaaʃ").as_str(), "aaaaaaaaaaaaaaaaaaaaaaa");
+    }
+
+    #[test]
+    fn gesture_score_clear_resets_dropped() {
+        let mut s = GestureScore::new();
+        let g = Gesture::new(0.0, 0.1, 0.01, 0.01, 1.0, Targets::default());
+        for _ in 0..(GestureScore::CAPACITY + 1) {
+            s.add(g);
+        }
+        assert_eq!(s.dropped, 1);
+        s.clear();
+        assert_eq!(s.dropped, 0);
+        assert_eq!(s.size(), 0);
     }
 }

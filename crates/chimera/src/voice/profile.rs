@@ -417,6 +417,13 @@ impl VoiceProfile {
     /// preserving speaker identity across stock voices and studio presets (`ML/MF/MH/FI/FA/FC`)
     /// while smoothly scaling F0 headroom for high-register voices.
     pub fn apply_emotion_with_intensity(&self, emotion: Emotion, is_female: bool, intensity: f64) -> Self {
+        self.apply_emotion_with_anatomy(emotion, is_female as u8 as f64, intensity)
+    }
+
+    /// Interpolate only unspecified defaults and pitch headroom. Explicit
+    /// profile controls still supply the baselines for all emotional deltas.
+    pub fn apply_emotion_with_anatomy(&self, emotion: Emotion, weight: f64, intensity: f64) -> Self {
+        let blend = |m, f| super::human_voice::anatomical(weight.clamp(0.0, 1.0), m, f);
         let Some(spec) = emotion.spec() else {
             return self.clone();
         };
@@ -427,19 +434,19 @@ impl VoiceProfile {
         let mut out = self.clone();
 
         // Phase-4 spoken-English baselines when a speaker preset leaves a field unset.
-        let tens0 = out.tension.unwrap_or(if is_female { 0.40766 } else { 0.45217 });
-        let bri0 = out.brightness.unwrap_or(if is_female { 0.25561 } else { 0.25648 });
-        let epi0 = out.epilarynx.unwrap_or(if is_female { 0.59 } else { 0.8397 });
-        let fillet0 = out.return_fillet_ms.unwrap_or(if is_female { 0.078 } else { 0.095 });
-        let zipper0 = out.zipper_wedge_ms.unwrap_or(if is_female { 0.26 } else { 0.265 });
+        let tens0 = out.tension.unwrap_or(blend(0.45217, 0.40766));
+        let bri0 = out.brightness.unwrap_or(blend(0.25648, 0.25561));
+        let epi0 = out.epilarynx.unwrap_or(blend(0.8397, 0.59));
+        let fillet0 = out.return_fillet_ms.unwrap_or(blend(0.095, 0.078));
+        let zipper0 = out.zipper_wedge_ms.unwrap_or(blend(0.265, 0.26));
         let asym0 = out.glottal_return_asym.unwrap_or(-0.07513);
         let breath0 = out.breathiness.unwrap_or(0.08);
-        let open_asp0 = out.open_aspiration.unwrap_or(if is_female { 0.16 } else { 0.08 });
-        let open_asp_lo0 = out.open_asp_low.unwrap_or(if is_female { 0.28 } else { 0.14 });
+        let open_asp0 = out.open_aspiration.unwrap_or(blend(0.08, 0.16));
+        let open_asp_lo0 = out.open_asp_low.unwrap_or(blend(0.14, 0.28));
         let rough0 = out.roughness.unwrap_or(0.0);
         let press0 = out.pressure.unwrap_or(7.2);
-        let open_skew0 = out.open_skew.unwrap_or(if is_female { 1.34 } else { 1.50 });
-        let tail_oq0 = out.tail_oq.unwrap_or(if is_female { 0.045 } else { 0.040 });
+        let open_skew0 = out.open_skew.unwrap_or(blend(1.50, 1.34));
+        let tail_oq0 = out.tail_oq.unwrap_or(blend(0.040, 0.045));
         let f0_per_cm0 = out.f0_per_cm.unwrap_or(0.52455);
         let f0_decl0 = out.f0_decl.unwrap_or(0.20932);
         let accent0 = out.accent.unwrap_or(0.26);
@@ -452,16 +459,15 @@ impl VoiceProfile {
         let vspace0 = out.vowel_space.unwrap_or(1.0);
         let f0_gain0 = out.f0_gain.unwrap_or(1.0);
         let rate0 = out.rate.unwrap_or(1.0);
-        let base_f0 = out.f0_hz.unwrap_or(if is_female { 168.0 } else { 84.5 });
+        let base_f0 = out.f0_hz.unwrap_or(blend(84.5, 168.0));
 
         // Register-headroom scaling for upward F0 shifts so high voices (e.g. FC ~241 Hz, MH ~124 Hz)
         // retain wide melodic contour headroom without clipping against the F0 ceiling or OOD cavity band.
         let f0_st = if spec.f0_st > 0.0 {
-            let headroom = if is_female {
-                clamp((310.0 - base_f0) / (310.0 - 168.0), 0.45, 1.0)
-            } else {
-                clamp((175.0 - base_f0) / (175.0 - 84.5), 0.55, 1.0)
-            };
+            let headroom = blend(
+                clamp((175.0 - base_f0) / (175.0 - 84.5), 0.55, 1.0),
+                clamp((310.0 - base_f0) / (310.0 - 168.0), 0.45, 1.0),
+            );
             spec.f0_st * headroom * k
         } else {
             spec.f0_st * k

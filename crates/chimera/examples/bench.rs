@@ -9,9 +9,17 @@ fn main() {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/tests/golden/voice.json")).unwrap()).unwrap();
     let s = v.as_array().unwrap().iter().find(|s| s["name"] == "speech-male").unwrap();
     let gs: Vec<Gesture> = serde_json::from_value(s["ops"][0]["gestures"].clone()).unwrap();
+    let cavity_weights = std::env::var("CHIMERA_CAVITY").ok().map(|p| {
+        let b = std::fs::read(&p).expect("read CHIMERA_CAVITY");
+        chimera::voice::cavity::CavityWeights::from_bytes(&b).expect("parse CHIMERA_CAVITY")
+    });
     for os in [2usize, 1] {
         let fs = 48000.0;
         let mut voice = HumanVoice::new(fs, BODY_MALE, os);
+        if let Some(ref cw) = cavity_weights {
+            voice.set_spoken_english(true);
+            voice.set_cavity_weights(Some(cw.clone()));
+        }
         voice.set_source(&SourcePatch::f0(110.0));
         let mut g2 = gs.clone();
         for g in g2.iter_mut() {

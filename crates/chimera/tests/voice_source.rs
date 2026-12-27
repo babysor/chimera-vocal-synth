@@ -716,3 +716,72 @@ fn spoken_female_two_mass_opt_in_holds_across_rates_and_block_sizes() {
     }
     assert_eq!(ya, yb, "opt-in TwoMassGlottis must be strictly block-size invariant");
 }
+
+#[test]
+fn route_a_v10_physics_upgrades_hold_across_rates_and_preserve_legacy_defaults() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE};
+    use chimera::voice::human_voice::{SpokenV2Tuning, oversample_for};
+
+    // 1. Default SpokenV2Tuning (all v9/v10 knobs = 0.0) must remain bit-identical to untouched default voice.
+    let mut base = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    let mut tuned0 = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    base.set_spoken_english(true);
+    tuned0.set_spoken_english(true);
+    tuned0.set_v2_tuning(SpokenV2Tuning::default());
+    base.set_gate(1.0);
+    tuned0.set_gate(1.0);
+    let mut y0 = vec![0.0f32; 4800];
+    let mut y1 = vec![0.0f32; 4800];
+    base.render(&mut y0);
+    tuned0.render(&mut y1);
+    assert_eq!(y0, y1, "zero-default SpokenV2Tuning must be bit-identical to baseline");
+
+    // 2. Active RouteA_v10 physics knobs (v9_labio_fix, v9_male_alv, v8_fold_contact, v7_stop_release,
+    //    v10_glottis_len = 2.2 on female) must hold cleanly across 16..96 kHz & be block-size invariant.
+    for &(body, glen, malv) in &[(BODY_MALE, 1.0, 0.85), (BODY_FEMALE, 2.2, 0.0)] {
+        let mut t = SpokenV2Tuning::default();
+        t.v9_labio_fix = 1.0;
+        t.v9_male_alv = malv;
+        t.v8_fold_contact = if malv > 0.0 { 1.0 } else { 0.0 };
+        t.v7_stop_release = 0.5;
+        t.v10_glottis_len = glen;
+        for &sr in &[16_000.0, 48_000.0, 96_000.0] {
+            let mut v = HumanVoice::new(sr, body, oversample_for(sr));
+            v.set_spoken_english(true);
+            v.set_v2_tuning(t);
+            v.set_gate(1.0);
+            let mut out = vec![0.0f32; (0.15 * sr) as usize];
+            v.render(&mut out);
+            assert!(out.iter().all(|s| s.is_finite()), "RouteA_v10 non-finite at sr={sr}");
+            let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(peak > 0.01 && peak < 1.2, "RouteA_v10 unexpected peak={peak} at sr={sr}");
+        }
+        let mut a = HumanVoice::new(48_000.0, body, 2);
+        let mut b = HumanVoice::new(48_000.0, body, 2);
+        a.set_spoken_english(true);
+        b.set_spoken_english(true);
+        a.set_v2_tuning(t);
+        b.set_v2_tuning(t);
+        a.set_gate(1.0);
+        b.set_gate(1.0);
+        let mut ya = vec![0.0f32; 4800];
+        let mut yb = vec![0.0f32; 4800];
+        for ch in ya.chunks_mut(128) { a.render(ch); }
+        for ch in yb.chunks_mut(19) { b.render(ch); }
+        assert_eq!(ya, yb, "RouteA_v10 physics must be strictly block-size invariant");
+    }
+
+    // 3. TwoMassGlottis with ac_couple buffering + stiff_flutter stays finite, well-voiced & block-invariant.
+    let mut tm = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    tm.set_spoken_english(true);
+    tm.set_two_mass(true);
+    tm.two_mass.params.ac_couple = 0.20;
+    tm.two_mass.params.stiff_flutter = 0.005;
+    tm.two_mass.params.area_scale = 2.0;
+    tm.set_gate(1.0);
+    let mut ytm = vec![0.0f32; 9600];
+    tm.render(&mut ytm);
+    assert!(ytm.iter().all(|s| s.is_finite()));
+    let pk = ytm.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(pk > 0.01 && pk < 1.2, "TwoMass ac_couple peak={pk}");
+}

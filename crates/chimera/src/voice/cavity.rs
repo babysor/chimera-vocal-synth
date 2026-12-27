@@ -27,6 +27,11 @@ mod cavity_v8;
 pub use cavity_v8::{ChclWeights, Chcv8GpuSession, CAVITY_MAGIC_V8, CHCL_MAGIC};
 use cavity_v8::Chcv8Weights;
 
+#[path = "cavity_rad.rs"]
+mod cavity_rad;
+pub use cavity_rad::{CAVITY_MAGIC_RAD, RAD_DOF_CEPSTRAL, RAD_DOF_ERB, RAD_MAX_DB_LIMIT};
+use cavity_rad::{ChcrState, ChcrWeights};
+
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
 pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
 pub const CAVITY_MAGIC_V4: &[u8; 8] = b"CHCV0004";
@@ -209,6 +214,8 @@ pub struct CavityWeights {
     v5: Option<Box<Chcv5Weights>>,
     /// Optional `CHCV0008` full non-causal whole-phrase stage (`None` for V2..V7).
     pub(crate) v8: Option<Box<Chcv8Weights>>,
+    /// Optional `CHCR0001` hard-guarded pure-FDTD minimum-phase radiation compensator.
+    rad: Option<Box<ChcrWeights>>,
     raw_magic: [u8; 8],
     raw_len: usize,
 }
@@ -281,10 +288,49 @@ impl CavityWeights {
         self.v8.as_ref().is_some_and(|v| v.has_ja_phon_spans())
     }
 
+    /// True when this blob is a hard-guarded pure-FDTD minimum-phase `CHCR0001` radiation compensator.
+    pub fn is_phys_rad(&self) -> bool {
+        self.rad.is_some()
+    }
+
     /// Parse a `CHCV0002`..`CHCV0006` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
+        if magic == CAVITY_MAGIC_RAD {
+            let rad = ChcrWeights::parse_after_magic(&mut r)?;
+            let n_out = rad.n_out;
+            let in_ch = if rad.d > 0 { 2 * rad.n_feat_bands + 4 + rad.n_phys_ch } else { rad.n_phys_ch };
+            let zlin = |rows: usize, cols: usize| Linear { rows, cols, w: Vec::new(), b: Vec::new() };
+            let zln = |_n: usize| LayerNorm { w: Vec::new(), b: Vec::new() };
+            return Ok(Arc::new(Self {
+                in_ch,
+                d: rad.d,
+                n_bands: n_out,
+                max_db: rad.max_db,
+                smooth_tau_s: rad.smooth_tau_s,
+                band_f_lo: rad.band_f_lo,
+                band_f_hi: rad.band_f_hi,
+                n_voice_ch: rad.n_phys_ch,
+                n_emo_ch: 0,
+                n_text_ch: 0,
+                lookahead_hops: rad.lookahead_hops,
+                hop_ms: rad.hop_ms,
+                n_noise_bands: 0,
+                n_phase_bands: 0,
+                inp: zlin(0, 0),
+                blocks: Vec::new(),
+                gru: GruWeights { w_ih: zlin(0, 0), w_hh: zlin(0, 0) },
+                out_ln: zln(0),
+                out: zlin(0, 0),
+                out_dual: None,
+                v5: None,
+                v8: None,
+                rad: Some(Box::new(rad)),
+                raw_magic: *CAVITY_MAGIC_RAD,
+                raw_len: r.pos,
+            }));
+        }
         if magic == CAVITY_MAGIC_V8 {
             let v4_len = r.u32()? as usize;
             let v4_slice = r.take(v4_len)?;
@@ -398,6 +444,7 @@ impl CavityWeights {
             out_dual,
             v5: None,
             v8: None,
+            rad: None,
             raw_magic: magic.try_into().unwrap(),
             raw_len: r.pos,
         }))
@@ -477,6 +524,7 @@ impl CavityWeights {
             out_dual: None,
             v5: None,
             v8: None,
+            rad: None,
             raw_magic: *CAVITY_MAGIC,
             raw_len: 0,
         })
@@ -531,6 +579,7 @@ impl CavityWeights {
             out_dual: Some(out_dual),
             v5: None,
             v8: None,
+            rad: None,
             raw_magic: *CAVITY_MAGIC_V4,
             raw_len: 0,
         })
@@ -647,6 +696,8 @@ pub struct CausalWolaCavity {
     env_buf: Vec<f64>,
     /// Optional `CHCV0005` streaming Vocos-24k state (active at 48 kHz when `weights.v5` is present).
     v5_state: Option<Box<Chcv5State>>,
+    /// Optional `CHCR0001` hard-guarded pure-FDTD radiation compensator state (all sample rates).
+    rad_state: Option<Box<ChcrState>>,
 }
 
 /// Band edges used by tilt / voicing summaries across `n_bands` log-spaced bands.
@@ -938,6 +989,7 @@ impl CausalWolaCavity {
             } else {
                 None
             },
+            rad_state: weights.rad.as_ref().map(|wr| Box::new(ChcrState::new(fs_out, wr))),
             weights,
         }
     }
@@ -1001,9 +1053,31 @@ impl CausalWolaCavity {
         self.sing_cavity = sing;
     }
 
+    /// True when this cavity is a hard-guarded `CHCR0001` radiation compensator.
+    pub fn is_phys_rad(&self) -> bool {
+        self.rad_state.is_some()
+    }
+
+    /// True when `CHCR0001` requests the 8-dim live FDTD vocal-tract/glottal physical snapshot.
+    pub fn wants_live_phys(&self) -> bool {
+        self.weights.rad.as_ref().is_some_and(|r| r.n_phys_ch == 14)
+    }
+
+    /// Update the 8-dim live FDTD physical state snapshot (`CHCR0001` with `n_phys_ch == 14`).
+    #[inline]
+    pub fn set_live_phys(&mut self, phys: [f32; 8]) {
+        if let Some(ref mut rs) = self.rad_state {
+            rs.set_live_phys(phys);
+        }
+    }
+
     /// Replace the text spans and rewind the span cursor. Does not reset `sample_count`, so a
     /// continuous streaming clock stays aligned with audio that is already in flight.
+    /// Hard-guarded `CHCR0001` ignores text spans unconditionally.
     pub fn set_text_spans(&mut self, spans: &[[f64; 17]]) {
+        if self.rad_state.is_some() {
+            return;
+        }
         self.text_spans.clear();
         self.text_spans.extend_from_slice(spans);
         self.span_cursor = 0;
@@ -1021,6 +1095,9 @@ impl CausalWolaCavity {
     }
 
     pub fn latency_samples(&self) -> usize {
+        if let Some(ref rs) = self.rad_state {
+            return rs.latency_samples();
+        }
         let base = self.win - 1 + self.lookahead_hops * self.hop;
         if let Some(ref v5) = self.v5_state {
             if self.weights.v5.as_ref().is_some_and(|w5| w5.direct_48k) {
@@ -1226,6 +1303,9 @@ impl CausalWolaCavity {
         if let Some(ref mut v5) = self.v5_state {
             v5.reset();
         }
+        if let Some(ref mut rs) = self.rad_state {
+            rs.reset();
+        }
     }
 
     #[inline]
@@ -1239,6 +1319,13 @@ impl CausalWolaCavity {
     /// are loaded late or `spoken_english` is toggled during a long session.
     #[inline]
     pub fn step_at(&mut self, x: f64, t_sec: f64) -> f64 {
+        // Hard-guarded pure-FDTD minimum-phase radiation compensator (`CHCR0001`).
+        if let Some(ref mut rs) = self.rad_state {
+            if let Some(ref wr) = self.weights.rad {
+                self.sample_count += 1;
+                return rs.step(wr, x, &self.voice_cond_vec);
+            }
+        }
         // Single-stage `CHCV0006` at 48 kHz bypasses embedded `CHCV0004` WOLA completely,
         // feeding raw FDTD audio straight into DirectCausalMelV6 -> CausalVocosS2_V8.
         if let Some(ref mut v5) = self.v5_state {
@@ -2591,5 +2678,161 @@ mod tests {
             }
         }
         assert_eq!(out_a, out_b, "CHCV0007 reset + chunked rendering must be bit-identical");
+    }
+
+    fn build_chcr_blob(
+        dof_mode: u8,
+        use_gru: u8,
+        n_feat_bands: u16,
+        n_dof: u16,
+        n_phys_ch: u16,
+        d: u16,
+        n_blocks: u16,
+        k_size: u16,
+        lookahead_hops: u16,
+        hop_ms: f32,
+        max_db: f32,
+        out_biases: &[f32],
+    ) -> Vec<u8> {
+        let n_out = if dof_mode == RAD_DOF_ERB { n_dof as usize } else { n_dof as usize + 1 };
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_RAD);
+        buf.push(dof_mode);
+        buf.push(use_gru);
+        push_u16(&mut buf, n_feat_bands);
+        push_u16(&mut buf, n_dof);
+        push_u16(&mut buf, n_phys_ch);
+        push_u16(&mut buf, d);
+        push_u16(&mut buf, n_blocks);
+        push_u16(&mut buf, k_size);
+        push_u16(&mut buf, lookahead_hops);
+        push_f32(&mut buf, hop_ms);
+        push_f32(&mut buf, max_db);
+        push_f32(&mut buf, 0.016);
+        push_f32(&mut buf, 65.0);
+        push_f32(&mut buf, if dof_mode == RAD_DOF_CEPSTRAL { 24000.0 } else { 20000.0 });
+        for _ in 0..n_blocks {
+            push_u16(&mut buf, 1);
+        }
+        if d == 0 {
+            if n_phys_ch == 0 {
+                assert_eq!(out_biases.len(), n_out);
+                for &v in out_biases {
+                    push_f32(&mut buf, v);
+                }
+            } else {
+                push_u32(&mut buf, n_out as u32);
+                push_u32(&mut buf, n_phys_ch as u32);
+                for _ in 0..n_out { push_f32(&mut buf, 0.0); }
+                buf.extend(std::iter::repeat_n(0u8, n_out * n_phys_ch as usize));
+                for i in 0..n_out { push_f32(&mut buf, out_biases.get(i).copied().unwrap_or(0.0)); }
+            }
+            return buf;
+        }
+        let du = d as usize;
+        let in_ch = 2 * n_feat_bands as usize + 4 + n_phys_ch as usize;
+        push_linear(&mut buf, du, in_ch);
+        for _ in 0..n_blocks {
+            for _ in 0..(du * k_size as usize + du) { push_f32(&mut buf, 0.0); }
+            push_ln(&mut buf, du);
+            push_linear(&mut buf, 2 * du, du);
+            push_linear(&mut buf, du, du);
+        }
+        if use_gru == 1 {
+            push_linear(&mut buf, 3 * du, du);
+            push_linear(&mut buf, 3 * du, du);
+        }
+        push_ln(&mut buf, du);
+        push_u32(&mut buf, n_out as u32);
+        push_u32(&mut buf, du as u32);
+        for _ in 0..n_out { push_f32(&mut buf, 0.0); }
+        buf.extend(std::iter::repeat_n(0u8, n_out * du));
+        for i in 0..n_out { push_f32(&mut buf, out_biases.get(i).copied().unwrap_or(0.0)); }
+        buf
+    }
+
+    #[test]
+    fn chcr0001_enforces_all_four_hard_physical_guardrails() {
+        // Guardrail 1 & 2 parser rejections: max_db > 6, DOF bounds, phys channels, lookahead.
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 24, 0, 0, 0, 0, 0, 8.0, 6.01, &[0.0; 24])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 24, 0, 0, 0, 0, 0, 8.0, f32::NAN, &[0.0; 24])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 15, 0, 0, 0, 0, 0, 8.0, 6.0, &[0.0; 15])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 25, 0, 0, 0, 0, 0, 8.0, 6.0, &[0.0; 25])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_CEPSTRAL, 0, 24, 0, 0, 0, 0, 0, 0, 8.0, 6.0, &[0.0; 1])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_CEPSTRAL, 0, 24, 17, 0, 0, 0, 0, 0, 8.0, 6.0, &[0.0; 18])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 16, 7, 0, 0, 0, 0, 8.0, 6.0, &[0.0; 16])).is_err());
+        assert!(CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 16, 0, 0, 0, 0, 9, 8.0, 6.0, &[0.0; 16])).is_err());
+
+        // Guardrail 1 & 3 structural metadata + COLA at 16/44.1/48/96 kHz for ERB-24 and Cepstral-L16.
+        for (mode, ndof) in [(RAD_DOF_ERB, 16u16), (RAD_DOF_ERB, 24u16), (RAD_DOF_CEPSTRAL, 16u16)] {
+            let n_out = if mode == RAD_DOF_ERB { ndof as usize } else { ndof as usize + 1 };
+            let z = vec![0.0f32; n_out];
+            let blob = build_chcr_blob(mode, 1, 24, ndof, 14, 8, 1, 3, 2, 8.0, 6.0, &z);
+            let w = CavityWeights::from_bytes(&blob).expect("parse valid CHCR0001");
+            assert_eq!(w.raw_magic(), CAVITY_MAGIC_RAD);
+            assert_eq!(w.n_text_ch, 0);
+            assert_eq!(w.n_emo_ch, 0);
+            assert_eq!(w.n_noise_bands, 0);
+            assert_eq!(w.n_phase_bands, 0);
+            assert!(w.out_dual.is_none());
+            assert!(w.max_db <= RAD_MAX_DB_LIMIT);
+            for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+                let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 180.0);
+                assert!(cav.is_phys_rad());
+                let err = cola_max_err(&mut cav, sr);
+                assert!(err < 1e-10, "CHCR0001 mode={mode} ndof={ndof} COLA err at {sr} Hz: {err}");
+            }
+        }
+
+        // Guardrail 1: text spans & emotion IDs produce bit-identical output.
+        let extreme_erb: Vec<f32> = (0..24).map(|i| if i % 2 == 0 { 100.0 } else { -100.0 }).collect();
+        let w_erb = CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 1, 24, 24, 6, 8, 1, 3, 0, 8.0, 6.0, &extreme_erb)).unwrap();
+        let extreme_cep: Vec<f32> = (0..17).map(|i| if i % 2 == 0 { 50.0 } else { -50.0 }).collect();
+        let w_cep = CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_CEPSTRAL, 0, 24, 16, 0, 0, 0, 0, 0, 8.0, 6.0, &extreme_cep)).unwrap();
+
+        let sr = 48_000.0;
+        let input: Vec<f64> = (0..8192).map(|i| 0.25 * sin(2.0 * PI * 440.0 * (i as f64) / sr)).collect();
+        let spans = [[0.0, 1.0, 1.0, -1.0, 0.8, 0.2, 1.0, 0.5, 0.9, -0.7, 0.3, 0.6, 1.0, 0.2, 0.4, 0.9, 1.0]];
+        let mut c1 = CausalWolaCavity::new(sr, Arc::clone(&w_erb), false, 110.0);
+        let y1: Vec<f64> = input.iter().map(|&x| c1.step(x)).collect();
+        let mut c2 = CausalWolaCavity::new(sr, Arc::clone(&w_erb), false, 110.0);
+        c2.set_text_spans(&spans);
+        c2.set_emotion_id(3);
+        let y2: Vec<f64> = input.iter().map(|&x| c2.step(x)).collect();
+        assert_eq!(y1, y2, "CHCR0001 must completely ignore text spans and emotion IDs");
+
+        // Block-size invariance + reset determinism.
+        let mut c3 = CausalWolaCavity::new(sr, Arc::clone(&w_erb), false, 110.0);
+        let mut y3 = Vec::with_capacity(input.len());
+        for ch in input.chunks(137) {
+            for &x in ch { y3.push(c3.step(x)); }
+        }
+        assert_eq!(y1, y3, "CHCR0001 must be block-size invariant");
+
+        // Guardrail 2 & 3: saturated +-100 dB weights strictly clamped to <= 6.0 dB, exact min-phase, causal IR!
+        for (name, w) in [("ERB-24", &w_erb), ("Cepstral-L16", &w_cep)] {
+            let mut c = CausalWolaCavity::new(sr, Arc::clone(w), true, 200.0);
+            for &x in &input { c.step(x); }
+            let rs = c.rad_state.as_mut().unwrap();
+            let wr = w.rad.as_ref().unwrap();
+            let (max_db, mp_err, anti_ratio) = rs.audit_transfer_causality(wr);
+            assert!(max_db <= 6.0 + 1e-12, "{name} exceeded +-6 dB clamp: {max_db}");
+            assert!(mp_err < 1e-10, "{name} min-phase mag err too large: {mp_err}");
+            assert!(anti_ratio < 1e-4, "{name} transfer not causal (anti ratio={anti_ratio}; zero-phase would be ~0.5)");
+        }
+
+        // Smooth physical tilt must have essentially zero acausal tail (< 1e-8).
+        let smooth_cep: Vec<f32> = (0..17).map(|i| if i == 1 { 1.2 } else { 0.0 }).collect();
+        let w_smooth = CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_CEPSTRAL, 0, 24, 16, 0, 0, 0, 0, 0, 8.0, 6.0, &smooth_cep)).unwrap();
+        let mut csm = CausalWolaCavity::new(sr, Arc::clone(&w_smooth), true, 200.0);
+        for &x in &input { csm.step(x); }
+        let (max_db_s, mp_err_s, anti_s) = csm.rad_state.as_mut().unwrap().audit_transfer_causality(w_smooth.rad.as_ref().unwrap());
+        assert!(max_db_s <= 6.0 + 1e-12 && mp_err_s < 1e-10 && anti_s < 1e-8, "smooth tilt causality failed: db={max_db_s} mp={mp_err_s} anti={anti_s}");
+
+        // Guardrail 3: silence produces EXACT zero (zero neural noise synthesis).
+        let mut cs = CausalWolaCavity::new(sr, Arc::clone(&w_erb), true, 200.0);
+        for _ in 0..4800 {
+            assert_eq!(cs.step(0.0), 0.0, "CHCR0001 must emit exact 0.0 on silence");
+        }
     }
 }
