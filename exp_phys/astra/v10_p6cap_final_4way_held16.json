@@ -1,0 +1,218 @@
+{
+  "name": "FINAL_v10_p6cap_held16",
+  "split": "held16",
+  "effort": "max",
+  "elapsed_s": 172.2,
+  "summary": {
+    "A_v6p3_Raw": {
+      "mean_rank": 3.5,
+      "rank_M": 3.25,
+      "rank_F": 3.75,
+      "wins_1st": 0,
+      "mos": 2.3,
+      "mos_M": 2.42,
+      "mos_F": 2.17,
+      "pw": {
+        "B_v10_Raw_0B": 1,
+        "C_v10_P6Cap_53K": 3,
+        "D_CHCV0008_44M": 0
+      }
+    },
+    "B_v10_Raw_0B": {
+      "mean_rank": 2.5,
+      "rank_M": 2.5,
+      "rank_F": 2.5,
+      "wins_1st": 0,
+      "mos": 2.46,
+      "mos_M": 2.48,
+      "mos_F": 2.45,
+      "pw": {
+        "A_v6p3_Raw": 7,
+        "C_v10_P6Cap_53K": 5,
+        "D_CHCV0008_44M": 0
+      }
+    },
+    "C_v10_P6Cap_53K": {
+      "mean_rank": 3,
+      "rank_M": 3.25,
+      "rank_F": 2.75,
+      "wins_1st": 0,
+      "mos": 2.39,
+      "mos_M": 2.35,
+      "mos_F": 2.42,
+      "pw": {
+        "A_v6p3_Raw": 5,
+        "B_v10_Raw_0B": 3,
+        "D_CHCV0008_44M": 0
+      }
+    },
+    "D_CHCV0008_44M": {
+      "mean_rank": 1,
+      "rank_M": 1,
+      "rank_F": 1,
+      "wins_1st": 8,
+      "mos": 4.64,
+      "mos_M": 4.55,
+      "mos_F": 4.72,
+      "pw": {
+        "A_v6p3_Raw": 8,
+        "B_v10_Raw_0B": 8,
+        "C_v10_P6Cap_53K": 8
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "h_m01_conv",
+      "body": "male",
+      "cat": "conversational",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "C_v10_P6Cap_53K": 2,
+        "A_v6p3_Raw": 3,
+        "B_v10_Raw_0B": 4
+      },
+      "scores": {
+        "B_v10_Raw_0B": 2.2,
+        "A_v6p3_Raw": 2.5,
+        "C_v10_P6Cap_53K": 2.6,
+        "D_CHCV0008_44M": 4.5
+      },
+      "diagnosis": "D has markedly warmer chest resonance and smoother consonant transitions than C\u2019s slightly hollow voice, B\u2019s reedier buzz, and A\u2019s rougher, grainier phonation. D\u2019s most audible remaining synthetic flaw is an overly regular vocal pulse on the sustained vowels in \u201cstone wall.\u201d",
+      "seconds": 72.1
+    },
+    {
+      "case_id": "h_m02_sib",
+      "body": "male",
+      "cat": "sibilant_dense",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P6Cap_53K": 4
+      },
+      "scores": {
+        "D_CHCV0008_44M": 4.3,
+        "C_v10_P6Cap_53K": 1.9,
+        "A_v6p3_Raw": 2.3,
+        "B_v10_Raw_0B": 2.4
+      },
+      "diagnosis": "A has warmer, fuller vowels and more naturally integrated fricatives than the closely matched, reedy D and C or the grainier, more metallic B. Its most audible synthetic flaw is the abrupt vowel cutoff in \u201cslopes,\u201d which leaves the final /ps/ sounding detached.",
+      "seconds": 72.8
+    },
+    {
+      "case_id": "h_m03_stop",
+      "body": "male",
+      "cat": "stops_plosives",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P6Cap_53K": 4
+      },
+      "scores": {
+        "C_v10_P6Cap_53K": 2.2,
+        "A_v6p3_Raw": 2.4,
+        "D_CHCV0008_44M": 4.7,
+        "B_v10_Raw_0B": 2.5
+      },
+      "diagnosis": "C has the warmest, least buzzy vowels and the most naturally integrated stop releases, outperforming D\u2019s grainy resonance, B\u2019s sharper metallic pops and A\u2019s hollow, reedy tone. C\u2019s most audible synthetic flaw is the slightly mechanical separation of \u201cdip, peak,\u201d with unusually precise vocal cutoffs.",
+      "seconds": 80.1
+    },
+    {
+      "case_id": "h_m04_nas",
+      "body": "male",
+      "cat": "nasals_liquids",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "B_v10_Raw_0B": 2,
+        "C_v10_P6Cap_53K": 3,
+        "A_v6p3_Raw": 4
+      },
+      "scores": {
+        "A_v6p3_Raw": 2.5,
+        "D_CHCV0008_44M": 4.7,
+        "C_v10_P6Cap_53K": 2.7,
+        "B_v10_Raw_0B": 2.8
+      },
+      "diagnosis": "B has markedly warmer, fuller voicing and better-integrated consonants, while D retains a reedy nasal ring, C sounds hollower, and A has the grainiest metallic buzz. B\u2019s clearest remaining synthetic flaw is an unusually uniform vocal pulse on the sustained vowel in \u201clawn.\u201d",
+      "seconds": 56.9
+    },
+    {
+      "case_id": "h_f01_conv",
+      "body": "female",
+      "cat": "conversational",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "C_v10_P6Cap_53K": 2,
+        "B_v10_Raw_0B": 3,
+        "A_v6p3_Raw": 4
+      },
+      "scores": {
+        "A_v6p3_Raw": 2.1,
+        "B_v10_Raw_0B": 2.4,
+        "C_v10_P6Cap_53K": 2.5,
+        "D_CHCV0008_44M": 4.7
+      },
+      "diagnosis": "D has markedly warmer, more fluid vowel resonance and better integrated consonants, escaping C\u2019s hollow coloration, B\u2019s metallic edge, and A\u2019s pronounced reed-like buzz. Its most audible remaining synthetic flaw is a faintly over-uniform sibilant hiss in \u201cseveral students stayed.\u201d",
+      "seconds": 74.5
+    },
+    {
+      "case_id": "h_f02_sib",
+      "body": "female",
+      "cat": "sibilant_dense",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P6Cap_53K": 4
+      },
+      "scores": {
+        "A_v6p3_Raw": 2.1,
+        "D_CHCV0008_44M": 4.8,
+        "B_v10_Raw_0B": 2.2,
+        "C_v10_P6Cap_53K": 2.0
+      },
+      "diagnosis": "B has substantially warmer, fuller vowels and more naturally integrated consonants than C, A and D, which all retain a pronounced metallic buzz and hollow resonance. B\u2019s most noticeable remaining synthetic flaw is a faintly uniform hiss across the repeated sibilants in \u201csilk sashes.\u201d",
+      "seconds": 79.1
+    },
+    {
+      "case_id": "h_f03_stop",
+      "body": "female",
+      "cat": "stops_plosives",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "B_v10_Raw_0B": 2,
+        "C_v10_P6Cap_53K": 3,
+        "A_v6p3_Raw": 4
+      },
+      "scores": {
+        "D_CHCV0008_44M": 4.7,
+        "A_v6p3_Raw": 2.4,
+        "C_v10_P6Cap_53K": 2.7,
+        "B_v10_Raw_0B": 2.8
+      },
+      "diagnosis": "A has warmer, fuller vowels and much less reedy buzz, with smoother consonant transitions than D\u2019s slightly clipped releases, C\u2019s sharper pops and B\u2019s grainy clicks. A\u2019s most audible remaining synthetic flaw is a faint, overly regular metallic vibration on the trailing vowel of \u201cinside.\u201d",
+      "seconds": 68.9
+    },
+    {
+      "case_id": "h_f04_nas",
+      "body": "female",
+      "cat": "nasals_liquids",
+      "ranks": {
+        "D_CHCV0008_44M": 1,
+        "C_v10_P6Cap_53K": 2,
+        "B_v10_Raw_0B": 3,
+        "A_v6p3_Raw": 4
+      },
+      "scores": {
+        "A_v6p3_Raw": 2.1,
+        "C_v10_P6Cap_53K": 2.5,
+        "B_v10_Raw_0B": 2.4,
+        "D_CHCV0008_44M": 4.7
+      },
+      "diagnosis": "D has the warmest, fullest vowels and most naturally integrated consonants, while B retains a reedy edge, C sounds slightly more nasal and hollow, and A has the coarsest metallic buzz. D\u2019s strongest remaining synthetic tell is the overly compressed transition from \u201cmurmured\u201d into \u201cbeyond,\u201d which blurs the syllable boundary.",
+      "seconds": 66.1
+    }
+  ]
+}

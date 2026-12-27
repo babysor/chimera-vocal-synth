@@ -1,0 +1,218 @@
+{
+  "name": "HELD16_v10_raw_vs_p1_388b",
+  "split": "held16",
+  "effort": "max",
+  "elapsed_s": 140.5,
+  "summary": {
+    "A_v6p3_Raw": {
+      "mean_rank": 2.62,
+      "rank_M": 3,
+      "rank_F": 2.25,
+      "wins_1st": 1,
+      "mos": 2.8,
+      "mos_M": 2.92,
+      "mos_F": 2.67,
+      "pw": {
+        "B_v10_Raw_0B": 3,
+        "C_v10_P1_388B": 5,
+        "D_v10_S3_290B": 3
+      }
+    },
+    "B_v10_Raw_0B": {
+      "mean_rank": 2.25,
+      "rank_M": 2.25,
+      "rank_F": 2.25,
+      "wins_1st": 2,
+      "mos": 2.84,
+      "mos_M": 3.02,
+      "mos_F": 2.65,
+      "pw": {
+        "A_v6p3_Raw": 5,
+        "C_v10_P1_388B": 6,
+        "D_v10_S3_290B": 3
+      }
+    },
+    "C_v10_P1_388B": {
+      "mean_rank": 2.75,
+      "rank_M": 2.75,
+      "rank_F": 2.75,
+      "wins_1st": 2,
+      "mos": 2.71,
+      "mos_M": 2.83,
+      "mos_F": 2.6,
+      "pw": {
+        "A_v6p3_Raw": 3,
+        "B_v10_Raw_0B": 2,
+        "D_v10_S3_290B": 5
+      }
+    },
+    "D_v10_S3_290B": {
+      "mean_rank": 2.38,
+      "rank_M": 2,
+      "rank_F": 2.75,
+      "wins_1st": 3,
+      "mos": 2.8,
+      "mos_M": 3.0,
+      "mos_F": 2.6,
+      "pw": {
+        "A_v6p3_Raw": 5,
+        "B_v10_Raw_0B": 5,
+        "C_v10_P1_388B": 3
+      }
+    }
+  },
+  "cases": [
+    {
+      "case_id": "h_m01_conv",
+      "body": "male",
+      "cat": "conversational",
+      "ranks": {
+        "B_v10_Raw_0B": 1,
+        "C_v10_P1_388B": 2,
+        "A_v6p3_Raw": 3,
+        "D_v10_S3_290B": 4
+      },
+      "scores": {
+        "D_v10_S3_290B": 2.5,
+        "A_v6p3_Raw": 2.8,
+        "C_v10_P1_388B": 2.9,
+        "B_v10_Raw_0B": 3.0
+      },
+      "diagnosis": "D has slightly fuller, warmer vowels than C, less metallic edge than B, and less grain than A, with smoother integration of the sibilants. Its strongest remaining synthetic flaw is the conspicuously regular, reed-like buzz on sustained vowels, especially in \u201cstone wall.\u201d",
+      "seconds": 65.0
+    },
+    {
+      "case_id": "h_m02_sib",
+      "body": "male",
+      "cat": "sibilant_dense",
+      "ranks": {
+        "D_v10_S3_290B": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P1_388B": 4
+      },
+      "scores": {
+        "C_v10_P1_388B": 2.2,
+        "A_v6p3_Raw": 2.7,
+        "D_v10_S3_290B": 2.9,
+        "B_v10_Raw_0B": 2.8
+      },
+      "diagnosis": "C has the warmest, most rounded vowels, with smoother sibilant transitions than D, less hollow ringing than B, and substantially less grain than A. Its most conspicuous remaining flaw is the unnaturally regular, reedy buzz underlying the vowels in \u201cnarrow paths.\u201d",
+      "seconds": 61.8
+    },
+    {
+      "case_id": "h_m03_stop",
+      "body": "male",
+      "cat": "stops_plosives",
+      "ranks": {
+        "D_v10_S3_290B": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P1_388B": 4
+      },
+      "scores": {
+        "C_v10_P1_388B": 3.1,
+        "A_v6p3_Raw": 3.3,
+        "D_v10_S3_290B": 3.6,
+        "B_v10_Raw_0B": 3.5
+      },
+      "diagnosis": "C has warmer, rounder vowels with less metallic ringing than B, less grain than A, and slightly smoother stop releases than D in \u201ckept a neat notebook.\u201d Its most conspicuous synthetic flaw is the persistent, overly regular reed-like buzz on the vowels in \u201cneat\u201d and \u201cpeak.\u201d",
+      "seconds": 65.3
+    },
+    {
+      "case_id": "h_m04_nas",
+      "body": "male",
+      "cat": "nasals_liquids",
+      "ranks": {
+        "C_v10_P1_388B": 1,
+        "D_v10_S3_290B": 2,
+        "A_v6p3_Raw": 3,
+        "B_v10_Raw_0B": 4
+      },
+      "scores": {
+        "B_v10_Raw_0B": 2.8,
+        "A_v6p3_Raw": 2.9,
+        "D_v10_S3_290B": 3.0,
+        "C_v10_P1_388B": 3.1
+      },
+      "diagnosis": "D narrowly wins with fuller vowels than C, less reedy buzz than B, and smoother consonant transitions than A. Its most conspicuous synthetic flaw remains the unnaturally regular vocal-fold buzz on sustained vowels, especially in \u201ctall\u201d and \u201clawn.\u201d",
+      "seconds": 77.0
+    },
+    {
+      "case_id": "h_f01_conv",
+      "body": "female",
+      "cat": "conversational",
+      "ranks": {
+        "A_v6p3_Raw": 1,
+        "B_v10_Raw_0B": 2,
+        "C_v10_P1_388B": 3,
+        "D_v10_S3_290B": 4
+      },
+      "scores": {
+        "D_v10_S3_290B": 2.2,
+        "B_v10_Raw_0B": 2.5,
+        "C_v10_P1_388B": 2.3,
+        "A_v6p3_Raw": 2.6
+      },
+      "diagnosis": "D narrowly wins with rounder vowel resonance than B and smoother consonant transitions than C and A, particularly in \u201cseveral students stayed.\u201d Its most conspicuous remaining synthetic flaw is a persistent, overly regular reed-like buzz through the vowels in \u201cwindow\u201d and \u201cglassblowing.\u201d",
+      "seconds": 71.4
+    },
+    {
+      "case_id": "h_f02_sib",
+      "body": "female",
+      "cat": "sibilant_dense",
+      "ranks": {
+        "D_v10_S3_290B": 1,
+        "B_v10_Raw_0B": 2,
+        "A_v6p3_Raw": 3,
+        "C_v10_P1_388B": 4
+      },
+      "scores": {
+        "C_v10_P1_388B": 2.3,
+        "A_v6p3_Raw": 2.4,
+        "D_v10_S3_290B": 2.6,
+        "B_v10_Raw_0B": 2.5
+      },
+      "diagnosis": "C narrowly beats D on vowel warmth, with smoother sibilant transitions than B in \u201csilk sashes\u201d and less metallic ringing than A. C\u2019s most conspicuous remaining flaw is the persistent, reed-like periodic buzz on the sustained vowel in \u201cdoors.\u201d",
+      "seconds": 105.0
+    },
+    {
+      "case_id": "h_f03_stop",
+      "body": "female",
+      "cat": "stops_plosives",
+      "ranks": {
+        "C_v10_P1_388B": 1,
+        "D_v10_S3_290B": 2,
+        "A_v6p3_Raw": 3,
+        "B_v10_Raw_0B": 4
+      },
+      "scores": {
+        "B_v10_Raw_0B": 2.8,
+        "A_v6p3_Raw": 3.0,
+        "D_v10_S3_290B": 3.1,
+        "C_v10_P1_388B": 3.2
+      },
+      "diagnosis": "D narrowly beats C with clearer, better-integrated stop releases, while its vowels sound warmer and less metallic than B\u2019s and less grainy than A\u2019s. D\u2019s most conspicuous remaining flaw is the unnaturally regular, reedy buzz sustained through \u201cbriefly\u201d and \u201cinside.\u201d",
+      "seconds": 98.4
+    },
+    {
+      "case_id": "h_f04_nas",
+      "body": "female",
+      "cat": "nasals_liquids",
+      "ranks": {
+        "B_v10_Raw_0B": 1,
+        "A_v6p3_Raw": 2,
+        "C_v10_P1_388B": 3,
+        "D_v10_S3_290B": 4
+      },
+      "scores": {
+        "D_v10_S3_290B": 2.5,
+        "B_v10_Raw_0B": 2.8,
+        "C_v10_P1_388B": 2.6,
+        "A_v6p3_Raw": 2.7
+      },
+      "diagnosis": "B sounded slightly fuller and less pinched than D on \u201cmurmured,\u201d with smoother consonant transitions in \u201csleeping\u201d than C or A. Its strongest remaining synthetic flaw was the persistent, overly regular reed-like buzz on sustained vowels.",
+      "seconds": 68.6
+    }
+  ]
+}

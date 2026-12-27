@@ -1,0 +1,968 @@
+{
+  "audit_id": "v6p3_planb_4way_held16",
+  "judge_model": "gpt-6.3-astra",
+  "reasoning_effort": "max",
+  "split": "held16",
+  "arms": [
+    "v6p3_raw",
+    "v6p3_P1",
+    "v6p3_P6",
+    "B_ref_chcv0008"
+  ],
+  "astra_summary": {
+    "v6p3_raw": {
+      "n": 6,
+      "mean_rank": 3,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.417,
+        "timbre_realism": 2.25,
+        "intelligibility_articulation": 4.083,
+        "artifact_freedom": 2.667,
+        "overall": 2.75
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": null,
+        "v6p3_P1": 4,
+        "v6p3_P6": 2,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "v6p3_P1": {
+      "n": 6,
+      "mean_rank": 3.5,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.333,
+        "timbre_realism": 2.0,
+        "intelligibility_articulation": 3.917,
+        "artifact_freedom": 2.333,
+        "overall": 2.5
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 2,
+        "v6p3_P1": null,
+        "v6p3_P6": 1,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "v6p3_P6": {
+      "n": 6,
+      "mean_rank": 2.5,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.583,
+        "timbre_realism": 2.25,
+        "intelligibility_articulation": 4.083,
+        "artifact_freedom": 2.833,
+        "overall": 2.75
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 4,
+        "v6p3_P1": 5,
+        "v6p3_P6": null,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "B_ref_chcv0008": {
+      "n": 6,
+      "mean_rank": 1,
+      "wins_1st": 6,
+      "mean_scores": {
+        "naturalness": 4.583,
+        "timbre_realism": 4.917,
+        "intelligibility_articulation": 4.917,
+        "artifact_freedom": 4.917,
+        "overall": 4.917
+      },
+      "dim_wins": {
+        "naturalness": 6,
+        "timbre_realism": 6,
+        "intelligibility_articulation": 6,
+        "artifact_freedom": 6
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 6,
+        "v6p3_P1": 6,
+        "v6p3_P6": 6,
+        "B_ref_chcv0008": null
+      }
+    }
+  },
+  "astra_cases": [
+    {
+      "case_id": "h_m01_conv",
+      "body": "male",
+      "cat": "conversational",
+      "text": "The old brass lantern swung gently above the doorway while shadows crept across the stone wall.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_P6",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.15–1.50s: Reedy, metallic vowels in ‘old brass lantern.’ 1.55–2.45s: Noticeable buzz beneath ‘swung gently.’ 4.25–6.05s: Clear words but grainy consonant transitions and a stiff, resonant ‘wall.’"
+        },
+        "v6p3_P6": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.15–1.50s: Slightly rounder, smoother voicing on ‘old brass lantern.’ 2.40–3.35s: Hollow, overly steady resonance through ‘above the doorway.’ 3.75–5.05s: Relatively controlled sibilants, though ‘crept across’ remains synthetic."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 5.0,
+          "timbre_realism": 5.0,
+          "intelligibility_articulation": 5.0,
+          "artifact_freedom": 5.0,
+          "overall": 5.0,
+          "brief_note": "0.10–1.50s: Warm, full vowels with distinct consonants and convincing stress. 1.50–3.50s: Fluid coarticulation and natural relaxation into the pause after ‘doorway.’ 3.55–6.05s: Crisp ‘shadows crept across’ and a convincing downward cadence on ‘stone wall.’"
+        },
+        "v6p3_raw": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.0,
+          "overall": 2.5,
+          "brief_note": "0.55–1.05s: Bright, somewhat brittle ‘brass’ release. 1.50–2.45s: Pronounced hiss and electronic voicing around ‘swung gently.’ 3.75–5.05s: Sharp frication and scratchy releases in ‘shadows crept across,’ followed by a thin, buzzy ending."
+        }
+      },
+      "physical_defect_diagnosis": "C has substantially more convincing glottal warmth, varied excitation, smoothly changing vowel resonances and integrated consonant releases. A, B and D share conspicuously periodic, buzzy voicing with a narrow, hollow resonant color, particularly in ‘lantern,’ ‘doorway’ and ‘stone wall.’ Their nearly identical phrasing preserves intelligibility but sounds mechanically constrained. The final vowel of ‘doorway’ also sounds excessively closed. B has a slight advantage in perceived fullness and smoother frication. A retains more metallic grain and a pronounced reedy resonance. D sounds slightly brighter and thinner, with the most conspicuous hiss and brittle consonant edges. The differences among these three are subtle compared with the large perceptual gap separating C from all three.",
+      "verification": {
+        "case_id": "h_m01_conv",
+        "attempt": 1,
+        "seconds": 227.6,
+        "video_view_ok": 34,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    },
+    {
+      "case_id": "h_m02_sib",
+      "body": "male",
+      "cat": "sibilant_dense",
+      "text": "Fresh snow settles softly across steep spruce slopes as silent foxes trace narrow paths.",
+      "mapping": {
+        "A": "B_ref_chcv0008",
+        "B": "v6p3_raw",
+        "C": "v6p3_P1",
+        "D": "v6p3_P6"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 4.5,
+          "intelligibility_articulation": 4.5,
+          "artifact_freedom": 4.5,
+          "overall": 4.5,
+          "brief_note": "0.1–1.7 s: Full, warm voicing with convincing stress on 'snow' and 'softly.' 1.9–3.3 s: Well-separated consonant clusters in 'steep spruce slopes.' 4.7–5.6 s: Natural downward inflection, though the final /th/ in 'paths' is slightly indistinct."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.0,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.1–1.2 s: Thin, grainy voicing on 'fresh snow settles,' with a weak rhotic onset. 2.0–3.2 s: Hollow vowels and somewhat smeared stop releases. 3.8–4.4 s: The /f/ in 'foxes' sounds almost like /h/. 5.0–5.6 s: Buzzy, indistinct ending."
+        },
+        "v6p3_P1": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.3–1.6 s: Fairly clear vowels with a persistent nasal, electronic ring. 1.9–3.3 s: Bright, slightly abrasive sibilants make the clusters identifiable. 3.4–4.5 s: Stiff, conspicuously periodic voicing through 'silent foxes,' with a weak /f/."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.3–1.7 s: Slightly rounder vowel tone and smoother consonant transitions than B and C. 2.0–3.3 s: Fairly distinct 'steep spruce slopes,' although the vowels retain a hollow buzz. 4.6–5.6 s: 'Narrow paths' sounds mechanically sustained, with weak final dental articulation."
+        }
+      },
+      "physical_defect_diagnosis": "A has substantially more convincing glottal warmth, changing vowel resonance, and integration of voiced sound with turbulent consonant noise. Its stress and amplitude transitions give the sentence a human cadence. B, C, and D share an overly regular, reed-like buzz and a constricted, hollow resonance that persists across different vowels. Their frication sounds detached from the voiced portions, stop releases are less distinct, and the weak /f/ in 'foxes' and dental ending of 'paths' reduce phonetic precision. B sounds the thinnest and grainiest, with slightly blurred consonant boundaries. C has a brighter, more cutting sibilant edge and a prominent nasal ring. D sounds marginally rounder and smoother, with less abrasive high-frequency texture. The C–D distinction is subtle and less certain than A's clear advantage. The dominant defects sound like unnatural excitation and vocal-tract resonance, with no conspicuous hard clipping or isolated clicks.",
+      "verification": {
+        "case_id": "h_m02_sib",
+        "attempt": 1,
+        "seconds": 231.7,
+        "video_view_ok": 24,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    },
+    {
+      "case_id": "h_m03_stop",
+      "body": "male",
+      "cat": "stops_plosives",
+      "text": "Peter kept a neat notebook detailing every dip, peak, and abrupt twist in the rugged track.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "B_ref_chcv0008",
+        "C": "v6p3_P6",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_raw": 3,
+        "v6p3_P1": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 3.0,
+          "brief_note": "0.5–1.2s: 'kept a neat' has a brittle, slightly rattling quality. 2.6–3.5s: the releases in 'dip, peak' sound unusually clicky. 4.9–5.5s: 'track' ends with a conspicuously sharp transient."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 5.0,
+          "intelligibility_articulation": 5.0,
+          "artifact_freedom": 5.0,
+          "overall": 5.0,
+          "brief_note": "0.1–1.8s: warm, convincing voicing and smoothly connected words. 2.3–3.5s: distinct, naturally weighted 'every dip, peak' with clean stop releases. 3.6–5.5s: fluent articulation and a convincing phrase-final fall."
+        },
+        "v6p3_P6": {
+          "naturalness": 3.0,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.5–1.8s: slightly smoother consonant transitions than A. 1.8–2.6s: 'detailing every' retains a hollow, electronically voiced ring. 3.7–5.5s: relatively controlled releases, though the cadence remains stiff."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.1–1.2s: slightly grainy, nasal vowel coloration. 1.3–2.8s: 'notebook detailing every dip' has a persistent buzzy undertone. 4.1–5.5s: intelligible 'twist' and 'track' with slightly abrupt consonant edges."
+        }
+      },
+      "physical_defect_diagnosis": "B has substantially more convincing glottal warmth, variation in voicing strength, and coordination between vowel termination, stop closure and release. A, C and D share an overly regular buzz, hollow vowel resonance and short, mechanically detached release noises, especially around 'notebook' and 'dip, peak.' Their phrasing is recognizable but less supple. C sounds marginally smoother through the closures, D has a slightly grainier sustained buzz, and A has the brightest, most conspicuous release ticks. These three are perceptually close enough to share an overall half-point score. The strict ordering reflects subtle differences on repeated listening. All four preserve the target wording.",
+      "verification": {
+        "case_id": "h_m03_stop",
+        "attempt": 1,
+        "seconds": 279.6,
+        "video_view_ok": 47,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    },
+    {
+      "case_id": "h_f01_conv",
+      "body": "female",
+      "cat": "conversational",
+      "text": "After the lecture ended, several students stayed by the window talking about music and glassblowing.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_raw",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_P6"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_raw": 2,
+        "v6p3_P6": 3,
+        "v6p3_P1": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.0,
+          "timbre_realism": 1.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.0,
+          "overall": 2.0,
+          "brief_note": "0.1–1.3 s: Rough, hollow voicing through 'lecture ended.' 1.9–3.3 s: Pronounced buzzy vowel resonance in 'students stayed by the window.' 4.8–5.8 s: Grainy, wavering 'glassblowing' tail. All words remain recognizable."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.5,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.1–1.3 s: Relatively smooth but thin, electronic voicing. 1.5–2.7 s: Distinct sibilants and reasonably clear consonant releases in 'several students stayed.' 4.1–5.8 s: Cleaner vowel sustain than A or D, with residual nasal buzz and a mechanical cadence."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 5.0,
+          "intelligibility_articulation": 5.0,
+          "artifact_freedom": 5.0,
+          "overall": 5.0,
+          "brief_note": "0.1–1.4 s: Convincing vocal onset, warm vowels and a natural pause after 'ended.' 1.5–3.3 s: Clear, integrated sibilants and fluid stress changes. 3.5–5.8 s: Smooth connected speech with a gentle, convincing final nasal decay. Slightly brisk but highly natural."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.5,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.4–1.3 s: Slightly metallic, reedy resonance on 'lecture ended.' 1.9–2.7 s: Clear but conspicuously sharp sibilants against buzzy sustained vowels. 4.1–5.8 s: Mild roughness and flutter on 'music' and the end of 'glassblowing,' less intrusive than A."
+        }
+      },
+      "physical_defect_diagnosis": "C has substantially more convincing glottal warmth, subtle breathiness, smoothly changing vowel resonances and naturally integrated consonant noise. A, B and D share an overly periodic, reedy excitation quality and a hollow, nasal resonance that persists across different vowels. Their phrase timing is broadly plausible, but the voicing sounds stiff and the sibilants stand apart from the vowel energy. A has the strongest coarse buzz, uneven resonance and audible warble, particularly on 'window' and 'blowing.' B sounds slightly thinner and smoother, with the least intrusive residual roughness of the three. D is very close to B, with a somewhat more pronounced metallic edge, sharper sibilant contrast and grainier phrase endings. The B–D distinction is subtle. The main perceived defects concern excitation and resonance quality, with little evidence of outright clipping or isolated clicks. These are listening-based impressions rather than measured physical parameters.",
+      "verification": {
+        "case_id": "h_f01_conv",
+        "attempt": 1,
+        "seconds": 175.3,
+        "video_view_ok": 28,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    },
+    {
+      "case_id": "h_f02_sib",
+      "body": "female",
+      "cat": "sibilant_dense",
+      "text": "Smooth silk sashes rustled sharply when the guests rushed toward the sunlit conservatory doors.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_P6",
+        "C": "v6p3_raw",
+        "D": "B_ref_chcv0008"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_raw": 3,
+        "v6p3_P1": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.0,
+          "timbre_realism": 1.5,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.0,
+          "overall": 2.0,
+          "brief_note": "0.00–1.35: The onset of ‘smooth’ sounds sh-like, and ‘silk sashes’ has a thin, grainy buzz. 2.55–3.30: The consonants in ‘guests rushed’ merge into a scratchy sequence. 4.70–5.50: ‘Doors’ has conspicuously hollow, vibrating voicing."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 3.0,
+          "overall": 2.5,
+          "brief_note": "0.45–1.35: Slightly rounder vowels and smoother sibilant transitions than A. 1.40–2.45: ‘Rustled sharply’ remains mechanical, with a weak /p/ release and compressed final syllable. 4.00–5.50: Fairly intelligible despite persistent electronic resonance."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.40–1.35: ‘Silk sashes’ is distinct but has a slightly brighter, hissier edge than B. 2.55–3.30: The frication in ‘guests rushed’ stands out sharply against the buzzy vowels. 4.00–5.50: ‘Conservatory doors’ has stiff syllable transitions and a resonant, sustained ending."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 5.0,
+          "intelligibility_articulation": 5.0,
+          "artifact_freedom": 5.0,
+          "overall": 5.0,
+          "brief_note": "0.00–1.35: Clear differentiation of /s/, /th/ and /sh/, with smooth vowel transitions. 1.40–3.30: Natural stress and connected phrasing preserve the consonant clusters in ‘rustled sharply’ and ‘guests rushed.’ 3.30–5.50: Warm, continuous voicing and a convincing taper through ‘conservatory doors.’"
+        }
+      },
+      "physical_defect_diagnosis": "D has substantially more lifelike glottal warmth, variation in voicing strength, and coordination between vowel resonance and turbulent consonant noise. A, B and C share an overly regular, reedy excitation with hollow vowel coloration and abruptly changing resonance. Their sibilants sound somewhat detached from the voiced portions, stop releases are less convincing, and the final rhotic vowel in ‘doors’ exposes the persistent synthetic buzz. A sounds thinnest and roughest, with the least distinct consonant boundaries. B has marginally smoother, fuller voicing and less intrusive frication. C is very close to B, with a slightly brighter, sharper sibilant edge that makes the transitions sound more exposed. The B–C preference is subtle and falls within the same half-point overall score. The dominant defects are unnatural voicing and resonance transitions, with no prominent clipping or isolated clicks.",
+      "verification": {
+        "case_id": "h_f02_sib",
+        "attempt": 1,
+        "seconds": 201.5,
+        "video_view_ok": 44,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    },
+    {
+      "case_id": "h_f03_stop",
+      "body": "female",
+      "cat": "stops_plosives",
+      "text": "David tapped the cracked plastic lid twice, paused briefly, and tucked the bright ticket inside.",
+      "mapping": {
+        "A": "v6p3_P6",
+        "B": "v6p3_P1",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_raw": 2,
+        "v6p3_P1": 3,
+        "v6p3_P6": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P6": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.0,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 2.5,
+          "brief_note": "0.10–0.85s: David tapped has a grainy, constricted vowel quality. 0.95–1.85s: cracked plastic sounds hollow with abrupt, click-like releases. 2.55–3.50s: audible raspy buzz under paused briefly. 4.20–5.30s: ticket inside remains intelligible but has a rough metallic edge."
+        },
+        "v6p3_P1": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.5,
+          "overall": 3.0,
+          "brief_note": "0.10–0.85s: clear opening with thin, unusually regular voicing. 1.20–2.40s: plastic lid twice has relatively distinct consonants but sharp, papery releases and sibilance. 2.55–3.50s: slightly nasal, electronic resonance. 4.15–5.30s: bright ticket inside sounds compressed and stiff."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 5.0,
+          "intelligibility_articulation": 5.0,
+          "artifact_freedom": 5.0,
+          "overall": 5.0,
+          "brief_note": "0.10–0.85s: smooth vocal onset and convincing vowel movement in David tapped. 0.95–2.40s: well-defined stop clusters and naturally tapering /s/ in twice. 2.55–3.50s: warm, gently breathy paused briefly with convincing phrasing. 3.65–5.30s: connected articulation and a natural final pitch and energy decay."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.5,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.5,
+          "artifact_freedom": 3.0,
+          "overall": 3.0,
+          "brief_note": "0.10–0.85s: intelligible but rigid, buzzy onset. 0.95–2.40s: fairly clean separation of cracked plastic lid twice, with slightly less abrasive consonant edges than B. 2.55–3.50s: sustained vowels retain a hollow periodic ring. 4.15–5.30s: ticket inside is clear, though the releases and final voicing sound mechanical."
+        }
+      },
+      "physical_defect_diagnosis": "C is decisively superior. Its voicing has warmth, subtle irregularity and breathiness, with smooth changes in vocal-tract resonance and convincing transitions between closure, release and vowel onset. A, B and D retain broadly similar phrasing and recognizable words, but their excitation sounds excessively periodic and their vowels carry a narrow, hollow metallic coloration. The stop clusters in cracked plastic and bright ticket expose abrupt release transients and unnaturally rigid transitions into voicing. A sounds the grainiest and most constricted, with rougher vowel resonance and less clean consonant boundaries. B sounds slightly brighter and thinner, emphasizing the sharpness of releases and sibilants. D has marginally smoother consonant edges and clearer separation, although the underlying buzz remains. Differences between B and D are very small and the ordering is lower confidence than C's clear advantage.",
+      "verification": {
+        "case_id": "h_f03_stop",
+        "attempt": 1,
+        "seconds": 188.7,
+        "video_view_ok": 32,
+        "video_view_err": 0,
+        "files_with_audio": 4
+      }
+    }
+  ],
+  "antigravity_summary": {
+    "v6p3_raw": {
+      "n": 6,
+      "mean_rank": 4,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.75,
+        "timbre_realism": 2.267,
+        "intelligibility_articulation": 3.55,
+        "artifact_freedom": 2.433,
+        "overall": 2.642
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": null,
+        "v6p3_P1": 0,
+        "v6p3_P6": 0,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "v6p3_P1": {
+      "n": 6,
+      "mean_rank": 2.667,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.917,
+        "timbre_realism": 2.5,
+        "intelligibility_articulation": 3.683,
+        "artifact_freedom": 2.683,
+        "overall": 2.833
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 6,
+        "v6p3_P1": null,
+        "v6p3_P6": 2,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "v6p3_P6": {
+      "n": 6,
+      "mean_rank": 2.333,
+      "wins_1st": 0,
+      "mean_scores": {
+        "naturalness": 2.933,
+        "timbre_realism": 2.567,
+        "intelligibility_articulation": 3.7,
+        "artifact_freedom": 2.717,
+        "overall": 2.867
+      },
+      "dim_wins": {
+        "naturalness": 0,
+        "timbre_realism": 0,
+        "intelligibility_articulation": 0,
+        "artifact_freedom": 0
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 6,
+        "v6p3_P1": 4,
+        "v6p3_P6": null,
+        "B_ref_chcv0008": 0
+      }
+    },
+    "B_ref_chcv0008": {
+      "n": 6,
+      "mean_rank": 1,
+      "wins_1st": 6,
+      "mean_scores": {
+        "naturalness": 4.6,
+        "timbre_realism": 4.817,
+        "intelligibility_articulation": 4.817,
+        "artifact_freedom": 4.767,
+        "overall": 4.717
+      },
+      "dim_wins": {
+        "naturalness": 6,
+        "timbre_realism": 6,
+        "intelligibility_articulation": 6,
+        "artifact_freedom": 6
+      },
+      "pairwise_wins": {
+        "v6p3_raw": 6,
+        "v6p3_P1": 6,
+        "v6p3_P6": 6,
+        "B_ref_chcv0008": null
+      }
+    }
+  },
+  "antigravity_cases": [
+    {
+      "case_id": "h_m01_conv",
+      "body": "male",
+      "cat": "conversational",
+      "text": "The old brass lantern swung gently above the doorway while shadows crept across the stone wall.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_P6",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 3.0,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.8,
+          "overall": 2.9,
+          "brief_note": "Clear FDTD periodic glottal buzz and narrow vocal-tract ringing on 'lantern', 'doorway', 'stone wall'; slightly brighter/cleaner upper-mids than D."
+        },
+        "v6p3_P6": {
+          "naturalness": 3.0,
+          "timbre_realism": 2.7,
+          "intelligibility_articulation": 4.0,
+          "artifact_freedom": 2.9,
+          "overall": 3.0,
+          "brief_note": "Same underlying FDTD buzz as A and D, but slightly smoother, warmer low-mid balance and slightly less harshness on 'lantern' and 'stone wall'."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 4.8,
+          "intelligibility_articulation": 4.8,
+          "artifact_freedom": 4.8,
+          "overall": 4.7,
+          "brief_note": "Warm human chest voice, natural glottal warmth, smooth transitions through 'brass lantern' and 'crept across the stone wall'."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.4,
+          "intelligibility_articulation": 3.9,
+          "artifact_freedom": 2.6,
+          "overall": 2.8,
+          "brief_note": "Same FDTD source; slightly more hollow/nasal around 800-2k Hz and slightly grainier buzz on 'doorway' and 'stone wall'."
+        }
+      },
+      "physical_defect_diagnosis": "Massive ~1.8 MOS chasm between C and {A,B,D}: A,B,D all share periodic glottal buzz, narrow ringing formants, and dry electronic consonant transitions; B and A only slightly smooth the spectral tilt relative to D."
+    },
+    {
+      "case_id": "h_m02_sib",
+      "body": "male",
+      "cat": "sibilant_dense",
+      "text": "Fresh snow settles softly across steep spruce slopes as silent foxes trace narrow paths.",
+      "mapping": {
+        "A": "B_ref_chcv0008",
+        "B": "v6p3_raw",
+        "C": "v6p3_P1",
+        "D": "v6p3_P6"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "B_ref_chcv0008": {
+          "naturalness": 4.5,
+          "timbre_realism": 4.7,
+          "intelligibility_articulation": 4.7,
+          "artifact_freedom": 4.6,
+          "overall": 4.6,
+          "brief_note": "Natural human male voice, crisp/well-integrated sibilants on 'settles softly across steep spruce slopes' and clean /f/ in 'foxes'."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.8,
+          "timbre_realism": 2.3,
+          "intelligibility_articulation": 3.4,
+          "artifact_freedom": 2.4,
+          "overall": 2.65,
+          "brief_note": "Buzzy periodic vowels, weak /f/ in 'foxes' (sounds like 'hoxes'), slightly drier and more piercing /s/ peaks on 'steep spruce slopes'."
+        },
+        "v6p3_P1": {
+          "naturalness": 2.8,
+          "timbre_realism": 2.4,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.5,
+          "overall": 2.75,
+          "brief_note": "Same underlying FDTD buzz and weak 'foxes' /f/, slightly better high-frequency balance and slightly less biting sibilants than B."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.6,
+          "overall": 2.8,
+          "brief_note": "Same underlying FDTD buzz and weak 'foxes' /f/, slightly smoother low-mid warmth and marginally gentler /s/ edges than B/C."
+        }
+      },
+      "physical_defect_diagnosis": "All three FDTD arms {B,C,D} fail labiodental /f/ in 'foxes', have metallic/whistly sibilant energy detached from voicing, and show periodic glottal buzz on every vowel. Spectral EQ differences among {B,C,D} are subtle (~0.1-0.15 MOS)."
+    },
+    {
+      "case_id": "h_m03_stop",
+      "body": "male",
+      "cat": "stops_plosives",
+      "text": "Peter kept a neat notebook detailing every dip, peak, and abrupt twist in the rugged track.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "B_ref_chcv0008",
+        "C": "v6p3_P6",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.7,
+          "artifact_freedom": 2.6,
+          "overall": 2.8,
+          "brief_note": "Periodic FDTD buzz and gated/weak stop releases on 'Peter kept', 'dip, peak', 'rugged track'; slightly warmer/less hollow than D."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.6,
+          "timbre_realism": 4.8,
+          "intelligibility_articulation": 4.8,
+          "artifact_freedom": 4.8,
+          "overall": 4.7,
+          "brief_note": "Fully human-like warmth, crisp believable stop bursts on 'Peter kept', 'dip, peak', 'abrupt twist', 'track'."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.6,
+          "intelligibility_articulation": 3.8,
+          "artifact_freedom": 2.7,
+          "overall": 2.85,
+          "brief_note": "Same FDTD buzz and stop-burst weakness as A/D, slightly cleaner upper-frequency crispness on 'twist' and 'track'."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.8,
+          "timbre_realism": 2.4,
+          "intelligibility_articulation": 3.6,
+          "artifact_freedom": 2.5,
+          "overall": 2.7,
+          "brief_note": "Same FDTD source, slightly more nasal-mid-heavy on 'every dip, peak' and 'notebook'."
+        }
+      },
+      "physical_defect_diagnosis": "Stop closures and bursts in {A,C,D} sound dry, gated, and lacking realistic transient pressure discharge; periodic glottal buzz dominates vowels. Linear spectral filtering barely narrows the gap to B."
+    },
+    {
+      "case_id": "h_f01_conv",
+      "body": "female",
+      "cat": "conversational",
+      "text": "After the lecture ended, several students stayed by the window talking about music and glassblowing.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_raw",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_P6"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P6": 2,
+        "v6p3_P1": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.6,
+          "artifact_freedom": 2.7,
+          "overall": 2.8,
+          "brief_note": "Still unmistakably synthetic/buzzy female FDTD with smeared 'glassblowing', but noticeably less tinny/strident than B."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.7,
+          "timbre_realism": 2.2,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.4,
+          "overall": 2.55,
+          "brief_note": "Most strident/hollow/nasal-ringing in 1-3 kHz ('lecture', 'talking', 'music') with thin metallic buzz."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.6,
+          "timbre_realism": 4.8,
+          "intelligibility_articulation": 4.8,
+          "artifact_freedom": 4.8,
+          "overall": 4.7,
+          "brief_note": "Natural silky female voice, warm glottal airflow, clean 'several students stayed' and effortless 'music and glassblowing'."
+        },
+        "v6p3_P6": {
+          "naturalness": 3.0,
+          "timbre_realism": 2.6,
+          "intelligibility_articulation": 3.7,
+          "artifact_freedom": 2.8,
+          "overall": 2.9,
+          "brief_note": "Smoothest and warmest among the three FDTD variants; noticeably tames the 1.5-3 kHz harshness of B, though still fundamentally buzzy/metallic."
+        }
+      },
+      "physical_defect_diagnosis": "On female speech, smooth radiation EQ (D/A vs B) audibly tames the 1.5-3 kHz tinny formant harshness (+0.25-0.35 MOS), but cannot fix the metallic periodic glottal whine, formant stiffness, or smeared consonant cluster in 'glassblowing'."
+    },
+    {
+      "case_id": "h_f02_sib",
+      "body": "female",
+      "cat": "sibilant_dense",
+      "text": "Smooth silk sashes rustled sharply when the guests rushed toward the sunlit conservatory doors.",
+      "mapping": {
+        "A": "v6p3_P1",
+        "B": "v6p3_P6",
+        "C": "v6p3_raw",
+        "D": "B_ref_chcv0008"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P1": 2,
+        "v6p3_P6": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P1": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.6,
+          "artifact_freedom": 2.7,
+          "overall": 2.85,
+          "brief_note": "Smoothest tonal balance among the three FDTD arms, taming the 1.5-3 kHz harshness on 'conservatory doors', though still buzzy with detached hissy sibilants."
+        },
+        "v6p3_P6": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.6,
+          "artifact_freedom": 2.6,
+          "overall": 2.8,
+          "brief_note": "Very close to A, warmer low-mid than C, still buzzy female glottal drone and smeared sibilant bursts on 'silk sashes rustled sharply'."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.6,
+          "timbre_realism": 2.1,
+          "intelligibility_articulation": 3.4,
+          "artifact_freedom": 2.3,
+          "overall": 2.55,
+          "brief_note": "Thinnest, most tinny/piercing upper-mid ringing and harsh detached /s,sh/ bursts."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.7,
+          "timbre_realism": 4.9,
+          "intelligibility_articulation": 4.9,
+          "artifact_freedom": 4.8,
+          "overall": 4.8,
+          "brief_note": "Completely human-like female voice, crisp /s/ vs /sh/ contrast on 'silk sashes rustled sharply', effortless 'conservatory doors'."
+        }
+      },
+      "physical_defect_diagnosis": "All three FDTD arms share detached, hissy/smeared sibilant noise and periodic buzz on sustained vowels. Linear EQ helps female tonal balance noticeably (A/B vs C) without altering the underlying synthetic source/sibilant physics."
+    },
+    {
+      "case_id": "h_f03_stop",
+      "body": "female",
+      "cat": "stops_plosives",
+      "text": "David tapped the cracked plastic lid twice, paused briefly, and tucked the bright ticket inside.",
+      "mapping": {
+        "A": "v6p3_P6",
+        "B": "v6p3_P1",
+        "C": "B_ref_chcv0008",
+        "D": "v6p3_raw"
+      },
+      "ranks": {
+        "B_ref_chcv0008": 1,
+        "v6p3_P1": 2,
+        "v6p3_P6": 3,
+        "v6p3_raw": 4
+      },
+      "winners": {
+        "naturalness": "B_ref_chcv0008",
+        "timbre_realism": "B_ref_chcv0008",
+        "intelligibility_articulation": "B_ref_chcv0008",
+        "artifact_freedom": "B_ref_chcv0008"
+      },
+      "scores": {
+        "v6p3_P6": {
+          "naturalness": 2.9,
+          "timbre_realism": 2.5,
+          "intelligibility_articulation": 3.6,
+          "artifact_freedom": 2.7,
+          "overall": 2.85,
+          "brief_note": "Cleaner and warmer than D, reducing 1.5-3 kHz stridency, but stop bursts in 'cracked plastic lid' and 'bright ticket' still sound choppy/thin with periodic buzz."
+        },
+        "v6p3_P1": {
+          "naturalness": 3.0,
+          "timbre_realism": 2.6,
+          "intelligibility_articulation": 3.7,
+          "artifact_freedom": 2.8,
+          "overall": 2.9,
+          "brief_note": "Slightly smoothest among {A,B,D} in tonal warmth on 'David', 'briefly', 'inside', still fundamentally synthetic glottis and weak stop bursts."
+        },
+        "B_ref_chcv0008": {
+          "naturalness": 4.7,
+          "timbre_realism": 4.9,
+          "intelligibility_articulation": 4.9,
+          "artifact_freedom": 4.8,
+          "overall": 4.8,
+          "brief_note": "Natural human female voice with crisp realistic stop releases ('tapped', 'cracked plastic', 'tucked', 'bright ticket') and effortless flow."
+        },
+        "v6p3_raw": {
+          "naturalness": 2.7,
+          "timbre_realism": 2.2,
+          "intelligibility_articulation": 3.5,
+          "artifact_freedom": 2.4,
+          "overall": 2.6,
+          "brief_note": "Most hollow/tinny/piercing upper-mid resonance among the three FDTD arms."
+        }
+      },
+      "physical_defect_diagnosis": "On female stops, smooth EQ (B/A vs D) cleans up tonal harshness, but choppy/thin stop releases and metallic periodic vocal-fold buzz create a ~1.9 MOS gap to C."
+    }
+  ]
+}
