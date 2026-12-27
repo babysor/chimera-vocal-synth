@@ -1,0 +1,329 @@
+{
+  "test": "T43_V7C_HELD16",
+  "effort": "high",
+  "n_clips": 16,
+  "arms": {
+    "A_v10_raw": {
+      "rank": 4,
+      "first": 0,
+      "mos": 2.344,
+      "mos_m": 2.438,
+      "mos_f": 2.25,
+      "pw": {
+        "B_V6a_2.18M": 0,
+        "C_V7c_5k_SilkV7": 0,
+        "D_CHCV0008": 0
+      }
+    },
+    "B_V6a_2.18M": {
+      "rank": 2.938,
+      "first": 0,
+      "mos": 3.638,
+      "mos_m": 3.712,
+      "mos_f": 3.562,
+      "pw": {
+        "A_v10_raw": 16,
+        "C_V7c_5k_SilkV7": 1,
+        "D_CHCV0008": 0
+      }
+    },
+    "C_V7c_5k_SilkV7": {
+      "rank": 2.062,
+      "first": 0,
+      "mos": 3.969,
+      "mos_m": 4.062,
+      "mos_f": 3.875,
+      "pw": {
+        "A_v10_raw": 16,
+        "B_V6a_2.18M": 15,
+        "D_CHCV0008": 0
+      }
+    },
+    "D_CHCV0008": {
+      "rank": 1,
+      "first": 16,
+      "mos": 4.463,
+      "mos_m": 4.463,
+      "mos_f": 4.463,
+      "pw": {
+        "A_v10_raw": 16,
+        "B_V6a_2.18M": 16,
+        "C_V7c_5k_SilkV7": 16
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_m01_conv",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "D_CHCV0008": 4.7,
+        "B_V6a_2.18M": 3.6,
+        "A_v10_raw": 2.1,
+        "C_V7c_5k_SilkV7": 4.2
+      },
+      "diag": "A has the warmest, most organic voicing and smoothest consonant transitions, with less grain than D, less hollow resonance than B, and far less metallic buzz than C. Its most audible remaining flaw is a faintly uniform, periodic buzz in sustained vowels, especially in \u201cstone wall.\u201d"
+    },
+    {
+      "id": "h_m02_sib",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 4.3,
+        "A_v10_raw": 2.4,
+        "D_CHCV0008": 4.5,
+        "B_V6a_2.18M": 4.1
+      },
+      "diag": "C has the fullest, smoothest vocal resonance and most naturally integrated consonants, edging out A\u2019s slight grain, D\u2019s airy metallic edge, and B\u2019s pronounced robotic buzz. C\u2019s most audible remaining flaw is the overly uniform, hissy sibilance in \u201csteep spruce slopes.\u201d"
+    },
+    {
+      "id": "h_m03_stop",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "D_CHCV0008": 4.3,
+        "C_V7c_5k_SilkV7": 4.0,
+        "B_V6a_2.18M": 3.7,
+        "A_v10_raw": 2.5
+      },
+      "diag": "A has the warmest, smoothest voicing and most naturally integrated stop releases, avoiding B\u2019s grainy low buzz, C\u2019s thinner hollow resonance, and D\u2019s pronounced metallic rasp. A\u2019s most audible remaining flaw is the unnaturally abrupt cutoff of vowels around \u201cdip, peak,\u201d which makes the phrasing sound mechanically segmented."
+    },
+    {
+      "id": "h_m04_nas",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "D_CHCV0008": 4.5,
+        "A_v10_raw": 2.5,
+        "B_V6a_2.18M": 3.8,
+        "C_V7c_5k_SilkV7": 4.2
+      },
+      "diag": "A has the warmest, most organic voicing and smoothly integrated consonants, with less hollow coloration than D, less grain than C, and substantially less metallic buzz than B. Its strongest remaining synthetic flaw is a faintly uniform, buzzy vibration on sustained vowels, particularly in \u201ctall\u201d and \u201clawn.\u201d"
+    },
+    {
+      "id": "h_m05_q",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "A_v10_raw": 2.4,
+        "B_V6a_2.18M": 3.9,
+        "D_CHCV0008": 4.6,
+        "C_V7c_5k_SilkV7": 4.1
+      },
+      "diag": "C has the warmest, most organic voicing and smoothly integrated consonants, with less residual ringing than D, less buzzy grain than B, and far less metallic periodicity than A. Its most audible remaining flaw is the slightly abrupt, gated transition from \u201cclose\u201d into \u201cand unmistakable.\u201d"
+    },
+    {
+      "id": "h_m06_exc",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "B_V6a_2.18M": 3.5,
+        "D_CHCV0008": 4.4,
+        "C_V7c_5k_SilkV7": 4.0,
+        "A_v10_raw": 2.6
+      },
+      "diag": "B has the warmest, most cohesive voicing and smoothest consonant transitions, with less grain than C, less metallic buzz than A, and substantially less hollow, reedy ringing than D. Its most audible remaining flaw is an overly regular vocal-fold buzz on sustained vowels, particularly in \u201cseen all morning.\u201d"
+    },
+    {
+      "id": "h_m07_rhot",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "B_V6a_2.18M": 3.2,
+        "A_v10_raw": 2.6,
+        "D_CHCV0008": 4.2,
+        "C_V7c_5k_SilkV7": 4.0
+      },
+      "diag": "C has the warmest, smoothest vowel body and most naturally integrated consonants, edging out D\u2019s slight grain and avoiding A\u2019s metallic buzz and B\u2019s hollow, reedy resonance. C\u2019s most audible remaining flaw is an overly regular vocal-fold buzz on the sustained r-colored vowels in \u201cmurky\u201d and \u201cblurred.\u201d"
+    },
+    {
+      "id": "h_m08_prose",
+      "body": "male",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "B_V6a_2.18M": 2,
+        "C_V7c_5k_SilkV7": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 3.7,
+        "B_V6a_2.18M": 3.9,
+        "D_CHCV0008": 4.5,
+        "A_v10_raw": 2.4
+      },
+      "diag": "C has the warmest, most coherent vowel resonance and smoothest consonant transitions, avoiding B\u2019s slight hiss, A\u2019s grainy voicing, and D\u2019s pronounced metallic, hollow buzz. C\u2019s clearest remaining synthetic flaw is the overly regular vocal-fold vibration on sustained vowels, especially in \u201cwalls\u201d and \u201cfolds.\u201d"
+    },
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 4.1,
+        "B_V6a_2.18M": 3.8,
+        "D_CHCV0008": 4.4,
+        "A_v10_raw": 2.2
+      },
+      "diag": "C has the most organic voicing and smoothly integrated consonants, with less grain than A, fuller vowel resonance than B, and substantially less metallic ringing than D. Its most audible remaining flaw is a faint, overly regular buzz on sustained vowels, particularly in \u201cmusic\u201d and \u201cglassblowing.\u201d"
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 3.7,
+        "A_v10_raw": 2.0,
+        "B_V6a_2.18M": 3.4,
+        "D_CHCV0008": 4.3
+      },
+      "diag": "D has the warmest, most lifelike voicing and smoothest consonant transitions, with less grain than A, less metallic ringing than C, and substantially less reed-like buzz than B. Its most conspicuous remaining synthetic flaw is the overly uniform, hissy sibilance in \u201csilk sashes\u201d and \u201cguests rushed.\u201d"
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "B_V6a_2.18M": 3.5,
+        "D_CHCV0008": 4.5,
+        "C_V7c_5k_SilkV7": 3.9,
+        "A_v10_raw": 2.5
+      },
+      "diag": "B has the warmest, smoothest voicing and most naturally integrated stop releases, avoiding C\u2019s slight grain, A\u2019s metallic rasp, and D\u2019s pronounced nasal, robotic buzz. Its most audible remaining synthetic flaw is the overly uniform vocal-fold vibration on sustained vowels, especially in \u201cpaused briefly.\u201d"
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "A_v10_raw": 1.8,
+        "D_CHCV0008": 4.6,
+        "C_V7c_5k_SilkV7": 3.7,
+        "B_V6a_2.18M": 3.3
+      },
+      "diag": "B has the warmest, most lifelike voicing and smoothest consonant transitions, avoiding C\u2019s faint hollow ring, D\u2019s reedy metallic edge and A\u2019s pronounced robotic buzz. B\u2019s most audible remaining flaw is an overly uniform, slightly pinched vowel tone, especially through \u201cmurmured beyond the mill.\u201d"
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 3.8,
+        "A_v10_raw": 2.3,
+        "B_V6a_2.18M": 3.5,
+        "D_CHCV0008": 4.5
+      },
+      "diag": "D has the warmest, smoothest voicing and most naturally integrated consonants, avoiding A\u2019s slight grain, C\u2019s thinner metallic resonance, and B\u2019s pronounced nasal buzz and warbling. D\u2019s most audible remaining synthetic flaw is a faintly uniform periodic buzz on sustained vowels, especially in \u201cvoice drops.\u201d"
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "B_V6a_2.18M": 3.5,
+        "C_V7c_5k_SilkV7": 3.9,
+        "D_CHCV0008": 4.4,
+        "A_v10_raw": 2.6
+      },
+      "diag": "C has the warmest, fullest vowel resonance and most naturally integrated consonant releases, with less periodic buzz than B, less metallic thinness than A, and far less nasal ringing than D. Its most audible remaining flaw is a slightly over-regular voicing texture on the sustained vowels in \u201cnarrow cobblestone street.\u201d"
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "A_v10_raw": 2.1,
+        "C_V7c_5k_SilkV7": 3.9,
+        "D_CHCV0008": 4.5,
+        "B_V6a_2.18M": 3.7
+      },
+      "diag": "C has the warmest, most organic voicing and smoothest consonant-to-vowel transitions, avoiding B\u2019s slightly hollow resonance, D\u2019s grainier buzz, and A\u2019s pronounced metallic rasp. C\u2019s most audible remaining synthetic flaw is an overly steady, faintly buzzy vowel tone, especially in \u201cslowly\u201d and \u201cpurple.\u201d"
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "D_CHCV0008": 1,
+        "C_V7c_5k_SilkV7": 2,
+        "B_V6a_2.18M": 3,
+        "A_v10_raw": 4
+      },
+      "scores": {
+        "C_V7c_5k_SilkV7": 4.0,
+        "A_v10_raw": 2.5,
+        "D_CHCV0008": 4.5,
+        "B_V6a_2.18M": 3.8
+      },
+      "diag": "C has the most organic voicing, rounded vowel resonance and smoothly integrated consonants, with less grain than A, less hollow brightness than D and substantially less metallic buzz than B. Its most audible remaining synthetic flaw is the slightly mechanical uniformity of the sibilants in \u201chypothesis\u201d and \u201cfresh sentences.\u201d"
+    }
+  ]
+}
