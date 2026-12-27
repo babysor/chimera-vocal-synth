@@ -293,6 +293,19 @@ impl CavityWeights {
         self.rad.is_some()
     }
 
+    /// True when this blob is strictly a pure linear minimum-phase acoustic transfer filter
+    /// (`CHCR0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
+    /// and zero phase-dispersion injection — 100% FDTD waveform & excitation phase preserved).
+    pub fn is_pure_linear_min_phase(&self) -> bool {
+        self.rad.is_some()
+            || (self.band_f_hi > 8000.0
+                && self.v5.is_none()
+                && self.v8.is_none()
+                && self.n_noise_bands == 0
+                && self.n_phase_bands == 0
+                && self.out_dual.is_none())
+    }
+
     /// Parse a `CHCV0002`..`CHCV0006` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
@@ -1056,6 +1069,19 @@ impl CausalWolaCavity {
     /// True when this cavity is a hard-guarded `CHCR0001` radiation compensator.
     pub fn is_phys_rad(&self) -> bool {
         self.rad_state.is_some()
+    }
+
+    /// True when this cavity is strictly a pure linear minimum-phase acoustic transfer filter
+    /// (`CHCR0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
+    /// and zero phase-dispersion injection — 100% FDTD waveform & excitation phase preserved).
+    pub fn is_pure_linear_min_phase(&self) -> bool {
+        self.rad_state.is_some()
+            || (self.full_band
+                && self.weights.v5.is_none()
+                && self.weights.v8.is_none()
+                && self.weights.n_noise_bands == 0
+                && self.weights.n_phase_bands == 0
+                && !self.has_dual)
     }
 
     /// True when `CHCR0001` requests the 8-dim live FDTD vocal-tract/glottal physical snapshot.
@@ -2833,6 +2859,71 @@ mod tests {
         let mut cs = CausalWolaCavity::new(sr, Arc::clone(&w_erb), true, 200.0);
         for _ in 0..4800 {
             assert_eq!(cs.step(0.0), 0.0, "CHCR0001 must emit exact 0.0 on silence");
+        }
+    }
+
+    #[test]
+    fn pure_linear_min_phase_guard_allows_zero_noise_chcv0004_and_blocks_dual_and_v5() {
+        // Dual-noise CHCV0004 (n_noise > 0 / n_phase > 0 / out_dual = Some) MUST be rejected.
+        let w_dual = CavityWeights::from_bytes(&v4_blob(-30.0)).unwrap();
+        assert!(!w_dual.is_pure_linear_min_phase());
+        let cav_dual = CausalWolaCavity::new(48_000.0, Arc::clone(&w_dual), true, 180.0);
+        assert!(!cav_dual.is_pure_linear_min_phase());
+
+        // CHCV0005 neural vocoder MUST be rejected.
+        let w_v5 = CavityWeights::from_bytes(&build_tiny_chcv0005_blob()).unwrap();
+        assert!(!w_v5.is_pure_linear_min_phase());
+        let cav_v5 = CausalWolaCavity::new(48_000.0, Arc::clone(&w_v5), true, 180.0);
+        assert!(!cav_v5.is_pure_linear_min_phase());
+
+        // Narrow-band CHCV0002 (band_f_hi <= 8000 Hz) MUST be rejected.
+        let w_v2 = CavityWeights::identity_for_test();
+        assert!(!w_v2.is_pure_linear_min_phase());
+
+        // CHCR0001 MUST be accepted.
+        let z = [0.0f32; 24];
+        let w_rad = CavityWeights::from_bytes(&build_chcr_blob(RAD_DOF_ERB, 0, 24, 24, 6, 8, 1, 3, 0, 8.0, 6.0, &z)).unwrap();
+        assert!(w_rad.is_pure_linear_min_phase());
+        let cav_rad = CausalWolaCavity::new(48_000.0, Arc::clone(&w_rad), true, 180.0);
+        assert!(cav_rad.is_pure_linear_min_phase());
+
+        // Full-band CHCV0004 with n_noise=0, n_phase=0, out_dual=None MUST be accepted & emit exact 0 on silence.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_V4);
+        let (nb, d, n_voice, n_text) = (48usize, 8usize, 6usize, 16usize);
+        let in_ch = 2 * nb + 4 + n_voice + n_text;
+        for &v in &[in_ch as u16, d as u16, nb as u16, 1u16] { push_u16(&mut buf, v); }
+        push_f32(&mut buf, 16.0);
+        push_f32(&mut buf, 0.010);
+        push_u16(&mut buf, 3);
+        push_f32(&mut buf, 65.0);
+        push_f32(&mut buf, 18000.0);
+        for &v in &[n_voice as u16, 0u16, n_text as u16, 12u16] { push_u16(&mut buf, v); }
+        push_f32(&mut buf, 10.666667);
+        push_u16(&mut buf, 0); // n_noise_bands = 0
+        push_u16(&mut buf, 0); // n_phase_bands = 0
+        push_u16(&mut buf, 1); // dilation
+        push_linear(&mut buf, d, in_ch);
+        for _ in 0..(d * 3 + d) { push_f32(&mut buf, 0.0); }
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, 2 * d, d);
+        push_linear(&mut buf, d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, nb, d);
+
+        let w_lin = CavityWeights::from_bytes(&buf).expect("parse zero-noise CHCV0004");
+        assert!(w_lin.is_pure_linear_min_phase());
+        assert!(w_lin.out_dual.is_none());
+        for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w_lin), false, 84.5);
+            assert!(cav.is_pure_linear_min_phase());
+            assert!(cola_max_err(&mut cav, sr) < 1e-10, "zero-noise CHCV0004 COLA failed at {sr} Hz");
+            cav.reset();
+            for _ in 0..4096 {
+                assert_eq!(cav.step(0.0), 0.0, "zero-noise CHCV0004 must emit exact 0.0 on silence");
+            }
         }
     }
 }

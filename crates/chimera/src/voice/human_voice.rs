@@ -413,7 +413,7 @@ impl SpokenPropagation {
         self.cavity_enabled = on;
     }
     fn cavity_allowed(&self) -> bool {
-        self.cavity_enabled && (!self.physics_only || self.cavity.as_ref().is_some_and(|c| c.is_phys_rad()))
+        self.cavity_enabled && (!self.physics_only || self.cavity.as_ref().is_some_and(|c| c.is_pure_linear_min_phase()))
     }
     fn wants_live_phys(&self) -> bool {
         self.cavity_allowed() && self.cavity.as_ref().is_some_and(|c| c.wants_live_phys())

@@ -2291,7 +2291,7 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let cjk_ready = (job_cavity_lang == 1 && (zh_cavity.is_some() || cjk_lora.is_some()))
                                     || (job_cavity_lang == 2 && (ja_cavity.is_some() || cjk_lora.is_some()));
                                 let sing_ready = sing_mode && sing_cavity.is_some();
-                                let rad_override = override_cavity.as_ref().is_some_and(|w| w.is_phys_rad());
+                                let rad_override = override_cavity.as_ref().is_some_and(|w| w.is_pure_linear_min_phase());
                                 let use_cavity = if sing_mode {
                                     sing_ready && !disable_cavity && !job_v2.is_some_and(physics_only)
                                 } else {
