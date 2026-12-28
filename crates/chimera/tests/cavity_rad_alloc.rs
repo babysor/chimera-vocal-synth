@@ -125,3 +125,31 @@ fn chcr0001_passes_low_dof_guardrail_and_high_dof_chcv_is_rejected() {
     }
 }
 
+#[test]
+fn chcr0001_energy_norm_flag_zero_alloc_and_preserves_guardrail() {
+    let mut blob = build_chcr_test_blob(RAD_DOF_ERB, 24, 14, 32, 2);
+    // Flip bit 1 (RAD_FLAG_ENERGY_NORM) alongside bit 0 (GRU) => flags = 3
+    blob[9] = 3;
+    let w = CavityWeights::from_bytes(&blob).unwrap();
+    assert!(w.is_pure_linear_min_phase());
+    let mut v = HumanVoice::new(48_000.0, BODY_FEMALE, 2);
+    v.set_spoken_english(true);
+    v.set_cavity_weights(Some(w));
+    v.set_source(&SourcePatch::f0(190.0));
+    v.set_gate(1.0);
+    let mut buf = vec![0.0f32; 128];
+    v.render(&mut buf); // warm
+    let before = counts();
+    for _ in 0..24 {
+        v.render(&mut buf);
+        assert!(buf.iter().all(|x| x.is_finite()));
+    }
+    let after = counts();
+    assert_eq!(after, before, "CHCR0001 RAD_FLAG_ENERGY_NORM must not allocate during render()");
+
+    // Invalid flag bits (> 3) must be rejected
+    blob[9] = 4;
+    assert!(CavityWeights::from_bytes(&blob).is_err());
+}
+
+

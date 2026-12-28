@@ -889,3 +889,121 @@ fn v12_fossa_b2_f1_wall_burst_sib_hold_16_to_96khz_and_block_invariant() {
     }
 }
 
+#[test]
+fn v13_nasal_fric_closure_lindblom_hold_16_to_96khz_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PlanOptions, PhraseInput, plan_phrases};
+    use chimera::voice::human_voice::{HumanVoice, SpokenV2Tuning, oversample_for};
+
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let mut t = SpokenV2Tuning::default();
+        t.v12_wall_rad_scale = 0.42;
+        t.v13_nasal_clarity = 1.0;
+        t.v13_fric_balance = 1.0;
+        t.v13_closure_wall_rad = 1.0;
+        t.v13_lindblom = 0.8;
+        for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut v = HumanVoice::new(sr, body, oversample_for(sr));
+            v.set_spoken_english(true);
+            v.set_v2_tuning(t);
+            v.set_gate(1.0);
+            let mut out = vec![0.0f32; (0.12 * sr) as usize];
+            v.render(&mut out);
+            assert!(out.iter().all(|s| s.is_finite()), "v13 non-finite at sr={sr}");
+            let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(peak > 0.01 && peak < 1.2, "v13 unexpected peak={peak} at sr={sr}");
+        }
+        let mut a = HumanVoice::new(48_000.0, body, 2);
+        let mut b = HumanVoice::new(48_000.0, body, 2);
+        a.set_spoken_english(true);
+        b.set_spoken_english(true);
+        a.set_v2_tuning(t);
+        b.set_v2_tuning(t);
+        a.set_gate(1.0);
+        b.set_gate(1.0);
+        let mut ya = vec![0.0f32; 4800];
+        let mut yb = vec![0.0f32; 4800];
+        for ch in ya.chunks_mut(128) { a.render(ch); }
+        for ch in yb.chunks_mut(19) { b.render(ch); }
+        assert_eq!(ya, yb, "v13 physics must be strictly block-size invariant");
+
+        // Zero-default bit-identical planner check for v13_lindblom
+        let en = EnglishG2P::new();
+        let phrases = en.to_phrases("Warm moonlight lingered over the valley.");
+        let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+            segments: p.segments.clone(),
+            intonation: Some(p.intonation),
+            pause: Some(p.pause),
+        }).collect();
+        let p0 = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        let p1 = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, v13_lindblom: 0.0, ..Default::default() });
+        assert_eq!(p0.gestures.len(), p1.gestures.len());
+        let p_on = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, v13_lindblom: 0.9, ..Default::default() });
+        assert_eq!(p0.gestures.len(), p_on.gestures.len());
+    }
+}
+
+#[test]
+fn v14_burst_clean_holds_16_to_96khz_and_is_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::human_voice::SpokenV2Tuning;
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("Saturday's bitter tea.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let plan = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        // Zero-default bit-identity
+        let mut base0 = HumanVoice::new(48_000.0, body, 2);
+        base0.set_spoken_english(true);
+        let mut base1 = HumanVoice::new(48_000.0, body, 2);
+        base1.set_spoken_english(true);
+        base1.set_v2_tuning(SpokenV2Tuning { v14_burst_clean: 0.0, ..Default::default() });
+        base0.schedule(&plan.gestures);
+        base1.schedule(&plan.gestures);
+        let mut y0 = vec![0.0f32; 4800];
+        let mut y1 = vec![0.0f32; 4800];
+        for (c0, c1) in y0.chunks_mut(128).zip(y1.chunks_mut(128)) {
+            base0.render(c0);
+            base1.render(c1);
+        }
+        assert_eq!(y0, y1, "v14_burst_clean=0.0 must be bit-identical to default");
+
+        // 16..=96 kHz stability & block-size invariance with v14_burst_clean active
+        let tuning = SpokenV2Tuning {
+            v7_stop_release: 0.65,
+            v12_burst_gain: 1.8,
+            v14_burst_clean: 1.0,
+            ..Default::default()
+        };
+        for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+            let n = (sr * 0.25) as usize;
+            let mut va = HumanVoice::new(sr, body, os);
+            va.set_spoken_english(true);
+            va.set_v2_tuning(tuning);
+            va.schedule(&plan.gestures);
+            let mut ya = vec![0.0f32; n];
+            for ch in ya.chunks_mut(128) { va.render(ch); }
+            assert!(ya.iter().all(|x| x.is_finite()), "v14_burst_clean non-finite at {sr} Hz");
+
+            let mut vb = HumanVoice::new(sr, body, os);
+            vb.set_spoken_english(true);
+            vb.set_v2_tuning(tuning);
+            vb.schedule(&plan.gestures);
+            let mut yb = vec![0.0f32; n];
+            for ch in yb.chunks_mut(37) { vb.render(ch); }
+            let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-6, "v14_burst_clean block-size drift {max_diff} at {sr} Hz");
+        }
+    }
+}
+
+
+

@@ -13,7 +13,7 @@ use super::syllables::is_english_onset;
 use super::{Intonation, Plan, PlannedSegment, Segment};
 use crate::anatomy::human::{ArticKey, ArticPatch, BodyMix, BodyName};
 use crate::control::score::{ControlKey, Gesture, Targets};
-use crate::math::{clamp, js_max, js_min, js_round, pow};
+use crate::math::{clamp, exp, js_max, js_min, js_round, pow};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -585,6 +585,9 @@ pub struct PlanOptions {
     pub v7_stop_release: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub v8_cons_timing: bool,
+    /// V13-D: Duration-dependent Lindblom (1963) connected-speech articulatory target undershoot (`0.0` = off).
+    #[serde(default)]
+    pub v13_lindblom: f64,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -1049,6 +1052,32 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 for k in SPACE_KEYS {
                     if let (Some(x), Some(c)) = (v.get(k), n.get(k)) {
                         v.set(k, x + LAX_SCHWA_BLEND * (c - x));
+                    }
+                }
+            }
+            // V13-D: Pure-physics Lindblom (1963) duration-dependent connected-speech target undershoot.
+            // Short monophthongs undershoot smoothly toward schwa (`exp(-dur / 0.085)`), while long
+            // stressed nuclei & rhotic /ɝ ɚ/ keep their full phonemic reach. Zero-default opt-in.
+            if o.v13_lindblom > 0.0
+                && connected_en
+                && !o.ipa_input
+                && o.open_end != Some(true)
+                && !s.glide_from
+                && last_nuc != Some(vi)
+                && !matches!(base_of(s.ipa), "ɝ" | "ɚ" | "ə")
+                && let Some(n) = lax_schwa.as_ref()
+            {
+                let sc = clamp(o.v13_lindblom, 0.0, 1.5);
+                let dur_s = js_max(0.015, s.dur / rate);
+                let base_u = match s.stress {
+                    Some(0) => 0.34,
+                    Some(2) => 0.24,
+                    _ => 0.16,
+                };
+                let u = clamp(sc * base_u * exp(-dur_s / 0.085), 0.0, 0.55);
+                for k in [ArticKey::TbX, ArticKey::TbY, ArticKey::Jaw] {
+                    if let (Some(x), Some(c)) = (v.get(k), n.get(k)) {
+                        v.set(k, x + u * (c - x));
                     }
                 }
             }

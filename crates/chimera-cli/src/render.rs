@@ -976,6 +976,7 @@ fn say_phrases_with_profile_and_conformer(
             breath_span: clamped_prof.as_ref().and_then(|p| p.breath_span).or_else(|| english_speech.then_some(1.09243)),
             v7_stop_release: tuning.is_some_and(|v| v.v7_stop_release > 0.0),
             v8_cons_timing: tuning.is_some_and(|v| v.v8_cons_timing > 0.0),
+            v13_lindblom: tuning.map_or(0.0, |v| v.v13_lindblom),
             vot_fix: event_plan,
             final_burst_fix: event_plan,
             v6_event_plan: event_plan,
@@ -1632,7 +1633,7 @@ fn resolve_job<'a>(
             || job_emo_prosody.is_some()
             || job_v2.as_ref().is_some_and(|v| {
                 v.v7_stop_release > 0.0 || v.v7_prosody_unlock > 0.5
-                    || v.v8_cons_timing > 0.0 || v.v8_fold_contact > 0.0
+                    || v.v8_cons_timing > 0.0 || v.v8_fold_contact > 0.0 || v.v13_lindblom > 0.0
                     || v.epilarynx_fix > 0.5 || v.vot_fix > 0.5 || v.final_burst_fix > 0.5
                     || v.v6_short_chcf > 0.5 || v.v6_phrase_q > 0.5 || v.v6_event_plan > 0.5
             })
@@ -1701,6 +1702,7 @@ fn resolve_job<'a>(
             v6_event_plan: event_plan,
             v7_stop_release: job_v2.is_some_and(|v| v.v7_stop_release > 0.0),
             v8_cons_timing: protect,
+            v13_lindblom: job_v2.map_or(0.0, |v| v.v13_lindblom),
             ..Default::default()
         })?;
         let mut pl = plan_phrases(&cached.inputs, &opts);

@@ -393,6 +393,9 @@ struct Discharge {
     decay: f64,
     hp_coef: f64,
     lp_coef: f64,
+    attack: f64,
+    env: f64,
+    min_load_area: f64,
 }
 
 /// Midpoint companion of sum R s/(s+w). Each x is a low-passed flow.
@@ -3331,6 +3334,31 @@ impl AirwayNetwork {
             decay: 1.0 - exp(-self.t / tau),
             hp_coef: js_min(0.95, 2.0 * PI * clamp(hp_hz, 200.0, 4000.0) * self.t),
             lp_coef: js_min(0.95, 2.0 * PI * clamp(lp_hz, 1200.0, 12000.0) * self.t),
+            env: 1.0,
+            ..Default::default()
+        };
+    }
+
+    pub(crate) fn start_discharge_band_shaped(
+        &mut self,
+        point: BranchPoint,
+        energy: f64,
+        tau: f64,
+        hp_hz: f64,
+        lp_hz: f64,
+        attack_tau_s: f64,
+        min_load_area: f64,
+    ) {
+        let attack = if attack_tau_s > 1e-6 { 1.0 - exp(-self.t / attack_tau_s) } else { 0.0 };
+        self.discharge = Discharge {
+            point,
+            energy,
+            decay: 1.0 - exp(-self.t / tau),
+            hp_coef: js_min(0.95, 2.0 * PI * clamp(hp_hz, 200.0, 4000.0) * self.t),
+            lp_coef: js_min(0.95, 2.0 * PI * clamp(lp_hz, 1200.0, 12000.0) * self.t),
+            attack,
+            env: if attack > 0.0 { 0.0 } else { 1.0 },
+            min_load_area: js_max(0.0, min_load_area),
             ..Default::default()
         };
     }
@@ -3362,11 +3390,19 @@ impl AirwayNetwork {
             let released = burst.decay * burst.energy;
             burst.energy -= released;
             if burst.energy < 1e-12 { burst.energy = 0.0; }
+            if burst.attack > 0.0 {
+                burst.env += burst.attack * (1.0 - burst.env);
+            }
             let white = self.burst_rng.bipolar();
             burst.hp += burst.hp_coef * (white - burst.hp);
             burst.lp += burst.lp_coef * (white - burst.hp - burst.lp);
-            let z = RHO * C_SOUND / burst.point.load_area(&self.branch_area);
-            let peak = js_min(1000.0, sqrt(z * released * self.inv_t));
+            let area_eff = if burst.min_load_area > 0.0 {
+                js_max(burst.point.load_area(&self.branch_area), burst.min_load_area)
+            } else {
+                burst.point.load_area(&self.branch_area)
+            };
+            let z = RHO * C_SOUND / area_eff;
+            let peak = js_min(1000.0, sqrt(z * released * self.inv_t)) * burst.env;
             burst.point.inject(&mut self.psrc, peak * clamp(burst.lp * self.noise_scale, -1.0, 1.0));
         }
     }

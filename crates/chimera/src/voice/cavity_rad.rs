@@ -20,6 +20,8 @@ use crate::math::{PI, cos, exp, js_round, log10, pow, sin, tanh};
 pub const CAVITY_MAGIC_RAD: &[u8; 8] = b"CHCR0001";
 pub const RAD_DOF_ERB: u8 = 0;
 pub const RAD_DOF_CEPSTRAL: u8 = 1;
+pub const RAD_FLAG_GRU: u8 = 1;
+pub const RAD_FLAG_ENERGY_NORM: u8 = 2;
 pub const RAD_MAX_DB_LIMIT: f32 = 6.0;
 pub const RAD_MAX_LOOKAHEAD_HOPS: usize = 8;
 pub const RAD_EMA_TAU_S: f64 = 0.60;
@@ -39,6 +41,7 @@ pub(crate) struct ChcrWeights {
     pub dof_mode: u8,       // 0 = ERB (16..=24), 1 = CepstralLifter (1..=16, n_out = n_dof + 1)
     #[allow(dead_code)]
     pub use_gru: bool,
+    pub energy_norm: bool,
     pub n_feat_bands: usize,
     pub n_dof: usize,
     pub n_out: usize,
@@ -68,10 +71,11 @@ impl ChcrWeights {
         if dof_mode != RAD_DOF_ERB && dof_mode != RAD_DOF_CEPSTRAL {
             return Err(format!("CHCR0001 invalid dof_mode={dof_mode}"));
         }
-        if use_gru_byte > 1 {
-            return Err(format!("CHCR0001 invalid use_gru={use_gru_byte}"));
+        if use_gru_byte > (RAD_FLAG_GRU | RAD_FLAG_ENERGY_NORM) {
+            return Err(format!("CHCR0001 invalid flags={use_gru_byte}"));
         }
-        let use_gru = use_gru_byte == 1;
+        let use_gru = (use_gru_byte & RAD_FLAG_GRU) != 0;
+        let energy_norm = (use_gru_byte & RAD_FLAG_ENERGY_NORM) != 0;
         let n_feat_bands = r.u16()? as usize;
         let n_dof = r.u16()? as usize;
         let n_phys_ch = r.u16()? as usize;
@@ -156,6 +160,7 @@ impl ChcrWeights {
             return Ok(Self {
                 dof_mode,
                 use_gru: false,
+                energy_norm,
                 n_feat_bands,
                 n_dof,
                 n_out,
@@ -201,6 +206,7 @@ impl ChcrWeights {
         Ok(Self {
             dof_mode,
             use_gru,
+            energy_norm,
             n_feat_bands,
             n_dof,
             n_out,
@@ -234,6 +240,7 @@ impl ChcrWeights {
         Self {
             dof_mode,
             use_gru: true,
+            energy_norm: false,
             n_feat_bands,
             n_dof,
             n_out,
@@ -714,7 +721,6 @@ impl ChcrState {
 
         // 4. Construct smooth log-magnitude response strictly clamped to [-max_db, +max_db] (max_db <= 6.0)
         const DB_TO_LN: f64 = 0.11512925464970229; // ln(10) / 20
-        let mut max_abs_db = 0.0f64;
         for fi in 0..n_bins {
             let mut db_raw = 0.0f64;
             for b in 0..n_out {
@@ -726,6 +732,29 @@ impl ChcrState {
                 db_raw.clamp(-max_db_f64, max_db_f64)
             };
             self.db_buf[fi] = db_f;
+        }
+        // Optional exact signal-energy-preserving 0-DOF offset (flags & RAD_FLAG_ENERGY_NORM):
+        // shifts db_buf by a single scalar g_rms_db per frame so sum_f |H(f)X(f)|^2 == sum_f |X(f)|^2,
+        // eliminating syllable-to-syllable AM flutter while staying strictly inside [-max_db, +max_db].
+        if w.energy_norm {
+            let mut p_in = 0.0f64;
+            let mut p_out = 0.0f64;
+            for fi in 0..n_bins {
+                let w_bin = if fi == 0 || fi == n_bins - 1 { 1.0 } else { 2.0 };
+                let pf = w_bin * (self.fft_re[fi] * self.fft_re[fi] + self.fft_im[fi] * self.fft_im[fi]);
+                p_in += pf;
+                p_out += pf * exp(2.0 * self.db_buf[fi] * DB_TO_LN);
+            }
+            if p_in > 1e-18 && p_out > 1e-18 {
+                let g_rms_db = 10.0 * log10(p_out / p_in);
+                for fi in 0..n_bins {
+                    self.db_buf[fi] = (self.db_buf[fi] - g_rms_db).clamp(-max_db_f64, max_db_f64);
+                }
+            }
+        }
+        let mut max_abs_db = 0.0f64;
+        for fi in 0..n_bins {
+            let db_f = self.db_buf[fi];
             let ad = db_f.abs();
             if ad > max_abs_db {
                 max_abs_db = ad;

@@ -202,6 +202,7 @@ struct ReleaseSite {
     first: usize,
     last: usize,
     previous: f64,
+    sealed_s: f64,
 }
 
 /// Local extrema include actual zeros. Keep the same valley while it is
@@ -359,6 +360,14 @@ pub struct HumanAirway {
     v12_fossa_damp: f64,
     v12_burst_gain: f64,
     v12_sib_cap_hz: f64,
+    /// V13: Pure-physics nasal clarity (open nostril LP & realistic viscous drag),
+    /// broadband non-sibilant fricative / sibilant balance, and oral-closure skin radiation.
+    v13_nasal_clarity: f64,
+    v13_fric_balance: f64,
+    v13_closure_wall_rad: f64,
+    v13_base_wall_rad: f64,
+    /// V14: Pure-physics stop-release closure-duration gate + 0.9 ms physical articulator separation ramp (0 = off).
+    v14_burst_clean: f64,
     /// When false, locks the velopharyngeal port shut (0 cm²) to isolate oral-only output.
     /// Default `true` leaves normal nasal coupling bit-identical.
     nasal_enabled: bool,
@@ -642,6 +651,11 @@ impl HumanAirway {
             v12_fossa_damp: 0.0,
             v12_burst_gain: 0.0,
             v12_sib_cap_hz: 0.0,
+            v13_nasal_clarity: 0.0,
+            v13_fric_balance: 0.0,
+            v13_closure_wall_rad: 0.0,
+            v13_base_wall_rad: SPOKEN_WALL_RADIATION,
+            v14_burst_clean: 0.0,
             nasal_enabled: true,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
@@ -1629,6 +1643,22 @@ impl HumanAirway {
                 self.burst_env = 0.0;
             }
         }
+        if self.v13_closure_wall_rad > 0.0 && self.spoken_noise {
+            // V13-C: Smoothly restore natural neck/cheek skin wall radiation during sealed/tight
+            // voiced oral closures (/b d g ɾ/) while keeping clean reduced wall radiation on open vowels.
+            let k2 = self.body.scale * self.body.scale;
+            let mut oral_min_raw = f64::INFINITY;
+            for &area in &self.or_min {
+                if area < oral_min_raw {
+                    oral_min_raw = area;
+                }
+            }
+            let seal_w = 1.0 - smooth(0.03 * k2, 0.22 * k2, oral_min_raw);
+            let target_wr = js_min(0.55, SPOKEN_WALL_RADIATION * (1.0 + 0.90 * self.v13_closure_wall_rad));
+            let wr = lerp(self.v13_base_wall_rad, target_wr, seal_w);
+            self.net.set_tube_wall_radiation(self.pharynx, wr);
+            self.net.set_tube_wall_radiation(self.oral, wr);
+        }
         self.update_noise(&f, a.lateral, a.labiodental);
         self.frame = Some(f);
         self.frame.as_ref().unwrap()
@@ -1872,6 +1902,41 @@ impl HumanAirway {
         self.v12_sib_cap_hz = if sib_cap_hz > 0.0 { clamp(sib_cap_hz, 11_000.0, 16_500.0) } else { 0.0 };
     }
 
+    /// V13-A: Pure-physics nasal clarity — opens artificial 3.8 kHz nostril LP and lowers
+    /// excess nasal viscous drag so N2/N3/N4 nasal formants radiate naturally (`0.0` = off, bit-identical).
+    pub(crate) fn set_v13_nasal_clarity(&mut self, scale: f64, spoken: bool) {
+        let sc = clamp(scale, 0.0, 1.5);
+        self.v13_nasal_clarity = sc;
+        if sc <= 0.0 || !spoken {
+            return;
+        }
+        let s01 = js_min(sc, 1.0);
+        let visc = lerp(SPOKEN_NASAL_VISCOUS, 1.25, s01);
+        let perim = lerp(SPOKEN_NASAL_PERIMETER, 2.45, s01);
+        let lp_hz = lerp(SPOKEN_NOSE_LP_HZ, 9200.0, s01);
+        let ap = lerp(SPOKEN_NOSE_APERTURE, 1.18, s01);
+        self.net.set_tube_viscous(self.nasal, visc);
+        self.net.set_tube_perimeter(self.nasal, perim);
+        self.net.set_nose_radiation(self.rad_nose, ap, lp_hz);
+    }
+
+    /// V13-B: Pure-physics non-sibilant fricative (/f v θ ð h/) vs sibilant (/s z ʃ/) balance (`0.0` = off).
+    pub(crate) fn set_v13_fric_balance(&mut self, scale: f64) {
+        self.v13_fric_balance = clamp(scale, 0.0, 1.5);
+    }
+
+    /// V13-C: Dynamic oral-closure skin wall radiation restoration for voiced stops (/b d g ɾ/) (`0.0` = off).
+    pub(crate) fn set_v13_closure_wall_rad(&mut self, scale: f64, base_wr: f64) {
+        self.v13_closure_wall_rad = clamp(scale, 0.0, 1.5);
+        self.v13_base_wall_rad = clamp(base_wr, 0.02, 0.55);
+    }
+
+    /// V14: Pure-physics stop-release closure-duration gate (prevents false clicks on brief flaps /ɾ/)
+    /// and physical 0.9 ms articulator-separation attack ramp (`0.0` = off, bit-identical).
+    pub(crate) fn set_v14_burst_clean(&mut self, scale: f64) {
+        self.v14_burst_clean = clamp(scale, 0.0, 1.5);
+    }
+
     /// Called exactly once on the final geometry, after any contact projection.
     pub(crate) fn finish_contacts(&mut self, lateral: f64, labiodental: f64) {
         if self.spoken_noise && self.stop_mix > 0.0 {
@@ -1894,9 +1959,10 @@ impl HumanAirway {
             let area = self.or_min[site.first..=site.last].iter().copied().fold(f64::INFINITY, f64::min);
             if area < release {
                 site.previous = area;
+                site.sealed_s += self.base_dt;
                 return;
             }
-            let ReleaseSite { mut first, mut last, previous } = *site;
+            let ReleaseSite { mut first, mut last, previous, sealed_s } = *site;
             self.release_site = None;
             if previous >= release || area <= previous { return; }
 
@@ -1919,7 +1985,7 @@ impl HumanAirway {
                 }
                 let compliance = clamp(volume, 0.0, 100.0) / RHO_C2;
                 let eta_burst = js_min(0.10, 0.02 * self.stop_mix * (1.0 + self.v12_burst_gain));
-                let energy = eta_burst * compliance * dp * dp;
+                let mut energy = eta_burst * compliance * dp * dp;
                 let tau = clamp(0.003 * k * sqrt(0.05 / area), 0.002, 0.008);
                 let point = BranchPoint::at(self.oral, last as f64 + 0.4 * k * self.n_or as f64 / self.or_len);
                 // Place-specific aerodynamic burst spectrum (Fant 1960 / Stevens 1998):
@@ -1932,7 +1998,7 @@ impl HumanAirway {
                     if behind < 0.70 {
                         (450.0, 4200.0)
                     } else if behind < 2.15 {
-                        (1800.0, 9800.0)
+                        (1800.0, if self.v14_burst_clean > 0.0 { lerp(9800.0, 7200.0, js_min(self.v14_burst_clean, 1.0)) } else { 9800.0 })
                     } else {
                         (950.0, 5600.0)
                     }
@@ -1943,14 +2009,26 @@ impl HumanAirway {
                 } else {
                     (850.0, 3400.0)
                 };
-                self.net.start_discharge_band(point, energy, tau, hp_hz, lp_hz);
+                if self.v14_burst_clean > 0.0 {
+                    let s = js_min(self.v14_burst_clean, 1.0);
+                    // Brief flaps (/ɾ/, < 18 ms) never build full plosive chamber energy; ramp cleanly 18..34 ms.
+                    let dur_gate = clamp((sealed_s - 0.018) / 0.016, 0.0, 1.0);
+                    energy *= 1.0 - s + s * dur_gate;
+                    if energy > 1e-12 {
+                        let attack_tau = 0.0009 * self.v14_burst_clean;
+                        let min_load = 0.14 * k * k * self.v14_burst_clean;
+                        self.net.start_discharge_band_shaped(point, energy, tau, hp_hz, lp_hz, attack_tau, min_load);
+                    }
+                } else {
+                    self.net.start_discharge_band(point, energy, tau, hp_hz, lp_hz);
+                }
             }
             return;
         }
         if let Some(last) = self.or_min.iter().rposition(|&a| a < closed) {
             let mut first = last;
             while first > 0 && self.or_min[first - 1] < release { first -= 1; }
-            self.release_site = Some(ReleaseSite { first, last, previous: self.or_min[last] });
+            self.release_site = Some(ReleaseSite { first, last, previous: self.or_min[last], sealed_s: self.base_dt });
         }
     }
 
@@ -2042,7 +2120,15 @@ impl HumanAirway {
         let male = ((self.body.scale - 0.9) / 0.1).clamp(0.0, 1.0);
         let default_aspiration_hz = ASPIRATION_HZ + (MALE_ASPIRATION_HZ - ASPIRATION_HZ) * male;
         let aspiration_hz = self.profile_aspiration_hz.unwrap_or(default_aspiration_hz);
-        list.push(NoiseSpec::new(self.glottis_port, self.branch_of(self.pharynx, 1), self.branch_of(self.trachea, self.trachea.n as isize - 2), g.glottis).band(aspiration_hz, 300.0));
+        let k2_asp = self.body.scale * self.body.scale;
+        let asp_gain = if self.v13_fric_balance > 0.0 && self.spoken_noise {
+            // Boost voiceless glottal /h/ turbulence (when folds are abducted) without touching vowels.
+            let w_h = smooth(0.06 * k2_asp, 0.16 * k2_asp, self.glottal_abduction);
+            g.glottis * (1.0 + 0.55 * self.v13_fric_balance * w_h)
+        } else {
+            g.glottis
+        };
+        list.push(NoiseSpec::new(self.glottis_port, self.branch_of(self.pharynx, 1), self.branch_of(self.trachea, self.trachea.n as isize - 2), asp_gain).band(aspiration_hz, 300.0));
         // narrowest open point in pharynx+oral (global position index p over concatenated tubes)
         let (n_ph, n_or) = (self.n_ph, self.n_or);
         let mut min_a = f64::INFINITY;
@@ -2150,6 +2236,19 @@ impl HumanAirway {
                         comp = js_max(comp, sqrt(CONSTRICTION_LOWPASS_HZ / js_max(lp, CONSTRICTION_LOWPASS_HZ))) * boost;
                     }
                 }
+                if self.v13_fric_balance > 0.0 && self.spoken_noise {
+                    // V13-B: Recover broadband flat-slit radiation on dental /θ ð/ and voiced labiodental /v/
+                    // (which real humans radiate ~5–8 dB stronger than 1D slit attenuation predicts).
+                    let w_non_sib = (1.0 - smooth(1.32, 1.52, behind))
+                        * smooth(0.015 * k2, 0.055 * k2, min_a)
+                        * (1.0 - smooth(0.28 * k2, 0.48 * k2, min_a));
+                    if w_non_sib > 0.0 {
+                        let w_dent = smooth(-0.08, 0.12, behind) * (1.0 - smooth(0.15, 0.50, labiodental));
+                        let w_vlab = smooth(0.20, 0.55, labiodental);
+                        let boost = 1.0 + self.v13_fric_balance * w_non_sib * (0.75 * w_dent + 0.55 * w_vlab);
+                        comp *= boost;
+                    }
+                }
                 // When a labiodental constriction (or bilabial /p/ stop release) lands on the last
                 // oral branch (fwd == src), there is no wide downstream branch to carry the dipole:
                 // injecting into `src` itself drives through the slit's own 1/A inertance and kinetic
@@ -2225,9 +2324,11 @@ impl HumanAirway {
                 } else if alv_s {
                     // Female alveolar /s/ has a short sub-dental front cavity: trim low 0.35-2.6 kHz
                     // constriction rumble so /s/ does not shift down into postalveolar /ʃ/ ("shtunned").
-                    cgain *= 0.20;
+                    let floor_f = if self.v13_fric_balance > 0.0 { lerp(0.20, 0.42, js_min(self.v13_fric_balance, 1.0)) } else { 0.20 };
+                    cgain *= floor_f;
                 } else if w_malv > 0.0 {
-                    cgain *= 1.0 - 0.65 * w_malv;
+                    let cut_m = if self.v13_fric_balance > 0.0 { lerp(0.65, 0.45, js_min(self.v13_fric_balance, 1.0)) } else { 0.65 };
+                    cgain *= 1.0 - cut_m * w_malv;
                 }
                 if noise_vs != 1.0 {
                     cgain *= noise_vs;
@@ -2269,7 +2370,8 @@ impl HumanAirway {
                                 let cap_f = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 11400.0 };
                                 top = js_min(top * (if self.v12_sib_cap_hz > 0.0 { 1.65 } else { 1.35 }), cap_f);
                                 hp_teeth = if self.v12_sib_cap_hz > 0.0 { 4150.0 } else { 3400.0 };
-                                alv_boost = 1.65 * self.alv_boost_scale;
+                                let alv_f = if self.v13_fric_balance > 0.0 { lerp(1.65, 1.28, js_min(self.v13_fric_balance, 1.0)) } else { 1.65 };
+                                alv_boost = alv_f * self.alv_boost_scale;
                             } else {
                                 let cap_m = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 10800.0 };
                                 top = js_min(top, cap_m);
@@ -2277,7 +2379,8 @@ impl HumanAirway {
                                     let cap_ma = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 11400.0 };
                                     top = lerp(top, js_min(top * (if self.v12_sib_cap_hz > 0.0 { 1.55 } else { 1.25 }), cap_ma), w_malv);
                                     hp_teeth = lerp(hp_teeth, if self.v12_sib_cap_hz > 0.0 { 3550.0 } else { 2900.0 }, w_malv);
-                                    alv_boost = lerp(1.0, 1.28, w_malv);
+                                    let alv_m = if self.v13_fric_balance > 0.0 { lerp(1.28, 1.08, js_min(self.v13_fric_balance, 1.0)) } else { 1.28 };
+                                    alv_boost = lerp(1.0, alv_m, w_malv);
                                 }
                             }
                         }

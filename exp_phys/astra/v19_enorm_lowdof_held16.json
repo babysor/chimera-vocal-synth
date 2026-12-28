@@ -1,0 +1,378 @@
+{
+  "test": "v19_enorm_lowdof_held16",
+  "effort": "high",
+  "n_clips": 16,
+  "arms": {
+    "A_v18_raw_0B": {
+      "rank": 3.75,
+      "first": 0,
+      "mos": 2.237,
+      "mos_m": 2.288,
+      "mos_f": 2.188,
+      "pw": {
+        "B_v19_raw_0B": 6,
+        "C_v19_enorm_24ms": 7,
+        "D_v19_enorm_50ms": 7,
+        "E_chcv0008_ref": 0
+      }
+    },
+    "B_v19_raw_0B": {
+      "rank": 3.5,
+      "first": 0,
+      "mos": 2.269,
+      "mos_m": 2.35,
+      "mos_f": 2.188,
+      "pw": {
+        "A_v18_raw_0B": 10,
+        "C_v19_enorm_24ms": 7,
+        "D_v19_enorm_50ms": 7,
+        "E_chcv0008_ref": 0
+      }
+    },
+    "C_v19_enorm_24ms": {
+      "rank": 3.438,
+      "first": 0,
+      "mos": 2.306,
+      "mos_m": 2.319,
+      "mos_f": 2.294,
+      "pw": {
+        "A_v18_raw_0B": 9,
+        "B_v19_raw_0B": 9,
+        "D_v19_enorm_50ms": 7,
+        "E_chcv0008_ref": 0
+      }
+    },
+    "D_v19_enorm_50ms": {
+      "rank": 3.312,
+      "first": 0,
+      "mos": 2.309,
+      "mos_m": 2.356,
+      "mos_f": 2.263,
+      "pw": {
+        "A_v18_raw_0B": 9,
+        "B_v19_raw_0B": 9,
+        "C_v19_enorm_24ms": 9,
+        "E_chcv0008_ref": 0
+      }
+    },
+    "E_chcv0008_ref": {
+      "rank": 1.0,
+      "first": 16,
+      "mos": 4.638,
+      "mos_m": 4.569,
+      "mos_f": 4.706,
+      "pw": {
+        "A_v18_raw_0B": 16,
+        "B_v19_raw_0B": 16,
+        "C_v19_enorm_24ms": 16,
+        "D_v19_enorm_50ms": 16
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_m01_conv",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "D_v19_enorm_50ms": 2,
+        "C_v19_enorm_24ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "A_v18_raw_0B": 2.4,
+        "C_v19_enorm_24ms": 2.7,
+        "D_v19_enorm_50ms": 2.8,
+        "B_v19_raw_0B": 2.5,
+        "E_chcv0008_ref": 4.7
+      },
+      "diag": "E is clearly superior, with warm, coherent timbre, natural phrasing and stable vowels. C and B retain a conspicuous electronic buzz and robotic cadence, with C marginally smoother. D and A sound thinner and more metallic, with pronounced vowel wobble, brittle consonants and uneven transitions, particularly around \u201cbrass lantern,\u201d \u201cdoorway\u201d and \u201cstone wall.\u201d All five readings are intelligible. Differences among A\u2013D are subtle compared with the large quality gap to E."
+    },
+    {
+      "id": "h_m02_sib",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "B_v19_raw_0B": 2,
+        "A_v18_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.5,
+        "C_v19_enorm_24ms": 2.1,
+        "D_v19_enorm_50ms": 2.2,
+        "A_v18_raw_0B": 2.4,
+        "B_v19_raw_0B": 2.5
+      },
+      "diag": "A is clearly the most natural, with a full, stable voice and convincing phrasing. Slightly sharp sibilants and a softened ending on 'paths' keep it below perfect. E has the smoothest vowels among the remaining samples, though an electronic buzz and robotic cadence persist. D is similar but has more pronounced high-frequency shimmer and hiss. C sounds thinner, with audible buzzing and uneven vowel texture. B has the most distracting metallic rasp and wavering voicing. B\u2013E all exhibit synthetic articulation around 'steep spruce slopes' and an indistinct final 'paths'. Differences within B\u2013E are relatively small."
+    },
+    {
+      "id": "h_m03_stop",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.6,
+        "B_v19_raw_0B": 2.1,
+        "D_v19_enorm_50ms": 2.3,
+        "A_v18_raw_0B": 2.0,
+        "C_v19_enorm_24ms": 2.4
+      },
+      "diag": "A is the clear winner, with natural vocal resonance, stable vowels and convincing phrasing. Slightly clipped consonant releases are its main weakness. E and C have conspicuous electronic buzz, fluttering vowels and robotic articulation, especially through \u201cnotebook detailing\u201d and \u201crugged track.\u201d E sounds marginally smoother. B has a thinner, grainier timbre with more apparent shimmer. D has particularly sharp, click-like consonant releases and uneven transitions around \u201cdip, peak\u201d and \u201ctrack.\u201d B\u2013E are acoustically very similar, so their relative ordering is less certain than A\u2019s substantial lead."
+    },
+    {
+      "id": "h_m04_nas",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.6,
+        "C_v19_enorm_24ms": 2.65,
+        "D_v19_enorm_50ms": 2.6,
+        "B_v19_raw_0B": 2.5,
+        "A_v18_raw_0B": 2.45
+      },
+      "diag": "A is clearly superior, with fuller, more natural timbre, expressive phrasing, stable vowels and clean articulation. B and C share a conspicuous synthetic nasal buzz, slight shimmer and stiff syllable transitions. B sounds marginally smoother. D has a more hollow, robotic resonance and uneven vowel texture. E has the most noticeable electric edge and amplitude flutter, especially around \u201cdown onto the damp lawn.\u201d B\u2013E also share blurred pronunciation around \u201ctall elms\u201d and \u201conto.\u201d Their differences are subtle, so the internal ranking is low-confidence."
+    },
+    {
+      "id": "h_m05_q",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "D_v19_enorm_50ms": 2,
+        "C_v19_enorm_24ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "A_v18_raw_0B": 2.05,
+        "C_v19_enorm_24ms": 2.35,
+        "E_chcv0008_ref": 4.45,
+        "D_v19_enorm_50ms": 2.4,
+        "B_v19_raw_0B": 2.2
+      },
+      "diag": "C is clearly superior, with natural vocal resonance, smooth pitch movement and stable articulation. The conjunction \u201cand\u201d is unusually reduced. D and B are nearly tied, both exhibiting conspicuous electronic buzzing, robotic voicing and slight amplitude flutter. D sounds marginally smoother. E has a thinner, more hollow timbre with noticeable shimmer and unstable vowel transitions. A has the strongest metallic grain, fizzy consonants and audible modulation artifacts, particularly through \u201cquietest rooms\u201d and \u201cwhispered phrase.\u201d"
+    },
+    {
+      "id": "h_m06_exc",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "A_v18_raw_0B": 2,
+        "B_v19_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "D_v19_enorm_50ms": 2.0,
+        "E_chcv0008_ref": 4.6,
+        "C_v19_enorm_24ms": 1.9,
+        "A_v18_raw_0B": 2.2,
+        "B_v19_raw_0B": 2.1
+      },
+      "diag": "B is the clear winner, with natural vocal resonance, stable pitch, clear articulation and minimal audible artifacts. Its delivery is slightly restrained. D and E share a conspicuously synthetic, electrically buzzy timbre and stiff syllable transitions, with D marginally steadier. A and C exhibit more pronounced metallic shimmer and flutter, particularly on \u201csteady,\u201d \u201csailboat\u201d and \u201cmorning.\u201d C sounds marginally roughest. All five are intelligible, but the differences among A, C, D and E are subtle compared with B\u2019s substantial advantage."
+    },
+    {
+      "id": "h_m07_rhot",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "B_v19_raw_0B": 2,
+        "A_v18_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.4,
+        "C_v19_enorm_24ms": 2.15,
+        "D_v19_enorm_50ms": 2.2,
+        "B_v19_raw_0B": 2.4,
+        "A_v18_raw_0B": 2.35
+      },
+      "diag": "A is clearly best, with a warm, natural timbre, fluent phrasing and mostly stable vowels. Slight roughness around \u201ccourtyard\u201d prevents a perfect score. B\u2013E share conspicuous electronic buzz, robotic resonance, fluttering vowels and smeared consonants, especially in \u201cmurky courtyard\u201d and \u201cblurred charts.\u201d D sounds marginally steadier, followed closely by E. C and B have slightly more grain and amplitude shimmer. Differences within B\u2013E are very small, so their precise ordering is low-confidence."
+    },
+    {
+      "id": "h_m08_prose",
+      "body": "male",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "B_v19_raw_0B": 2,
+        "A_v18_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.7,
+        "C_v19_enorm_24ms": 2.3,
+        "D_v19_enorm_50ms": 2.35,
+        "A_v18_raw_0B": 2.45,
+        "B_v19_raw_0B": 2.5
+      },
+      "diag": "A is clearly best, with convincing vocal resonance, fluid articulation and stable pitch. Slightly rigid phrasing remains. E and D have conspicuous synthetic vowel buzz, mechanical voicing and uneven consonant transitions. E sounds marginally smoother, while D has sharper, hissier edges. C and B sound thinner and more electrically buzzy, with audible flutter and less natural vowel transitions, especially around \u201csimplified walls\u201d and \u201cperiodic vocal folds.\u201d B is marginally more muffled. All five are intelligible. The differences within B/C and D/E are extremely small, so those pairwise rankings have low confidence."
+    },
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.7,
+        "A_v18_raw_0B": 1.9,
+        "B_v19_raw_0B": 2.0,
+        "D_v19_enorm_50ms": 2.1,
+        "C_v19_enorm_24ms": 2.2
+      },
+      "diag": "A is clearly superior, with natural phrasing, stable vowels and clean consonants. B\u2013E share a conspicuous electric, robotic timbre, buzzy voicing, uneven syllable transitions and pronunciation distortion, especially in \u201cAfter,\u201d \u201ctalking\u201d and \u201cglassblowing.\u201d E and D sound slightly fuller and smoother. C and B are thinner and more brittle, with more apparent modulation artifacts. Differences within B/C and D/E are very small, so their relative ordering is low-confidence."
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "A_v18_raw_0B": 2.1,
+        "C_v19_enorm_24ms": 2.5,
+        "E_chcv0008_ref": 4.8,
+        "B_v19_raw_0B": 2.2,
+        "D_v19_enorm_50ms": 2.4
+      },
+      "diag": "C is clearly superior, with natural vocal resonance, stable vowels, clean sibilants and convincing prosody. B and E retain an obvious synthetic buzz, slightly fluttering vowels and smeared consonants, especially around \u201csashes\u201d and \u201cguests rushed.\u201d B sounds marginally fuller and clearer. D and A sound more metallic, hollow and robotic, with conspicuous grain and wavering voicing through \u201cconservatory doors.\u201d A has the harshest high-frequency shimmer. Differences within the B/E and D/A pairs are subtle."
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "B_v19_raw_0B": 4,
+        "A_v18_raw_0B": 5
+      },
+      "scores": {
+        "A_v18_raw_0B": 1.9,
+        "D_v19_enorm_50ms": 2.3,
+        "B_v19_raw_0B": 2.1,
+        "C_v19_enorm_24ms": 2.4,
+        "E_chcv0008_ref": 4.7
+      },
+      "diag": "E is clearly superior, with natural timbre, stable vowels, smooth articulation and convincing cadence. D and B are nearly tied, both exhibiting persistent electronic buzz, robotic voicing and slight vowel shimmer. D sounds marginally fuller and steadier. C has a thinner, more metallic voice with uneven consonant transitions. A has the strongest objectionable artifacts, particularly sharp, click-like bursts around \u201ctapped,\u201d \u201ccracked\u201d and \u201cplastic,\u201d compounded by buzzy, unstable voicing. All five remain intelligible."
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "A_v18_raw_0B": 2,
+        "B_v19_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "A_v18_raw_0B": 2.35,
+        "B_v19_raw_0B": 2.3,
+        "E_chcv0008_ref": 4.65,
+        "C_v19_enorm_24ms": 2.15,
+        "D_v19_enorm_50ms": 2.2
+      },
+      "diag": "C is clearly superior, with natural timbre, smooth pitch transitions and stable articulation. A and B share a conspicuous synthetic nasal buzz, exaggerated pitch glides and unstable consonants, particularly in \u201csleeping valley\u201d and \u201clonely owls.\u201d A sounds marginally smoother. E and D have slightly harsher metallic resonance and more audible flutter on sustained vowels, with D the roughest. Differences within the A/B and D/E pairs are extremely small."
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "A_v18_raw_0B": 2,
+        "B_v19_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "B_v19_raw_0B": 2.35,
+        "C_v19_enorm_24ms": 2.2,
+        "D_v19_enorm_50ms": 2.25,
+        "A_v18_raw_0B": 2.4,
+        "E_chcv0008_ref": 4.75
+      },
+      "diag": "E is the clear winner, with natural resonance, smooth pitch movement, stable vowels and clean pronunciation. D has the steadiest voicing among the degraded samples, though metallic buzzing and sharp consonants remain. A has slightly more shimmer and roughness. C and B exhibit more conspicuous synthetic buzzing and flutter, with B marginally rougher. All four degraded clips share robotic pitch transitions, distorted articulation in \u201ceffortlessly,\u201d and an unnatural pitch lift on \u201cremark.\u201d Differences among A\u2013D are very small, so their relative ordering is low-confidence."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "A_v18_raw_0B": 4,
+        "B_v19_raw_0B": 5
+      },
+      "scores": {
+        "B_v19_raw_0B": 1.95,
+        "E_chcv0008_ref": 4.65,
+        "D_v19_enorm_50ms": 2.15,
+        "C_v19_enorm_24ms": 2.2,
+        "A_v18_raw_0B": 2.05
+      },
+      "diag": "B is clearly superior, with natural timbre, smooth articulation and stable voicing. Its delivery is slightly restrained. D and C are nearly tied, with persistent electronic buzzing, metallic vowels and mechanical pitch transitions. D sounds marginally fuller. E has a thinner, more synthetic tone with audible flutter and uneven consonant transitions. A sounds the most grainy and electrically buzzy. All four weaker samples exhibit robotic phrasing and vowel instability, particularly through \u201cbells echoing\u201d and \u201ccobblestone street.\u201d Differences among those four are small compared with the gap to B."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "A_v18_raw_0B": 2,
+        "B_v19_raw_0B": 3,
+        "D_v19_enorm_50ms": 4,
+        "C_v19_enorm_24ms": 5
+      },
+      "scores": {
+        "E_chcv0008_ref": 4.8,
+        "D_v19_enorm_50ms": 2.3,
+        "B_v19_raw_0B": 2.5,
+        "C_v19_enorm_24ms": 2.2,
+        "A_v18_raw_0B": 2.6
+      },
+      "diag": "A is clearly superior, with natural intonation, stable vowels, convincing R sounds and minimal audible artifacts. E is the smoothest of the synthetic-sounding group, though metallic buzzing and vowel wobble remain. C is close to E, with slightly thinner timbre and more shimmer. B has a conspicuous electronic rasp and uneven vowel resonance. D sounds the harshest and most robotic. B\u2013E share unstable pronunciation around \u201cthirty-four turtles,\u201d \u201cturned,\u201d and \u201cgathered overhead,\u201d with buzzy sustained vowels and mechanical transitions. Differences within B\u2013E are small."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "E_chcv0008_ref": 1,
+        "C_v19_enorm_24ms": 2,
+        "D_v19_enorm_50ms": 3,
+        "A_v18_raw_0B": 4,
+        "B_v19_raw_0B": 5
+      },
+      "scores": {
+        "B_v19_raw_0B": 2.1,
+        "D_v19_enorm_50ms": 2.4,
+        "C_v19_enorm_24ms": 2.5,
+        "E_chcv0008_ref": 4.6,
+        "A_v18_raw_0B": 2.2
+      },
+      "diag": "D is clearly superior, with natural connected speech, stable vowels, clean consonants and minimal audible artifacts. C and B are nearly tied, both exhibiting metallic buzz, robotic phrasing, slight shimmer and blurred articulation around \u201chypothesis honestly.\u201d C sounds marginally fuller. E and A have a more pronounced electric, hollow timbre, uneven voicing and conspicuous pitch wobble on \u201ctuning.\u201d A sounds slightly rougher. Differences within the B/C and A/E pairs are subtle, while D\u2019s advantage is substantial."
+    }
+  ]
+}

@@ -1386,6 +1386,21 @@ pub struct SpokenV2Tuning {
     /// V12-F: High-band alveolar /s/ teeth-jet upper cap Hz (`0.0` = legacy 10.8/11.4 kHz, `11000..=16500`).
     #[serde(default)]
     pub v12_sib_cap_hz: f64,
+    /// V13-A: Pure-physics nasal clarity — opens 3.8 kHz nostril LP & excess nasal viscous drag (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v13_nasal_clarity: f64,
+    /// V13-B: Pure-physics non-sibilant fricative (/f v θ ð h/) vs sibilant (/s ʃ/) balance (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v13_fric_balance: f64,
+    /// V13-C: Dynamic oral-closure skin wall radiation for voiced stops (/b d g ɾ/) (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v13_closure_wall_rad: f64,
+    /// V13-D: Duration-dependent Lindblom (1963) connected-speech articulatory target undershoot (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v13_lindblom: f64,
+    /// V14-A: Aerodynamic stop-release closure-duration gate (suppresses flap /ɾ/ clicks) & 0.9 ms separation ramp (`0.0` = off).
+    #[serde(default)]
+    pub v14_burst_clean: f64,
 }
 
 impl SpokenV2Tuning {
@@ -1418,6 +1433,9 @@ impl SpokenV2Tuning {
             || self.v11_b1_damp > 0.0 || self.v11_glott_damp > 0.0 || self.v11_vowel_air > 0.0
             || self.v12_fossa_damp > 0.0 || self.v12_b2_damp > 0.0 || self.v12_f1_damp > 0.0
             || self.v12_wall_rad_scale > 0.0 || self.v12_burst_gain > 0.0 || self.v12_sib_cap_hz > 0.0
+            || self.v13_nasal_clarity > 0.0 || self.v13_fric_balance > 0.0
+            || self.v13_closure_wall_rad > 0.0 || self.v13_lindblom > 0.0
+            || self.v14_burst_clean > 0.0
     }
 
     pub fn physics_only(&self) -> bool {
@@ -1505,6 +1523,11 @@ impl Default for SpokenV2Tuning {
             v12_wall_rad_scale: 0.0,
             v12_burst_gain: 0.0,
             v12_sib_cap_hz: 0.0,
+            v13_nasal_clarity: 0.0,
+            v13_fric_balance: 0.0,
+            v13_closure_wall_rad: 0.0,
+            v13_lindblom: 0.0,
+            v14_burst_clean: 0.0,
         }
     }
 }
@@ -2299,8 +2322,14 @@ impl HumanVoice {
             let or = self.airway.oral;
             self.airway.net.set_tube_wall_radiation(ph, wr);
             self.airway.net.set_tube_wall_radiation(or, wr);
+            self.airway.set_v13_closure_wall_rad(t.v13_closure_wall_rad, wr);
+        } else {
+            self.airway.set_v13_closure_wall_rad(t.v13_closure_wall_rad, super::human_airway::SPOKEN_WALL_RADIATION);
         }
         self.airway.set_v12_consonants(t.v12_burst_gain, t.v12_sib_cap_hz);
+        self.airway.set_v13_nasal_clarity(t.v13_nasal_clarity, self.spoken);
+        self.airway.set_v13_fric_balance(t.v13_fric_balance);
+        self.airway.set_v14_burst_clean(t.v14_burst_clean);
         self.glottis.params.ptp_amp = clamp(t.v10_ptp_amp, 0.0, 2.0);
         self.propagation.set_v10_dispersion(t.v10_epilarynx_disp, t.v10_disp_mod);
         self.artic.set_adaptive_substep(t.v8_cons_move > 0.0);
