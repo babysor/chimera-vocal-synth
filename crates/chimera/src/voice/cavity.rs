@@ -20,7 +20,7 @@ use std::sync::Arc;
 #[path = "cavity_v5.rs"]
 mod cavity_v5;
 pub use cavity_v5::{CAVITY_MAGIC_V5, CAVITY_MAGIC_V6, CAVITY_MAGIC_V7};
-use cavity_v5::{Chcv5State, Chcv5Weights};
+use cavity_v5::{Chcv5State, Chcv5Weights, QLinearI8};
 
 #[path = "cavity_v8.rs"]
 mod cavity_v8;
@@ -180,6 +180,30 @@ struct GruWeights {
     w_hh: Linear, // d -> 3*d (includes b_hh)
 }
 
+/// Cache-resident row-wise INT8 block used by strictly pure-linear full-band `CHCV0003`/`CHCV0004`
+/// blobs (`n_text == 0 && n_emo == 0 && n_noise == 0 && n_phase == 0`): 4x lower RAM and
+/// AVX2/SSE2/WASM-SIMD128 matvecs without changing the wire format or legacy float paths.
+#[derive(Clone, Debug)]
+struct CausalDwBlockI8 {
+    dil: usize,
+    k_size: usize,
+    dw_w: Vec<f32>,
+    dw_b: Vec<f32>,
+    ln: LayerNorm,
+    pw1: QLinearI8,
+    pw2: QLinearI8,
+}
+
+#[derive(Clone, Debug)]
+struct FastPureLinearI8 {
+    inp: QLinearI8,
+    blocks: Vec<CausalDwBlockI8>,
+    gru_w_ih: QLinearI8,
+    gru_w_hh: QLinearI8,
+    out_ln: LayerNorm,
+    out: QLinearI8,
+}
+
 /// Immutable, shareable quantized weights for `CausalWolaCavity` (`CHCV0002`).
 #[derive(Clone, Debug)]
 pub struct CavityWeights {
@@ -223,6 +247,8 @@ pub struct CavityWeights {
     rad: Option<Box<ChcrWeights>>,
     /// Optional `CHCP0001` hard-guarded pure-physics zero-text dual-rate cepstral/ERB compensator.
     cep: Option<Box<ChcpWeights>>,
+    /// Optional cache-resident INT8 SIMD network for strictly pure-linear `CHCV0003`/`CHCV0004`.
+    fast_i8: Option<Box<FastPureLinearI8>>,
     raw_magic: [u8; 8],
     raw_len: usize,
 }
@@ -352,6 +378,7 @@ impl CavityWeights {
                 v8: None,
                 rad: None,
                 cep: Some(Box::new(cep)),
+                fast_i8: None,
                 raw_magic: *CAVITY_MAGIC_CEP,
                 raw_len: r.pos,
             }));
@@ -387,6 +414,7 @@ impl CavityWeights {
                 v8: None,
                 rad: Some(Box::new(rad)),
                 cep: None,
+                fast_i8: None,
                 raw_magic: *CAVITY_MAGIC_RAD,
                 raw_len: r.pos,
             }));
@@ -463,23 +491,63 @@ impl CavityWeights {
             return Err(format!("CHCV0002 invalid dimensions: in_ch={in_ch} (want {expected_in_ch}) d={d} nb={n_bands} k={k_size}"));
         }
 
-        let inp = r.linear(d, in_ch)?;
-        let mut blocks = Vec::with_capacity(n_blocks);
-        for &dil in &dils {
-            let dw_w = r.f32_vec(d * k_size)?;
-            let dw_b = r.f32_vec(d)?;
-            let ln = r.layer_norm(d)?;
-            let pw1 = r.linear(2 * d, d)?;
-            let pw2 = r.linear(d, d)?;
-            blocks.push(CausalDwBlock { dil, k_size, dw_w, dw_b, ln, pw1, pw2 });
-        }
-        let w_ih = r.linear(3 * d, d)?;
-        let w_hh = r.linear(3 * d, d)?;
-        let gru = GruWeights { w_ih, w_hh };
-        let out_ln = r.layer_norm(d)?;
-        let out = r.linear(n_bands, d)?;
-        let n_dual = n_noise_bands + n_phase_bands;
-        let out_dual = if version == 4 && n_dual > 0 { Some(r.linear(n_dual, d)?) } else { None };
+        let use_fast_i8 = band_f_hi > 8000.0
+            && n_noise_bands == 0
+            && n_phase_bands == 0
+            && n_text_ch == 0
+            && n_emo_ch == 0;
+        let (inp, blocks, gru, out_ln, out, out_dual, fast_i8) = if use_fast_i8 {
+            let zlin = |rows: usize, cols: usize| Linear { rows, cols, w: Vec::new(), b: Vec::new() };
+            let inp_i8 = QLinearI8::parse(&mut r, d, in_ch)?;
+            let mut blocks_i8 = Vec::with_capacity(n_blocks);
+            for &dil in &dils {
+                let dw_w = r.f32_vec(d * k_size)?;
+                let dw_b = r.f32_vec(d)?;
+                let ln = r.layer_norm(d)?;
+                let pw1 = QLinearI8::parse(&mut r, 2 * d, d)?;
+                let pw2 = QLinearI8::parse(&mut r, d, d)?;
+                blocks_i8.push(CausalDwBlockI8 { dil, k_size, dw_w, dw_b, ln, pw1, pw2 });
+            }
+            let gru_w_ih = QLinearI8::parse(&mut r, 3 * d, d)?;
+            let gru_w_hh = QLinearI8::parse(&mut r, 3 * d, d)?;
+            let out_ln_i8 = r.layer_norm(d)?;
+            let out_i8 = QLinearI8::parse(&mut r, n_bands, d)?;
+            (
+                zlin(0, 0),
+                Vec::new(),
+                GruWeights { w_ih: zlin(0, 0), w_hh: zlin(0, 0) },
+                LayerNorm { w: Vec::new(), b: Vec::new() },
+                zlin(0, 0),
+                None,
+                Some(Box::new(FastPureLinearI8 {
+                    inp: inp_i8,
+                    blocks: blocks_i8,
+                    gru_w_ih,
+                    gru_w_hh,
+                    out_ln: out_ln_i8,
+                    out: out_i8,
+                })),
+            )
+        } else {
+            let inp = r.linear(d, in_ch)?;
+            let mut blocks = Vec::with_capacity(n_blocks);
+            for &dil in &dils {
+                let dw_w = r.f32_vec(d * k_size)?;
+                let dw_b = r.f32_vec(d)?;
+                let ln = r.layer_norm(d)?;
+                let pw1 = r.linear(2 * d, d)?;
+                let pw2 = r.linear(d, d)?;
+                blocks.push(CausalDwBlock { dil, k_size, dw_w, dw_b, ln, pw1, pw2 });
+            }
+            let w_ih = r.linear(3 * d, d)?;
+            let w_hh = r.linear(3 * d, d)?;
+            let gru = GruWeights { w_ih, w_hh };
+            let out_ln = r.layer_norm(d)?;
+            let out = r.linear(n_bands, d)?;
+            let n_dual = n_noise_bands + n_phase_bands;
+            let out_dual = if version == 4 && n_dual > 0 { Some(r.linear(n_dual, d)?) } else { None };
+            (inp, blocks, gru, out_ln, out, out_dual, None)
+        };
 
         Ok(Arc::new(Self {
             in_ch,
@@ -506,6 +574,7 @@ impl CavityWeights {
             v8: None,
             rad: None,
             cep: None,
+            fast_i8,
             raw_magic: magic.try_into().unwrap(),
             raw_len: r.pos,
         }))
@@ -587,6 +656,7 @@ impl CavityWeights {
             v8: None,
             rad: None,
             cep: None,
+            fast_i8: None,
             raw_magic: *CAVITY_MAGIC,
             raw_len: 0,
         })
@@ -643,6 +713,7 @@ impl CavityWeights {
             v8: None,
             rad: None,
             cep: None,
+            fast_i8: None,
             raw_magic: *CAVITY_MAGIC_V4,
             raw_len: 0,
         })
@@ -680,6 +751,8 @@ pub struct CausalWolaCavity {
     window: Vec<f64>,   // [win] sine window
     w_syn: Vec<f64>,    // [n_bands * n_bins]
     w_ana: Vec<f64>,    // [n_bands * n_bins]
+    w_ana_ranges: Vec<(usize, usize)>, // [n_bands] contiguous non-zero bin range per band
+    w_syn_ranges: Vec<(usize, usize)>, // [n_bins] contiguous non-zero band range per bin
     ema_a: f64,
     smooth_a: f32,
     weights: Arc<CavityWeights>,
@@ -735,6 +808,17 @@ pub struct CausalWolaCavity {
     gru_gh: Vec<f32>,   // [3*d]
     db_raw: Vec<f32>,   // [n_bands]
     db_sm: Vec<f32>,    // [n_bands]
+    /// Pre-allocated activation quantization scratch for `weights.fast_i8` (zero render alloc).
+    xq_scratch: Vec<i16>,
+    /// 4-quantum AudioWorklet pipelining for `fast_i8` (`hop >= 64, n_blocks >= 4`).
+    spread4: bool,
+    pipe_active: bool,
+    q1: usize,
+    q2: usize,
+    q3: usize,
+    b1: usize,
+    b2: usize,
+    b3: usize,
 
     // CHCV0004 dual path. Empty / inert unless `weights.out_dual` is present.
     // `crate::math::Rng` is the Mulberry32 generator (`next` ∈ [0, 1), `bipolar` ∈ [-1, 1)).
@@ -922,9 +1006,61 @@ impl CausalWolaCavity {
         let nb = weights.n_bands;
         let d = weights.d;
         let (w_syn, w_ana) = build_basis(nb, n_bins, fs_out, n_fft, weights.band_f_lo as f64, weights.band_f_hi as f64);
+        let mut w_ana_ranges = Vec::with_capacity(nb);
+        for b in 0..nb {
+            let row = &w_ana[b * n_bins..(b + 1) * n_bins];
+            let mut lo = n_bins;
+            let mut hi = 0usize;
+            for fi in 0..n_bins {
+                if row[fi] > 0.0 {
+                    if lo == n_bins {
+                        lo = fi;
+                    }
+                    hi = fi + 1;
+                }
+            }
+            if lo == n_bins {
+                w_ana_ranges.push((0, 0));
+            } else {
+                w_ana_ranges.push((lo, hi));
+            }
+        }
+        let mut w_syn_ranges = Vec::with_capacity(n_bins);
+        for fi in 0..n_bins {
+            let mut lo = nb;
+            let mut hi = 0usize;
+            for bi in 0..nb {
+                if w_syn[bi * n_bins + fi] != 0.0 {
+                    if lo == nb {
+                        lo = bi;
+                    }
+                    hi = bi + 1;
+                }
+            }
+            if lo == nb {
+                w_syn_ranges.push((0, 0));
+            } else {
+                w_syn_ranges.push((lo, hi));
+            }
+        }
         let ema_a = exp(-(hop_ms * 1e-3) / EMA_TAU_S);
         let smooth_a = exp(-(hop_ms * 1e-3) / (weights.smooth_tau_s.max(1e-4) as f64)) as f32;
-        let dw_states = weights.blocks.iter().map(|b| CausalDwState::new(b.k_size, b.dil, d)).collect();
+        let dw_states: Vec<CausalDwState> = if let Some(ref f8) = weights.fast_i8 {
+            f8.blocks.iter().map(|b| CausalDwState::new(b.k_size, b.dil, d)).collect()
+        } else {
+            weights.blocks.iter().map(|b| CausalDwState::new(b.k_size, b.dil, d)).collect()
+        };
+        let n_blocks_fast = weights.fast_i8.as_ref().map_or(0, |f| f.blocks.len());
+        let xq_scratch = if weights.fast_i8.is_some() { vec![0i16; weights.in_ch.max(d)] } else { Vec::new() };
+        let has_dual_pre = weights.out_dual.is_some();
+        let spread4 = weights.fast_i8.is_some() && hop >= 64 && n_blocks_fast >= 4 && !has_dual_pre && weights.v5.is_none();
+        let q1 = hop / 4;
+        let q2 = hop / 2;
+        let q3 = (3 * hop) / 4;
+        let b1 = if spread4 { (n_blocks_fast - 1) / 3 } else { 0 };
+        let b2 = if spread4 { b1 + (n_blocks_fast - 1 - b1) / 2 } else { 0 };
+        let b3 = if spread4 { n_blocks_fast - 1 } else { 0 };
+        let out_ring_len = if spread4 { win + hop } else { win };
         let mut voice_cond_vec = [0.0f32; 6];
         voice_cond_vec[0] = if is_female { 1.0 } else { -1.0 };
         voice_cond_vec[1] = log2(f0_hz.max(50.0) / 120.0) as f32;
@@ -983,11 +1119,13 @@ impl CausalWolaCavity {
             window,
             w_syn,
             w_ana,
+            w_ana_ranges,
+            w_syn_ranges,
             ema_a,
             smooth_a,
             in_ring: vec![0.0; win],
             in_pos: 0,
-            out_ring: vec![0.0; win],
+            out_ring: vec![0.0; out_ring_len],
             out_pos: 0,
             hop_count: 0,
             lookahead_hops,
@@ -1018,6 +1156,15 @@ impl CausalWolaCavity {
             gru_gh: vec![0.0; 3 * d],
             db_raw: vec![0.0; nb],
             db_sm: vec![0.0; nb],
+            xq_scratch,
+            spread4,
+            pipe_active: false,
+            q1,
+            q2,
+            q3,
+            b1,
+            b2,
+            b3,
             has_dual,
             noise_ring,
             noise_fft_re,
@@ -1187,7 +1334,7 @@ impl CausalWolaCavity {
         if let Some(ref cs) = self.cep_state {
             return cs.latency_samples();
         }
-        let base = self.win - 1 + self.lookahead_hops * self.hop;
+        let base = self.win - 1 + self.lookahead_hops * self.hop + if self.spread4 { self.hop } else { 0 };
         if let Some(ref v5) = self.v5_state {
             if self.weights.v5.as_ref().is_some_and(|w5| w5.direct_48k) {
                 return v5.latency_samples_48k();
@@ -1367,6 +1514,7 @@ impl CausalWolaCavity {
         self.out_ring.fill(0.0);
         self.out_pos = 0;
         self.hop_count = 0;
+        self.pipe_active = false;
         self.spec_delay_re.fill(0.0);
         self.spec_delay_im.fill(0.0);
         self.delay_pos = 0;
@@ -1461,7 +1609,22 @@ impl CausalWolaCavity {
         }
         self.hop_count += 1;
         self.sample_count += 1;
-        if self.hop_count == self.hop {
+        if self.spread4 {
+            if self.hop_count == self.hop {
+                self.hop_count = 0;
+                self.fast_i8_stage0();
+                self.pipe_active = true;
+            } else if self.pipe_active {
+                if self.hop_count == self.q1 {
+                    self.fast_i8_run_blocks(self.b1, self.b2);
+                } else if self.hop_count == self.q2 {
+                    self.fast_i8_run_blocks(self.b2, self.b3);
+                } else if self.hop_count == self.q3 {
+                    self.fast_i8_stage3();
+                    self.pipe_active = false;
+                }
+            }
+        } else if self.hop_count == self.hop {
             self.hop_count = 0;
             self.process_frame(t_sec);
         }
@@ -1469,7 +1632,7 @@ impl CausalWolaCavity {
         let y = self.out_ring[self.out_pos];
         self.out_ring[self.out_pos] = 0.0;
         self.out_pos += 1;
-        if self.out_pos == self.win {
+        if self.out_pos == self.out_ring.len() {
             self.out_pos = 0;
         }
         if let Some(ref mut v5) = self.v5_state {
@@ -1591,7 +1754,7 @@ impl CausalWolaCavity {
         }
     }
 
-    fn process_frame(&mut self, t_sec: f64) {
+    fn extract_frame_features(&mut self, t_sec: f64) {
         let win = self.win;
         let n_fft = self.n_fft;
         let n_bins = self.n_bins;
@@ -1617,8 +1780,9 @@ impl CausalWolaCavity {
         let mut tot_p = 0.0;
         for b in 0..nb {
             let row = &self.w_ana[b * n_bins..(b + 1) * n_bins];
+            let (f0, f1) = self.w_ana_ranges[b];
             let mut acc = 0.0;
-            for fi in 0..n_bins {
+            for fi in f0..f1 {
                 let w = row[fi];
                 if w > 0.0 {
                     let re = self.fft_re[fi];
@@ -1725,16 +1889,15 @@ impl CausalWolaCavity {
                 }
             }
         }
+    }
 
-        // 4. Strictly causal single-frame neural forward pass
-        let w = &self.weights;
-        let d = w.d;
-        w.inp.apply(&self.feat, &mut self.h_cur);
-        for v in self.h_cur.iter_mut() {
-            *v = silu_f32(*v);
-        }
-
-        for (bi, blk) in w.blocks.iter().enumerate() {
+    fn fast_i8_run_blocks(&mut self, lo: usize, hi: usize) {
+        let Some(ref f8) = self.weights.fast_i8 else {
+            return;
+        };
+        let d = self.weights.d;
+        for bi in lo..hi {
+            let blk = &f8.blocks[bi];
             let st = &mut self.dw_states[bi];
             let slots = st.slots;
             let cur_slot = st.pos;
@@ -1755,19 +1918,24 @@ impl CausalWolaCavity {
             st.pos = (cur_slot + 1) % slots;
 
             blk.ln.apply(&self.h_dw, &mut self.h_ln);
-            blk.pw1.apply(&self.h_ln, &mut self.h_pw1);
+            blk.pw1.apply(&self.h_ln, &mut self.xq_scratch, &mut self.h_pw1);
             for c in 0..d {
                 self.h_dw[c] = self.h_pw1[c] * sigmoid_f32(self.h_pw1[d + c]);
             }
-            blk.pw2.apply(&self.h_dw, &mut self.h_pw2);
+            blk.pw2.apply(&self.h_dw, &mut self.xq_scratch, &mut self.h_pw2);
             for c in 0..d {
                 self.h_cur[c] += self.h_pw2[c];
             }
         }
+    }
 
-        // 1-layer unidirectional causal GRU step
-        w.gru.w_ih.apply(&self.h_cur, &mut self.gru_gi);
-        w.gru.w_hh.apply(&self.gru_h, &mut self.gru_gh);
+    fn fast_i8_finish_gru_out(&mut self) {
+        let Some(ref f8) = self.weights.fast_i8 else {
+            return;
+        };
+        let d = self.weights.d;
+        f8.gru_w_ih.apply(&self.h_cur, &mut self.xq_scratch, &mut self.gru_gi);
+        f8.gru_w_hh.apply(&self.gru_h, &mut self.xq_scratch, &mut self.gru_gh);
         for c in 0..d {
             let r = sigmoid_f32(self.gru_gi[c] + self.gru_gh[c]);
             let z = sigmoid_f32(self.gru_gi[d + c] + self.gru_gh[d + c]);
@@ -1776,16 +1944,38 @@ impl CausalWolaCavity {
             self.gru_h[c] = h_new;
             self.h_cur[c] += h_new;
         }
-
-        w.out_ln.apply(&self.h_cur, &mut self.h_ln);
+        f8.out_ln.apply(&self.h_cur, &mut self.h_ln);
         for v in self.h_ln.iter_mut() {
             *v = silu_f32(*v);
         }
-        w.out.apply(&self.h_ln, &mut self.db_raw);
-        if let Some(dual) = w.out_dual.as_ref() {
-            dual.apply(&self.h_ln, &mut self.dual_raw);
-        }
+        f8.out.apply(&self.h_ln, &mut self.xq_scratch, &mut self.db_raw);
+    }
 
+    fn fast_i8_stage0(&mut self) {
+        self.extract_frame_features(0.0);
+        if let Some(ref f8) = self.weights.fast_i8 {
+            f8.inp.apply(&self.feat, &mut self.xq_scratch, &mut self.h_cur);
+            for v in self.h_cur.iter_mut() {
+                *v = silu_f32(*v);
+            }
+        }
+        self.fast_i8_run_blocks(0, self.b1);
+    }
+
+    fn fast_i8_stage3(&mut self) {
+        let n_blocks = self.weights.fast_i8.as_ref().map_or(0, |f| f.blocks.len());
+        self.fast_i8_run_blocks(self.b3, n_blocks);
+        self.fast_i8_finish_gru_out();
+        let ola_offset = self.hop - self.q3;
+        self.synthesize_and_ola(ola_offset);
+    }
+
+    fn synthesize_and_ola(&mut self, ola_offset: usize) {
+        let win = self.win;
+        let n_fft = self.n_fft;
+        let n_bins = self.n_bins;
+        let w = &self.weights;
+        let nb = w.n_bands;
         let max_db = w.max_db;
         let inv_max = 1.0 / max_db.max(0.1);
         let a = self.smooth_a;
@@ -1860,8 +2050,9 @@ impl CausalWolaCavity {
         let mut p0 = 1e-10f64;
         let mut p1 = 1e-10f64;
         for fi in 0..n_bins {
+            let (b0, b1) = self.w_syn_ranges[fi];
             let mut db_f = 0.0f64;
-            for bi in 0..nb {
+            for bi in b0..b1 {
                 let wt = self.w_syn[bi * n_bins + fi];
                 if wt != 0.0 {
                     db_f += wt * (self.db_sm[bi] as f64);
@@ -1974,10 +2165,90 @@ impl CausalWolaCavity {
         // 6. Inverse FFT + synthesis window (0.5 * sin_win) + overlap-add into out_ring
         self.fft.transform(&mut self.fft_re, &mut self.fft_im);
         let inv_n = 0.5 / (n_fft as f64);
+        let out_len = self.out_ring.len();
+        let base = self.out_pos + ola_offset;
         for i in 0..win {
-            let idx = (self.out_pos + i) % win;
+            let idx = (base + i) % out_len;
             self.out_ring[idx] += self.fft_re[i] * inv_n * self.window[i];
         }
+    }
+
+    fn process_frame(&mut self, t_sec: f64) {
+        self.extract_frame_features(t_sec);
+
+        // 4. Strictly causal single-frame neural forward pass
+        if let Some(ref f8) = self.weights.fast_i8 {
+            let n_blocks = f8.blocks.len();
+            f8.inp.apply(&self.feat, &mut self.xq_scratch, &mut self.h_cur);
+            for v in self.h_cur.iter_mut() {
+                *v = silu_f32(*v);
+            }
+            self.fast_i8_run_blocks(0, n_blocks);
+            self.fast_i8_finish_gru_out();
+            self.synthesize_and_ola(0);
+            return;
+        }
+
+        let w = &self.weights;
+        let d = w.d;
+        w.inp.apply(&self.feat, &mut self.h_cur);
+        for v in self.h_cur.iter_mut() {
+            *v = silu_f32(*v);
+        }
+
+        for (bi, blk) in w.blocks.iter().enumerate() {
+            let st = &mut self.dw_states[bi];
+            let slots = st.slots;
+            let cur_slot = st.pos;
+            st.hist[cur_slot * d..(cur_slot + 1) * d].copy_from_slice(&self.h_cur);
+
+            let k_size = blk.k_size;
+            let dil = blk.dil;
+            for c in 0..d {
+                let mut acc = blk.dw_b[c];
+                let kw = &blk.dw_w[c * k_size..(c + 1) * k_size];
+                for ki in 0..k_size {
+                    let lag = (k_size - 1 - ki) * dil;
+                    let slot = (cur_slot + slots - lag) % slots;
+                    acc += kw[ki] * st.hist[slot * d + c];
+                }
+                self.h_dw[c] = acc;
+            }
+            st.pos = (cur_slot + 1) % slots;
+
+            blk.ln.apply(&self.h_dw, &mut self.h_ln);
+            blk.pw1.apply(&self.h_ln, &mut self.h_pw1);
+            for c in 0..d {
+                self.h_dw[c] = self.h_pw1[c] * sigmoid_f32(self.h_pw1[d + c]);
+            }
+            blk.pw2.apply(&self.h_dw, &mut self.h_pw2);
+            for c in 0..d {
+                self.h_cur[c] += self.h_pw2[c];
+            }
+        }
+
+        // 1-layer unidirectional causal GRU step
+        w.gru.w_ih.apply(&self.h_cur, &mut self.gru_gi);
+        w.gru.w_hh.apply(&self.gru_h, &mut self.gru_gh);
+        for c in 0..d {
+            let r = sigmoid_f32(self.gru_gi[c] + self.gru_gh[c]);
+            let z = sigmoid_f32(self.gru_gi[d + c] + self.gru_gh[d + c]);
+            let n = tanh_f32(self.gru_gi[2 * d + c] + r * self.gru_gh[2 * d + c]);
+            let h_new = (1.0 - z) * n + z * self.gru_h[c];
+            self.gru_h[c] = h_new;
+            self.h_cur[c] += h_new;
+        }
+
+        w.out_ln.apply(&self.h_cur, &mut self.h_ln);
+        for v in self.h_ln.iter_mut() {
+            *v = silu_f32(*v);
+        }
+        w.out.apply(&self.h_ln, &mut self.db_raw);
+        if let Some(dual) = w.out_dual.as_ref() {
+            dual.apply(&self.h_ln, &mut self.dual_raw);
+        }
+
+        self.synthesize_and_ola(0);
     }
 }
 
@@ -3082,5 +3353,54 @@ mod tests {
         let mut c_txt = CausalWolaCavity::new(48_000.0, w_txt, true, 208.0);
         for _ in 0..600 { c_txt.step(0.01); }
         assert!((c_txt.db_sm[2] - expected_cur).abs() < 1e-4, "n_text>0 blob must remain unsmoothed, got {}", c_txt.db_sm[2]);
+    }
+
+    #[test]
+    fn pure_linear_chcv0004_fast_i8_spread4_holds_cola_and_determinism() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(CAVITY_MAGIC_V4);
+        let (nb, d, n_blocks, nv, ne, nt) = (64usize, 16usize, 6usize, 6usize, 0usize, 0usize);
+        let in_ch = 2 * nb + 4 + nv + ne + nt;
+        for &v in &[in_ch as u16, d as u16, nb as u16, n_blocks as u16] { push_u16(&mut buf, v); }
+        push_f32(&mut buf, 22.0);
+        push_f32(&mut buf, 0.012);
+        push_u16(&mut buf, 3);
+        push_f32(&mut buf, 65.0);
+        push_f32(&mut buf, 18000.0);
+        for &v in &[nv as u16, ne as u16, nt as u16, 4u16] { push_u16(&mut buf, v); }
+        push_f32(&mut buf, 10.666667);
+        push_u16(&mut buf, 0);
+        push_u16(&mut buf, 0);
+        for _ in 0..n_blocks { push_u16(&mut buf, 1); }
+        push_linear(&mut buf, d, in_ch);
+        for _ in 0..n_blocks {
+            for _ in 0..(d * 3 + d) { push_f32(&mut buf, 0.0); }
+            push_ln(&mut buf, d);
+            push_linear(&mut buf, 2 * d, d);
+            push_linear(&mut buf, d, d);
+        }
+        push_linear(&mut buf, 3 * d, d);
+        push_linear(&mut buf, 3 * d, d);
+        push_ln(&mut buf, d);
+        push_linear(&mut buf, nb, d);
+
+        let w = CavityWeights::from_bytes(&buf).expect("parse 6-block pure-linear CHCV0004");
+        assert!(w.is_pure_linear_min_phase());
+        assert!(w.fast_i8.is_some());
+        for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w), true, 208.0);
+            assert!(cav.spread4, "spread4 should engage at {sr} Hz");
+            assert_eq!(cav.latency_samples(), cav.win - 1 + cav.lookahead_hops * cav.hop + cav.hop);
+            assert!(cola_max_err(&mut cav, sr) < 1e-10, "spread4 COLA failed at {sr} Hz");
+            cav.reset();
+            let mut y1 = Vec::with_capacity(4096);
+            for i in 0..4096 {
+                y1.push(cav.step(sin(i as f64 * 0.05) * 0.1));
+            }
+            cav.reset();
+            for i in 0..4096 {
+                assert_eq!(cav.step(sin(i as f64 * 0.05) * 0.1), y1[i], "reset determinism failed at {sr} Hz");
+            }
+        }
     }
 }
