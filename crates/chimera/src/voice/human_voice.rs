@@ -1368,6 +1368,24 @@ pub struct SpokenV2Tuning {
     /// V11-C: Pitch-synchronous 4.2–11.5 kHz open-phase glottal-jet vowel air (`0.0` = off, `0..=1.5`).
     #[serde(default)]
     pub v11_vowel_air: f64,
+    /// V12-A: Hypopharyngeal mucosal viscous & thermal damping on piriform fossae (`0.0` = off, `0..=3.0`).
+    #[serde(default)]
+    pub v12_fossa_damp: f64,
+    /// V12-B: Area-gated passive RLC B2 (1680 Hz) soft-tissue oral/pharyngeal wall damper (`0.0` = off, `0..=2.5`).
+    #[serde(default)]
+    pub v12_b2_damp: f64,
+    /// V12-C: Gentle area-gated F1 (620 Hz, Q=0.85, R=880) mucosal wall damper (`0.0` = off, `0..=2.5`).
+    #[serde(default)]
+    pub v12_f1_damp: f64,
+    /// V12-D: Oral/pharyngeal wall radiation scale (`0.0` = legacy `SPOKEN_WALL_RADIATION`, `0.01..=1.0` scales it).
+    #[serde(default)]
+    pub v12_wall_rad_scale: f64,
+    /// V12-E: Aerodynamic stop-burst pressure-discharge boost & broadband tail (`0.0` = off, `0..=4.0`).
+    #[serde(default)]
+    pub v12_burst_gain: f64,
+    /// V12-F: High-band alveolar /s/ teeth-jet upper cap Hz (`0.0` = legacy 10.8/11.4 kHz, `11000..=16500`).
+    #[serde(default)]
+    pub v12_sib_cap_hz: f64,
 }
 
 impl SpokenV2Tuning {
@@ -1398,6 +1416,8 @@ impl SpokenV2Tuning {
         self.v9_asp_wide > 0.0 || self.v9_labio_fix > 0.0 || self.v9_male_alv > 0.0 || self.v9_fold_soft > 0.0
             || self.v10_epilarynx_disp > 0.0 || self.v10_glottis_film > 0.0 || self.v10_pharynx_rad > 0.0 || self.v10_glottis_len > 0.0 || self.v10_ptp_amp > 0.0
             || self.v11_b1_damp > 0.0 || self.v11_glott_damp > 0.0 || self.v11_vowel_air > 0.0
+            || self.v12_fossa_damp > 0.0 || self.v12_b2_damp > 0.0 || self.v12_f1_damp > 0.0
+            || self.v12_wall_rad_scale > 0.0 || self.v12_burst_gain > 0.0 || self.v12_sib_cap_hz > 0.0
     }
 
     pub fn physics_only(&self) -> bool {
@@ -1479,6 +1499,12 @@ impl Default for SpokenV2Tuning {
             v11_b1_damp: 0.0,
             v11_glott_damp: 0.0,
             v11_vowel_air: 0.0,
+            v12_fossa_damp: 0.0,
+            v12_b2_damp: 0.0,
+            v12_f1_damp: 0.0,
+            v12_wall_rad_scale: 0.0,
+            v12_burst_gain: 0.0,
+            v12_sib_cap_hz: 0.0,
         }
     }
 }
@@ -2262,6 +2288,19 @@ impl HumanVoice {
         self.airway.set_v11_b1_damp(t.v11_b1_damp);
         self.airway.set_v11_glott_damp(t.v11_glott_damp);
         self.airway.set_v11_vowel_air(t.v11_vowel_air);
+        self.airway.set_v12_fossa_damp(t.v12_fossa_damp);
+        self.airway.set_v12_b2_damp(t.v12_b2_damp);
+        if t.v12_f1_damp > 0.0 && t.v11_b1_damp <= 0.0 {
+            self.airway.set_v12_f1_damp(t.v12_f1_damp);
+        }
+        if t.v12_wall_rad_scale > 0.0 && self.spoken {
+            let wr = super::human_airway::SPOKEN_WALL_RADIATION * clamp(t.v12_wall_rad_scale, 0.0, 1.0);
+            let ph = self.airway.pharynx;
+            let or = self.airway.oral;
+            self.airway.net.set_tube_wall_radiation(ph, wr);
+            self.airway.net.set_tube_wall_radiation(or, wr);
+        }
+        self.airway.set_v12_consonants(t.v12_burst_gain, t.v12_sib_cap_hz);
         self.glottis.params.ptp_amp = clamp(t.v10_ptp_amp, 0.0, 2.0);
         self.propagation.set_v10_dispersion(t.v10_epilarynx_disp, t.v10_disp_mod);
         self.artic.set_adaptive_substep(t.v8_cons_move > 0.0);
@@ -2327,6 +2366,9 @@ impl HumanVoice {
         } else {
             self.airway.net.set_rlc_scale(0, rlc);
             self.airway.net.set_rlc_scale(1, rlc);
+        }
+        if t.v12_b2_damp > 0.0 {
+            self.airway.set_v12_b2_damp(t.v12_b2_damp);
         }
         self.artic.set_stable_substep(t.artic_stable > 0.5);
         self.airway.net.set_closed_port_fix(t.closed_port_fix > 0.5);

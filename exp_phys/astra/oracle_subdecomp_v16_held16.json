@@ -1,0 +1,329 @@
+{
+  "test": "oracle_subdecomp_v16_held16",
+  "effort": "high",
+  "n_clips": 16,
+  "arms": {
+    "A_broad_cep24": {
+      "rank": 3.625,
+      "first": 0,
+      "mos": 2.706,
+      "mos_m": 2.788,
+      "mos_f": 2.625,
+      "pw": {
+        "B_plus_formants": 0,
+        "C_plus_harmcomb": 6,
+        "D_fullmag_v16ph": 0
+      }
+    },
+    "B_plus_formants": {
+      "rank": 1.688,
+      "first": 5,
+      "mos": 4.006,
+      "mos_m": 4.012,
+      "mos_f": 4.0,
+      "pw": {
+        "A_broad_cep24": 16,
+        "C_plus_harmcomb": 16,
+        "D_fullmag_v16ph": 5
+      }
+    },
+    "C_plus_harmcomb": {
+      "rank": 3.375,
+      "first": 0,
+      "mos": 2.825,
+      "mos_m": 2.8,
+      "mos_f": 2.85,
+      "pw": {
+        "A_broad_cep24": 10,
+        "B_plus_formants": 0,
+        "D_fullmag_v16ph": 0
+      }
+    },
+    "D_fullmag_v16ph": {
+      "rank": 1.312,
+      "first": 11,
+      "mos": 4.169,
+      "mos_m": 4.2,
+      "mos_f": 4.137,
+      "pw": {
+        "A_broad_cep24": 16,
+        "B_plus_formants": 11,
+        "C_plus_harmcomb": 16
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_m01_conv",
+      "body": "male",
+      "ranks": {
+        "B_plus_formants": 1,
+        "D_fullmag_v16ph": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "C_plus_harmcomb": 2.6,
+        "B_plus_formants": 4.3,
+        "D_fullmag_v16ph": 4.2,
+        "A_broad_cep24": 2.9
+      },
+      "diag": "B sounds fullest and most natural, with stable voicing and only slight synthetic coloration. C is nearly tied, but slightly softer and less distinct, with faint shimmer on sustained vowels. D has noticeable electronic buzzing and robotic vowel resonance, particularly on \u201cdoorway\u201d and \u201cwall.\u201d A has the strongest gritty buzz, uneven voicing and fluttering vowel tails. All four are intelligible and follow the target text."
+    },
+    {
+      "id": "h_m02_sib",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "A_broad_cep24": 2.5,
+        "D_fullmag_v16ph": 4.6,
+        "B_plus_formants": 4.0,
+        "C_plus_harmcomb": 3.1
+      },
+      "diag": "B sounds most natural, with stable vowels, smooth articulation and clean sibilants. C is close but has slight metallic shimmer and uneven emphasis on \u201csoftly\u201d and \u201csilent.\u201d D has a hollow, robotic timbre with audible vowel wobble and uneven consonant transitions. A has the strongest electric buzz, grainy flutter and amplitude instability, particularly through \u201csettles softly\u201d and \u201csteep spruce slopes.\u201d All four remain intelligible."
+    },
+    {
+      "id": "h_m03_stop",
+      "body": "male",
+      "ranks": {
+        "B_plus_formants": 1,
+        "D_fullmag_v16ph": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "D_fullmag_v16ph": 4.0,
+        "C_plus_harmcomb": 2.9,
+        "B_plus_formants": 4.2,
+        "A_broad_cep24": 3.2
+      },
+      "diag": "C has the fullest, most natural timbre and stable vowels, with slight metallic coloration on stressed syllables. A is similarly clean but slightly muffled and mechanically even. D has audible buzzy shimmer and uneven vowel intensity, particularly in \u201cneat notebook\u201d and \u201cpeak.\u201d B has the strongest electrical, hollow quality, with fluttering vowels and unstable consonant transitions. All four share slightly segmented phrasing and a somewhat clipped final \u201ctrack.\u201d"
+    },
+    {
+      "id": "h_m04_nas",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "B_plus_formants": 3.9,
+        "C_plus_harmcomb": 2.6,
+        "D_fullmag_v16ph": 4.2,
+        "A_broad_cep24": 3.0
+      },
+      "diag": "C has the smoothest, most natural timbre and most stable voicing, with slight residual synthetic coloration. A is clear and full-bodied but has a brighter, buzzy edge on stressed vowels, especially in \u201crattling\u201d and \u201clawn.\u201d D has a more conspicuous metallic, nasal resonance and intermittent amplitude wobble. B sounds the thinnest and most robotic, with persistent electric-sounding shimmer and uneven vowel resonance around \u201cgolden almonds.\u201d All four are intelligible and follow the target text. I listened to each through video_view and compared loudness-matched excerpts."
+    },
+    {
+      "id": "h_m05_q",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "B_plus_formants": 3.9,
+        "A_broad_cep24": 3.1,
+        "C_plus_harmcomb": 3.2,
+        "D_fullmag_v16ph": 4.0
+      },
+      "diag": "D has the smoothest, most natural timbre and steadiest vowels, with slight synthetic roughness at the ending. A is close but has a little more grain and shimmer around \u201cwhispered phrase.\u201d C sounds more hollow and electronically colored, with mild vocal wobble. B has the most noticeable buzzy, metallic texture and uneven voicing, especially around \u201cquietest rooms.\u201d All four weaken the conjunction \u201cand\u201d and sound somewhat mechanical on \u201cunmistakable.\u201d Differences within each pair are small."
+    },
+    {
+      "id": "h_m06_exc",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "B_plus_formants": 4.0,
+        "D_fullmag_v16ph": 4.3,
+        "A_broad_cep24": 2.7,
+        "C_plus_harmcomb": 3.0
+      },
+      "diag": "B sounds the most natural and smooth, with slight residual synthetic grain. A has fuller resonance but more audible buzzing and vowel shimmer, especially on \u201csailboat.\u201d D sounds hollow and electronically processed, with wavering vowel resonance and softened articulation. C has the strongest metallic buzz, robotic vowel coloration and uneven amplitude, particularly on \u201chold,\u201d \u201csailboat\u201d and \u201cmorning.\u201d All four reproduce the target wording intelligibly."
+    },
+    {
+      "id": "h_m07_rhot",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "B_plus_formants": 3.7,
+        "D_fullmag_v16ph": 3.9,
+        "C_plus_harmcomb": 2.3,
+        "A_broad_cep24": 2.5
+      },
+      "diag": "B has the smoothest, most natural timbre, with slight residual robotic coloring and uneven transitions in \u201ccourtyard.\u201d A is close but has a slightly sharper buzz and more audible vowel shimmer, particularly around \u201cfolders.\u201d D has conspicuous electronic resonance, wavering vowel intensity and unnatural rhotic articulation. C sounds the most synthetic, with hollow metallic vowels, fluttering voicing and unstable pronunciation around \u201cseveral,\u201d \u201cfolders\u201d and \u201cblurred.\u201d The differences within each pair are relatively small."
+    },
+    {
+      "id": "h_m08_prose",
+      "body": "male",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "A_broad_cep24": 2.4,
+        "D_fullmag_v16ph": 4.4,
+        "C_plus_harmcomb": 2.7,
+        "B_plus_formants": 4.1
+      },
+      "diag": "B has the most natural, balanced timbre and steady voicing, with slight residual stiffness. D is close but has a more resonant, occasionally buzzy vowel tone and mild amplitude unevenness. C sounds hollow and metallic, with audible shimmer and robotic vowel transitions. A has the strongest electric buzz, grainy voicing and flutter, particularly around 'physical output' and 'vocal folds.' All four remain intelligible."
+    },
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "B_plus_formants": 1,
+        "D_fullmag_v16ph": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "C_plus_harmcomb": 2.4,
+        "B_plus_formants": 4.3,
+        "A_broad_cep24": 2.9,
+        "D_fullmag_v16ph": 4.0
+      },
+      "diag": "B has the fullest, most natural timbre and steadiest vowels, with slight synthetic smoothness. D is similarly clear but thinner and breathier, with faint shimmer. C has conspicuously nasal, metallic vowels and robotic coloration, particularly in \u201cAfter,\u201d \u201cseveral,\u201d and \u201cglassblowing.\u201d A has the strongest electric buzz, uneven voicing and flutter, especially through \u201cstudents\u201d and the final phrase. All four are intelligible and follow the target text."
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "D_fullmag_v16ph": 4.3,
+        "C_plus_harmcomb": 3.0,
+        "B_plus_formants": 3.8,
+        "A_broad_cep24": 2.6
+      },
+      "diag": "A sounds the most natural and stable, with smooth vowel transitions and only slight sibilant roughness. C is clear but has a more processed, bright timbre and mild amplitude fluctuations. B exhibits noticeable electronic grain, nasal resonance and flutter, especially around \u201csilk sashes\u201d and \u201cguests rushed.\u201d D has the strongest buzzy, robotic coloration, with conspicuous vowel wobble and uneven consonant transitions. All four remain intelligible and broadly match the target text."
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "B_plus_formants": 1,
+        "D_fullmag_v16ph": 2,
+        "A_broad_cep24": 3,
+        "C_plus_harmcomb": 4
+      },
+      "scores": {
+        "C_plus_harmcomb": 2.3,
+        "B_plus_formants": 4.1,
+        "D_fullmag_v16ph": 3.9,
+        "A_broad_cep24": 2.6
+      },
+      "diag": "B has the smoothest, most stable timbre and clearest articulation, with slight synthetic coloration around \u201cpaused briefly.\u201d C is close, but sounds slightly breathier and less even in amplitude, especially through \u201ctucked the bright ticket.\u201d D has conspicuous metallic buzzing, pitch shimmer, and robotic vowel transitions. A has the strongest grainy electrical distortion, amplitude flutter, and unstable articulation, particularly on \u201ctapped,\u201d \u201ccracked plastic,\u201d and \u201cbriefly.\u201d All four preserve the target sentence."
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "B_plus_formants": 3.8,
+        "D_fullmag_v16ph": 4.2,
+        "C_plus_harmcomb": 3.1,
+        "A_broad_cep24": 2.8
+      },
+      "diag": "B sounds the most natural and smooth, with slight breathiness and a mildly synthetic ending. A is fuller but has a faint electrical buzz and shimmer on sustained vowels. C has a hollow, nasal timbre with audible wavering and unstable vowel coloration, particularly on \u201cvalley\u201d and \u201cmurmured.\u201d D has the strongest metallic buzzing, amplitude wobble and robotic resonance, especially through \u201cowls murmured beyond the mill.\u201d All four are intelligible, although the final \u201cmill\u201d sounds somewhat distorted."
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "B_plus_formants": 1,
+        "D_fullmag_v16ph": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "D_fullmag_v16ph": 3.9,
+        "A_broad_cep24": 2.7,
+        "B_plus_formants": 4.2,
+        "C_plus_harmcomb": 3.1
+      },
+      "diag": "C has the cleanest, most stable voicing and clearest articulation, with slight synthetic brightness. A sounds softer and fairly natural, but has mild breathy shimmer and uneven vowel strength, especially on \u201cdrops\u201d and \u201cremark.\u201d D has noticeable grainy buzzing and wavering vocal resonance. B has the strongest electronic buzz, amplitude flutter and robotic vowel coloration, particularly around \u201ceffortlessly\u201d and \u201csomeone finishes.\u201d All four remain intelligible."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "D_fullmag_v16ph": 4.4,
+        "A_broad_cep24": 2.7,
+        "B_plus_formants": 4.0,
+        "C_plus_harmcomb": 3.2
+      },
+      "diag": "A has the most natural, smooth timbre, with slight breathiness and minor synthetic coloration. C is clear and stable but has a faint metallic buzz and overly uniform vowel resonance. D exhibits noticeable graininess, shimmer and uneven amplitude, especially through \u201cbells echoing\u201d and \u201ccobblestone.\u201d B has the strongest electric buzz, robotic vowel texture and distracting modulation. All four are intelligible and follow the target wording."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "A_broad_cep24": 2.3,
+        "D_fullmag_v16ph": 4.1,
+        "C_plus_harmcomb": 2.6,
+        "B_plus_formants": 3.8
+      },
+      "diag": "B has the cleanest, most stable vocal tone, with slight synthetic softness and mechanical pacing. D is fuller but has mild amplitude fluctuations and a buzzy edge on stressed vowels. C has conspicuous metallic shimmer, thin robotic resonance and unstable vowel transitions. A has the strongest electric buzz and pulsing, particularly through \u201cturned,\u201d \u201cpurple\u201d and \u201coverhead.\u201d All four are intelligible and match the target text."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "D_fullmag_v16ph": 1,
+        "B_plus_formants": 2,
+        "C_plus_harmcomb": 3,
+        "A_broad_cep24": 4
+      },
+      "scores": {
+        "A_broad_cep24": 2.4,
+        "D_fullmag_v16ph": 4.3,
+        "C_plus_harmcomb": 3.1,
+        "B_plus_formants": 4.0
+      },
+      "diag": "B has the smoothest, most natural timbre, with slight synthetic stiffness. D is a close second, with a faint metallic ring and mild vowel shimmer, especially toward \u201ctuning.\u201d C has noticeable electronic grain, flutter, and uneven voicing through \u201chypothesis\u201d and \u201csentences.\u201d A has the strongest electric buzz, robotic resonance, and syllable-level wobble. All four are intelligible and follow the target text."
+    }
+  ]
+}

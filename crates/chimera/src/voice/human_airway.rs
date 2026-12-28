@@ -355,6 +355,10 @@ pub struct HumanAirway {
     /// V9: Pure-physics labiodental /f/ slit recovery & smooth male alveolar /s/ front-cavity crispness (0 = off).
     v9_labio_fix: f64,
     v9_male_alv: f64,
+    /// V12: Pure-physics hypopharyngeal fossa mucosal damping, aerodynamic burst gain, and sibilant HF cap (0 = off).
+    v12_fossa_damp: f64,
+    v12_burst_gain: f64,
+    v12_sib_cap_hz: f64,
     /// When false, locks the velopharyngeal port shut (0 cm²) to isolate oral-only output.
     /// Default `true` leaves normal nasal coupling bit-identical.
     nasal_enabled: bool,
@@ -635,6 +639,9 @@ impl HumanAirway {
             jet_location: None,
             v9_labio_fix: 0.0,
             v9_male_alv: 0.0,
+            v12_fossa_damp: 0.0,
+            v12_burst_gain: 0.0,
+            v12_sib_cap_hz: 0.0,
             nasal_enabled: true,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
@@ -968,6 +975,12 @@ impl HumanAirway {
             self.profile_thermal_scale = ts.clamp(0.0, 2.5);
             if self.profile_thermal_scale <= 0.0 {
                 self.net.set_thermal_loss(0.0, 0.0, &[]);
+            } else if self.v12_fossa_damp > 0.0 {
+                self.net.set_thermal_loss(
+                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                    self.profile_thermal_hz,
+                    &[self.pharynx, self.oral, self.nasal, self.fossa, self.fossa2],
+                );
             } else {
                 self.net.set_thermal_loss(
                     SPOKEN_THERMAL_G * self.profile_thermal_scale,
@@ -994,11 +1007,19 @@ impl HumanAirway {
             self.profile_active = true;
             self.profile_thermal_hz = f.clamp(1100.0, 6500.0);
             if self.profile_thermal_scale > 0.0 && self.net.thermal_loss() > 0.0 {
-                self.net.set_thermal_loss(
-                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
-                    self.profile_thermal_hz,
-                    &[self.pharynx, self.oral, self.nasal],
-                );
+                if self.v12_fossa_damp > 0.0 {
+                    self.net.set_thermal_loss(
+                        SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                        self.profile_thermal_hz,
+                        &[self.pharynx, self.oral, self.nasal, self.fossa, self.fossa2],
+                    );
+                } else {
+                    self.net.set_thermal_loss(
+                        SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                        self.profile_thermal_hz,
+                        &[self.pharynx, self.oral, self.nasal],
+                    );
+                }
             }
         }
     }
@@ -1740,6 +1761,117 @@ impl HumanAirway {
         self.net.set_vowel_air_gain(gain * 240.0);
     }
 
+    /// V12-A: Hypopharyngeal mucosal viscous & thermal damping on piriform fossae (0 = off, bit-identical).
+    pub(crate) fn set_v12_fossa_damp(&mut self, scale: f64) {
+        let sc = clamp(scale, 0.0, 3.0);
+        self.v12_fossa_damp = sc;
+        let vf = 1.0 + 2.5 * sc;
+        self.net.set_tube_viscous(self.fossa, vf);
+        self.net.set_tube_viscous(self.fossa2, vf);
+        if self.profile_thermal_scale > 0.0 && self.net.thermal_loss() > 0.0 {
+            if sc > 0.0 {
+                self.net.set_thermal_loss(
+                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                    self.profile_thermal_hz,
+                    &[self.pharynx, self.oral, self.nasal, self.fossa, self.fossa2],
+                );
+            } else {
+                self.net.set_thermal_loss(
+                    SPOKEN_THERMAL_G * self.profile_thermal_scale,
+                    self.profile_thermal_hz,
+                    &[self.pharynx, self.oral, self.nasal],
+                );
+            }
+        }
+    }
+
+    /// V12-B: Area-gated passive RLC soft-tissue oral/pharyngeal B2 (1680 Hz, Q=1.05) damper (0 = off).
+    /// Works independently on male without touching 2950 Hz F3/F4 clarity.
+    pub(crate) fn set_v12_b2_damp(&mut self, scale: f64) {
+        let sc = clamp(scale, 0.0, 2.5);
+        let n_nodes = self.net.n_nodes;
+        if sc <= 0.0 || n_nodes == 0 {
+            if self.mod0_mode == 0 {
+                self.net.set_rlc_branch(0, &[], 0.0, 0.0, 0.0, true);
+                self.net.set_rlc_scale(0, 1.0);
+            }
+            return;
+        }
+        let k2 = self.body.scale * self.body.scale;
+        self.net.set_rlc_area_gate(0.18 * k2, 0.48 * k2);
+        let mut w0 = [0.0f64; 256];
+        let nn = n_nodes.min(256);
+        let d_ph = js_max(1.0, (self.pharynx.n.saturating_sub(1)) as f64);
+        for i in 0..self.pharynx.n {
+            let k = self.pharynx.node(i);
+            if k < nn {
+                let u = i as f64 / d_ph;
+                w0[k] = 0.65 * smooth(0.45, 0.88, u);
+            }
+        }
+        let d_or = js_max(1.0, (self.oral.n.saturating_sub(1)) as f64);
+        for i in 0..self.oral.n {
+            let k = self.oral.node(i);
+            if k < nn {
+                let u = i as f64 / d_or;
+                w0[k] = 0.85 * (1.0 - smooth(0.40, 0.78, u));
+            }
+        }
+        let f0 = 1680.0;
+        let q0 = 1.05;
+        let r0 = 740.0;
+        let w_b2 = 2.0 * PI * f0;
+        let m0 = q0 * r0 / w_b2;
+        let k0 = m0 * w_b2 * w_b2;
+        self.net.set_rlc_branch(0, &w0[..nn], m0, r0, k0, true);
+        self.net.set_rlc_scale(0, sc);
+    }
+
+    /// V12-C: Gentle area-gated pharyngeal/oral F1 (620 Hz, Q=0.85, R=880) mucosal damper (0 = off).
+    pub(crate) fn set_v12_f1_damp(&mut self, scale: f64) {
+        let sc = clamp(scale, 0.0, 2.5);
+        let n_nodes = self.net.n_nodes;
+        if sc <= 0.0 || n_nodes == 0 {
+            return;
+        }
+        let k2 = self.body.scale * self.body.scale;
+        if self.mod0_mode == 0 {
+            self.net.set_rlc_area_gate(0.20 * k2, 0.55 * k2);
+        }
+        let mut w3 = [0.0f64; 256];
+        let nn = n_nodes.min(256);
+        let d_ph = js_max(1.0, (self.pharynx.n.saturating_sub(1)) as f64);
+        for i in 0..self.pharynx.n {
+            let k = self.pharynx.node(i);
+            if k < nn {
+                let u = i as f64 / d_ph;
+                w3[k] = 0.55 + 0.45 * smooth(0.15, 0.70, u);
+            }
+        }
+        let d_or = js_max(1.0, (self.oral.n.saturating_sub(1)) as f64);
+        for i in 0..self.oral.n {
+            let k = self.oral.node(i);
+            if k < nn {
+                let u = i as f64 / d_or;
+                w3[k] = 0.75 * (1.0 - smooth(0.35, 0.80, u));
+            }
+        }
+        let f_f1 = 620.0;
+        let q_f1 = 0.85;
+        let r_f1 = 880.0;
+        let w_f1 = 2.0 * PI * f_f1;
+        let m_f1 = q_f1 * r_f1 / w_f1;
+        let k_f1 = m_f1 * w_f1 * w_f1;
+        self.net.set_rlc_branch(3, &w3[..nn], m_f1, r_f1, k_f1, true);
+        self.net.set_rlc_scale(3, sc);
+    }
+
+    /// V12-D: Aerodynamic stop-burst discharge scaling & high-band sibilant cap (0 = off, bit-identical).
+    pub(crate) fn set_v12_consonants(&mut self, burst_gain: f64, sib_cap_hz: f64) {
+        self.v12_burst_gain = clamp(burst_gain, 0.0, 4.0);
+        self.v12_sib_cap_hz = if sib_cap_hz > 0.0 { clamp(sib_cap_hz, 11_000.0, 16_500.0) } else { 0.0 };
+    }
+
     /// Called exactly once on the final geometry, after any contact projection.
     pub(crate) fn finish_contacts(&mut self, lateral: f64, labiodental: f64) {
         if self.spoken_noise && self.stop_mix > 0.0 {
@@ -1786,17 +1918,25 @@ impl HumanAirway {
                     volume += a * dx;
                 }
                 let compliance = clamp(volume, 0.0, 100.0) / RHO_C2;
-                let energy = 0.02 * self.stop_mix * compliance * dp * dp;
+                let eta_burst = js_min(0.10, 0.02 * self.stop_mix * (1.0 + self.v12_burst_gain));
+                let energy = eta_burst * compliance * dp * dp;
                 let tau = clamp(0.003 * k * sqrt(0.05 / area), 0.002, 0.008);
                 let point = BranchPoint::at(self.oral, last as f64 + 0.4 * k * self.n_or as f64 / self.or_len);
                 // Place-specific aerodynamic burst spectrum (Fant 1960 / Stevens 1998):
-                // bilabial /p,b/ (low puff 400-2600 Hz), alveolar /t,d/ (high crisp 1600-7000 Hz),
-                // velar /k,g/ (compact mid burst 850-3400 Hz, eliminating /k/->/t/ confusion).
+                // bilabial /p,b/, alveolar /t,d/, velar /k,g/. V12 opens realistic broadband release tails.
                 let dx_or = self.or_len / self.n_or as f64;
                 let behind = self.frame.as_ref().map_or(1.5, |fr| {
                     (fr.teeth_s - self.ph_len - (last as f64 + 0.5) * dx_or) / k
                 });
-                let (hp_hz, lp_hz) = if behind < 0.70 {
+                let (hp_hz, lp_hz) = if self.v12_burst_gain > 0.0 {
+                    if behind < 0.70 {
+                        (450.0, 4200.0)
+                    } else if behind < 2.15 {
+                        (1800.0, 9800.0)
+                    } else {
+                        (950.0, 5600.0)
+                    }
+                } else if behind < 0.70 {
                     (400.0, 2600.0)
                 } else if behind < 2.15 {
                     (1600.0, 7000.0)
@@ -2126,14 +2266,17 @@ impl HumanAirway {
                             // Finite incisor-edge vortex scale caps sibilant turbulence near ~10.8 kHz
                             // (13.8 kHz for crisp female alveolar /s/, whose short ~0.95 cm front cavity high-passes ~5.6 kHz).
                             if alv_s && wt > 0.45 {
-                                top = js_min(top * 1.35, 11400.0);
-                                hp_teeth = 3400.0;
+                                let cap_f = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 11400.0 };
+                                top = js_min(top * (if self.v12_sib_cap_hz > 0.0 { 1.65 } else { 1.35 }), cap_f);
+                                hp_teeth = if self.v12_sib_cap_hz > 0.0 { 4150.0 } else { 3400.0 };
                                 alv_boost = 1.65 * self.alv_boost_scale;
                             } else {
-                                top = js_min(top, 10800.0);
+                                let cap_m = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 10800.0 };
+                                top = js_min(top, cap_m);
                                 if w_malv > 0.0 {
-                                    top = lerp(top, js_min(top * 1.25, 11400.0), w_malv);
-                                    hp_teeth = lerp(hp_teeth, 2900.0, w_malv);
+                                    let cap_ma = if self.v12_sib_cap_hz > 0.0 { self.v12_sib_cap_hz } else { 11400.0 };
+                                    top = lerp(top, js_min(top * (if self.v12_sib_cap_hz > 0.0 { 1.55 } else { 1.25 }), cap_ma), w_malv);
+                                    hp_teeth = lerp(hp_teeth, if self.v12_sib_cap_hz > 0.0 { 3550.0 } else { 2900.0 }, w_malv);
                                     alv_boost = lerp(1.0, 1.28, w_malv);
                                 }
                             }

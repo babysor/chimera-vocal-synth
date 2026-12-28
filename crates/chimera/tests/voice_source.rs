@@ -834,3 +834,58 @@ fn v11_open_glottis_conductance_and_b1_damp_hold_16_to_96khz_and_block_invariant
     }
 }
 
+#[test]
+fn v12_fossa_b2_f1_wall_burst_sib_hold_16_to_96khz_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE};
+    use chimera::voice::human_voice::{HumanVoice, SpokenV2Tuning, oversample_for};
+
+    for body in [BODY_MALE, BODY_FEMALE] {
+        let mut t = SpokenV2Tuning::default();
+        t.v12_fossa_damp = 1.5;
+        t.v12_b2_damp = 0.6;
+        t.v12_f1_damp = 0.5;
+        t.v12_wall_rad_scale = 0.35;
+        t.v12_burst_gain = 2.0;
+        t.v12_sib_cap_hz = 14_500.0;
+        t.v7_stop_release = 0.7;
+        for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut v = HumanVoice::new(sr, body, oversample_for(sr));
+            v.set_spoken_english(true);
+            v.set_v2_tuning(t);
+            v.set_gate(1.0);
+            let mut out = vec![0.0f32; (0.12 * sr) as usize];
+            v.render(&mut out);
+            assert!(out.iter().all(|s| s.is_finite()), "v12 non-finite at sr={sr}");
+            let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(peak > 0.01 && peak < 1.2, "v12 unexpected peak={peak} at sr={sr}");
+        }
+        let mut a = HumanVoice::new(48_000.0, body, 2);
+        let mut b = HumanVoice::new(48_000.0, body, 2);
+        a.set_spoken_english(true);
+        b.set_spoken_english(true);
+        a.set_v2_tuning(t);
+        b.set_v2_tuning(t);
+        a.set_gate(1.0);
+        b.set_gate(1.0);
+        let mut ya = vec![0.0f32; 4800];
+        let mut yb = vec![0.0f32; 4800];
+        for ch in ya.chunks_mut(128) { a.render(ch); }
+        for ch in yb.chunks_mut(19) { b.render(ch); }
+        assert_eq!(ya, yb, "v12 physics must be strictly block-size invariant");
+
+        // Zero-default bit-identical check
+        let mut d1 = HumanVoice::new(48_000.0, body, 2);
+        let mut d2 = HumanVoice::new(48_000.0, body, 2);
+        d1.set_spoken_english(true);
+        d2.set_spoken_english(true);
+        d2.set_v2_tuning(SpokenV2Tuning::default());
+        d1.set_gate(1.0);
+        d2.set_gate(1.0);
+        let mut y1 = vec![0.0f32; 2400];
+        let mut y2 = vec![0.0f32; 2400];
+        d1.render(&mut y1);
+        d2.render(&mut y2);
+        assert_eq!(y1, y2, "v12 zero defaults must stay bit-identical");
+    }
+}
+
