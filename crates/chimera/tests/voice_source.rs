@@ -1005,5 +1005,183 @@ fn v14_burst_clean_holds_16_to_96khz_and_is_block_invariant() {
     }
 }
 
+#[test]
+fn v15_dark_l_and_sublingual_curl_are_zero_default_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::human_voice::SpokenV2Tuning;
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("Light silver leaves leaned over the river.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let p0 = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        let p_zero = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, v15_dark_l: 0.0, ..Default::default() });
+        assert_eq!(p0.gestures.len(), p_zero.gestures.len());
+        let p_on = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, v15_dark_l: 0.85, ..Default::default() });
+        assert!(p_on.gestures.len() >= p0.gestures.len());
+
+        // Zero-default bit-identical audio
+        let mut v0 = HumanVoice::new(48_000.0, body, 2);
+        v0.set_spoken_english(true);
+        let mut v1 = HumanVoice::new(48_000.0, body, 2);
+        v1.set_spoken_english(true);
+        v1.set_v2_tuning(SpokenV2Tuning { v15_sublingual_curl: 0.0, v15_dark_l: 0.0, ..Default::default() });
+        v0.schedule(&p0.gestures);
+        v1.schedule(&p0.gestures);
+        let mut y0 = vec![0.0f32; 4800];
+        let mut y1 = vec![0.0f32; 4800];
+        for (c0, c1) in y0.chunks_mut(128).zip(y1.chunks_mut(128)) {
+            v0.render(c0);
+            v1.render(c1);
+        }
+        assert_eq!(y0, y1, "v15 zero-default must be bit-identical");
+
+        // Stability at 16..=96 kHz & strict block-size invariance
+        let tuning = SpokenV2Tuning { sublingual_area: 0.35, v15_sublingual_curl: 1.0, v15_dark_l: 0.85, ..Default::default() };
+        for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+            let n = (sr * 0.25) as usize;
+            let mut va = HumanVoice::new(sr, body, os);
+            va.set_spoken_english(true);
+            va.set_v2_tuning(tuning);
+            va.schedule(&p_on.gestures);
+            let mut ya = vec![0.0f32; n];
+            for ch in ya.chunks_mut(128) { va.render(ch); }
+            assert!(ya.iter().all(|x| x.is_finite()), "v15 non-finite at {sr} Hz");
+
+            let mut vb = HumanVoice::new(sr, body, os);
+            vb.set_spoken_english(true);
+            vb.set_v2_tuning(tuning);
+            vb.schedule(&p_on.gestures);
+            let mut yb = vec![0.0f32; n];
+            for ch in yb.chunks_mut(37) { vb.render(ch); }
+            let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-6, "v15 block-size drift {max_diff} at {sr} Hz");
+        }
+    }
+}
+
+#[test]
+fn v16_lf_return_and_nasal_damp_are_zero_default_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::human_voice::SpokenV2Tuning;
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("Warm morning moonbeams hummed along the valley.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let plan = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        let mut v0 = HumanVoice::new(48_000.0, body, 2);
+        v0.set_spoken_english(true);
+        let mut v1 = HumanVoice::new(48_000.0, body, 2);
+        v1.set_spoken_english(true);
+        v1.set_v2_tuning(SpokenV2Tuning { v16_lf_return: 0.0, v16_nasal_damp: 0.0, ..Default::default() });
+        v0.schedule(&plan.gestures);
+        v1.schedule(&plan.gestures);
+        let mut y0 = vec![0.0f32; 4800];
+        let mut y1 = vec![0.0f32; 4800];
+        for (c0, c1) in y0.chunks_mut(128).zip(y1.chunks_mut(128)) {
+            v0.render(c0);
+            v1.render(c1);
+        }
+        assert_eq!(y0, y1, "v16 zero-default must be bit-identical");
+
+        let tuning = SpokenV2Tuning { glottis_v6: 1.0, v16_lf_return: 1.0, v16_nasal_damp: 0.9, ..Default::default() };
+        for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+            let n = (sr * 0.25) as usize;
+            let mut va = HumanVoice::new(sr, body, os);
+            va.set_spoken_english(true);
+            va.set_v2_tuning(tuning);
+            va.schedule(&plan.gestures);
+            let mut ya = vec![0.0f32; n];
+            for ch in ya.chunks_mut(128) { va.render(ch); }
+            assert!(ya.iter().all(|x| x.is_finite()), "v16 non-finite at {sr} Hz");
+
+            let mut vb = HumanVoice::new(sr, body, os);
+            vb.set_spoken_english(true);
+            vb.set_v2_tuning(tuning);
+            vb.schedule(&plan.gestures);
+            let mut yb = vec![0.0f32; n];
+            for ch in yb.chunks_mut(37) { vb.render(ch); }
+            let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-6, "v16 block-size drift {max_diff} at {sr} Hz");
+        }
+    }
+}
+
+#[test]
+fn v17_jet_tke_phase_jit_and_mucosal_peel_are_zero_default_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::human_voice::SpokenV2Tuning;
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("Two crisp teacups clattered on the cold table.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let plan = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        let mut v0 = HumanVoice::new(48_000.0, body, 2);
+        v0.set_spoken_english(true);
+        let mut v1 = HumanVoice::new(48_000.0, body, 2);
+        v1.set_spoken_english(true);
+        v1.set_v2_tuning(SpokenV2Tuning { v17_jet_tke_ms: 0.0, v17_glott_phase_jit: 0.0, v17_mucosal_peel: 0.0, ..Default::default() });
+        v0.schedule(&plan.gestures);
+        v1.schedule(&plan.gestures);
+        let mut y0 = vec![0.0f32; 4800];
+        let mut y1 = vec![0.0f32; 4800];
+        for (c0, c1) in y0.chunks_mut(128).zip(y1.chunks_mut(128)) {
+            v0.render(c0);
+            v1.render(c1);
+        }
+        assert_eq!(y0, y1, "v17 zero-default must be bit-identical");
+
+        let tuning = SpokenV2Tuning {
+            glottis_v6: 1.0,
+            v6_asp_diss: 1.0,
+            v9_asp_wide: 0.5,
+            v17_jet_tke_ms: 18.0,
+            v17_glott_phase_jit: 0.8,
+            v17_mucosal_peel: 1.0,
+            ..Default::default()
+        };
+        for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+            let n = (sr * 0.25) as usize;
+            let mut va = HumanVoice::new(sr, body, os);
+            va.set_spoken_english(true);
+            va.set_v2_tuning(tuning);
+            va.schedule(&plan.gestures);
+            let mut ya = vec![0.0f32; n];
+            for ch in ya.chunks_mut(128) { va.render(ch); }
+            assert!(ya.iter().all(|x| x.is_finite()), "v17 non-finite at {sr} Hz");
+
+            let mut vb = HumanVoice::new(sr, body, os);
+            vb.set_spoken_english(true);
+            vb.set_v2_tuning(tuning);
+            vb.schedule(&plan.gestures);
+            let mut yb = vec![0.0f32; n];
+            for ch in yb.chunks_mut(37) { vb.render(ch); }
+            let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-6, "v17 block-size drift {max_diff} at {sr} Hz");
+        }
+    }
+}
+
+
 
 

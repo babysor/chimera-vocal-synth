@@ -588,6 +588,9 @@ pub struct PlanOptions {
     /// V13-D: Duration-dependent Lindblom (1963) connected-speech articulatory target undershoot (`0.0` = off).
     #[serde(default)]
     pub v13_lindblom: f64,
+    /// V15-B: Gentle American-English connected-speech velarization on onset/medial /l/ (`0.0` = off, `0..=1.0`).
+    #[serde(default)]
+    pub v15_dark_l: f64,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -1428,6 +1431,17 @@ fn plan_timed_inner<'a>(input: impl Iterator<Item = TimedSegment<'a>>, o: &PlanO
                 // Connected English /ɝ/ F3 grounding: the calibrated female table sits at F3=2183 Hz
                 // (vs target 1929 Hz); lowering larynx by -0.20 pulls F3 down naturally without hurting
                 // tongue height or typed IPA.
+                if !o.ipa_input && o.v15_dark_l > 0.0 && segs[i].ipa == "l" {
+                    let s = clamp(o.v15_dark_l, 0.0, 1.0);
+                    if let Some(d) = segs[i].def.as_mut() {
+                        // Gentle English velarization pulls /l/ F2 from clear-French ~2.4 kHz toward English ~1.1-1.3 kHz.
+                        let tbx = crate::math::lerp(2.55, 2.05, s);
+                        let tby = crate::math::lerp(7.05, 6.85, s);
+                        d.targets.set(ArticKey::TbX, tbx);
+                        d.targets.set(ArticKey::TbY, tby);
+                        d.targets.set(ArticKey::Root, -0.35 * s);
+                    }
+                }
                 if !o.ipa_input && segs[i].ipa.starts_with('ɝ') {
                     if let Some(v) = segs[i].vowel.as_mut() {
                         if let Some(l) = v.get(ArticKey::Larynx) { v.set(ArticKey::Larynx, clamp(l - 0.20, -1.4, 1.4)); }

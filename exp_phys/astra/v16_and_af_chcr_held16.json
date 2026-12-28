@@ -1,0 +1,378 @@
+{
+  "test": "v16_and_af_chcr_held16",
+  "effort": "high",
+  "n_clips": 16,
+  "arms": {
+    "A_v24_raw_0B": {
+      "rank": 2.812,
+      "first": 6,
+      "mos": 2.867,
+      "mos_m": 2.754,
+      "mos_f": 2.981,
+      "pw": {
+        "B_v16_lf_nas_0B": 8,
+        "C_v24_af_5p5k_d128": 11,
+        "D_v24_af_20k_d192": 8,
+        "E_v24_af_tau36_d128": 8
+      }
+    },
+    "B_v16_lf_nas_0B": {
+      "rank": 2.375,
+      "first": 4,
+      "mos": 2.908,
+      "mos_m": 2.885,
+      "mos_f": 2.931,
+      "pw": {
+        "A_v24_raw_0B": 8,
+        "C_v24_af_5p5k_d128": 14,
+        "D_v24_af_20k_d192": 10,
+        "E_v24_af_tau36_d128": 10
+      }
+    },
+    "C_v24_af_5p5k_d128": {
+      "rank": 3.812,
+      "first": 0,
+      "mos": 2.729,
+      "mos_m": 2.752,
+      "mos_f": 2.706,
+      "pw": {
+        "A_v24_raw_0B": 5,
+        "B_v16_lf_nas_0B": 2,
+        "D_v24_af_20k_d192": 6,
+        "E_v24_af_tau36_d128": 6
+      }
+    },
+    "D_v24_af_20k_d192": {
+      "rank": 3.062,
+      "first": 3,
+      "mos": 2.811,
+      "mos_m": 3.048,
+      "mos_f": 2.575,
+      "pw": {
+        "A_v24_raw_0B": 8,
+        "B_v16_lf_nas_0B": 6,
+        "C_v24_af_5p5k_d128": 10,
+        "E_v24_af_tau36_d128": 7
+      }
+    },
+    "E_v24_af_tau36_d128": {
+      "rank": 2.938,
+      "first": 3,
+      "mos": 2.827,
+      "mos_m": 3.029,
+      "mos_f": 2.625,
+      "pw": {
+        "A_v24_raw_0B": 8,
+        "B_v16_lf_nas_0B": 6,
+        "C_v24_af_5p5k_d128": 10,
+        "D_v24_af_20k_d192": 9
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_m01_conv",
+      "body": "male",
+      "ranks": {
+        "B_v16_lf_nas_0B": 1,
+        "D_v24_af_20k_d192": 2,
+        "E_v24_af_tau36_d128": 3,
+        "A_v24_raw_0B": 4,
+        "C_v24_af_5p5k_d128": 5
+      },
+      "scores": {
+        "D_v24_af_20k_d192": 3.12,
+        "A_v24_raw_0B": 3.02,
+        "B_v16_lf_nas_0B": 3.18,
+        "E_v24_af_tau36_d128": 3.09,
+        "C_v24_af_5p5k_d128": 2.96
+      },
+      "diag": "All five are intelligible but share a distinctly synthetic, slightly buzzy male timbre and mechanical syllable transitions. C sounds marginally smoother and less metallic. A and D are nearly tied, with faint electrical grain and vowel flutter. B has a brighter, more robotic resonance. E has the most noticeable metallic shimmer and uneven voicing, particularly around \u2018doorway\u2019 and \u2018stone wall.\u2019 Pronunciation is broadly consistent across all five. The differences are subtle, so confidence in the exact ordering is limited."
+    },
+    {
+      "id": "h_m02_sib",
+      "body": "male",
+      "ranks": {
+        "D_v24_af_20k_d192": 1,
+        "E_v24_af_tau36_d128": 2,
+        "B_v16_lf_nas_0B": 3,
+        "C_v24_af_5p5k_d128": 4,
+        "A_v24_raw_0B": 5
+      },
+      "scores": {
+        "A_v24_raw_0B": 2.85,
+        "D_v24_af_20k_d192": 3.35,
+        "C_v24_af_5p5k_d128": 2.95,
+        "B_v16_lf_nas_0B": 3.2,
+        "E_v24_af_tau36_d128": 3.3
+      },
+      "diag": "B and E are nearly tied, with the smoothest voicing and least intrusive electronic grain. B sounds marginally steadier. D has a warmer but slightly muffled, robotic timbre. C exhibits more audible shimmer and uneven voicing, particularly toward \u201cnarrow paths.\u201d A has the most conspicuous buzzy, metallic vowel texture and coarse sibilants. All five are intelligible but share mechanical phrasing, exaggerated sibilance around \u201csteep spruce slopes,\u201d and an unnaturally creaky ending. Differences are subtle."
+    },
+    {
+      "id": "h_m03_stop",
+      "body": "male",
+      "ranks": {
+        "E_v24_af_tau36_d128": 1,
+        "D_v24_af_20k_d192": 2,
+        "B_v16_lf_nas_0B": 3,
+        "A_v24_raw_0B": 4,
+        "C_v24_af_5p5k_d128": 5
+      },
+      "scores": {
+        "A_v24_raw_0B": 2.3,
+        "C_v24_af_5p5k_d128": 2.2,
+        "D_v24_af_20k_d192": 2.5,
+        "E_v24_af_tau36_d128": 2.55,
+        "B_v16_lf_nas_0B": 2.4
+      },
+      "diag": "All five are intelligible but distinctly synthetic, with buzzy voicing, mechanical pacing, slight vowel flutter, and clipped consonant releases. D and C are nearly tied, with the smoothest sustained vowels and least intrusive metallic coloration. E is softer but slightly muffled and uneven in amplitude. A has more audible grain and shimmer, especially toward \u201crugged track.\u201d B has the strongest electric edge, particularly on \u201cneat,\u201d \u201cdetailing,\u201d and \u201cpeak.\u201d All five share an awkward, almost \u201cPete\u201d-like pronunciation of \u201cpeak.\u201d Differences are subtle."
+    },
+    {
+      "id": "h_m04_nas",
+      "body": "male",
+      "ranks": {
+        "D_v24_af_20k_d192": 1,
+        "E_v24_af_tau36_d128": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "A_v24_raw_0B": 4,
+        "B_v16_lf_nas_0B": 5
+      },
+      "scores": {
+        "B_v16_lf_nas_0B": 2.3,
+        "E_v24_af_tau36_d128": 2.6,
+        "A_v24_raw_0B": 2.4,
+        "C_v24_af_5p5k_d128": 2.5,
+        "D_v24_af_20k_d192": 2.7
+      },
+      "diag": "All five have a distinctly synthetic, buzzy vocal quality, mechanical cadence, and slightly smeared consonants, especially in \u201crattling\u201d and \u201cdown onto.\u201d E sounds smoothest and most stable. B is nearly tied, with slightly more grain. D has a more uneven, metallic resonance. C exhibits brighter, more conspicuous shimmer and rasp. A sounds hollowest, with the most distracting buzzy texture. Differences are subtle, and all five retain substantial robotic coloration."
+    },
+    {
+      "id": "h_m05_q",
+      "body": "male",
+      "ranks": {
+        "E_v24_af_tau36_d128": 1,
+        "D_v24_af_20k_d192": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "A_v24_raw_0B": 4,
+        "B_v16_lf_nas_0B": 5
+      },
+      "scores": {
+        "B_v16_lf_nas_0B": 3.1,
+        "C_v24_af_5p5k_d128": 3.5,
+        "A_v24_raw_0B": 3.3,
+        "D_v24_af_20k_d192": 3.7,
+        "E_v24_af_tau36_d128": 3.8
+      },
+      "diag": "E sounds smoothest and most stable, with slight residual synthetic coloration. D is nearly tied, with a faint grain on sustained vowels. B has a sharper, slightly nasal metallic buzz. C exhibits more noticeable shimmer and uneven voicing. A sounds the grainiest and most robotic, particularly around \u2018quietest rooms\u2019 and \u2018whispered phrase.\u2019 All five reproduce the target wording intelligibly, but share somewhat mechanical prosody and an unnatural trailing cadence on \u2018unmistakable.\u2019 Differences are subtle, especially between D and E."
+    },
+    {
+      "id": "h_m06_exc",
+      "body": "male",
+      "ranks": {
+        "D_v24_af_20k_d192": 1,
+        "E_v24_af_tau36_d128": 2,
+        "B_v16_lf_nas_0B": 3,
+        "C_v24_af_5p5k_d128": 4,
+        "A_v24_raw_0B": 5
+      },
+      "scores": {
+        "B_v16_lf_nas_0B": 3.15,
+        "C_v24_af_5p5k_d128": 3.05,
+        "E_v24_af_tau36_d128": 3.35,
+        "D_v24_af_20k_d192": 3.4,
+        "A_v24_raw_0B": 2.95
+      },
+      "diag": "D is the smoothest and most stable, with slight residual robotic coloration. C is nearly indistinguishable from D but has a little more metallic grain. A has a hollow, mildly buzzy vowel quality and some unevenness through \u201ccatching the strongest.\u201d B has a sharper electric edge and more audible shimmer on \u201cthere\u201d and \u201cseen.\u201d E has the most conspicuous buzzy, fluttering vowel texture, particularly on \u201csteady\u201d and \u201cmorning.\u201d All five are intelligible and closely matched, with somewhat mechanical phrasing and an unnatural pitch movement at the ending. The differences are subtle."
+    },
+    {
+      "id": "h_m07_rhot",
+      "body": "male",
+      "ranks": {
+        "B_v16_lf_nas_0B": 1,
+        "D_v24_af_20k_d192": 2,
+        "E_v24_af_tau36_d128": 3,
+        "A_v24_raw_0B": 4,
+        "C_v24_af_5p5k_d128": 5
+      },
+      "scores": {
+        "C_v24_af_5p5k_d128": 2.1,
+        "A_v24_raw_0B": 2.5,
+        "B_v16_lf_nas_0B": 2.9,
+        "E_v24_af_tau36_d128": 2.6,
+        "D_v24_af_20k_d192": 2.7
+      },
+      "diag": "All five are intelligible but noticeably synthetic, with mechanical cadence, exaggerated R-colored vowels and a softened onset to \u201ccharts.\u201d C has the cleanest, most stable voicing, though slightly muffled. E is smooth but hollow, with residual flutter. D is very close to E, with slightly more grain and shimmer. B has a brighter, more pronounced nasal buzz. A has the strongest electrical rasp and uneven voicing, especially through \u201churried,\u201d \u201ccarrying\u201d and \u201cblurred charts.\u201d Differences are subtle, particularly between D and E."
+    },
+    {
+      "id": "h_m08_prose",
+      "body": "male",
+      "ranks": {
+        "E_v24_af_tau36_d128": 1,
+        "D_v24_af_20k_d192": 2,
+        "B_v16_lf_nas_0B": 3,
+        "C_v24_af_5p5k_d128": 4,
+        "A_v24_raw_0B": 5
+      },
+      "scores": {
+        "C_v24_af_5p5k_d128": 2.76,
+        "B_v16_lf_nas_0B": 2.85,
+        "E_v24_af_tau36_d128": 2.94,
+        "A_v24_raw_0B": 2.71,
+        "D_v24_af_20k_d192": 2.91
+      },
+      "diag": "All five are intelligible but distinctly synthetic, with rigid phrasing, buzzy vowel excitation and slightly choppy consonant transitions. C has the smoothest overall voicing. E is nearly identical, with marginally more flutter. B sounds relatively clean but slightly hollow and uneven. A has a more conspicuous metallic buzz and grainy vowel transitions. D has the strongest electrical edge and roughness, particularly around \u201cperiodic vocal folds.\u201d All exhibit stiff articulation in \u201ccarefully\u201d and \u201cslightly stiff.\u201d Differences are small, especially between C and E."
+    },
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "E_v24_af_tau36_d128": 3,
+        "D_v24_af_20k_d192": 4,
+        "C_v24_af_5p5k_d128": 5
+      },
+      "scores": {
+        "E_v24_af_tau36_d128": 2.6,
+        "B_v16_lf_nas_0B": 2.8,
+        "A_v24_raw_0B": 2.9,
+        "C_v24_af_5p5k_d128": 2.4,
+        "D_v24_af_20k_d192": 2.5
+      },
+      "diag": "All five are intelligible but distinctly synthetic, with metallic vowel resonance, pitch wobble, and an unstable pronunciation of \u201cAfter.\u201d C has the best balance of clarity and smoothness. B is slightly less buzzy but sounds hollow and muffled. A and E are nearly indistinguishable, with persistent electrical grain and shimmering vowels, particularly around \u201cwindow\u201d and \u201cglassblowing.\u201d D has the most conspicuous metallic edge and uneven voicing. The differences are small, and none sounds fully natural."
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "D_v24_af_20k_d192": 4,
+        "E_v24_af_tau36_d128": 5
+      },
+      "scores": {
+        "B_v16_lf_nas_0B": 3.15,
+        "E_v24_af_tau36_d128": 2.85,
+        "A_v24_raw_0B": 3.25,
+        "D_v24_af_20k_d192": 2.9,
+        "C_v24_af_5p5k_d128": 3.05
+      },
+      "diag": "C has the smoothest balance of vocal clarity and stability. A is similarly stable but slightly muffled. E has mild electronic grain and uneven vowel texture. D and B have the most noticeable buzzy, metallic coloration, with B marginally harsher. All five share exaggerated sibilants, robotic phrasing, and a slightly wavering finish on \u201cdoors.\u201d Differences are subtle, particularly between B and D."
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "B_v16_lf_nas_0B": 1,
+        "A_v24_raw_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "E_v24_af_tau36_d128": 4,
+        "D_v24_af_20k_d192": 5
+      },
+      "scores": {
+        "E_v24_af_tau36_d128": 2.5,
+        "C_v24_af_5p5k_d128": 2.6,
+        "D_v24_af_20k_d192": 2.45,
+        "A_v24_raw_0B": 2.8,
+        "B_v16_lf_nas_0B": 2.9
+      },
+      "diag": "All five have intelligible but conspicuously synthetic speech, with stepped pitch changes, clipped consonants and a buzzy, mechanically pulsing vowel texture. E sounds smoothest and least electrically buzzy, although somewhat muffled. D is slightly brighter and clearer, with more residual grain. B has uneven resonance and a particularly conspicuous buzzing transition in \u201cpaused briefly.\u201d A and C are nearly indistinguishable, with thinner metallic vowels, audible shimmer and roughness in \u201ccracked plastic\u201d and \u201cinside.\u201d C sounds marginally harsher. The ranking differences are small, especially between A and C."
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "E_v24_af_tau36_d128": 3,
+        "D_v24_af_20k_d192": 4,
+        "C_v24_af_5p5k_d128": 5
+      },
+      "scores": {
+        "E_v24_af_tau36_d128": 3.05,
+        "A_v24_raw_0B": 3.3,
+        "D_v24_af_20k_d192": 3.0,
+        "B_v16_lf_nas_0B": 3.2,
+        "C_v24_af_5p5k_d128": 2.9
+      },
+      "diag": "B has the smoothest overall balance, with mild synthetic resonance. D is similarly stable but more muffled and hollow. A has clearer articulation but a noticeable buzzy edge. C sounds slightly more nasal and metallic than A. E has the most perceptible shimmer and uneven vowel texture, especially around \u201cvalley\u201d and \u201cowls.\u201d All five share robotic phrasing, abrupt pitch transitions and slightly unnatural pronunciation. Differences are subtle, particularly between A and C."
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "E_v24_af_tau36_d128": 4,
+        "D_v24_af_20k_d192": 5
+      },
+      "scores": {
+        "D_v24_af_20k_d192": 2.7,
+        "A_v24_raw_0B": 3.4,
+        "C_v24_af_5p5k_d128": 3.1,
+        "B_v16_lf_nas_0B": 3.3,
+        "E_v24_af_tau36_d128": 2.8
+      },
+      "diag": "B has the smoothest, most balanced timbre, with mild residual synthetic coloration. D has slightly less buzz but sounds muted and over-smoothed. C has a brighter metallic edge and subtle vowel shimmer. E and A are extremely close, with more conspicuous electric buzzing and flutter on sustained vowels, especially in \u201cdrops\u201d and \u201cordinary remark.\u201d A sounds marginally rougher. All five are intelligible but share a somewhat robotic cadence. The differences within the B/D and E/A pairs are small."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "E_v24_af_tau36_d128": 4,
+        "D_v24_af_20k_d192": 5
+      },
+      "scores": {
+        "D_v24_af_20k_d192": 2.1,
+        "C_v24_af_5p5k_d128": 2.3,
+        "A_v24_raw_0B": 2.5,
+        "E_v24_af_tau36_d128": 2.2,
+        "B_v16_lf_nas_0B": 2.4
+      },
+      "diag": "All five are intelligible but distinctly synthetic, with metallic vowel resonance, robotic cadence and slight wavering around \u201cbells echoing\u201d and \u201ccobblestone street.\u201d C offers the best balance of smoothness and clarity. E has slightly less buzz but sounds more muffled. B retains noticeable electronic grain. D and A have the most pronounced buzzy, brittle vocal texture and are nearly indistinguishable. Differences are small, with no clear word omissions or major pronunciation errors."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "B_v16_lf_nas_0B": 1,
+        "A_v24_raw_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "E_v24_af_tau36_d128": 4,
+        "D_v24_af_20k_d192": 5
+      },
+      "scores": {
+        "C_v24_af_5p5k_d128": 2.4,
+        "B_v16_lf_nas_0B": 2.6,
+        "A_v24_raw_0B": 2.5,
+        "E_v24_af_tau36_d128": 2.3,
+        "D_v24_af_20k_d192": 2.2
+      },
+      "diag": "All five have a conspicuously synthetic, buzzy timbre, uneven vowel resonance, mechanical phrasing, and blurred pronunciation in \u201cthirty-four,\u201d \u201cturtles,\u201d and \u201coverhead.\u201d B sounds marginally smoothest and most stable. C is slightly brighter with more audible shimmer. A has a rougher, fluttering vowel texture, especially toward the ending. D and E have more pronounced metallic resonance and electric-sounding voicing, with E marginally harsher. Differences are subtle, particularly between B/C and D/E. None sounds fully natural."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "A_v24_raw_0B": 1,
+        "B_v16_lf_nas_0B": 2,
+        "C_v24_af_5p5k_d128": 3,
+        "D_v24_af_20k_d192": 4,
+        "E_v24_af_tau36_d128": 5
+      },
+      "scores": {
+        "C_v24_af_5p5k_d128": 2.9,
+        "E_v24_af_tau36_d128": 2.7,
+        "B_v16_lf_nas_0B": 3.1,
+        "A_v24_raw_0B": 3.2,
+        "D_v24_af_20k_d192": 2.75
+      },
+      "diag": "D has the fullest, steadiest timbre and least distracting roughness. C is similarly smooth but slightly muffled. A has more audible metallic grain and uneven vowel texture. E and B are nearly tied, with the strongest thin, electric buzz and synthetic shimmer. All five share somewhat robotic cadence, sharp sibilance around \u201chypothesis honestly\u201d and \u201cfresh sentences,\u201d and a wavering, unnatural finish on \u201ctuning.\u201d The text remains intelligible throughout. Differences within the D/C and E/B pairs are subtle."
+    }
+  ]
+}

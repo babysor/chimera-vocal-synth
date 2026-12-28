@@ -368,6 +368,10 @@ pub struct HumanAirway {
     v13_base_wall_rad: f64,
     /// V14: Pure-physics stop-release closure-duration gate + 0.9 ms physical articulator separation ramp (0 = off).
     v14_burst_clean: f64,
+    /// V15: Pure-physics strict rhotic TtCurl-only sublingual cavity gating (`0.0` = legacy 0.35 floor, `1.0` = curl-only).
+    v15_sublingual_curl: f64,
+    /// V17-C: Wet-mucosal alveolar/velar stop peel-open ease near contact (`0.0` = off, `0..=1.5`).
+    v17_mucosal_peel: f64,
     /// When false, locks the velopharyngeal port shut (0 cm²) to isolate oral-only output.
     /// Default `true` leaves normal nasal coupling bit-identical.
     nasal_enabled: bool,
@@ -656,6 +660,8 @@ impl HumanAirway {
             v13_closure_wall_rad: 0.0,
             v13_base_wall_rad: SPOKEN_WALL_RADIATION,
             v14_burst_clean: 0.0,
+            v15_sublingual_curl: 0.0,
+            v17_mucosal_peel: 0.0,
             nasal_enabled: true,
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
@@ -1533,8 +1539,27 @@ impl HumanAirway {
                 seal_r + (open_r - seal_r) * u * u * (3.0 - 2.0 * u)
             };
             let lip_r = self.lip_open_rate * k2;
+            let peel = clamp(self.v17_mucosal_peel, 0.0, 1.5);
+            let peel_r = if peel > 0.0 {
+                // Wet mucosal tongue-palate peel-open ease near contact (0 -> 2.5*lo): eliminates
+                // 1-sample 30x stop-release clicks while keeping ballistic aerodynamic burst above 2.5*lo.
+                let min_r = lip_r * (1.45 - 0.35 * clamp(peel - 1.0, 0.0, 0.5));
+                lerp(open_r, min_r, clamp(peel, 0.0, 1.0))
+            } else {
+                open_r
+            };
             // opening rate of section i at area A: the sections ahead of the teeth are the lips'
-            let open_rate = |i: usize, lips_from: usize, area: f64| -> f64 { if i < lips_from { open_r } else { lip_r + (open_r - lip_r) * smooth(lo, 2.0 * lo, area) } };
+            let open_rate = |i: usize, lips_from: usize, area: f64| -> f64 {
+                if i < lips_from {
+                    if peel > 0.0 {
+                        peel_r + (open_r - peel_r) * smooth(0.5 * lo, 2.5 * lo, area)
+                    } else {
+                        open_r
+                    }
+                } else {
+                    lip_r + (open_r - lip_r) * smooth(lo, 2.0 * lo, area)
+                }
+            };
             let net = &self.net;
             let clamp_arr = |cur: &mut [f64], old: &[f64], mins: &mut [f64], old_mins: &[f64],
                              lips_from: usize, vol: &mut [f64], tube: Tube| {
@@ -1612,10 +1637,17 @@ impl HumanAirway {
         self.net.set_port_target(self.velum_port, vp);
         if self.sublingual_base_area > 0.0 {
             // Dynamic sublingual opening increases as tongue tip raises toward alveolar ridge / retroflex curl.
+            // V15 (`v15_sublingual_curl > 0`) gates strictly by rhotic TtCurl so non-rhotic vowels stay untouched.
             let k = self.body.scale;
             let tip_lift = smooth(0.4 * k, 1.9 * k, a.tt_y - a.tb_y);
             let curl_w = clamp(a.tt_curl, 0.0, 1.0);
-            let mod_f = 0.35 + 0.65 * clamp(js_max(tip_lift, curl_w), 0.0, 1.0);
+            let legacy_mod = 0.35 + 0.65 * clamp(js_max(tip_lift, curl_w), 0.0, 1.0);
+            let mod_f = if self.v15_sublingual_curl > 0.0 {
+                let curl_only = smooth(0.15, 0.85, curl_w);
+                lerp(legacy_mod, curl_only, clamp(self.v15_sublingual_curl, 0.0, 1.0))
+            } else {
+                legacy_mod
+            };
             self.net.set_port_target(self.sublingual_port, self.sublingual_base_area * mod_f);
         }
         if advance_stop_env && self.stop_mix == 0.0 {
@@ -1935,6 +1967,35 @@ impl HumanAirway {
     /// and physical 0.9 ms articulator-separation attack ramp (`0.0` = off, bit-identical).
     pub(crate) fn set_v14_burst_clean(&mut self, scale: f64) {
         self.v14_burst_clean = clamp(scale, 0.0, 1.5);
+    }
+
+    /// V15-A: Pure-physics strict rhotic TtCurl-only sublingual cavity gating (`0.0` = off, `0..=1.0`).
+    pub(crate) fn set_v15_sublingual_curl(&mut self, scale: f64) {
+        self.v15_sublingual_curl = clamp(scale, 0.0, 1.0);
+    }
+
+    /// V17-A: Epilaryngeal glottal-jet turbulent kinetic energy decay time constant (ms; `0.0` = legacy 4 ms).
+    pub(crate) fn set_v17_jet_tke_ms(&mut self, ms: f64) {
+        self.net.set_v17_jet_tke_ms(ms);
+    }
+
+    /// V17-C: Wet-mucosal tongue-palate peel-open ease near stop contact (`0.0` = off, `0..=1.5`).
+    pub(crate) fn set_v17_mucosal_peel(&mut self, scale: f64) {
+        self.v17_mucosal_peel = clamp(scale, 0.0, 1.5);
+    }
+
+    /// V16-B: Pure-physics nasal mucosal viscous damping (tames brassy 650/1450 Hz nasal cavity ringing
+    /// without attenuating 150-250 Hz low-frequency nasal murmur; `0.0` = off, bit-identical).
+    pub(crate) fn set_v16_nasal_damp(&mut self, scale: f64, spoken: bool) {
+        let sc = clamp(scale, 0.0, 1.5);
+        if sc <= 0.0 || !spoken {
+            return;
+        }
+        let s01 = js_min(sc, 1.0);
+        let visc = lerp(SPOKEN_NASAL_VISCOUS, 4.4, s01);
+        let perim = lerp(SPOKEN_NASAL_PERIMETER, 2.75, s01);
+        self.net.set_tube_viscous(self.nasal, visc);
+        self.net.set_tube_perimeter(self.nasal, perim);
     }
 
     /// Called exactly once on the final geometry, after any contact projection.

@@ -137,6 +137,11 @@ pub struct GlottisParams {
     pub v6_oq_cap: f64,
     /// Titze (1988) myoelastic vocal-fold excursion law `A_g ∝ sqrt(max(0, ΔP - P_th))` (`0.0` = off).
     pub ptp_amp: f64,
+    /// V16-A: C^1-matched Liljencrants-Fant exponential post-contact return tail (`0.0` = legacy hyperbola, `0..=1.0`).
+    pub v16_lf_return: f64,
+    /// V17-B: Independent per-slice vocal-fold closure micro-jitter (`0.0` = off, `0..=1.5`),
+    /// decohering >1.5 kHz metallic comb harmonics while preserving <1.2 kHz pitch coherence.
+    pub v17_glott_phase_jit: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -190,6 +195,8 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     v6_slice_asym: 0.6,
     v6_oq_cap: 0.80,
     ptp_amp: 0.0,
+    v16_lf_return: 0.0,
+    v17_glott_phase_jit: 0.0,
 };
 
 /// Reduced contact layer. Penetration is in units of the compliant rim's
@@ -254,7 +261,9 @@ pub struct ParametricGlottis {
     zip_tp: [f64; 4],
     zip_inv_tp: [f64; 4],
     zip_inv_tc: [f64; 4],
+    zip_eps_a: [f64; 4],
     zip_eps_a2: [f64; 4],
+    zip_lf_return: f64,
     zip_fl_end: [f64; 4],
     zip_inv_excursion: [f64; 4],
     zip_u_end: [f64; 4],
@@ -338,7 +347,9 @@ impl ParametricGlottis {
             zip_tp: [0.4; 4],
             zip_inv_tp: [2.5; 4],
             zip_inv_tc: [5.0; 4],
+            zip_eps_a: [0.04; 4],
             zip_eps_a2: [0.002; 4],
+            zip_lf_return: 0.0,
             zip_fl_end: [0.001; 4],
             zip_inv_excursion: [1.0; 4],
             zip_u_end: [2.0; 4],
@@ -743,7 +754,7 @@ impl ParametricGlottis {
         (clamp(per_comb, -limit, limit), clamp(amp_comb, -0.16, 0.16))
     }
 
-    fn update_v6_slice_timing(&mut self, zip_ph: f64, asym: f64) {
+    fn update_v6_slice_timing(&mut self, zip_ph: f64, asym: f64, phase_jit: f64, f0_hz: f64) {
         // Three zero-sum spatial modes. Scale all four together so limiting never moves
         // their centre or changes the order of contacts (minimum spacing > 0.26 * zip_ph).
         let tilt = 0.65 * self.v6_asy_f + 0.35 * self.v6_asy_s;
@@ -760,6 +771,21 @@ impl ParametricGlottis {
         let scale = 0.022 * zip_ph * self.v6_drive * clamp(asym, 0.0, 1.5);
         let bounded = if peak * scale > limit { limit / peak } else { scale };
         self.v6_slice_dt = shape.map(|x| x * bounded);
+        if phase_jit > 0.0 {
+            let mut g = [0.0; 4];
+            let mut mean = 0.0;
+            for i in 0..4 {
+                g[i] = clamp(self.ret_rng.gauss(), -2.4, 2.4);
+                mean += W_BOW[i] * g[i];
+            }
+            mean *= INV_W_SUM;
+            // Zero-mean per-slice turbulent buffeting (~0.14 ms rms at jit=1.0): keeps low harmonics
+            // & pitch period intact while physically decohering >1.8 kHz metallic harmonic comb teeth.
+            let dt_ph = clamp(f0_hz * 0.00014 * clamp(phase_jit, 0.0, 1.5), 0.0, 0.028);
+            for i in 0..4 {
+                self.v6_slice_dt[i] = clamp(self.v6_slice_dt[i] + dt_ph * (g[i] - mean), -0.045, 0.045);
+            }
+        }
     }
 
     /// Update cached 4-slice physical zipper constants pitch-synchronously at glottal closure.
@@ -965,13 +991,15 @@ impl ParametricGlottis {
         let zip_ph = clamp(f0_realized * zip_ms * 1e-3, 0.004, 0.28);
         let eps_ph = clamp(f0_realized * fil_ms * 1e-3, 0.002, 0.24);
         if p.glottis_v6 {
-            self.update_v6_slice_timing(zip_ph, p.v6_slice_asym);
+            self.update_v6_slice_timing(zip_ph, p.v6_slice_asym, p.v17_glott_phase_jit, f0_realized);
         }
 
         self.zip_sharp = sharp;
         self.zip_slope_end = slope_end;
         self.zip_post = if p.glottis_v6 { 0.0 } else { clamp(post_leak, 0.0, 0.14) };
         self.zip_open_skew = clamp(p.open_skew, 0.55, 2.35);
+        let lf_ret = clamp(p.v16_lf_return, 0.0, 1.0);
+        self.zip_lf_return = lf_ret;
 
         // At high F0 the same contact delay in ms takes more of the cycle.
         // Leave the last slice its closed phase by advancing the whole
@@ -980,11 +1008,28 @@ impl ParametricGlottis {
         // dependent delay between them.
         // The V6 knee acts on the mean. The last contact can lag it by the physical delay.
         let latest = 0.95 - zip_ph * (GL_Y[3] - 0.5);
-        let latest = if p.glottis_v6 { latest - self.v6_slice_dt[3] } else { latest };
+        let latest = if p.glottis_v6 {
+            if p.v17_glott_phase_jit > 0.0 {
+                let max_dt = self.v6_slice_dt.iter().copied().fold(0.0_f64, js_max);
+                latest - max_dt
+            } else {
+                latest - self.v6_slice_dt[3]
+            }
+        } else {
+            latest
+        };
         let centre = js_min(oq_mean, latest);
         for i in 0..4 {
             let contact = centre + zip_ph * (GL_Y[i] - 0.5);
-            let oq_i = if p.glottis_v6 { contact + self.v6_slice_dt[i] } else { clamp(contact, 0.25, 0.95) };
+            let oq_i = if p.glottis_v6 {
+                if p.v17_glott_phase_jit > 0.0 {
+                    clamp(contact + self.v6_slice_dt[i], 0.25, 0.95)
+                } else {
+                    contact + self.v6_slice_dt[i]
+                }
+            } else {
+                clamp(contact, 0.25, 0.95)
+            };
             let tp = oq_i * skew;
             let tc = if p.glottis_v6 {
                 // Even at maximum skew, tp <= 0.8 * 0.95, safely before the taper.
@@ -997,11 +1042,16 @@ impl ParametricGlottis {
             let eps_a2 = eps_a * eps_a;
             let u_end = (1.0 - tp) / tc;
             let rc_end = js_max(-2.0, -slope_end * js_max(0.0, u_end - 1.0));
-            let fl_end = 0.5 * (rc_end + sqrt(rc_end * rc_end + eps_a2));
+            let mut fl_end = 0.5 * (rc_end + sqrt(rc_end * rc_end + eps_a2));
+            if lf_ret > 0.0 && u_end > 1.0 {
+                let fl_end_exp = 0.5 * eps_a * exp(-(slope_end / eps_a) * (u_end - 1.0));
+                fl_end = fl_end + lf_ret * (fl_end_exp - fl_end);
+            }
 
             self.zip_tp[i] = tp;
             self.zip_inv_tp[i] = 1.0 / tp;
             self.zip_inv_tc[i] = 1.0 / tc;
+            self.zip_eps_a[i] = eps_a;
             self.zip_eps_a2[i] = eps_a2;
             self.zip_fl_end[i] = fl_end;
             self.zip_u_end[i] = u_end;
@@ -1085,13 +1135,21 @@ impl ParametricGlottis {
             if open_skew == 1.0 { b } else { pow(js_max(0.0, b), open_skew) }
         } else {
             let u = (ph - tp) * self.zip_inv_tc[i];
-            let raw = if u <= 1.0 {
+            let sm = if u <= 1.0 {
                 let ua = u * (self.zip_close_a1 + self.zip_close_a2 * u);
-                one_m_sharp * (0.5 + 0.5 * cos(PI * ua)) + sharp * cos(0.5 * PI * ua)
+                let raw = one_m_sharp * (0.5 + 0.5 * cos(PI * ua)) + sharp * cos(0.5 * PI * ua);
+                0.5 * (raw + sqrt(raw * raw + self.zip_eps_a2[i]))
             } else {
-                js_max(-2.0, -slope_end * (u - 1.0))
+                let raw = js_max(-2.0, -slope_end * (u - 1.0));
+                let sm_hyp = 0.5 * (raw + sqrt(raw * raw + self.zip_eps_a2[i]));
+                if self.zip_lf_return > 0.0 {
+                    let ea = self.zip_eps_a[i];
+                    let sm_exp = 0.5 * ea * exp(-(slope_end / ea) * (u - 1.0));
+                    sm_hyp + self.zip_lf_return * (sm_exp - sm_hyp)
+                } else {
+                    sm_hyp
+                }
             };
-            let sm = 0.5 * (raw + sqrt(raw * raw + self.zip_eps_a2[i]));
             let mut val = js_max(0.0, sm - self.zip_fl_end[i]) * self.zip_inv_excursion[i];
             if self.zip_rebound > 0.0 {
                 let u_hi = js_min(1.38, self.zip_u_end[i]);

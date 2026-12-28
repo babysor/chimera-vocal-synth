@@ -1174,6 +1174,13 @@ impl AirwayNetwork {
         }
     }
 
+    /// V17-A: Physical epilaryngeal turbulent kinetic energy (TKE) vortex residence time (ms)
+    /// governing the release decay of `asp_diss_env`. `0.0` restores the legacy 4.0 ms decay bit-identically.
+    pub fn set_v17_jet_tke_ms(&mut self, ms: f64) {
+        let tau_s = if ms > 0.0 { clamp(ms, 4.0, 35.0) * 1e-3 } else { 0.004 };
+        self.asp_diss_rel_coef = 1.0 - exp(-1.0 / (tau_s * self.fs));
+    }
+
     pub fn sheen_gain(&self) -> f64 {
         self.sheen_gain
     }

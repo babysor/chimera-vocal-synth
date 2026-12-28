@@ -1401,6 +1401,27 @@ pub struct SpokenV2Tuning {
     /// V14-A: Aerodynamic stop-release closure-duration gate (suppresses flap /ɾ/ clicks) & 0.9 ms separation ramp (`0.0` = off).
     #[serde(default)]
     pub v14_burst_clean: f64,
+    /// V15-A: Strict rhotic TtCurl-only sublingual cavity gating (`0.0` = off, `0..=1.0`).
+    #[serde(default)]
+    pub v15_sublingual_curl: f64,
+    /// V15-B: Gentle connected-English velarization on /l/ (`0.0` = off, `0..=1.0`).
+    #[serde(default)]
+    pub v15_dark_l: f64,
+    /// V16-A: C^1-matched Liljencrants-Fant exponential glottal return phase (`0.0` = off, `0..=1.0`).
+    #[serde(default)]
+    pub v16_lf_return: f64,
+    /// V16-B: Nasal mucosal viscous damping taming 650/1450 Hz nasal ringing (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v16_nasal_damp: f64,
+    /// V17-A: Epilaryngeal glottal-jet turbulent kinetic energy decay time constant in ms (`0.0` = legacy 4 ms, `4..=35`).
+    #[serde(default)]
+    pub v17_jet_tke_ms: f64,
+    /// V17-B: Independent per-slice vocal-fold closure micro-jitter (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v17_glott_phase_jit: f64,
+    /// V17-C: Wet-mucosal tongue-palate peel-open ease near stop contact (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v17_mucosal_peel: f64,
 }
 
 impl SpokenV2Tuning {
@@ -1435,7 +1456,9 @@ impl SpokenV2Tuning {
             || self.v12_wall_rad_scale > 0.0 || self.v12_burst_gain > 0.0 || self.v12_sib_cap_hz > 0.0
             || self.v13_nasal_clarity > 0.0 || self.v13_fric_balance > 0.0
             || self.v13_closure_wall_rad > 0.0 || self.v13_lindblom > 0.0
-            || self.v14_burst_clean > 0.0
+            || self.v14_burst_clean > 0.0 || self.v15_sublingual_curl > 0.0 || self.v15_dark_l > 0.0
+            || self.v16_lf_return > 0.0 || self.v16_nasal_damp > 0.0
+            || self.v17_jet_tke_ms > 0.0 || self.v17_glott_phase_jit > 0.0 || self.v17_mucosal_peel > 0.0
     }
 
     pub fn physics_only(&self) -> bool {
@@ -1528,6 +1551,13 @@ impl Default for SpokenV2Tuning {
             v13_closure_wall_rad: 0.0,
             v13_lindblom: 0.0,
             v14_burst_clean: 0.0,
+            v15_sublingual_curl: 0.0,
+            v15_dark_l: 0.0,
+            v16_lf_return: 0.0,
+            v16_nasal_damp: 0.0,
+            v17_jet_tke_ms: 0.0,
+            v17_glott_phase_jit: 0.0,
+            v17_mucosal_peel: 0.0,
         }
     }
 }
@@ -2330,7 +2360,13 @@ impl HumanVoice {
         self.airway.set_v13_nasal_clarity(t.v13_nasal_clarity, self.spoken);
         self.airway.set_v13_fric_balance(t.v13_fric_balance);
         self.airway.set_v14_burst_clean(t.v14_burst_clean);
+        self.airway.set_v15_sublingual_curl(t.v15_sublingual_curl);
+        self.airway.set_v16_nasal_damp(t.v16_nasal_damp, self.spoken);
+        self.airway.set_v17_jet_tke_ms(t.v17_jet_tke_ms);
+        self.airway.set_v17_mucosal_peel(t.v17_mucosal_peel);
         self.glottis.params.ptp_amp = clamp(t.v10_ptp_amp, 0.0, 2.0);
+        self.glottis.params.v16_lf_return = clamp(t.v16_lf_return, 0.0, 1.0);
+        self.glottis.params.v17_glott_phase_jit = clamp(t.v17_glott_phase_jit, 0.0, 1.5);
         self.propagation.set_v10_dispersion(t.v10_epilarynx_disp, t.v10_disp_mod);
         self.artic.set_adaptive_substep(t.v8_cons_move > 0.0);
         self.airway.net.set_conservative_motion(t.v8_cons_move > 0.0);
