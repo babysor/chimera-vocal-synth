@@ -2382,7 +2382,8 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 let total = js_round(fs_out * (plan_ref.end + cached.tail + cav_lat_s)) as usize;
                                 let mut buf = vec![0f32; total];
                                 if save_phys {
-                                    let hop_n = (js_round(0.008 * fs_out) as usize).max(1);
+                                    let phys_hop_s = req.get("phys_hop_ms").and_then(|v| v.as_f64()).unwrap_or(8.0).clamp(1.0, 20.0) * 1e-3;
+                                    let hop_n = (js_round(phys_hop_s * fs_out) as usize).max(1);
                                     let n_frames = (total + hop_n - 1) / hop_n;
                                     let mut phys_bytes = Vec::with_capacity(n_frames * 8 * 4);
                                     let mut off = 0usize;
@@ -3128,12 +3129,15 @@ pub fn beatbox(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// A creature's sustained note and calls; level, stability and pitch.
-/// `render creature [creatureId] [outdir] [--raw | --bio-cavity <path>]`
+/// A creature's sustained note and calls (or `--song <demoName>` to sing a melody); level, stability and pitch.
+/// `render creature [creatureId] [outdir] [--raw | --bio-cavity <path>] [--song <name>] [--bpm <bpm>] [--key <semitones>]`
 pub fn creature(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let mut pos_args: Vec<&str> = Vec::new();
     let mut raw_only = false;
     let mut bio_path: Option<String> = None;
+    let mut song_name: Option<String> = None;
+    let mut bpm_override: Option<f64> = None;
+    let mut key_shift = 0.0f64;
     let mut i = 0;
     while i < a.len() {
         match a[i].as_str() {
@@ -3141,6 +3145,24 @@ pub fn creature(ctx: &Ctx, a: &[String]) -> Result<(), String> {
             "--bio-cavity" => {
                 if let Some(p) = a.get(i + 1) && !p.starts_with("--") {
                     bio_path = Some(p.clone());
+                    i += 1;
+                }
+            }
+            "--song" => {
+                if let Some(s) = a.get(i + 1) && !s.starts_with("--") {
+                    song_name = Some(s.clone());
+                    i += 1;
+                }
+            }
+            "--bpm" => {
+                if let Some(s) = a.get(i + 1) && let Ok(v) = s.parse::<f64>() {
+                    bpm_override = Some(v);
+                    i += 1;
+                }
+            }
+            "--key" => {
+                if let Some(s) = a.get(i + 1) && let Ok(v) = s.parse::<f64>() {
+                    key_shift = v;
                     i += 1;
                 }
             }
@@ -3187,6 +3209,43 @@ pub fn creature(ctx: &Ctx, a: &[String]) -> Result<(), String> {
             }
             start..start + n
         };
+    if let Some(ref sname) = song_name {
+        let q = sname.to_lowercase();
+        let demo = DEMO_SONGS
+            .iter()
+            .find(|d| d.name.to_lowercase() == q || d.name.to_lowercase().contains(&q))
+            .ok_or_else(|| {
+                format!(
+                    "unknown song {sname}; have {}",
+                    DEMO_SONGS.iter().map(|d| d.name).collect::<Vec<_>>().join(", ")
+                )
+            })?;
+        let bpm = bpm_override.unwrap_or(demo.bpm);
+        let notes: Vec<chimera::creatures::CreatureNote> = demo
+            .notes
+            .iter()
+            .map(|&[midi, beats]| chimera::creatures::CreatureNote { midi, beats })
+            .collect();
+        let total_beats: f64 = notes.iter().map(|n| n.beats).sum();
+        let dur = 0.06 + total_beats * (60.0 / bpm) + 0.45 + v.bio_cavity_latency_samples() as f64 / FS;
+        v.play_song(&notes, chimera::creatures::CreatureSongOpts { bpm, key_shift });
+        render_for(&mut v, &mut out, dur);
+        let ms = ms_since(t);
+        let total = out.len() as f64;
+        let bad = out.iter().filter(|x| !x.is_finite()).count();
+        let file = format!("{out_dir}/{id}-{}.wav", slug(demo.name));
+        ctx.write_wav(&file, &out)?;
+        println!(
+            "{} singing \"{}\": {} s in {} ms ({}% RT)  peak {}  non-finite {bad} -> {file}",
+            def.name,
+            demo.name,
+            fixed(total / FS, 1),
+            fixed(ms, 0),
+            fixed(ms / 1000.0 / (total / FS) * 100.0, 1),
+            fixed(peak(&out), 3)
+        );
+        return Ok(());
+    }
     // sustained note at the default pitch
     let pitch_param = def.params.iter().find(|p| p.role == Some(ParamRole::Pitch));
     let voices = def.param_index("voices");

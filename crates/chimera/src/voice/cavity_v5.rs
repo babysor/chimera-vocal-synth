@@ -79,7 +79,7 @@ fn layer_norm_eps6(ln_w: &LayerNorm, x: &[f32], out: &mut [f32]) {
 
 /// Cache-resident row-wise int8 linear layer with symmetric dynamic int8 activation quantization.
 #[derive(Clone, Debug)]
-struct QLinearI8 {
+pub(super) struct QLinearI8 {
     rows: usize,
     cols: usize,
     scales: Vec<f32>, // [rows]
@@ -88,7 +88,7 @@ struct QLinearI8 {
 }
 
 impl QLinearI8 {
-    fn parse(r: &mut Reader<'_>, exp_rows: usize, exp_cols: usize) -> Result<Self, String> {
+    pub(super) fn parse(r: &mut Reader<'_>, exp_rows: usize, exp_cols: usize) -> Result<Self, String> {
         let rows = r.u32()? as usize;
         let cols = r.u32()? as usize;
         if rows != exp_rows || cols != exp_cols {
@@ -338,7 +338,7 @@ impl QLinearI8 {
     }
 
     #[inline]
-    fn apply(&self, x: &[f32], x_q: &mut [i16], out: &mut [f32]) {
+    pub(super) fn apply(&self, x: &[f32], x_q: &mut [i16], out: &mut [f32]) {
         let cols = self.cols;
         let x_sc = Self::quantize_input(&x[..cols], &mut x_q[..cols]);
         if x_sc == 0.0 {
@@ -379,13 +379,13 @@ impl QLinearI8 {
 }
 
 #[derive(Clone, Debug)]
-struct GruWeightsI8 {
-    w_ih: QLinearI8,
-    w_hh: QLinearI8,
+pub(super) struct GruWeightsI8 {
+    pub(super) w_ih: QLinearI8,
+    pub(super) w_hh: QLinearI8,
 }
 
 #[inline]
-fn gru_step_i8(
+pub(super) fn gru_step_i8(
     w: &GruWeightsI8,
     x: &[f32],
     h: &mut [f32],

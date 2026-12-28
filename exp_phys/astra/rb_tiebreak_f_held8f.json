@@ -1,0 +1,193 @@
+{
+  "test": "rb_tiebreak_f_held8f",
+  "effort": "high",
+  "n_clips": 8,
+  "arms": {
+    "v10_fast_base": {
+      "rank": 4.0,
+      "first": 0,
+      "mos": 3.344,
+      "mos_m": null,
+      "mos_f": 3.344,
+      "pw": {
+        "v11_fast_f0cal": 0,
+        "v12_fast_nof3": 0,
+        "v12_fast_f3": 0
+      }
+    },
+    "v11_fast_f0cal": {
+      "rank": 3.0,
+      "first": 0,
+      "mos": 3.8,
+      "mos_m": null,
+      "mos_f": 3.8,
+      "pw": {
+        "v10_fast_base": 8,
+        "v12_fast_nof3": 0,
+        "v12_fast_f3": 0
+      }
+    },
+    "v12_fast_nof3": {
+      "rank": 2.0,
+      "first": 0,
+      "mos": 4.031,
+      "mos_m": null,
+      "mos_f": 4.031,
+      "pw": {
+        "v10_fast_base": 8,
+        "v11_fast_f0cal": 8,
+        "v12_fast_f3": 0
+      }
+    },
+    "v12_fast_f3": {
+      "rank": 1.0,
+      "first": 8,
+      "mos": 4.125,
+      "mos_m": null,
+      "mos_f": 4.125,
+      "pw": {
+        "v10_fast_base": 8,
+        "v11_fast_f0cal": 8,
+        "v12_fast_nof3": 8
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.9,
+        "v12_fast_f3": 4.3,
+        "v12_fast_nof3": 4.2,
+        "v10_fast_base": 3.3
+      },
+      "diag": "B has the smoothest, most stable voicing, with only slight synthetic brightness. C is nearly identical but has subtle shimmer around \u201cby the\u201d and the final syllables of \u201cglassblowing.\u201d A has a slightly grainier, buzzier timbre and more vowel flutter. D has the most conspicuous robotic resonance, uneven amplitude and pitch instability, especially around \u201cstayed by the window\u201d and \u201cglassblowing.\u201d All four are intelligible and match the target text."
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v10_fast_base": 3.3,
+        "v12_fast_f3": 4.3,
+        "v11_fast_f0cal": 4.0,
+        "v12_fast_nof3": 4.2
+      },
+      "diag": "B has the smoothest voicing and most stable timbre, with slight synthetic brightness. D is nearly identical but has a brief vocal dropout around \u201ctoward the.\u201d C has mild buzzy shimmer and less consistent vowel resonance, especially toward the ending. A has the most conspicuous metallic buzz, uneven voicing, and robotic coloration. All four have somewhat exaggerated sibilants and a slightly unnatural rising inflection on \u201cdoors.\u201d"
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v12_fast_f3": 4.3,
+        "v12_fast_nof3": 4.2,
+        "v11_fast_f0cal": 4.0,
+        "v10_fast_base": 3.6
+      },
+      "diag": "A has the cleanest, most stable voicing, with slight synthetic brightness. B is nearly indistinguishable from A, but has a little more shimmer and unevenness on the ending of \u201cinside.\u201d C has a faint metallic edge and more vowel flutter, particularly around \u201cbriefly\u201d and \u201cinside.\u201d D has the most noticeable buzzy, hollow coloration and wavering vowel energy, especially on \u201clid twice\u201d and the final phrase. All four are intelligible and follow the target text. The A\u2013B preference is very slight."
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.4,
+        "v10_fast_base": 3.1,
+        "v12_fast_nof3": 3.7,
+        "v12_fast_f3": 3.8
+      },
+      "diag": "D is smoothest and most stable, with slight synthetic resonance and residual vowel shimmer. C is very close, with marginally more flutter on quieter syllables. A has a more noticeable buzzy undertone and uneven vowel sustain. B sounds fuller initially but has the most audible jitter, amplitude wavering and graininess, especially around \u201cvalley\u201d and \u201cbeyond the mill.\u201d All four share somewhat mechanical phrasing and indistinct final pronunciation, with \u201cmill\u201d approaching \u201cmel.\u201d"
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.6,
+        "v10_fast_base": 3.2,
+        "v12_fast_f3": 3.9,
+        "v12_fast_nof3": 3.8
+      },
+      "diag": "C has the smoothest, most stable voicing, with slight synthetic brightness. D is nearly indistinguishable but has marginally more shimmer and grain. A has a more noticeable buzzy edge and uneven vowel texture, particularly around \u201cvoice drops.\u201d B sounds hollow and somewhat robotic, with the most audible pitch and amplitude instability around \u201ceffortlessly\u201d and \u201cordinary remark.\u201d All four share slightly mechanical phrasing and an exaggerated final pitch rise."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v12_fast_f3": 4.1,
+        "v11_fast_f0cal": 3.9,
+        "v10_fast_base": 3.4,
+        "v12_fast_nof3": 4.0
+      },
+      "diag": "A has the cleanest, most stable voicing, with slight synthetic brightness and mechanical phrasing. D is extremely close, with marginally more wavering on the final \u201cstreet.\u201d B sounds slightly grainier, with mild buzzy vowel transitions and uneven voicing. C has the most noticeable hollow, processed timbre, pitch instability and flutter, particularly through \u201ccobblestone street.\u201d All four are intelligible, but their restrained delivery sounds somewhat robotic for an exclamation."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.8,
+        "v12_fast_f3": 4.2,
+        "v12_fast_nof3": 4.1,
+        "v10_fast_base": 3.5
+      },
+      "diag": "B has the smoothest, most stable voicing and least audible electronic coloration. C is very close, with slight amplitude flutter around \u201ctoward the\u201d and \u201cclouds gathered.\u201d A has a more noticeable buzzy, synthetic edge on sustained vowels and a slightly robotic cadence. D sounds thinner and grainier, with the most pronounced shimmer and uneven voicing, particularly on \u201cturtles,\u201d \u201cshore,\u201d and \u201coverhead.\u201d All four are intelligible, though the pause after \u201cslowly\u201d sounds slightly mechanical throughout."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "v12_fast_f3": 1,
+        "v12_fast_nof3": 2,
+        "v11_fast_f0cal": 3,
+        "v10_fast_base": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.8,
+        "v12_fast_nof3": 4.05,
+        "v10_fast_base": 3.35,
+        "v12_fast_f3": 4.1
+      },
+      "diag": "D has the smoothest voiced passages and cleanest ending. B is nearly indistinguishable, with marginally more shimmer on sustained vowels. A has a slightly grainier, buzzy quality and less stable vowel transitions. C has the most audible synthetic coloration, uneven voicing and flutter, especially around \u201chypothesis\u201d and \u201cduring tuning.\u201d All four are intelligible, with somewhat mechanical phrasing and a rushed transition from \u201chypothesis\u201d into \u201chonestly.\u201d D and B are a near tie."
+    }
+  ]
+}

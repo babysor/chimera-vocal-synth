@@ -1,0 +1,125 @@
+{
+  "test": "rb_chcp_v3_dtw_s2500_shorts",
+  "effort": "high",
+  "n_clips": 4,
+  "arms": {
+    "raw_v11": {
+      "rank": 3.5,
+      "first": 0,
+      "mos": 2.15,
+      "mos_m": 2.7,
+      "mos_f": 1.967,
+      "pw": {
+        "chcp_v3_dtw_s2500": 2,
+        "v11_fast_f0cal": 0,
+        "chcv0008": 0
+      }
+    },
+    "chcp_v3_dtw_s2500": {
+      "rank": 3.5,
+      "first": 0,
+      "mos": 2.05,
+      "mos_m": 2.0,
+      "mos_f": 2.067,
+      "pw": {
+        "raw_v11": 2,
+        "v11_fast_f0cal": 0,
+        "chcv0008": 0
+      }
+    },
+    "v11_fast_f0cal": {
+      "rank": 2.0,
+      "first": 0,
+      "mos": 3.925,
+      "mos_m": 4.1,
+      "mos_f": 3.867,
+      "pw": {
+        "raw_v11": 4,
+        "chcp_v3_dtw_s2500": 4,
+        "chcv0008": 0
+      }
+    },
+    "chcv0008": {
+      "rank": 1.0,
+      "first": 4,
+      "mos": 4.65,
+      "mos_m": 4.6,
+      "mos_f": 4.667,
+      "pw": {
+        "raw_v11": 4,
+        "chcp_v3_dtw_s2500": 4,
+        "v11_fast_f0cal": 4
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "s_hello_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "raw_v11": 3,
+        "chcp_v3_dtw_s2500": 4
+      },
+      "scores": {
+        "raw_v11": 2.2,
+        "chcv0008": 4.8,
+        "chcp_v3_dtw_s2500": 1.8,
+        "v11_fast_f0cal": 3.9
+      },
+      "diag": "B is the most natural, with smooth voicing, clear articulation and minimal audible artifacts. D is clear and stable but has a slightly synthetic, metallic resonance and faint buzzy shimmer. A has pronounced robotic coloration, uneven vowel voicing and warbling through \u201chear me.\u201d C has the strongest electric buzz, grainy modulation and unstable vowel endings, especially on \u201cHello\u201d and \u201cme.\u201d"
+    },
+    {
+      "id": "s_intro_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "chcp_v3_dtw_s2500": 3,
+        "raw_v11": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 4.1,
+        "chcp_v3_dtw_s2500": 2.3,
+        "raw_v11": 1.9,
+        "chcv0008": 4.6
+      },
+      "diag": "D is the most natural, with smooth voicing, stable vowels, clear consonants and only slight synthetic coloration. A is clear and intelligible but has a faint metallic buzz, mild vowel shimmer and slightly mechanical phrasing, especially on \u201cpure airflow.\u201d B has pronounced electrical buzzing, fluctuating vocal amplitude and robotic, uneven articulation, though the words remain fairly clear. C has the most disruptive combination of buzzy voicing, pitch and amplitude wobble, smeared sibilants and unstable pronunciation, particularly on \u201cvoice synthesizer\u201d and \u201cevery sound.\u201d"
+    },
+    {
+      "id": "s_hello_m",
+      "body": "male",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "raw_v11": 3,
+        "chcp_v3_dtw_s2500": 4
+      },
+      "scores": {
+        "chcp_v3_dtw_s2500": 2.0,
+        "v11_fast_f0cal": 4.1,
+        "raw_v11": 2.7,
+        "chcv0008": 4.6
+      },
+      "diag": "D has the most natural, rounded timbre and smoothest pitch transitions, with slight roughness at the end of \u201cme.\u201d B is clear and convincing but has mild grain and pitch flutter on \u201cHello.\u201d C has noticeable electronic buzz, metallic vowel coloration and uneven transitions through \u201ccan you hear.\u201d A has the strongest buzzy distortion, amplitude wobble and unstable vowel articulation, giving it a distinctly robotic quality."
+    },
+    {
+      "id": "s_quick_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "chcp_v3_dtw_s2500": 3,
+        "raw_v11": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.6,
+        "raw_v11": 1.8,
+        "chcp_v3_dtw_s2500": 2.1,
+        "chcv0008": 4.6
+      },
+      "diag": "D sounds most natural, with clear consonants, stable vowels and minimal audible artifacts. A has a mild metallic buzz, subtle vowel shimmer and slightly mechanical phrasing. C has pronounced buzzy, grainy voicing, uneven amplitude and distorted articulation around \u201creally\u201d and \u201cmoving air.\u201d B is the most degraded, with conspicuous electronic warbling, jitter, smeared consonants and an unstable transition from \u201cthat\u201d into \u201creally.\u201d"
+    }
+  ]
+}

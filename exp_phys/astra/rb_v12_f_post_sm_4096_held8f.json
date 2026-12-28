@@ -1,0 +1,193 @@
+{
+  "test": "rb_v12_f_post_sm_4096_held8f",
+  "effort": "high",
+  "n_clips": 8,
+  "arms": {
+    "base": {
+      "rank": 3.5,
+      "first": 0,
+      "mos": 3.431,
+      "mos_m": null,
+      "mos_f": 3.431,
+      "pw": {
+        "freq3": 0,
+        "dualema": 4,
+        "chcv0008": 0
+      }
+    },
+    "freq3": {
+      "rank": 2.375,
+      "first": 0,
+      "mos": 3.544,
+      "mos_m": null,
+      "mos_f": 3.544,
+      "pw": {
+        "base": 8,
+        "dualema": 5,
+        "chcv0008": 0
+      }
+    },
+    "dualema": {
+      "rank": 3.125,
+      "first": 0,
+      "mos": 3.456,
+      "mos_m": null,
+      "mos_f": 3.456,
+      "pw": {
+        "base": 4,
+        "freq3": 3,
+        "chcv0008": 0
+      }
+    },
+    "chcv0008": {
+      "rank": 1.0,
+      "first": 8,
+      "mos": 4.494,
+      "mos_m": null,
+      "mos_f": 4.494,
+      "pw": {
+        "base": 8,
+        "freq3": 8,
+        "dualema": 8
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "dualema": 2,
+        "freq3": 3,
+        "base": 4
+      },
+      "scores": {
+        "dualema": 3.6,
+        "base": 3.4,
+        "freq3": 3.5,
+        "chcv0008": 4.5
+      },
+      "diag": "D has the most natural timbre, smoothest phrasing and cleanest vowel transitions. A has a slightly metallic, buzzy edge with audible pitch exaggeration, but relatively stable voicing. C has mild electronic shimmer and amplitude wobble around \u201cwindow\u201d and \u201cglassblowing.\u201d B is extremely close to C, with slightly more pronounced flutter and uneven vowel transitions. All four are intelligible. The differences among A, B and C are subtle."
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "freq3": 2,
+        "base": 3,
+        "dualema": 4
+      },
+      "scores": {
+        "chcv0008": 4.6,
+        "base": 3.6,
+        "dualema": 3.4,
+        "freq3": 3.7
+      },
+      "diag": "A sounds the most natural, with smoother voicing, cleaner sibilants and more convincing vowel transitions. D and B are very close. Both have a slightly metallic, buzzy timbre and an artificial pitch lift on \u201cdoors.\u201d D sounds marginally steadier through \u201ctoward the.\u201d C has the thinnest, brightest vowel tone, with more noticeable shimmer and unevenness around \u201cconservatory.\u201d All four are intelligible, although \u201crushed\u201d sounds slightly like \u201crashed\u201d in B, C and D."
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "freq3": 2,
+        "base": 3,
+        "dualema": 4
+      },
+      "scores": {
+        "base": 3.65,
+        "freq3": 3.75,
+        "dualema": 3.55,
+        "chcv0008": 4.45
+      },
+      "diag": "D sounds the most natural, with smoother articulation, cleaner vowels and less electronic coloration. Slight breathiness and final vocal creak remain. B has a faint metallic buzz and synthetic cadence but relatively stable vowel endings. A is extremely close to B, with slightly more flutter on \u201cbriefly\u201d and \u201cinside.\u201d C sounds marginally thinner and more electrically textured, with uneven voicing around \u201cDavid\u201d and \u201ccracked.\u201d All four are intelligible and match the target text. The differences among A, B and C are subtle."
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "freq3": 2,
+        "dualema": 3,
+        "base": 4
+      },
+      "scores": {
+        "base": 3.1,
+        "chcv0008": 4.3,
+        "dualema": 3.2,
+        "freq3": 3.3
+      },
+      "diag": "B is the clear winner, with smoother voicing, more natural inflection and substantially less electronic coloration. Its ending remains slightly compressed in pronunciation. D has a faint metallic buzz and vowel shimmer but sounds marginally steadier than C and A. C sounds slightly muffled, with uneven vowel intensity around 'owls murmured.' A has the most apparent buzzy, fluttering quality and robotic syllable transitions. A, C and D are very close, all sharing nasal coloration and pronunciation instability around 'beyond the mill.'"
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "dualema": 2,
+        "freq3": 3,
+        "base": 4
+      },
+      "scores": {
+        "freq3": 3.1,
+        "dualema": 3.3,
+        "base": 3.0,
+        "chcv0008": 4.5
+      },
+      "diag": "D sounds the most natural, with smoother pitch transitions, warmer timbre and a convincing downward finish. B has a slightly metallic, synthetic edge and an unnatural pitch lift on \u201cremark,\u201d but its vowels are comparatively steady. A exhibits more audible buzz and amplitude flutter, particularly through \u201cvoice drops\u201d and \u201cordinary.\u201d C is extremely close to A, with marginally more shimmer and uneven voicing. All four are intelligible. The distinction between A and C is small and low-confidence."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "freq3": 2,
+        "base": 3,
+        "dualema": 4
+      },
+      "scores": {
+        "chcv0008": 4.6,
+        "dualema": 3.5,
+        "base": 3.7,
+        "freq3": 3.8
+      },
+      "diag": "A sounds the most natural, with smooth vowel transitions, stable timbre and minimal electronic coloration. D has a slightly metallic, synthetic resonance but maintains comparatively steady voicing. C is extremely close to D, with marginally more shimmer and unevenness toward the end of \u201cstreet.\u201d B has the most noticeable buzzy, robotic edge and amplitude fluctuations, particularly around \u201cbells echoing\u201d and \u201ccobblestone street.\u201d All four are intelligible and match the target text. The distinction between C and D is subtle."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "dualema": 2,
+        "freq3": 3,
+        "base": 4
+      },
+      "scores": {
+        "freq3": 3.5,
+        "dualema": 3.6,
+        "base": 3.4,
+        "chcv0008": 4.6
+      },
+      "diag": "D has the most natural timbre, fluid pitch movement and convincing articulation, with slight creak at the ending. B is the smoothest of the other three, though a faint electronic buzz and rigid vowel tone remain. A has slightly more audible shimmer and uneven voicing. C has the most noticeable flutter and thin, metallic vowel transitions, especially around \u201ctoward the warmer\u201d and \u201cgathered overhead.\u201d A, B and C are very close. All four are intelligible."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "freq3": 2,
+        "base": 3,
+        "dualema": 4
+      },
+      "scores": {
+        "base": 3.6,
+        "freq3": 3.7,
+        "chcv0008": 4.4,
+        "dualema": 3.5
+      },
+      "diag": "C sounds the most natural and stable, with clearer articulation, smoother vowels and less electronic coloration. B has mild synthetic buzz and slightly mechanical phrasing. A is nearly identical to B, with marginally more audible grain and shimmer. D sounds slightly thinner and more metallic, with a rougher edge on sustained vowels. A, B and D all blur the boundary between \u201chypothesis\u201d and \u201chonestly.\u201d Their differences are subtle, so the ordering among those three is less certain."
+    }
+  ]
+}

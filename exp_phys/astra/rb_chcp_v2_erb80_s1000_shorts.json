@@ -1,0 +1,125 @@
+{
+  "test": "rb_chcp_v2_erb80_s1000_shorts",
+  "effort": "high",
+  "n_clips": 4,
+  "arms": {
+    "raw_v11": {
+      "rank": 3.25,
+      "first": 0,
+      "mos": 2.225,
+      "mos_m": 2.7,
+      "mos_f": 2.067,
+      "pw": {
+        "chcp_v2_s1000": 3,
+        "v11_fast_f0cal": 0,
+        "chcv0008": 0
+      }
+    },
+    "chcp_v2_s1000": {
+      "rank": 3.75,
+      "first": 0,
+      "mos": 2.025,
+      "mos_m": 2.3,
+      "mos_f": 1.933,
+      "pw": {
+        "raw_v11": 1,
+        "v11_fast_f0cal": 0,
+        "chcv0008": 0
+      }
+    },
+    "v11_fast_f0cal": {
+      "rank": 2.0,
+      "first": 0,
+      "mos": 3.925,
+      "mos_m": 4.0,
+      "mos_f": 3.9,
+      "pw": {
+        "raw_v11": 4,
+        "chcp_v2_s1000": 4,
+        "chcv0008": 0
+      }
+    },
+    "chcv0008": {
+      "rank": 1.0,
+      "first": 4,
+      "mos": 4.6,
+      "mos_m": 4.4,
+      "mos_f": 4.667,
+      "pw": {
+        "raw_v11": 4,
+        "chcp_v2_s1000": 4,
+        "v11_fast_f0cal": 4
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "s_hello_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "raw_v11": 3,
+        "chcp_v2_s1000": 4
+      },
+      "scores": {
+        "chcp_v2_s1000": 2.0,
+        "raw_v11": 2.3,
+        "v11_fast_f0cal": 3.9,
+        "chcv0008": 4.7
+      },
+      "diag": "D sounds the most human, with smooth pitch movement, clean vowels and natural breathiness. C is clear and stable but has a slightly metallic, compressed timbre and less fluid intonation. B has conspicuous electronic buzzing, robotic vowel coloration and an abrupt ending. A has the strongest grainy buzz and flutter, particularly on \u201cHello,\u201d with uneven voicing and unstable transitions through \u201chear me.\u201d"
+    },
+    {
+      "id": "s_intro_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "chcp_v2_s1000": 3,
+        "raw_v11": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 4.3,
+        "raw_v11": 2.0,
+        "chcv0008": 4.7,
+        "chcp_v2_s1000": 2.3
+      },
+      "diag": "C sounds the most natural, with smooth vowels, clear articulation and minimal audible artifacts. A is also convincing, but has a faint buzzy edge and slight shimmer toward the end of \u201cairflow.\u201d D has conspicuous metallic resonance, flutter and distorted sibilants, especially in \u201csynthesizer.\u201d B sounds the most robotic, with persistent electric buzz, rigid vowel resonance and unstable consonants in \u201cvoice synthesizer\u201d and \u201cevery sound.\u201d All four remain intelligible."
+    },
+    {
+      "id": "s_hello_m",
+      "body": "male",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "raw_v11": 3,
+        "chcp_v2_s1000": 4
+      },
+      "scores": {
+        "raw_v11": 2.7,
+        "chcp_v2_s1000": 2.3,
+        "chcv0008": 4.4,
+        "v11_fast_f0cal": 4.0
+      },
+      "diag": "C sounds most natural, with smooth voicing and minimal buzz, though the ending of \u201cme\u201d fades slightly. D is clear and well articulated but has a faint metallic edge and subtle amplitude wobble. A has conspicuous robotic coloration, pitch instability and grainy buzzing through \u201chear me.\u201d B has the strongest electric buzz, fluttering vowels and uneven articulation, especially on \u201cHello\u201d and the final question."
+    },
+    {
+      "id": "s_quick_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "raw_v11": 3,
+        "chcp_v2_s1000": 4
+      },
+      "scores": {
+        "chcv0008": 4.6,
+        "v11_fast_f0cal": 3.5,
+        "chcp_v2_s1000": 1.5,
+        "raw_v11": 1.9
+      },
+      "diag": "A is the most natural, with smooth, stable voicing and clear articulation. B has a noticeable synthetic edge, mild electric buzz and pitch flutter, especially on \u201cdid that really.\u201d D sounds distinctly robotic, with grainy vowels, smeared consonants and unstable pronunciation through \u201creally come.\u201d C is the most degraded, with pronounced metallic buzzing, rapid amplitude wobble, chirping overtones and distorted syllable transitions."
+    }
+  ]
+}

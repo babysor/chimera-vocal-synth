@@ -32,6 +32,11 @@ mod cavity_rad;
 pub use cavity_rad::{CAVITY_MAGIC_RAD, RAD_DOF_CEPSTRAL, RAD_DOF_ERB, RAD_MAX_DB_LIMIT};
 use cavity_rad::{ChcrState, ChcrWeights};
 
+#[path = "cavity_cep.rs"]
+mod cavity_cep;
+pub use cavity_cep::{CAVITY_MAGIC_CEP, CEP_DOF_CEP, CEP_DOF_ERB, CEP_MAX_ORDER};
+use cavity_cep::{ChcpState, ChcpWeights};
+
 pub const CAVITY_MAGIC: &[u8; 8] = b"CHCV0002";
 pub const CAVITY_MAGIC_V3: &[u8; 8] = b"CHCV0003";
 pub const CAVITY_MAGIC_V4: &[u8; 8] = b"CHCV0004";
@@ -216,6 +221,8 @@ pub struct CavityWeights {
     pub(crate) v8: Option<Box<Chcv8Weights>>,
     /// Optional `CHCR0001` hard-guarded pure-FDTD minimum-phase radiation compensator.
     rad: Option<Box<ChcrWeights>>,
+    /// Optional `CHCP0001` hard-guarded pure-physics zero-text dual-rate cepstral/ERB compensator.
+    cep: Option<Box<ChcpWeights>>,
     raw_magic: [u8; 8],
     raw_len: usize,
 }
@@ -288,17 +295,18 @@ impl CavityWeights {
         self.v8.as_ref().is_some_and(|v| v.has_ja_phon_spans())
     }
 
-    /// True when this blob is a hard-guarded pure-FDTD minimum-phase `CHCR0001` radiation compensator.
+    /// True when this blob is a hard-guarded pure-FDTD minimum-phase `CHCR0001` or `CHCP0001` compensator.
     pub fn is_phys_rad(&self) -> bool {
-        self.rad.is_some()
+        self.rad.is_some() || self.cep.is_some()
     }
 
     /// True when this blob is strictly a pure linear minimum-phase acoustic transfer filter
-    /// (`CHCR0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
+    /// (`CHCR0001`, `CHCP0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
     /// zero phase-dispersion injection, and zero text/phoneme/emotion conditioning — 100% FDTD
     /// waveform & excitation phase preserved with zero text/semantic leakage).
     pub fn is_pure_linear_min_phase(&self) -> bool {
         self.rad.is_some()
+            || self.cep.is_some()
             || (self.band_f_hi > 8000.0
                 && self.v5.is_none()
                 && self.v8.is_none()
@@ -309,10 +317,45 @@ impl CavityWeights {
                 && self.out_dual.is_none())
     }
 
-    /// Parse a `CHCV0002`..`CHCV0006` binary blob (standalone or embedded in `CHCF0002` `flags & 8`).
+    /// Parse a `CHCV0002`..`CHCV0008`, `CHCR0001`, or `CHCP0001` binary blob.
     pub fn from_bytes(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let mut r = Reader { buf: bytes, pos: 0 };
         let magic = r.take(8)?;
+        if magic == CAVITY_MAGIC_CEP {
+            let cep = ChcpWeights::parse_after_magic(&mut r)?;
+            let n_out = cep.n_out;
+            let in_ch = 2 * cep.n_feat_erb + 4 + cep.n_phys_ch;
+            let zlin = |rows: usize, cols: usize| Linear { rows, cols, w: Vec::new(), b: Vec::new() };
+            let zln = |_n: usize| LayerNorm { w: Vec::new(), b: Vec::new() };
+            return Ok(Arc::new(Self {
+                in_ch,
+                d: cep.d,
+                n_bands: n_out,
+                max_db: cep.max_db,
+                smooth_tau_s: cep.tau_shape_s,
+                band_f_lo: cep.band_f_lo,
+                band_f_hi: cep.band_f_hi,
+                n_voice_ch: cep.n_phys_ch,
+                n_emo_ch: 0,
+                n_text_ch: 0,
+                lookahead_hops: cep.lookahead_hops,
+                hop_ms: cep.hop_ms,
+                n_noise_bands: 0,
+                n_phase_bands: 0,
+                inp: zlin(0, 0),
+                blocks: Vec::new(),
+                gru: GruWeights { w_ih: zlin(0, 0), w_hh: zlin(0, 0) },
+                out_ln: zln(0),
+                out: zlin(0, 0),
+                out_dual: None,
+                v5: None,
+                v8: None,
+                rad: None,
+                cep: Some(Box::new(cep)),
+                raw_magic: *CAVITY_MAGIC_CEP,
+                raw_len: r.pos,
+            }));
+        }
         if magic == CAVITY_MAGIC_RAD {
             let rad = ChcrWeights::parse_after_magic(&mut r)?;
             let n_out = rad.n_out;
@@ -343,6 +386,7 @@ impl CavityWeights {
                 v5: None,
                 v8: None,
                 rad: Some(Box::new(rad)),
+                cep: None,
                 raw_magic: *CAVITY_MAGIC_RAD,
                 raw_len: r.pos,
             }));
@@ -461,6 +505,7 @@ impl CavityWeights {
             v5: None,
             v8: None,
             rad: None,
+            cep: None,
             raw_magic: magic.try_into().unwrap(),
             raw_len: r.pos,
         }))
@@ -541,6 +586,7 @@ impl CavityWeights {
             v5: None,
             v8: None,
             rad: None,
+            cep: None,
             raw_magic: *CAVITY_MAGIC,
             raw_len: 0,
         })
@@ -596,6 +642,7 @@ impl CavityWeights {
             v5: None,
             v8: None,
             rad: None,
+            cep: None,
             raw_magic: *CAVITY_MAGIC_V4,
             raw_len: 0,
         })
@@ -714,6 +761,8 @@ pub struct CausalWolaCavity {
     v5_state: Option<Box<Chcv5State>>,
     /// Optional `CHCR0001` hard-guarded pure-FDTD radiation compensator state (all sample rates).
     rad_state: Option<Box<ChcrState>>,
+    /// Optional `CHCP0001` hard-guarded zero-text dual-rate cepstral/ERB compensator state (all sample rates).
+    cep_state: Option<Box<ChcpState>>,
 }
 
 /// Band edges used by tilt / voicing summaries across `n_bands` log-spaced bands.
@@ -1006,6 +1055,7 @@ impl CausalWolaCavity {
                 None
             },
             rad_state: weights.rad.as_ref().map(|wr| Box::new(ChcrState::new(fs_out, wr))),
+            cep_state: weights.cep.as_ref().map(|wc| Box::new(ChcpState::new(fs_out, wc))),
             weights,
         }
     }
@@ -1069,42 +1119,49 @@ impl CausalWolaCavity {
         self.sing_cavity = sing;
     }
 
-    /// True when this cavity is a hard-guarded `CHCR0001` radiation compensator.
+    /// True when this cavity is a hard-guarded `CHCR0001` or `CHCP0001` pure-physics compensator.
     pub fn is_phys_rad(&self) -> bool {
-        self.rad_state.is_some()
+        self.rad_state.is_some() || self.cep_state.is_some()
     }
 
     /// True when this cavity is strictly a pure linear minimum-phase acoustic transfer filter
-    /// (`CHCR0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
-    /// and zero phase-dispersion injection — 100% FDTD waveform & excitation phase preserved).
+    /// (`CHCR0001`, `CHCP0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
+    /// zero phase-dispersion injection, and zero text/phoneme/emotion conditioning — 100% FDTD waveform & excitation phase preserved).
     pub fn is_pure_linear_min_phase(&self) -> bool {
         self.rad_state.is_some()
+            || self.cep_state.is_some()
             || (self.full_band
                 && self.weights.v5.is_none()
                 && self.weights.v8.is_none()
                 && self.weights.n_noise_bands == 0
                 && self.weights.n_phase_bands == 0
+                && self.weights.n_text_ch == 0
+                && self.weights.n_emo_ch == 0
                 && !self.has_dual)
     }
 
-    /// True when `CHCR0001` requests the 8-dim live FDTD vocal-tract/glottal physical snapshot.
+    /// True when `CHCR0001` or `CHCP0001` requests the 8-dim live FDTD vocal-tract/glottal physical snapshot.
     pub fn wants_live_phys(&self) -> bool {
         self.weights.rad.as_ref().is_some_and(|r| r.n_phys_ch == 14)
+            || self.weights.cep.as_ref().is_some_and(|c| c.n_phys_ch == 14)
     }
 
-    /// Update the 8-dim live FDTD physical state snapshot (`CHCR0001` with `n_phys_ch == 14`).
+    /// Update the 8-dim live FDTD physical state snapshot (`CHCR0001` / `CHCP0001` with `n_phys_ch == 14`).
     #[inline]
     pub fn set_live_phys(&mut self, phys: [f32; 8]) {
         if let Some(ref mut rs) = self.rad_state {
             rs.set_live_phys(phys);
         }
+        if let Some(ref mut cs) = self.cep_state {
+            cs.set_live_phys(phys);
+        }
     }
 
     /// Replace the text spans and rewind the span cursor. Does not reset `sample_count`, so a
     /// continuous streaming clock stays aligned with audio that is already in flight.
-    /// Hard-guarded `CHCR0001` ignores text spans unconditionally.
+    /// Hard-guarded `CHCR0001` and `CHCP0001` ignore text spans unconditionally.
     pub fn set_text_spans(&mut self, spans: &[[f64; 17]]) {
-        if self.rad_state.is_some() {
+        if self.rad_state.is_some() || self.cep_state.is_some() {
             return;
         }
         self.text_spans.clear();
@@ -1126,6 +1183,9 @@ impl CausalWolaCavity {
     pub fn latency_samples(&self) -> usize {
         if let Some(ref rs) = self.rad_state {
             return rs.latency_samples();
+        }
+        if let Some(ref cs) = self.cep_state {
+            return cs.latency_samples();
         }
         let base = self.win - 1 + self.lookahead_hops * self.hop;
         if let Some(ref v5) = self.v5_state {
@@ -1335,6 +1395,9 @@ impl CausalWolaCavity {
         if let Some(ref mut rs) = self.rad_state {
             rs.reset();
         }
+        if let Some(ref mut cs) = self.cep_state {
+            cs.reset();
+        }
     }
 
     #[inline]
@@ -1348,6 +1411,13 @@ impl CausalWolaCavity {
     /// are loaded late or `spoken_english` is toggled during a long session.
     #[inline]
     pub fn step_at(&mut self, x: f64, t_sec: f64) -> f64 {
+        // Hard-guarded pure-physics zero-text dual-rate cepstral/ERB compensator (`CHCP0001`).
+        if let Some(ref mut cs) = self.cep_state {
+            if let Some(ref wc) = self.weights.cep {
+                self.sample_count += 1;
+                return cs.step(wc, x, &self.voice_cond_vec);
+            }
+        }
         // Hard-guarded pure-FDTD minimum-phase radiation compensator (`CHCR0001`).
         if let Some(ref mut rs) = self.rad_state {
             if let Some(ref wr) = self.weights.rad {
@@ -1720,12 +1790,33 @@ impl CausalWolaCavity {
         let inv_max = 1.0 / max_db.max(0.1);
         let a = self.smooth_a;
         let b_sm = 1.0 - a;
-        for bi in 0..nb {
-            let db = max_db * tanh_f32(self.db_raw[bi] * inv_max);
-            if !self.frame_started {
-                self.db_sm[bi] = db;
-            } else {
-                self.db_sm[bi] = a * self.db_sm[bi] + b_sm * db;
+        let apply_freq3 = w.is_pure_linear_min_phase() && nb >= 128;
+        if apply_freq3 {
+            // Suppress sub-bin harmonic sawtooth ripple across dense >=128 log bands
+            // (zero latency, zero allocation, zero input-feature shift).
+            for bi in 0..nb {
+                self.db_raw[bi] = max_db * tanh_f32(self.db_raw[bi] * inv_max);
+            }
+            let mut prev = self.db_raw[0];
+            for bi in 0..nb {
+                let cur = self.db_raw[bi];
+                let next = if bi + 1 < nb { self.db_raw[bi + 1] } else { cur };
+                let db = 0.15 * prev + 0.70 * cur + 0.15 * next;
+                prev = cur;
+                if !self.frame_started {
+                    self.db_sm[bi] = db;
+                } else {
+                    self.db_sm[bi] = a * self.db_sm[bi] + b_sm * db;
+                }
+            }
+        } else {
+            for bi in 0..nb {
+                let db = max_db * tanh_f32(self.db_raw[bi] * inv_max);
+                if !self.frame_started {
+                    self.db_sm[bi] = db;
+                } else {
+                    self.db_sm[bi] = a * self.db_sm[bi] + b_sm * db;
+                }
             }
         }
         if self.has_dual {
@@ -2939,5 +3030,57 @@ mod tests {
                 assert_eq!(cav.step(0.0), 0.0, "zero-noise CHCV0004 must emit exact 0.0 on silence");
             }
         }
+    }
+
+    #[test]
+    fn pure_linear_chcv0004_freq3_smooths_dense_bands_and_skips_text_blobs() {
+        let mk = |nb: usize, n_text: usize| -> Vec<u8> {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(CAVITY_MAGIC_V4);
+            let (d, nv, ne) = (4usize, 6usize, 0usize);
+            let in_ch = 2 * nb + 4 + nv + ne + n_text;
+            for &v in &[in_ch as u16, d as u16, nb as u16, 1u16] { push_u16(&mut buf, v); }
+            push_f32(&mut buf, 22.0);
+            push_f32(&mut buf, 0.012);
+            push_u16(&mut buf, 3);
+            push_f32(&mut buf, 65.0);
+            push_f32(&mut buf, 18000.0);
+            for &v in &[nv as u16, ne as u16, n_text as u16, 4u16] { push_u16(&mut buf, v); }
+            push_f32(&mut buf, 10.666667);
+            push_u16(&mut buf, 0);
+            push_u16(&mut buf, 0);
+            push_u16(&mut buf, 1);
+            push_linear(&mut buf, d, in_ch);
+            for _ in 0..(d * 3 + d) { push_f32(&mut buf, 0.0); }
+            push_ln(&mut buf, d);
+            push_linear(&mut buf, 2 * d, d);
+            push_linear(&mut buf, d, d);
+            push_linear(&mut buf, 3 * d, d);
+            push_linear(&mut buf, 3 * d, d);
+            push_ln(&mut buf, d);
+            // Output layer: zero weights + alternating +-10 dB sawtooth bias across dense bands.
+            push_u32(&mut buf, nb as u32);
+            push_u32(&mut buf, d as u32);
+            for _ in 0..nb { push_f32(&mut buf, 0.01); }
+            for _ in 0..(nb * d) { buf.push(0); }
+            for bi in 0..nb {
+                let raw = if bi % 2 == 0 { 10.0f32 } else { -10.0f32 };
+                push_f32(&mut buf, raw);
+            }
+            buf
+        };
+
+        let w_lin = CavityWeights::from_bytes(&mk(160, 0)).unwrap();
+        assert!(w_lin.is_pure_linear_min_phase());
+        let mut c_lin = CausalWolaCavity::new(48_000.0, w_lin, true, 208.0);
+        for _ in 0..600 { c_lin.step(0.01); }
+        let expected_cur = 22.0 * tanh_f32(10.0 / 22.0);
+        assert!((c_lin.db_sm[2] - 0.40 * expected_cur).abs() < 1e-4, "expected [0.15,0.70,0.15] smoothing, got {}", c_lin.db_sm[2]);
+
+        let w_txt = CavityWeights::from_bytes(&mk(160, 16)).unwrap();
+        assert!(!w_txt.is_pure_linear_min_phase());
+        let mut c_txt = CausalWolaCavity::new(48_000.0, w_txt, true, 208.0);
+        for _ in 0..600 { c_txt.step(0.01); }
+        assert!((c_txt.db_sm[2] - expected_cur).abs() < 1e-4, "n_text>0 blob must remain unsmoothed, got {}", c_txt.db_sm[2]);
     }
 }

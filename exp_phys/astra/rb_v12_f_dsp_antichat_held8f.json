@@ -1,0 +1,193 @@
+{
+  "test": "rb_v12_f_dsp_antichat_held8f",
+  "effort": "high",
+  "n_clips": 8,
+  "arms": {
+    "base_4096": {
+      "rank": 2.0,
+      "first": 0,
+      "mos": 3.5,
+      "mos_m": null,
+      "mos_f": 3.5,
+      "pw": {
+        "nfft8192_base": 8,
+        "antichat_8192": 8,
+        "chcv0008": 0
+      }
+    },
+    "nfft8192_base": {
+      "rank": 3.375,
+      "first": 0,
+      "mos": 2.525,
+      "mos_m": null,
+      "mos_f": 2.525,
+      "pw": {
+        "base_4096": 0,
+        "antichat_8192": 5,
+        "chcv0008": 0
+      }
+    },
+    "antichat_8192": {
+      "rank": 3.625,
+      "first": 0,
+      "mos": 2.513,
+      "mos_m": null,
+      "mos_f": 2.513,
+      "pw": {
+        "base_4096": 0,
+        "nfft8192_base": 3,
+        "chcv0008": 0
+      }
+    },
+    "chcv0008": {
+      "rank": 1.0,
+      "first": 8,
+      "mos": 4.625,
+      "mos_m": null,
+      "mos_f": 4.625,
+      "pw": {
+        "base_4096": 8,
+        "nfft8192_base": 8,
+        "antichat_8192": 8
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "h_f01_conv",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "antichat_8192": 3,
+        "nfft8192_base": 4
+      },
+      "scores": {
+        "nfft8192_base": 2.2,
+        "base_4096": 3.7,
+        "antichat_8192": 2.4,
+        "chcv0008": 4.6
+      },
+      "diag": "D sounds the most natural, with smooth voicing, stable timbre and clear pronunciation. B has mild electronic buzz, slightly mechanical phrasing and some roughness toward the ending. C has pronounced robotic resonance, audible shimmer and unstable consonants in \u201clecture\u201d and \u201cglassblowing.\u201d A is very close to C but sounds slightly rougher, with more apparent buzzing and flutter. Both A and C make \u201cglassblowing\u201d sound closer to \u201class mowing.\u201d"
+    },
+    {
+      "id": "h_f02_sib",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "nfft8192_base": 3,
+        "antichat_8192": 4
+      },
+      "scores": {
+        "base_4096": 3.4,
+        "antichat_8192": 2.6,
+        "chcv0008": 4.6,
+        "nfft8192_base": 2.7
+      },
+      "diag": "C has the most natural timbre, stable vowels, and cleanest sibilants, with only slightly mechanical phrasing. A has noticeable metallic grain, mild buzzing, and uneven articulation around \u201cguests rushed\u201d and \u201cconservatory.\u201d D and B share pronounced synthetic shimmer, buzzy vowel edges, and distorted sibilants, especially the opening \u201csmooth silk sashes.\u201d D sounds marginally smoother than B, whose sharper, splattery consonants make it the least natural. B and D are very close."
+    },
+    {
+      "id": "h_f03_stop",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "nfft8192_base": 3,
+        "antichat_8192": 4
+      },
+      "scores": {
+        "chcv0008": 4.7,
+        "nfft8192_base": 2.7,
+        "base_4096": 3.5,
+        "antichat_8192": 2.6
+      },
+      "diag": "A has the most natural timbre, smoothest phrasing and cleanest consonants, with only slight synthetic stiffness. C is intelligible and relatively stable but has a thin metallic edge, mild shimmer and mechanical vowel transitions. B has conspicuous electronic buzzing and uneven vowel resonance, especially on \u201cDavid\u201d and \u201cticket inside.\u201d D is very close to B, with slightly harsher, more pinched buzzing and choppier articulation. Both B and D sound distinctly robotic, and \u201ctucked\u201d approaches \u201ctupped.\u201d"
+    },
+    {
+      "id": "h_f04_nas",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "antichat_8192": 3,
+        "nfft8192_base": 4
+      },
+      "scores": {
+        "antichat_8192": 2.8,
+        "base_4096": 3.4,
+        "chcv0008": 4.5,
+        "nfft8192_base": 2.7
+      },
+      "diag": "C has the most natural timbre, smoothest phrasing and cleanest vowel transitions, with slight breathiness at the ends of phrases. B has a synthetic nasal resonance, mild buzzing and uneven vowel levels, especially toward \u201cbeyond the mill.\u201d A has a conspicuous electronic edge, pitch wobble and robotic vowel coloration on \u201cwarm moonlight\u201d and \u201clonely owls.\u201d D sounds very similar to A, with slightly more audible amplitude flutter and roughness. A and D are nearly tied."
+    },
+    {
+      "id": "h_f05_q",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "nfft8192_base": 3,
+        "antichat_8192": 4
+      },
+      "scores": {
+        "antichat_8192": 2.1,
+        "chcv0008": 4.6,
+        "nfft8192_base": 2.3,
+        "base_4096": 3.5
+      },
+      "diag": "B is clearly the most natural, with smooth voicing, stable vowels and convincing intonation. D retains a slightly metallic, robotic edge and mild vowel flutter, but articulation is relatively clear. C has conspicuous electric buzzing, uneven voicing and distorted pronunciation around \u201cnoticed how effortlessly.\u201d A is very similar to C but sounds slightly rougher, with stronger perceived amplitude wobble and brittle consonant transitions. The distinction between A and C is marginal."
+    },
+    {
+      "id": "h_f06_exc",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "antichat_8192": 3,
+        "nfft8192_base": 4
+      },
+      "scores": {
+        "nfft8192_base": 2.3,
+        "base_4096": 3.5,
+        "antichat_8192": 2.5,
+        "chcv0008": 4.7
+      },
+      "diag": "D has the most natural, stable voice, with smooth vowel transitions and clear articulation. B is intelligible and relatively steady, but has a thin, slightly metallic timbre and mechanical pitch contours. C has conspicuous electronic buzz, vowel shimmer and uneven articulation, especially on \u201cStop everything\u201d and \u201cthose bells.\u201d A is very close to C but sounds slightly harsher, with stronger amplitude wobble, grainy voicing and less stable consonant transitions."
+    },
+    {
+      "id": "h_f07_rhot",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "nfft8192_base": 3,
+        "antichat_8192": 4
+      },
+      "scores": {
+        "chcv0008": 4.7,
+        "antichat_8192": 2.5,
+        "nfft8192_base": 2.6,
+        "base_4096": 3.4
+      },
+      "diag": "A has the most natural timbre, smoothest vowels and clearest articulation, with minimal audible artifacts. D has a thinner, slightly metallic voice with residual robotic coloration and vowel wobble. C has conspicuous buzzing and unstable pronunciation around \u201cthirty-four turtles,\u201d followed by warbling on \u201cslowly.\u201d B shares these defects with slightly harsher, grainier voicing and more distracting electronic flutter. B and C are very close."
+    },
+    {
+      "id": "h_f08_prose",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "base_4096": 2,
+        "nfft8192_base": 3,
+        "antichat_8192": 4
+      },
+      "scores": {
+        "antichat_8192": 2.6,
+        "nfft8192_base": 2.7,
+        "base_4096": 3.6,
+        "chcv0008": 4.6
+      },
+      "diag": "D has the most natural timbre, smoothest transitions and cleanest sustained vowels, with slight synthetic stiffness. C is clear but has audible metallic coloration and mild flutter, especially toward the ending. B and A both exhibit pronounced electric buzz, grainy vowels and unstable articulation around \u201ctrue progress\u201d and \u201chypothesis honestly.\u201d B is marginally smoother through the middle. A has the harshest robotic edge. The A/B distinction is small."
+    }
+  ]
+}

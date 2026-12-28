@@ -1,0 +1,125 @@
+{
+  "test": "rb_chcp_v1_s1000_shorts",
+  "effort": "high",
+  "n_clips": 4,
+  "arms": {
+    "v10_fast_base": {
+      "rank": 3.0,
+      "first": 0,
+      "mos": 3.325,
+      "mos_m": 3.6,
+      "mos_f": 3.233,
+      "pw": {
+        "v11_fast_f0cal": 0,
+        "chcp_v1_s1000": 4,
+        "chcv0008": 0
+      }
+    },
+    "v11_fast_f0cal": {
+      "rank": 2.0,
+      "first": 0,
+      "mos": 3.925,
+      "mos_m": 4.3,
+      "mos_f": 3.8,
+      "pw": {
+        "v10_fast_base": 4,
+        "chcp_v1_s1000": 4,
+        "chcv0008": 0
+      }
+    },
+    "chcp_v1_s1000": {
+      "rank": 4.0,
+      "first": 0,
+      "mos": 2.0,
+      "mos_m": 2.1,
+      "mos_f": 1.967,
+      "pw": {
+        "v10_fast_base": 0,
+        "v11_fast_f0cal": 0,
+        "chcv0008": 0
+      }
+    },
+    "chcv0008": {
+      "rank": 1.0,
+      "first": 4,
+      "mos": 4.6,
+      "mos_m": 4.6,
+      "mos_f": 4.6,
+      "pw": {
+        "v10_fast_base": 4,
+        "v11_fast_f0cal": 4,
+        "chcp_v1_s1000": 4
+      }
+    }
+  },
+  "clips": [
+    {
+      "id": "s_hello_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "v10_fast_base": 3,
+        "chcp_v1_s1000": 4
+      },
+      "scores": {
+        "v10_fast_base": 3.0,
+        "chcv0008": 4.6,
+        "chcp_v1_s1000": 2.1,
+        "v11_fast_f0cal": 3.9
+      },
+      "diag": "B sounds the most natural, with smooth vowels, stable timbre and minimal audible artifacts. D is clear and expressive but has a slight metallic buzz and residual shimmer on \u201cHello.\u201d A has a grainier, more robotic resonance, with audible pitch instability and a weak, uneven \u201cme.\u201d C is the most synthetic, with pronounced electronic warbling, hollow vowels and unstable articulation throughout the question."
+    },
+    {
+      "id": "s_intro_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "v10_fast_base": 3,
+        "chcp_v1_s1000": 4
+      },
+      "scores": {
+        "v11_fast_f0cal": 3.8,
+        "v10_fast_base": 3.4,
+        "chcv0008": 4.6,
+        "chcp_v1_s1000": 1.9
+      },
+      "diag": "C is the most natural, with smooth vowel transitions, stable voicing and minimal audible artifacts. A is clear and expressive but has a faint metallic buzz and slight wavering on sustained vowels, particularly in \u201cairflow.\u201d B has a more pronounced hollow, grainy resonance, with uneven voicing and a mildly robotic quality. D has conspicuous electrical buzzing, pitch and amplitude wobble, smeared consonants and unstable pronunciation, especially around \u201cphysical voice\u201d and \u201cpure airflow.\u201d"
+    },
+    {
+      "id": "s_hello_m",
+      "body": "male",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "v10_fast_base": 3,
+        "chcp_v1_s1000": 4
+      },
+      "scores": {
+        "v10_fast_base": 3.6,
+        "chcp_v1_s1000": 2.1,
+        "chcv0008": 4.6,
+        "v11_fast_f0cal": 4.3
+      },
+      "diag": "C sounds the most natural and clean, with smooth pitch movement and stable vowels. D is clear and expressive, with slight synthetic grain on sustained vowels. A has a deeper, more processed timbre, with audible roughness and pitch instability around \u201chear me.\u201d B has the strongest electronic buzz, fluttering vowel texture, and distorted transitions, particularly at the end of \u201cHello.\u201d"
+    },
+    {
+      "id": "s_quick_f",
+      "body": "female",
+      "ranks": {
+        "chcv0008": 1,
+        "v11_fast_f0cal": 2,
+        "v10_fast_base": 3,
+        "chcp_v1_s1000": 4
+      },
+      "scores": {
+        "chcv0008": 4.6,
+        "v10_fast_base": 3.3,
+        "v11_fast_f0cal": 3.7,
+        "chcp_v1_s1000": 1.9
+      },
+      "diag": "A is the most natural, with smooth voicing, clear articulation and minimal audible artifacts. C has a slightly thin, metallic timbre and faint shimmer, but relatively steady vowels. B has more pronounced electric buzz and uneven voicing, especially on \u201cdid that really\u201d and \u201cmoving air.\u201d D has conspicuous robotic distortion, pitch wobble, choppy syllable transitions and unstable pronunciation throughout."
+    }
+  ]
+}
