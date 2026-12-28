@@ -295,7 +295,8 @@ impl CavityWeights {
 
     /// True when this blob is strictly a pure linear minimum-phase acoustic transfer filter
     /// (`CHCR0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
-    /// and zero phase-dispersion injection — 100% FDTD waveform & excitation phase preserved).
+    /// zero phase-dispersion injection, and zero text/phoneme/emotion conditioning — 100% FDTD
+    /// waveform & excitation phase preserved with zero text/semantic leakage).
     pub fn is_pure_linear_min_phase(&self) -> bool {
         self.rad.is_some()
             || (self.band_f_hi > 8000.0
@@ -303,6 +304,8 @@ impl CavityWeights {
                 && self.v8.is_none()
                 && self.n_noise_bands == 0
                 && self.n_phase_bands == 0
+                && self.n_text_ch == 0
+                && self.n_emo_ch == 0
                 && self.out_dual.is_none())
     }
 
@@ -2887,34 +2890,45 @@ mod tests {
         let cav_rad = CausalWolaCavity::new(48_000.0, Arc::clone(&w_rad), true, 180.0);
         assert!(cav_rad.is_pure_linear_min_phase());
 
-        // Full-band CHCV0004 with n_noise=0, n_phase=0, out_dual=None MUST be accepted & emit exact 0 on silence.
-        let mut buf = Vec::new();
-        buf.extend_from_slice(CAVITY_MAGIC_V4);
-        let (nb, d, n_voice, n_text) = (48usize, 8usize, 6usize, 16usize);
-        let in_ch = 2 * nb + 4 + n_voice + n_text;
-        for &v in &[in_ch as u16, d as u16, nb as u16, 1u16] { push_u16(&mut buf, v); }
-        push_f32(&mut buf, 16.0);
-        push_f32(&mut buf, 0.010);
-        push_u16(&mut buf, 3);
-        push_f32(&mut buf, 65.0);
-        push_f32(&mut buf, 18000.0);
-        for &v in &[n_voice as u16, 0u16, n_text as u16, 12u16] { push_u16(&mut buf, v); }
-        push_f32(&mut buf, 10.666667);
-        push_u16(&mut buf, 0); // n_noise_bands = 0
-        push_u16(&mut buf, 0); // n_phase_bands = 0
-        push_u16(&mut buf, 1); // dilation
-        push_linear(&mut buf, d, in_ch);
-        for _ in 0..(d * 3 + d) { push_f32(&mut buf, 0.0); }
-        push_ln(&mut buf, d);
-        push_linear(&mut buf, 2 * d, d);
-        push_linear(&mut buf, d, d);
-        push_linear(&mut buf, 3 * d, d);
-        push_linear(&mut buf, 3 * d, d);
-        push_ln(&mut buf, d);
-        push_linear(&mut buf, nb, d);
+        let mk_v4_zero_noise = |n_text: usize, n_emo: usize| -> Vec<u8> {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(CAVITY_MAGIC_V4);
+            let (nb, d, n_voice) = (48usize, 8usize, 6usize);
+            let in_ch = 2 * nb + 4 + n_voice + n_emo + n_text;
+            for &v in &[in_ch as u16, d as u16, nb as u16, 1u16] { push_u16(&mut buf, v); }
+            push_f32(&mut buf, 16.0);
+            push_f32(&mut buf, 0.010);
+            push_u16(&mut buf, 3);
+            push_f32(&mut buf, 65.0);
+            push_f32(&mut buf, 18000.0);
+            for &v in &[n_voice as u16, n_emo as u16, n_text as u16, 12u16] { push_u16(&mut buf, v); }
+            push_f32(&mut buf, 10.666667);
+            push_u16(&mut buf, 0); // n_noise_bands = 0
+            push_u16(&mut buf, 0); // n_phase_bands = 0
+            push_u16(&mut buf, 1); // dilation
+            push_linear(&mut buf, d, in_ch);
+            for _ in 0..(d * 3 + d) { push_f32(&mut buf, 0.0); }
+            push_ln(&mut buf, d);
+            push_linear(&mut buf, 2 * d, d);
+            push_linear(&mut buf, d, d);
+            push_linear(&mut buf, 3 * d, d);
+            push_linear(&mut buf, 3 * d, d);
+            push_ln(&mut buf, d);
+            push_linear(&mut buf, nb, d);
+            buf
+        };
 
-        let w_lin = CavityWeights::from_bytes(&buf).expect("parse zero-noise CHCV0004");
+        // Guardrail 1: ANY text/phoneme or emotion conditioning MUST be hard-rejected even when noise=0!
+        let w_text = CavityWeights::from_bytes(&mk_v4_zero_noise(16, 0)).expect("parse n_text=16 CHCV0004");
+        assert!(!w_text.is_pure_linear_min_phase(), "n_text_ch > 0 MUST be blocked");
+        let w_emo = CavityWeights::from_bytes(&mk_v4_zero_noise(0, 5)).expect("parse n_emo=5 CHCV0004");
+        assert!(!w_emo.is_pure_linear_min_phase(), "n_emo_ch > 0 MUST be blocked");
+
+        // Full-band CHCV0004 with n_noise=0, n_phase=0, n_text=0, n_emo=0, out_dual=None MUST be accepted & emit exact 0 on silence.
+        let w_lin = CavityWeights::from_bytes(&mk_v4_zero_noise(0, 0)).expect("parse zero-text zero-noise CHCV0004");
         assert!(w_lin.is_pure_linear_min_phase());
+        assert_eq!(w_lin.n_text_ch, 0);
+        assert_eq!(w_lin.n_emo_ch, 0);
         assert!(w_lin.out_dual.is_none());
         for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
             let mut cav = CausalWolaCavity::new(sr, Arc::clone(&w_lin), false, 84.5);
