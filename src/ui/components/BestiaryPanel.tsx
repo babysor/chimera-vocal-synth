@@ -4,6 +4,7 @@ import { CREATURES, creatureById } from "../../wasm/engine.ts";
 import type { CreatureDef } from "../../wasm/types.ts";
 import { orderedCreatures } from "../creatureVisuals.ts";
 import { useLiveCreature } from "../creatureLive.ts";
+import { TUNES } from "../../song/tunes.ts";
 import { Keys, MidiButton } from "./Keys.tsx";
 import { ActionBar, PrimaryButton } from "./ActionBar.tsx";
 import { engine } from "../../audio/AudioEngine.ts";
@@ -37,9 +38,13 @@ function Gallery() {
  */
 function CallActions({ def }: { def: CreatureDef }) {
   const playCall = useStore((s) => s.playCall);
+  const creatureSong = useStore((s) => s.creatureSong);
+  const setCreatureSong = useStore((s) => s.setCreatureSong);
+  const singCreatureSong = useStore((s) => s.singCreatureSong);
   const hold = useStore((s) => s.hold);
   const toggleBreath = useStore((s) => s.toggleBreath);
   const sounding = useLiveCreature(def.id)?.call ?? null;
+  const singing = sounding === "__song__";
   const [last, setLast] = useState<string | null>(null);
   const press = (id: string) => {
     if (sounding === id) return engine.stopCall();
@@ -48,7 +53,21 @@ function CallActions({ def }: { def: CreatureDef }) {
   };
   const again = sounding ?? (def.calls.find((c) => c.id === last) ?? def.calls[0])?.id;
   return (
-    <ActionBar label="Calls" onSpace={() => again && press(again)}>
+    <ActionBar label="Calls" onSpace={() => (singing ? engine.stopCall() : again && press(again))}>
+      <PrimaryButton
+        className="act-call"
+        label="Sing"
+        playing={singing}
+        title="Sing the selected melody with this animal"
+        onClick={() => (singing ? engine.stopCall() : singCreatureSong())}
+      />
+      <Menu
+        label="Tune"
+        icon="note"
+        value={creatureSong}
+        options={TUNES.map((t) => ({ value: t.id, label: t.name }))}
+        onChange={setCreatureSong}
+      />
       {def.calls.map((c) => (
         <PrimaryButton key={c.id} className="act-call" label={c.name} playing={sounding === c.id} pressed={last === c.id} title={c.hint} onClick={() => press(c.id)} />
       ))}

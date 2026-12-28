@@ -258,6 +258,12 @@ export interface StudioStrings {
   backToHuman: string;
   creatureBreathe: string;
   creatureBreatheTitle: string;
+  creatureSing: string;
+  creatureSingTitle: string;
+  creatureSingTune: string;
+  creatureSingTempo: string;
+  creatureSingKey: string;
+  creatureSinging: string;
   creatureSpeciesTitle: string;
   creatureControlsTitle: string;
   recStart: string;
@@ -440,6 +446,12 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     backToHuman: "返回人声声道",
     creatureBreathe: "持续发声",
     creatureBreatheTitle: "保持气流持续发声，拖动下方物理参数实时塑形",
+    creatureSing: "唱歌",
+    creatureSingTitle: "用当前动物的物理声道演唱选中的旋律（切换物种可无缝换声）",
+    creatureSingTune: "旋律",
+    creatureSingTempo: "速度",
+    creatureSingKey: "移调",
+    creatureSinging: "正在演唱",
     creatureSpeciesTitle: "生物声道 (8 物种)",
     creatureControlsTitle: "物理参数",
     recStart: "录制",
@@ -620,6 +632,12 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     backToHuman: "Back to human voice",
     creatureBreathe: "Breathe",
     creatureBreatheTitle: "Keep breath on and shape the sound live with sliders",
+    creatureSing: "Sing",
+    creatureSingTitle: "Sing the selected melody through this animal's physical vocal tract (switch species live!)",
+    creatureSingTune: "Tune",
+    creatureSingTempo: "Tempo",
+    creatureSingKey: "Key",
+    creatureSinging: "Singing",
     creatureSpeciesTitle: "Species (8 Physical Models)",
     creatureControlsTitle: "Physical Controls",
     recStart: "Record",
@@ -800,6 +818,12 @@ const STRINGS: Record<UiLang, StudioStrings> = {
     backToHuman: "人声声道に戻る",
     creatureBreathe: "持続発声",
     creatureBreatheTitle: "気流を保ったまま下の物理パラメータでリアルタイム調整",
+    creatureSing: "歌う",
+    creatureSingTitle: "選択したメロディをこの動物の物理声道で歌う（種の切替でそのまま歌唱）",
+    creatureSingTune: "メロディ",
+    creatureSingTempo: "テンポ",
+    creatureSingKey: "キー",
+    creatureSinging: "歌唱中",
     creatureSpeciesTitle: "生物声道 (8種)",
     creatureControlsTitle: "物理パラメータ",
     recStart: "録画",

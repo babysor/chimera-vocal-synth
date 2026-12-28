@@ -9,7 +9,7 @@ import { inPlugin, ipc, sendToPlugin, setParam, volumeToDb } from "./pluginBridg
 import { SampleAnalyser, type Analyser } from "./sampleAnalyser.ts";
 import { preferPlaybackSession } from "./session.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage, PlannedMessage, CreatureTelemetryMessage } from "../worklet/protocol.ts";
-import type { BodyMix } from "../wasm/types.ts";
+import type { BodyMix, CallKey, CreatureBodyProfile } from "../wasm/types.ts";
 import type { HumanArtic } from "../wasm/types.ts";
 import type { VoiceSource, SpeechTuning, VoiceProfile } from "../wasm/types.ts";
 import { SpeakClient } from "../worker/speakClient.ts";
@@ -608,6 +608,20 @@ export class AudioEngine {
 
   playCall(id: string, pitch?: number, amp?: number): void {
     this.send({ type: "call", id, pitch, amp });
+  }
+
+  /** Apply or clear an individual animal body/timbre cloning profile on the active creature. */
+  setCreatureBody(profile: CreatureBodyProfile | null): void {
+    this.send({ type: "creatureBody", profile });
+  }
+
+  /** Play a dynamic/cloned custom call on the active creature with optional pitch transposition. */
+  playCustomCall(call: { id?: string; keys: CallKey[]; pitchRef?: number }, pitch?: number, amp?: number): void {
+    this.send({ type: "customCall", id: call.id, keys: call.keys, pitchRef: call.pitchRef, pitch, amp });
+  }
+
+  playCreatureSong(notes: [number, number][], bpm: number, key = 0): void {
+    this.send({ type: "creatureSong", notes, bpm, key });
   }
 
   stopCall(): void {

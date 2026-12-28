@@ -552,6 +552,20 @@ export interface CallDef {
   pitchRef?: number;
 }
 
+/** Individual animal body & timbre cloning overrides (mirrors Rust `CreatureBodyProfile`). */
+export interface CreatureBodyProfile {
+  /** Physical airway tube-length scale (1.0 = species default; <1 smaller, >1 larger). */
+  tractScale: number;
+  /** Pitch register multiplier applied to `ParamRole::Pitch` params (1.0 = species default). */
+  pitchScale: number;
+  /** High-shelf spectral brightness tilt at 1.8 kHz in dB (-6..+6). */
+  brightnessDb: number;
+  /** Additive bias on species texture/roughness param (-0.5..+0.5). */
+  roughnessBias: number;
+  /** Bounded 6-band minimum-phase EQ gains in dB (-5..+5 at 120, 350, 900, 2200, 4800, 8500 Hz). */
+  eqGainsDb: [number, number, number, number, number, number];
+}
+
 /** A creature: the engine's definition joined with its drawing data (src/ui/creatureVisuals.ts). */
 export interface CreatureDef {
   id: string;

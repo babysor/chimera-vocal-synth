@@ -5,7 +5,8 @@ import { DEFAULT_SOURCE, type VoiceSource } from "../wasm/engine.ts";
 import { NEUTRAL, restTip, type HumanArtic } from "../wasm/engine.ts";
 import { defaultF0, speakingF0, PRESETS, sameBody, type BodyMix } from "./body.ts";
 import { creatureById } from "../wasm/engine.ts";
-import type { ParamDef } from "../wasm/types.ts";
+import type { CallKey, CreatureBodyProfile, ParamDef } from "../wasm/types.ts";
+import { TUNES } from "../song/tunes.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
 import { stopSpeaking, useSpeech, userTuningOverrides } from "./speech.ts";
 import { morphedPresetF0, voicePresetById } from "./voicePresets.ts";
@@ -73,9 +74,21 @@ interface State {
   /** active non-human creature in the bestiary */
   creature: string;
   cparams: Record<string, Record<string, number>>;
+  creatureBodies: Record<string, CreatureBodyProfile | null>;
   setCreature: (id: string) => void;
   setCParam: (key: string, v: number) => void;
+  setCreatureBody: (profile: CreatureBodyProfile | null, speciesId?: string) => void;
   playCall: (id: string, pitch?: number) => void;
+  playCustomCall: (call: { id?: string; keys: CallKey[]; pitchRef?: number }, pitch?: number, amp?: number) => void;
+  /** melody selected for animal singing (a TUNES id) */
+  creatureSong: string;
+  creatureSongTempo: number;
+  creatureSongKey: number;
+  setCreatureSong: (id: string) => void;
+  setCreatureSongTempo: (tempo: number) => void;
+  setCreatureSongKey: (semitones: number) => void;
+  /** sing the chosen melody on the active creature (or stop if already singing and no id forced) */
+  singCreatureSong: (tuneId?: string) => void;
   /** what the keys do in the bestiary: hold the voice at a pitch (null) or trigger this call */
   keyCall: string | null;
   setKeyCall: (id: string | null) => void;
@@ -155,7 +168,11 @@ function sendState(s: State) {
     }
   }
   if (s.mode === "sing") singMod?.applySingVoice(s.body);
-  if (s.mode === "bestiary") engine.setCreature(s.creature, s.cparams[s.creature]);
+  if (s.mode === "bestiary") {
+    engine.setCreature(s.creature, s.cparams[s.creature]);
+    const body = s.creatureBodies[s.creature];
+    if (body) engine.setCreatureBody(body);
+  }
   if (s.mode === "beatbox") {
     engine.setMic(s.mic);
     engine.setBeat({ steps: s.beat.steps, bpm: s.beat.bpm, swing: s.beat.swing, playing: s.beat.playing });
@@ -231,6 +248,10 @@ export const useStore = create<State>((set, get) => ({
       set({ hold: false });
       const s = get();
       engine.setCreature(m === "bestiary" ? s.creature : "human", s.cparams[s.creature]);
+      if (m === "bestiary") {
+        const body = s.creatureBodies[s.creature];
+        if (body) engine.setCreatureBody(body);
+      }
     }
     if (prev === "beatbox") {
       get().setBeatPlaying(false);
@@ -267,6 +288,10 @@ export const useStore = create<State>((set, get) => ({
   },
   creature: "cat",
   cparams: {},
+  creatureBodies: {},
+  creatureSong: "twinkle",
+  creatureSongTempo: 1,
+  creatureSongKey: 0,
   keyCall: null,
   setKeyCall: (id) => {
     set({ keyCall: id, heldNotes: [] });
@@ -331,8 +356,14 @@ export const useStore = create<State>((set, get) => ({
   },
   setCreature: (id) => {
     if (id === get().creature) return;
+    const wasSinging = get().mode === "bestiary" && engine.latestCreature?.t.call === "__song__";
     set({ creature: id, keyCall: null, heldNotes: [] });
-    if (get().mode === "bestiary") engine.setCreature(id, get().cparams[id]);
+    if (get().mode === "bestiary") {
+      engine.setCreature(id, get().cparams[id]);
+      const body = get().creatureBodies[id];
+      if (body) engine.setCreatureBody(body);
+      if (wasSinging) get().singCreatureSong();
+    }
     updateGate(get());
   },
   setCParam: (key, v) => {
@@ -340,11 +371,55 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ cparams: { ...s.cparams, [id]: { ...(s.cparams[id] ?? {}), [key]: v } } }));
     engine.setCreatureParams({ [key]: v });
   },
+  setCreatureBody: (profile, speciesId) => {
+    const id = speciesId ?? get().creature;
+    set((s) => ({ creatureBodies: { ...s.creatureBodies, [id]: profile } }));
+    if (get().mode === "bestiary" && get().creature === id) {
+      engine.setCreatureBody(profile);
+    }
+  },
   playCall: (id, pitch) => {
     void get()
       .start()
       .then(() => {
         if (get().started) engine.playCall(id, pitch);
+      });
+  },
+  playCustomCall: (call, pitch, amp) => {
+    void get()
+      .start()
+      .then(() => {
+        if (get().started && get().mode === "bestiary") {
+          engine.playCustomCall(call, pitch, amp);
+        }
+      });
+  },
+  setCreatureSong: (id) => {
+    set({ creatureSong: id });
+    if (get().mode === "bestiary" && engine.latestCreature?.t.call === "__song__") {
+      get().singCreatureSong(id);
+    }
+  },
+  setCreatureSongTempo: (tempo) => set({ creatureSongTempo: Math.max(0.5, Math.min(1.5, tempo)) }),
+  setCreatureSongKey: (semitones) => set({ creatureSongKey: Math.max(-12, Math.min(12, Math.round(semitones))) }),
+  singCreatureSong: (tuneId) => {
+    const id = tuneId ?? get().creatureSong;
+    const tune = TUNES.find((t) => t.id === id) ?? TUNES[0];
+    if (!tune) return;
+    if (tuneId && tuneId !== get().creatureSong) set({ creatureSong: tuneId });
+    if (get().hold) {
+      set({ hold: false });
+      updateGate(get());
+    }
+    const notes = tune.phrases.flat();
+    const bpm = tune.bpm * get().creatureSongTempo;
+    const key = get().creatureSongKey;
+    void get()
+      .start()
+      .then(() => {
+        if (get().started && get().mode === "bestiary") {
+          engine.playCreatureSong(notes, bpm, key);
+        }
       });
   },
   start: () => {

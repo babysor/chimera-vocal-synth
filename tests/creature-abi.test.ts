@@ -56,6 +56,24 @@ describe("creature telemetry through the worklet", () => {
       for (const vs of def.visual.sources ?? []) {
         expect(ref.source[vs.key]).toBeDefined();
       }
+      // Every creature can also sing a melody through the worklet without error
+      send({
+        type: "creatureSong",
+        notes: [
+          [60, 0.5],
+          [64, 0.5],
+          [67, 1.0],
+        ],
+        bpm: 120,
+        key: 0,
+      });
+      posted.length = 0;
+      for (let i = 0; i < 60; i++) p.process([], [[new Float32Array(128)]]);
+      const songTele = posted.filter((m) => m.type === "ctelemetry").map((m) => m.t as import("../src/wasm/types.ts").CreatureTelemetry);
+      expect(songTele.length).toBeGreaterThan(0);
+      expect(songTele.some((st) => st.call === "__song__")).toBe(true);
+      expect(songTele.some((st) => st.outRms > 0)).toBe(true);
+      send({ type: "stopCall" });
     }
     send({ type: "creature", id: "human" });
     posted.length = 0;

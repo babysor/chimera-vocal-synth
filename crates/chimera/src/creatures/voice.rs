@@ -8,13 +8,19 @@
 //! [`CreatureDef::call_index`]).
 
 use super::bio_cavity::{BioCavityState, BioCavityWeights, pack_ctrl, species_index};
-use super::types::{CallTarget, CreatureDef, CreatureSim, Curve, GateTimes};
+use super::build::dx_min;
+use super::clone::{CreatureBodyProfile, CreatureTimbreFilter, roughness_param_key};
+use super::song::{CreatureNote, CreatureSongOpts, SONG_CALL_ID, plan_creature_song};
+use super::types::{CallPlan, CallTarget, CreatureDef, CreatureSim, Curve, GateTimes, ParamRole};
 use crate::airway::decimator::Decimator;
-use crate::airway::network::tiny;
+use crate::airway::network::{Tube, tiny};
 use crate::math::{PI, exp, js_max, js_min, js_round, js_sign, pow, sqrt, tanh};
 use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
 use std::sync::Arc;
+
+/// Telemetry call id reported while a dynamic/cloned custom call is playing.
+pub const CUSTOM_CALL_ID: &str = "__custom__";
 
 /// Per tube: areas (cm²) and acoustic pressure RMS (dyn/cm², static pressure removed) per node.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,9 +100,16 @@ impl Serialize for CreatureTelemetry {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum CallSource {
+    /// index into the def's built-in calls
+    BuiltIn(usize),
+    /// dynamic custom plan stored in [`CreatureVoice::custom_plan`] with a static telemetry tag
+    Custom(&'static str),
+}
+
+#[derive(Clone, Copy, Debug)]
 struct ActiveCall {
-    /// index into the def's calls
-    call: usize,
+    source: CallSource,
     t0: f64,
     pitch: f64,
     amp: f64,
@@ -125,6 +138,8 @@ pub struct CreatureVoice {
     call_gate: f64,
     pub clock: f64,
     call: Option<ActiveCall>,
+    /// storage for a custom dynamic call/song plan (retained across `end_call` so ending never frees)
+    custom_plan: CallPlan,
     /// one-shot events already fired, per key of the active call (preallocated for the longest call)
     fired: Vec<bool>,
     dec: Decimator,
@@ -142,6 +157,12 @@ pub struct CreatureVoice {
     sub: u32,
     /// master trim (performer)
     pub level: f64,
+    /// optional individual body/timbre cloning profile (default = exact identity)
+    body_profile: CreatureBodyProfile,
+    timbre_filter: CreatureTimbreFilter,
+    base_tubes: Vec<(Tube, f64)>,
+    effective_value: Vec<f64>,
+    rough_param: Option<usize>,
     /// optional `CHBC0001` streaming Bio-Cavity state (active at 48 kHz when weights are loaded)
     bio_cavity: Option<BioCavityState>,
     bio_cavity_enabled: bool,
@@ -165,6 +186,11 @@ impl CreatureVoice {
             });
         }
         let rms_acc: Vec<Vec<f64>> = sim.tubes().iter().map(|(_, t)| vec![0.0; t.n]).collect();
+        let base_tubes: Vec<(Tube, f64)> = match sim.net() {
+            Some(net) => sim.tubes().iter().map(|(_, t)| (*t, net.tube_length[t.index])).collect(),
+            None => Vec::new(),
+        };
+        let rough_param = roughness_param_key(def.id).and_then(|k| def.param_index(k));
         let max_keys = def.calls.iter().map(|c| c.plan.keys.len()).max().unwrap_or(0);
         let dc_hz = sim.dc_block_hz();
         let mut v = CreatureVoice {
@@ -175,12 +201,14 @@ impl CreatureVoice {
             sim,
             target: performer.clone(),
             value: performer.clone(),
+            effective_value: performer.clone(),
             performer,
             gate: 0.0,
             gate_target: 0.0,
             call_gate: 0.0,
             clock: 0.0,
             call: None,
+            custom_plan: CallPlan::default(),
             fired: Vec::with_capacity(max_keys),
             dec: Decimator::new(m),
             ctrl_every,
@@ -195,6 +223,10 @@ impl CreatureVoice {
             rms_count: 0,
             sub: 0,
             level: 1.0,
+            body_profile: CreatureBodyProfile::default(),
+            timbre_filter: CreatureTimbreFilter::new(fs_out),
+            base_tubes,
+            rough_param,
             bio_cavity: None,
             bio_cavity_enabled: true,
             bio_ctrl: [0.0; 10],
@@ -258,7 +290,7 @@ impl CreatureVoice {
             }
             let v = js_min(d.max, js_max(d.min, x));
             self.performer[k] = v;
-            let owned = self.call.is_some_and(|c| self.def.calls[c.call].plan.owns_mask[k]);
+            let owned = self.active_plan().is_some_and(|plan| plan.owns_mask.get(k).copied().unwrap_or(false));
             if !owned {
                 self.target[k] = v;
             }
@@ -267,6 +299,40 @@ impl CreatureVoice {
 
     pub fn set_gate(&mut self, level: f64) {
         self.gate_target = js_max(0.0, js_min(1.5, level));
+    }
+
+    /// Apply or reset an individual animal body/timbre profile (zero heap allocation).
+    pub fn set_body_profile(&mut self, profile: CreatureBodyProfile) {
+        self.body_profile = profile.clamped();
+        self.timbre_filter.configure(&self.body_profile);
+        self.apply_tract_scale();
+    }
+
+    pub fn body_profile(&self) -> CreatureBodyProfile {
+        self.body_profile
+    }
+
+    /// Scale airway tube lengths by `body_profile.tract_scale`, hard-clamped above CFL stability.
+    fn apply_tract_scale(&mut self) {
+        let Some(net) = self.sim.net_mut() else { return };
+        let scale = self.body_profile.tract_scale;
+        let min_dx = dx_min(self.fs) * 1.02;
+        for &(t, base_len) in &self.base_tubes {
+            let scaled = if (scale - 1.0).abs() <= 1e-6 {
+                base_len
+            } else {
+                js_max(base_len * scale, t.n as f64 * min_dx)
+            };
+            net.set_tube_length(t, scaled);
+        }
+    }
+
+    fn active_plan(&self) -> Option<&CallPlan> {
+        let c = self.call?;
+        match c.source {
+            CallSource::BuiltIn(idx) => Some(&self.def.calls[idx].plan),
+            CallSource::Custom(_) => Some(&self.custom_plan),
+        }
     }
 
     /// Play call `call` (an index into the def's calls; others are ignored); `pitch` scales the
@@ -281,7 +347,49 @@ impl CreatureVoice {
         };
         self.fired.clear();
         self.fired.resize(def.plan.keys.len(), false);
-        self.call = Some(ActiveCall { call, t0: self.clock, pitch, amp });
+        self.call = Some(ActiveCall { source: CallSource::BuiltIn(call), t0: self.clock, pitch, amp });
+    }
+
+    /// Play a custom resolved [`CallPlan`] (e.g. from [`plan_creature_song`]). Non-real-time setup
+    /// (stores `plan` and sizes `fired`); subsequent `render` calls allocate nothing.
+    pub fn play_plan(&mut self, plan: CallPlan, amp: f64) {
+        self.end_call();
+        if plan.keys.is_empty() {
+            return;
+        }
+        self.fired.clear();
+        self.fired.resize(plan.keys.len(), false);
+        self.custom_plan = plan;
+        self.call = Some(ActiveCall { source: CallSource::Custom(SONG_CALL_ID), t0: self.clock, pitch: 1.0, amp });
+    }
+
+    /// Play a dynamic/cloned [`CallPlan`] with optional pitch transposition relative to `pitch_ref`.
+    pub fn play_custom_call(&mut self, plan: CallPlan, pitch_ref: Option<f64>, pitch: Option<f64>, amp: f64) {
+        self.end_call();
+        if plan.keys.is_empty() {
+            return;
+        }
+        let r = pitch_ref.unwrap_or(0.0);
+        let pitch_ratio = match pitch {
+            Some(p) if truthy(p) && truthy(r) => p / r,
+            _ => 1.0,
+        };
+        self.fired.clear();
+        self.fired.resize(plan.keys.len(), false);
+        self.custom_plan = plan;
+        self.call = Some(ActiveCall { source: CallSource::Custom(CUSTOM_CALL_ID), t0: self.clock, pitch: pitch_ratio, amp });
+    }
+
+    /// Sing a melody (`[midi, beats]`) using this creature's species-tailored articulation and
+    /// musical register. Returns `true` if the melody contained at least one pitched note.
+    pub fn play_song(&mut self, notes: &[CreatureNote], opts: CreatureSongOpts) -> bool {
+        let plan = plan_creature_song(self.def, notes, opts);
+        if plan.keys.is_empty() {
+            self.end_call();
+            return false;
+        }
+        self.play_plan(plan, 1.0);
+        true
     }
 
     /// [`play_call`](Self::play_call) by call id (a lookup; no allocation).
@@ -298,8 +406,17 @@ impl CreatureVoice {
     /// End the active call and hand its parameters back to the performer.
     fn end_call(&mut self) {
         if let Some(c) = self.call {
-            for &n in &self.def.calls[c.call].plan.owns {
-                self.target[n] = self.performer[n];
+            match c.source {
+                CallSource::BuiltIn(idx) => {
+                    for &n in &self.def.calls[idx].plan.owns {
+                        self.target[n] = self.performer[n];
+                    }
+                }
+                CallSource::Custom(_) => {
+                    for &n in &self.custom_plan.owns {
+                        self.target[n] = self.performer[n];
+                    }
+                }
             }
         }
         self.call = None;
@@ -308,7 +425,10 @@ impl CreatureVoice {
 
     pub fn active_call(&self) -> Option<&'static str> {
         let def = self.def;
-        self.call.map(|c| def.calls[c.call].id)
+        self.call.map(|c| match c.source {
+            CallSource::BuiltIn(idx) => def.calls[idx].id,
+            CallSource::Custom(tag) => tag,
+        })
     }
 
     /// Evaluate the active call's automation at the current clock (writes into targets).
@@ -316,27 +436,38 @@ impl CreatureVoice {
         let Some(c) = self.call else { return };
         let t = self.clock - c.t0;
         let def = self.def;
-        let plan = &def.calls[c.call].plan;
+        let plan = match c.source {
+            CallSource::BuiltIn(idx) => &def.calls[idx].plan,
+            CallSource::Custom(_) => &self.custom_plan,
+        };
         let keys = &plan.keys;
+        if keys.is_empty() {
+            self.end_call();
+            return;
+        }
         let last = &keys[keys.len() - 1];
         if t > last.t + 0.05 {
             self.end_call();
             return;
         }
+        let split = keys.partition_point(|k| k.t <= t);
         for &n in &plan.names {
-            // find surrounding keys that define n
+            // find surrounding keys that define n (keys are non-decreasing in t)
             let mut prev: Option<(f64, f64)> = None;
-            let mut next: Option<(f64, f64, Option<Curve>)> = None;
-            for k in keys {
-                let Some(&(_, x)) = k.v.iter().find(|(m, _)| *m == n) else { continue };
-                if k.t <= t {
+            for k in keys[..split].iter().rev() {
+                if let Some(&(_, x)) = k.v.iter().find(|(m, _)| *m == n) {
                     prev = Some((k.t, x));
-                } else {
-                    next = Some((k.t, x, k.curve));
                     break;
                 }
             }
             let Some((prev_t, prev_x)) = prev else { continue };
+            let mut next: Option<(f64, f64, Option<Curve>)> = None;
+            for k in &keys[split..] {
+                if let Some(&(_, x)) = k.v.iter().find(|(m, _)| *m == n) {
+                    next = Some((k.t, x, k.curve));
+                    break;
+                }
+            }
             let mut x = prev_x;
             if let Some((next_t, next_x, curve)) = next
                 && curve != Some(Curve::Step)
@@ -362,8 +493,8 @@ impl CreatureVoice {
             }
         }
         // one-shot events
-        for (i, k) in keys.iter().enumerate() {
-            if k.t > t || self.fired[i] {
+        for (i, k) in keys[..split].iter().enumerate() {
+            if self.fired[i] {
                 continue;
             }
             for &(n, amount) in &k.v {
@@ -402,8 +533,41 @@ impl CreatureVoice {
         tiny(&mut self.dc_x);
         tiny(&mut self.dc_y);
         self.sim.flush_tiny();
-        self.sim.control(&self.value, self.gate, dt);
-        pack_ctrl(self.def, self.gate, &self.value, &mut self.bio_ctrl);
+        self.timbre_filter.flush_tiny();
+        if !self.body_profile.is_default() {
+            // Custom cloned calls already hold exact target Hz in their keyframes; avoid double-shifting.
+            let is_custom_call = matches!(self.call, Some(ActiveCall { source: CallSource::Custom(tag), .. }) if tag == CUSTOM_CALL_ID);
+            let p_scale = if is_custom_call { 1.0 } else { self.body_profile.pitch_scale };
+            let r_bias = self.body_profile.roughness_bias;
+            let is_cat = self.def.id == "cat";
+            for (i, p) in self.def.params.iter().enumerate() {
+                let mut v = self.value[i];
+                if p.role == Some(ParamRole::Pitch) {
+                    v = js_min(p.max, js_max(p.min, v * p_scale));
+                }
+                if self.rough_param == Some(i) && r_bias.abs() > 1e-6 {
+                    let delta = if is_cat {
+                        if r_bias > 0.0 && self.value.get(3).copied().unwrap_or(0.0) < 0.5 {
+                            r_bias * 0.35
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        r_bias
+                    };
+                    v = js_min(p.max, js_max(p.min, v + delta));
+                }
+                self.effective_value[i] = v;
+            }
+            self.sim.control(&self.effective_value, self.gate, dt);
+            if (self.body_profile.tract_scale - 1.0).abs() > 1e-6 {
+                self.apply_tract_scale();
+            }
+            pack_ctrl(self.def, self.gate, &self.effective_value, &mut self.bio_ctrl);
+        } else {
+            self.sim.control(&self.value, self.gate, dt);
+            pack_ctrl(self.def, self.gate, &self.value, &mut self.bio_ctrl);
+        }
         let every = self.ctrl_every;
         if let Some(net) = self.sim.net_mut() {
             net.begin_block(every);
@@ -452,13 +616,30 @@ impl CreatureVoice {
                     if !v.is_finite() {
                         v = 0.0;
                     }
+                    // Pure-FDTD for non-cat singing melodies: CHBC0001 Bio-Cavity was trained on
+                    // wild non-melodic calls and degrades sustained melodic pitch/bass on frog,
+                    // alligator, songbird, elephant, elk, seal, and wolf; domestic cat keeps
+                    // Bio-Cavity for its lifelike feline vocal-tract meow timbre.
+                    let singing_bypass = matches!(self.call, Some(ActiveCall { source: CallSource::Custom(id), .. }) if id == SONG_CALL_ID)
+                        && self.def.id != "cat";
                     if self.bio_cavity_enabled
+                        && !singing_bypass
                         && let Some(bc) = self.bio_cavity.as_mut()
                     {
                         v = bc.process_sample(v, &self.bio_ctrl);
                         let bv = v.abs();
                         if bv > 0.85 {
                             v = js_sign(v) * (0.85 + 0.15 * tanh((bv - 0.85) / 0.15));
+                        }
+                        if !v.is_finite() {
+                            v = 0.0;
+                        }
+                    }
+                    if self.timbre_filter.is_active() {
+                        v = self.timbre_filter.process(v);
+                        let tv = v.abs();
+                        if tv > 0.88 {
+                            v = js_sign(v) * (0.88 + 0.12 * tanh((tv - 0.88) / 0.12));
                         }
                         if !v.is_finite() {
                             v = 0.0;

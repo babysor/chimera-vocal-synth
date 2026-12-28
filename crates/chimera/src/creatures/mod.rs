@@ -4,18 +4,22 @@ pub mod asym_glottis;
 pub mod bio_cavity;
 pub mod build;
 pub mod cat;
+pub mod clone;
 pub mod elephant;
 pub mod elk;
 pub mod frog;
 pub mod mammal;
 pub mod seal;
+pub mod song;
 pub mod songbird;
 pub mod types;
 pub mod voice;
 pub mod wolf;
 
 pub use bio_cavity::{BioCavityState, BioCavityWeights};
-pub use types::{CreatureDef, CreatureSim};
+pub use clone::CreatureBodyProfile;
+pub use song::{CreatureNote, CreatureSongOpts, SONG_CALL_ID, plan_creature_song};
+pub use types::{CallPlan, CreatureDef, CreatureSim, CustomCallKey};
 pub use voice::{CreatureTelemetry, CreatureVoice};
 
 use std::sync::LazyLock;

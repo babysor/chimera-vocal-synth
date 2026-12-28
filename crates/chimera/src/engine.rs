@@ -13,7 +13,9 @@ use crate::anatomy::human::{ArticPatch, BodyMix, BodyName};
 use crate::control::beat_player::BeatPlayer;
 use crate::control::score::{Gesture, GestureScore};
 use crate::creatures::bio_cavity::BioCavityWeights;
-use crate::creatures::types::CreatureDef;
+use crate::creatures::clone::CreatureBodyProfile;
+use crate::creatures::song::{CreatureNote, CreatureSongOpts};
+use crate::creatures::types::{CallPlan, CreatureDef};
 use crate::creatures::voice::{CreatureTelemetry, CreatureVoice};
 use crate::phonetics::beatbox::{BeatStep, MAX_SOUND_GESTURES};
 use crate::voice::cavity::CavityWeights;
@@ -300,6 +302,29 @@ impl Engine {
     pub fn play_call(&mut self, call: usize, pitch: Option<f64>, amp: Option<f64>) {
         if let Some(c) = self.creature.as_mut() {
             c.play_call(call, pitch, amp.unwrap_or(1.0));
+        }
+    }
+
+    /// Sing a melody (`[midi, beats]`) on the active creature. Returns `false` if no creature is
+    /// active or the melody has no pitched notes.
+    pub fn play_creature_song(&mut self, notes: &[CreatureNote], opts: CreatureSongOpts) -> bool {
+        match self.creature.as_mut() {
+            Some(c) => c.play_song(notes, opts),
+            None => false,
+        }
+    }
+
+    /// Play a dynamic/cloned custom call plan on the active creature.
+    pub fn play_custom_call(&mut self, plan: CallPlan, pitch_ref: Option<f64>, pitch: Option<f64>, amp: Option<f64>) {
+        if let Some(c) = self.creature.as_mut() {
+            c.play_custom_call(plan, pitch_ref, pitch, amp.unwrap_or(1.0));
+        }
+    }
+
+    /// Apply or reset an individual animal body/timbre profile on the active creature.
+    pub fn set_creature_body(&mut self, profile: CreatureBodyProfile) {
+        if let Some(c) = self.creature.as_mut() {
+            c.set_body_profile(profile);
         }
     }
 

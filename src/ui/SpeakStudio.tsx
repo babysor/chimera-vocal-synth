@@ -56,6 +56,8 @@ import { skippedLines } from "./skipped.ts";
 import { CREATURES, creatureById, getAssetDownloadState, subscribeAssetDownload, tokenizeIpa, type CreatureDef, type Emotion } from "../wasm/engine.ts";
 import { orderedCreatures } from "./creatureVisuals.ts";
 import { useLiveCreature } from "./creatureLive.ts";
+import { CreatureCloneStudio } from "./components/CreatureCloneStudio.tsx";
+import { TUNES } from "../song/tunes.ts";
 import { setUiLang, uiText, useUiLang, type UiLang } from "./i18n.ts";
 import { VoiceAccessoryIcon } from "./components/VoiceAccessoryIcon.tsx";
 
@@ -251,10 +253,18 @@ export function SpeakStudio() {
   const setCreature = useStore((s) => s.setCreature);
   const setCParam = useStore((s) => s.setCParam);
   const playCall = useStore((s) => s.playCall);
+  const creatureSong = useStore((s) => s.creatureSong);
+  const creatureSongTempo = useStore((s) => s.creatureSongTempo);
+  const creatureSongKey = useStore((s) => s.creatureSongKey);
+  const setCreatureSong = useStore((s) => s.setCreatureSong);
+  const setCreatureSongTempo = useStore((s) => s.setCreatureSongTempo);
+  const setCreatureSongKey = useStore((s) => s.setCreatureSongKey);
+  const singCreatureSong = useStore((s) => s.singCreatureSong);
   const toggleBreath = useStore((s) => s.toggleBreath);
   const isBestiary = mode === "bestiary";
   const activeCreature = creatureById(creature);
   const liveCreature = useLiveCreature(isBestiary ? creature : "");
+  const creatureSinging = isBestiary && liveCreature?.call === "__song__";
   const creatureSounding = isBestiary && Boolean(liveCreature?.call || (liveCreature && liveCreature.gate > 0.05));
   const start = useStore((s) => s.start);
   const uiLang = useUiLang();
@@ -1195,7 +1205,67 @@ export function SpeakStudio() {
                     {t.creatureBreathe}
                   </button>
                 </div>
+                <div className="st-creature-sing-box" role="group" aria-label={t.creatureSing}>
+                  <div className="st-creature-sing-row">
+                    <button
+                      type="button"
+                      className={`st-creature-sing-btn${creatureSinging ? " playing" : ""}`}
+                      title={t.creatureSingTitle}
+                      onClick={() => {
+                        if (creatureSinging) engine.stopCall();
+                        else singCreatureSong();
+                      }}
+                    >
+                      <span aria-hidden="true">{creatureSinging ? "■" : "♪"}</span>
+                      <span>{creatureSinging ? t.stop : t.creatureSing}</span>
+                    </button>
+                    <select
+                      className="st-creature-tune-select"
+                      aria-label={t.creatureSingTune}
+                      value={creatureSong}
+                      onChange={(e) => setCreatureSong(e.target.value)}
+                    >
+                      {TUNES.map((tune) => (
+                        <option key={tune.id} value={tune.id}>
+                          {tune.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="st-creature-sing-opts">
+                    <label className="st-creature-mini-slider">
+                      <span>{t.creatureSingTempo}</span>
+                      <input
+                        className="st-slider"
+                        type="range"
+                        min={0.6}
+                        max={1.4}
+                        step={0.05}
+                        value={creatureSongTempo}
+                        style={{ "--pct": `${((creatureSongTempo - 0.6) / 0.8) * 100}%` } as React.CSSProperties}
+                        onChange={(e) => setCreatureSongTempo(Number(e.target.value))}
+                      />
+                      <span className="st-rate-val">{Math.round(creatureSongTempo * 100)}%</span>
+                    </label>
+                    <label className="st-creature-mini-slider">
+                      <span>{t.creatureSingKey}</span>
+                      <input
+                        className="st-slider"
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={1}
+                        value={creatureSongKey}
+                        style={{ "--pct": `${((creatureSongKey + 12) / 24) * 100}%` } as React.CSSProperties}
+                        onChange={(e) => setCreatureSongKey(Number(e.target.value))}
+                      />
+                      <span className="st-rate-val">{creatureSongKey > 0 ? `+${creatureSongKey}` : creatureSongKey} st</span>
+                    </label>
+                  </div>
+                </div>
               </section>
+
+              <CreatureCloneStudio />
 
               <section className="st-card st-voices" aria-label={t.creatureSpeciesTitle}>
                 <div className="st-section-head">
