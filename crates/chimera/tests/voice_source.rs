@@ -785,3 +785,52 @@ fn route_a_v10_physics_upgrades_hold_across_rates_and_preserve_legacy_defaults()
     let pk = ytm.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
     assert!(pk > 0.01 && pk < 1.2, "TwoMass ac_couple peak={pk}");
 }
+
+#[test]
+fn v11_open_glottis_conductance_and_b1_damp_hold_16_to_96khz_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE};
+    use chimera::voice::human_voice::{HumanVoice, SpokenV2Tuning, oversample_for};
+
+    for body in [BODY_MALE, BODY_FEMALE] {
+        let mut t = SpokenV2Tuning::default();
+        t.v11_glott_damp = 0.8;
+        t.v11_b1_damp = 0.15;
+        t.v11_vowel_air = 0.05;
+        for &sr in &[16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut v = HumanVoice::new(sr, body, oversample_for(sr));
+            v.set_spoken_english(true);
+            v.set_v2_tuning(t);
+            v.set_gate(1.0);
+            let mut out = vec![0.0f32; (0.12 * sr) as usize];
+            v.render(&mut out);
+            assert!(out.iter().all(|s| s.is_finite()), "v11 non-finite at sr={sr}");
+            let peak = out.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+            assert!(peak > 0.01 && peak < 1.2, "v11 unexpected peak={peak} at sr={sr}");
+        }
+        // Strict block-size invariance
+        let mut a = HumanVoice::new(48_000.0, body, 2);
+        let mut b = HumanVoice::new(48_000.0, body, 2);
+        a.set_spoken_english(true);
+        b.set_spoken_english(true);
+        a.set_v2_tuning(t);
+        b.set_v2_tuning(t);
+        a.set_gate(1.0);
+        b.set_gate(1.0);
+        let mut ya = vec![0.0f32; 4800];
+        let mut yb = vec![0.0f32; 4800];
+        for ch in ya.chunks_mut(128) { a.render(ch); }
+        for ch in yb.chunks_mut(17) { b.render(ch); }
+        assert_eq!(ya, yb, "v11 physics must be strictly block-size invariant");
+
+        // Exact silence when gate == 0 (vowel_air & glott_damp inject zero noise in silence)
+        let mut s = HumanVoice::new(48_000.0, body, 2);
+        s.set_spoken_english(true);
+        s.set_v2_tuning(t);
+        s.set_gate(0.0);
+        let mut ys = vec![0.0f32; 2400];
+        s.render(&mut ys);
+        let pk_sil = ys.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        assert!(pk_sil < 1e-6, "v11 silence leak peak={pk_sil}");
+    }
+}
+

@@ -1688,6 +1688,58 @@ impl HumanAirway {
         }
     }
 
+    /// V11: Passive area-gated broadband B1 pharyngeal-oral mucosal damper (slot 3, f=540 Hz, Q=0.65).
+    /// Zero disables slot 3 cleanly (bit-identical legacy). Strictly area-gated so consonants stay sharp.
+    pub(crate) fn set_v11_b1_damp(&mut self, scale: f64) {
+        let sc = clamp(scale, 0.0, 3.0);
+        let n_nodes = self.net.n_nodes;
+        if sc <= 0.0 || n_nodes == 0 {
+            self.net.set_rlc_branch(3, &[], 0.0, 0.0, 0.0, true);
+            self.net.set_rlc_scale(3, 1.0);
+            return;
+        }
+        let k2 = self.body.scale * self.body.scale;
+        if self.mod0_mode == 0 {
+            self.net.set_rlc_area_gate(0.20 * k2, 0.55 * k2);
+        }
+        let mut w3 = [0.0f64; 256];
+        let nn = n_nodes.min(256);
+        let d_ph = js_max(1.0, (self.pharynx.n.saturating_sub(1)) as f64);
+        for i in 0..self.pharynx.n {
+            let k = self.pharynx.node(i);
+            if k < nn {
+                let u = i as f64 / d_ph;
+                w3[k] = 0.55 + 0.45 * smooth(0.15, 0.70, u);
+            }
+        }
+        let d_or = js_max(1.0, (self.oral.n.saturating_sub(1)) as f64);
+        for i in 0..self.oral.n {
+            let k = self.oral.node(i);
+            if k < nn {
+                let u = i as f64 / d_or;
+                w3[k] = 0.75 * (1.0 - smooth(0.35, 0.80, u));
+            }
+        }
+        let f_b1 = 540.0;
+        let q_b1 = 0.65;
+        let r_b1 = 460.0;
+        let w_b1 = 2.0 * PI * f_b1;
+        let m_b1 = q_b1 * r_b1 / w_b1;
+        let k_b1 = m_b1 * w_b1 * w_b1;
+        self.net.set_rlc_branch(3, &w3[..nn], m_b1, r_b1, k_b1, true);
+        self.net.set_rlc_scale(3, sc);
+    }
+
+    /// V11: Passive pitch-synchronous open-glottis conductance at pharynx entry (0 = off).
+    pub(crate) fn set_v11_glott_damp(&mut self, scale: f64) {
+        self.net.set_glott_damp(self.pharynx.first_node(), scale);
+    }
+
+    /// V11: High-band 4.2–11.5 kHz pitch-synchronous open-phase glottal-jet vowel air (0 = off).
+    pub(crate) fn set_v11_vowel_air(&mut self, gain: f64) {
+        self.net.set_vowel_air_gain(gain * 240.0);
+    }
+
     /// Called exactly once on the final geometry, after any contact projection.
     pub(crate) fn finish_contacts(&mut self, lateral: f64, labiodental: f64) {
         if self.spoken_noise && self.stop_mix > 0.0 {

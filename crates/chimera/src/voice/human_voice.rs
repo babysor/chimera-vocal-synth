@@ -1359,6 +1359,15 @@ pub struct SpokenV2Tuning {
     /// V10-F: Titze (1988) myoelastic ΔP-to-amplitude excursion law `A_g ∝ sqrt(ΔP - P_th)` (`0.0` = off).
     #[serde(default)]
     pub v10_ptp_amp: f64,
+    /// V11-A: Passive area-gated broadband B1 pharyngeal-oral mucosal damper (`0.0` = off, `0..=3.0`).
+    #[serde(default)]
+    pub v11_b1_damp: f64,
+    /// V11-B: Passive pitch-synchronous open-glottis conductance at pharynx entry (`0.0` = off, `0..=3.0`).
+    #[serde(default)]
+    pub v11_glott_damp: f64,
+    /// V11-C: Pitch-synchronous 4.2–11.5 kHz open-phase glottal-jet vowel air (`0.0` = off, `0..=1.5`).
+    #[serde(default)]
+    pub v11_vowel_air: f64,
 }
 
 impl SpokenV2Tuning {
@@ -1388,6 +1397,7 @@ impl SpokenV2Tuning {
     pub fn v9_enabled(&self) -> bool {
         self.v9_asp_wide > 0.0 || self.v9_labio_fix > 0.0 || self.v9_male_alv > 0.0 || self.v9_fold_soft > 0.0
             || self.v10_epilarynx_disp > 0.0 || self.v10_glottis_film > 0.0 || self.v10_pharynx_rad > 0.0 || self.v10_glottis_len > 0.0 || self.v10_ptp_amp > 0.0
+            || self.v11_b1_damp > 0.0 || self.v11_glott_damp > 0.0 || self.v11_vowel_air > 0.0
     }
 
     pub fn physics_only(&self) -> bool {
@@ -1466,6 +1476,9 @@ impl Default for SpokenV2Tuning {
             v10_pharynx_rad: 0.0,
             v10_glottis_len: 0.0,
             v10_ptp_amp: 0.0,
+            v11_b1_damp: 0.0,
+            v11_glott_damp: 0.0,
+            v11_vowel_air: 0.0,
         }
     }
 }
@@ -2246,6 +2259,9 @@ impl HumanVoice {
             self.airway.set_pharynx_wall_radiation(t.v10_pharynx_rad);
         }
         self.airway.set_v10_glottis_len(t.v10_glottis_len);
+        self.airway.set_v11_b1_damp(t.v11_b1_damp);
+        self.airway.set_v11_glott_damp(t.v11_glott_damp);
+        self.airway.set_v11_vowel_air(t.v11_vowel_air);
         self.glottis.params.ptp_amp = clamp(t.v10_ptp_amp, 0.0, 2.0);
         self.propagation.set_v10_dispersion(t.v10_epilarynx_disp, t.v10_disp_mod);
         self.artic.set_adaptive_substep(t.v8_cons_move > 0.0);

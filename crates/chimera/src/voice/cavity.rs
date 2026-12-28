@@ -326,21 +326,23 @@ impl CavityWeights {
         self.rad.is_some() || self.cep.is_some()
     }
 
-    /// True when this blob is strictly a pure linear minimum-phase acoustic transfer filter
-    /// (`CHCR0001`, `CHCP0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
-    /// zero phase-dispersion injection, and zero text/phoneme/emotion conditioning — 100% FDTD
-    /// waveform & excitation phase preserved with zero text/semantic leakage).
+    /// True when this blob is strictly a low-DOF pure linear minimum-phase acoustic radiation &
+    /// wall-loss compensator (`CHCR0001`: 16..=24 wideband ERB bands OR cepstral lifter <= 16,
+    /// hard `<= ±6.0 dB` clamp, zero text/emotion/noise/phase-dispersion, 100% FDTD waveform &
+    /// excitation phase preserved — physically incapable of fabricating formants or phonemes).
     pub fn is_pure_linear_min_phase(&self) -> bool {
         self.rad.is_some()
-            || self.cep.is_some()
             || (self.band_f_hi > 8000.0
                 && self.v5.is_none()
                 && self.v8.is_none()
+                && self.cep.is_none()
                 && self.n_noise_bands == 0
                 && self.n_phase_bands == 0
                 && self.n_text_ch == 0
                 && self.n_emo_ch == 0
-                && self.out_dual.is_none())
+                && self.out_dual.is_none()
+                && self.n_bands <= 24
+                && self.max_db <= RAD_MAX_DB_LIMIT)
     }
 
     /// Parse a `CHCV0002`..`CHCV0008`, `CHCR0001`, or `CHCP0001` binary blob.
@@ -1271,20 +1273,21 @@ impl CausalWolaCavity {
         self.rad_state.is_some() || self.cep_state.is_some()
     }
 
-    /// True when this cavity is strictly a pure linear minimum-phase acoustic transfer filter
-    /// (`CHCR0001`, `CHCP0001`, or full-band `CHCV0003`/`CHCV0004` with zero neural vocoder, zero neural noise,
-    /// zero phase-dispersion injection, and zero text/phoneme/emotion conditioning — 100% FDTD waveform & excitation phase preserved).
+    /// True when this cavity is strictly a low-DOF pure linear minimum-phase radiation filter
+    /// (`CHCR0001`: 16..=24 ERB or lifter <= 16, hard `<= ±6.0 dB` clamp, zero text/emo/noise/phase).
     pub fn is_pure_linear_min_phase(&self) -> bool {
         self.rad_state.is_some()
-            || self.cep_state.is_some()
             || (self.full_band
                 && self.weights.v5.is_none()
                 && self.weights.v8.is_none()
+                && self.weights.cep.is_none()
                 && self.weights.n_noise_bands == 0
                 && self.weights.n_phase_bands == 0
                 && self.weights.n_text_ch == 0
                 && self.weights.n_emo_ch == 0
-                && !self.has_dual)
+                && !self.has_dual
+                && self.weights.n_bands <= 24
+                && self.weights.max_db <= RAD_MAX_DB_LIMIT)
     }
 
     /// True when `CHCR0001` or `CHCP0001` requests the 8-dim live FDTD vocal-tract/glottal physical snapshot.
@@ -1980,7 +1983,13 @@ impl CausalWolaCavity {
         let inv_max = 1.0 / max_db.max(0.1);
         let a = self.smooth_a;
         let b_sm = 1.0 - a;
-        let apply_freq3 = w.is_pure_linear_min_phase() && nb >= 128;
+        let apply_freq3 = w.v5.is_none()
+            && w.v8.is_none()
+            && w.n_noise_bands == 0
+            && w.n_phase_bands == 0
+            && w.n_text_ch == 0
+            && w.n_emo_ch == 0
+            && nb >= 128;
         if apply_freq3 {
             // Suppress sub-bin harmonic sawtooth ripple across dense >=128 log bands
             // (zero latency, zero allocation, zero input-feature shift).
@@ -3252,13 +3261,13 @@ mod tests {
         let cav_rad = CausalWolaCavity::new(48_000.0, Arc::clone(&w_rad), true, 180.0);
         assert!(cav_rad.is_pure_linear_min_phase());
 
-        let mk_v4_zero_noise = |n_text: usize, n_emo: usize| -> Vec<u8> {
+        let mk_v4_zero_noise = |nb: usize, max_db: f32, n_text: usize, n_emo: usize| -> Vec<u8> {
             let mut buf = Vec::new();
             buf.extend_from_slice(CAVITY_MAGIC_V4);
-            let (nb, d, n_voice) = (48usize, 8usize, 6usize);
+            let (d, n_voice) = (8usize, 6usize);
             let in_ch = 2 * nb + 4 + n_voice + n_emo + n_text;
             for &v in &[in_ch as u16, d as u16, nb as u16, 1u16] { push_u16(&mut buf, v); }
-            push_f32(&mut buf, 16.0);
+            push_f32(&mut buf, max_db);
             push_f32(&mut buf, 0.010);
             push_u16(&mut buf, 3);
             push_f32(&mut buf, 65.0);
@@ -3281,13 +3290,19 @@ mod tests {
         };
 
         // Guardrail 1: ANY text/phoneme or emotion conditioning MUST be hard-rejected even when noise=0!
-        let w_text = CavityWeights::from_bytes(&mk_v4_zero_noise(16, 0)).expect("parse n_text=16 CHCV0004");
+        let w_text = CavityWeights::from_bytes(&mk_v4_zero_noise(24, 6.0, 16, 0)).expect("parse n_text=16 CHCV0004");
         assert!(!w_text.is_pure_linear_min_phase(), "n_text_ch > 0 MUST be blocked");
-        let w_emo = CavityWeights::from_bytes(&mk_v4_zero_noise(0, 5)).expect("parse n_emo=5 CHCV0004");
+        let w_emo = CavityWeights::from_bytes(&mk_v4_zero_noise(24, 6.0, 0, 5)).expect("parse n_emo=5 CHCV0004");
         assert!(!w_emo.is_pure_linear_min_phase(), "n_emo_ch > 0 MUST be blocked");
 
-        // Full-band CHCV0004 with n_noise=0, n_phase=0, n_text=0, n_emo=0, out_dual=None MUST be accepted & emit exact 0 on silence.
-        let w_lin = CavityWeights::from_bytes(&mk_v4_zero_noise(0, 0)).expect("parse zero-text zero-noise CHCV0004");
+        // Guardrail 2: High-DOF (>24 bands) or >±6 dB CHCV0004 MUST be hard-rejected!
+        let w_hi_dof = CavityWeights::from_bytes(&mk_v4_zero_noise(48, 6.0, 0, 0)).expect("parse nb=48 CHCV0004");
+        assert!(!w_hi_dof.is_pure_linear_min_phase(), "nb > 24 MUST be blocked");
+        let w_hi_db = CavityWeights::from_bytes(&mk_v4_zero_noise(24, 16.0, 0, 0)).expect("parse max_db=16 CHCV0004");
+        assert!(!w_hi_db.is_pure_linear_min_phase(), "max_db > 6.0 dB MUST be blocked");
+
+        // Strictly low-DOF (<=24 bands, <=±6 dB) zero-text zero-noise CHCV0004 MUST be accepted & emit exact 0 on silence.
+        let w_lin = CavityWeights::from_bytes(&mk_v4_zero_noise(24, 6.0, 0, 0)).expect("parse low-DOF CHCV0004");
         assert!(w_lin.is_pure_linear_min_phase());
         assert_eq!(w_lin.n_text_ch, 0);
         assert_eq!(w_lin.n_emo_ch, 0);
@@ -3342,7 +3357,7 @@ mod tests {
         };
 
         let w_lin = CavityWeights::from_bytes(&mk(160, 0)).unwrap();
-        assert!(w_lin.is_pure_linear_min_phase());
+        assert!(!w_lin.is_pure_linear_min_phase(), "160-band ±22dB blob must fail strict low-DOF guardrail");
         let mut c_lin = CausalWolaCavity::new(48_000.0, w_lin, true, 208.0);
         for _ in 0..600 { c_lin.step(0.01); }
         let expected_cur = 22.0 * tanh_f32(10.0 / 22.0);
@@ -3359,10 +3374,10 @@ mod tests {
     fn pure_linear_chcv0004_fast_i8_spread4_holds_cola_and_determinism() {
         let mut buf = Vec::new();
         buf.extend_from_slice(CAVITY_MAGIC_V4);
-        let (nb, d, n_blocks, nv, ne, nt) = (64usize, 16usize, 6usize, 6usize, 0usize, 0usize);
+        let (nb, d, n_blocks, nv, ne, nt) = (24usize, 16usize, 6usize, 6usize, 0usize, 0usize);
         let in_ch = 2 * nb + 4 + nv + ne + nt;
         for &v in &[in_ch as u16, d as u16, nb as u16, n_blocks as u16] { push_u16(&mut buf, v); }
-        push_f32(&mut buf, 22.0);
+        push_f32(&mut buf, 6.0);
         push_f32(&mut buf, 0.012);
         push_u16(&mut buf, 3);
         push_f32(&mut buf, 65.0);

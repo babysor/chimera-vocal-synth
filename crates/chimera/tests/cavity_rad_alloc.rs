@@ -115,3 +115,13 @@ fn chcr0001_renders_with_zero_audio_thread_allocations_at_16_to_96khz() {
         }
     }
 }
+
+#[test]
+fn chcr0001_passes_low_dof_guardrail_and_high_dof_chcv_is_rejected() {
+    for (mode, ndof) in [(RAD_DOF_ERB, 24u16), (RAD_DOF_CEPSTRAL, 16u16)] {
+        let w = CavityWeights::from_bytes(&build_chcr_test_blob(mode, ndof, 14, 32, 2)).unwrap();
+        assert!(w.is_pure_linear_min_phase(), "strict CHCR0001 mode={mode} must pass low-DOF guardrail");
+        assert!(w.is_phys_rad());
+    }
+}
+

@@ -797,14 +797,14 @@ mod tests {
             let n_dof = if mode == CEP_DOF_CEP { 128 } else { 80 };
             let raw = build_chcp(mode, 64, n_dof, 14, 16, 2, 5.333333, 20.0, 6.0);
             let w = CavityWeights::from_bytes(&raw).expect("valid CHCP0001");
-            assert!(w.is_pure_linear_min_phase());
+            assert!(!w.is_pure_linear_min_phase(), "high-DOF (>24) / >±6dB CHCP0001 must not pass strict low-DOF radiation guardrail");
             assert!(w.is_phys_rad());
             assert_eq!((w.n_text_ch, w.n_emo_ch, w.n_noise_bands, w.n_phase_bands), (0, 0, 0, 0));
 
             for fs in [16_000.0, 24_000.0, 44_100.0, 48_000.0, 96_000.0] {
                 let mut cav = CausalWolaCavity::new(fs, w.clone(), true, 200.0);
                 assert!(cav.wants_live_phys());
-                assert!(cav.is_pure_linear_min_phase());
+                assert!(!cav.is_pure_linear_min_phase());
                 let lat = cav.latency_samples();
                 let n = lat + 4096;
                 let x: Vec<f64> = (0..n).map(|i| 0.3 * sin(2.0 * PI * 210.0 * (i as f64) / fs)).collect();

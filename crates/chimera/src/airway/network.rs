@@ -738,6 +738,17 @@ pub struct AirwayNetwork {
     asp_wide_hp_coef: f64,
     asp_wide_lp_coef: f64,
     asp_wide_rng: Rng,
+    /// V11: Pitch-synchronous 4.2–11.5 kHz open-phase glottal-jet vowel air (0 = off, bit-identical).
+    vowel_air_gain: f64,
+    vowel_air_hp: f64,
+    vowel_air_lp1: f64,
+    vowel_air_lp2: f64,
+    vowel_air_hp_coef: f64,
+    vowel_air_lp_coef: f64,
+    vowel_air_rng: Rng,
+    /// V11: Passive pitch-synchronous open-glottis acoustic conductance at pharynx entry (0 = off).
+    glott_damp_gain: f64,
+    glott_damp_node: isize,
     /// V10-B: Mucosal-film viscous & kinetic boundary softening on glottal slit port (0 = off, bit-identical).
     glottis_film: f64,
     /// Parallel non-radiated mucosal resonator on selected nodes (off = skipped in step).
@@ -749,20 +760,20 @@ pub struct AirwayNetwork {
     muc_weight: Vec<f64>,
     muc_y: Vec<f64>,
     muc_v: Vec<f64>,
-    /// Phase 3 Module 0: passive positive-real parallel RLC frequency-selective tract admittances.
-    rlc_on: [bool; 3],
-    rlc_area_gated: [bool; 3],
-    rlc_m: [f64; 3],
-    rlc_r: [f64; 3],
-    rlc_k: [f64; 3],
-    rlc_scale: [f64; 3],
-    rlc_g: [f64; 3],
-    rlc_cv: [f64; 3],
+    /// Passive positive-real parallel RLC frequency-selective tract admittances (0=B2, 1=B3, 2=trachea, 3=B1).
+    rlc_on: [bool; 4],
+    rlc_area_gated: [bool; 4],
+    rlc_m: [f64; 4],
+    rlc_r: [f64; 4],
+    rlc_k: [f64; 4],
+    rlc_scale: [f64; 4],
+    rlc_g: [f64; 4],
+    rlc_cv: [f64; 4],
     rlc_area_lo: f64,
     rlc_area_hi: f64,
-    rlc_w: [Vec<f64>; 3],
-    rlc_v: [Vec<f64>; 3],
-    rlc_y: [Vec<f64>; 3],
+    rlc_w: [Vec<f64>; 4],
+    rlc_v: [Vec<f64>; 4],
+    rlc_y: [Vec<f64>; 4],
     /// Pre-allocated per-node caches (populated in `finalize`, updated in place — zero render alloc).
     geom_dirty: Vec<u8>,
     cached_min_a: f64,
@@ -972,6 +983,15 @@ impl AirwayNetwork {
             asp_wide_hp_coef: 0.0,
             asp_wide_lp_coef: 0.0,
             asp_wide_rng: Rng::new(0x9a41_7c53),
+            vowel_air_gain: 0.0,
+            vowel_air_hp: 0.0,
+            vowel_air_lp1: 0.0,
+            vowel_air_lp2: 0.0,
+            vowel_air_hp_coef: 0.0,
+            vowel_air_lp_coef: 0.0,
+            vowel_air_rng: Rng::new(0x5d72_b91f),
+            glott_damp_gain: 0.0,
+            glott_damp_node: -1,
             glottis_film: 0.0,
             muc_on: false,
             muc_m: 0.0,
@@ -980,19 +1000,19 @@ impl AirwayNetwork {
             muc_weight: Vec::new(),
             muc_y: Vec::new(),
             muc_v: Vec::new(),
-            rlc_on: [false; 3],
-            rlc_area_gated: [true, true, false],
-            rlc_m: [0.0; 3],
-            rlc_r: [0.0; 3],
-            rlc_k: [0.0; 3],
-            rlc_scale: [1.0; 3],
-            rlc_g: [0.0; 3],
-            rlc_cv: [0.0; 3],
+            rlc_on: [false; 4],
+            rlc_area_gated: [true, true, false, true],
+            rlc_m: [0.0; 4],
+            rlc_r: [0.0; 4],
+            rlc_k: [0.0; 4],
+            rlc_scale: [1.0; 4],
+            rlc_g: [0.0; 4],
+            rlc_cv: [0.0; 4],
             rlc_area_lo: 0.22,
             rlc_area_hi: 0.58,
-            rlc_w: [Vec::new(), Vec::new(), Vec::new()],
-            rlc_v: [Vec::new(), Vec::new(), Vec::new()],
-            rlc_y: [Vec::new(), Vec::new(), Vec::new()],
+            rlc_w: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            rlc_v: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            rlc_y: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
             geom_dirty: Vec::new(),
             cached_min_a: -1.0,
             sqrt_min_a: 0.0,
@@ -1037,6 +1057,9 @@ impl AirwayNetwork {
         // V9: Broadband 1.3–7.2 kHz open-phase glottal-jet turbulence (Nyquist-safe down to 16 kHz).
         self.asp_wide_hp_coef = exp((-2.0 * PI * js_min(1300.0, 0.30 * self.fs)) / self.fs);
         self.asp_wide_lp_coef = 1.0 - exp((-2.0 * PI * js_min(7200.0, 0.44 * self.fs)) / self.fs);
+        // V11: High-band 4.2–11.5 kHz pitch-synchronous open-phase glottal-jet vowel air (Nyquist-safe).
+        self.vowel_air_hp_coef = exp((-2.0 * PI * js_min(4200.0, 0.35 * self.fs)) / self.fs);
+        self.vowel_air_lp_coef = 1.0 - exp((-2.0 * PI * js_min(11500.0, 0.44 * self.fs)) / self.fs);
     }
 
     /// Closed-phase sheen amplitude. 0 clears the filter when open-phase aspiration is also 0.
@@ -1110,13 +1133,34 @@ impl AirwayNetwork {
         let g = js_max(0.0, gain);
         self.asp_wide_gain = g;
         if !(g > 0.0) {
-            if self.sheen_open_gain == 0.0 && self.asp_low_gain == 0.0 {
+            if self.sheen_open_gain == 0.0 && self.asp_low_gain == 0.0 && self.vowel_air_gain == 0.0 {
                 self.asp_diss_env = 0.0;
             }
             self.asp_wide_hp = 0.0;
             self.asp_wide_lp1 = 0.0;
             self.asp_wide_lp2 = 0.0;
         }
+    }
+
+    /// V11: High-band 4.2–11.5 kHz pitch-synchronous open-phase glottal-jet vowel air (0 = off).
+    pub fn set_vowel_air_gain(&mut self, gain: f64) {
+        let g = js_max(0.0, gain);
+        self.vowel_air_gain = g;
+        if !(g > 0.0) {
+            if self.sheen_open_gain == 0.0 && self.asp_low_gain == 0.0 && self.asp_wide_gain == 0.0 {
+                self.asp_diss_env = 0.0;
+            }
+            self.vowel_air_hp = 0.0;
+            self.vowel_air_lp1 = 0.0;
+            self.vowel_air_lp2 = 0.0;
+        }
+    }
+
+    /// V11: Passive pitch-synchronous open-glottis acoustic conductance at pharynx entry (0 = off).
+    pub fn set_glott_damp(&mut self, node: usize, gain: f64) {
+        let g = clamp(gain, 0.0, 3.0);
+        self.glott_damp_gain = g;
+        self.glott_damp_node = if g > 0.0 && node < self.n_nodes { node as isize } else { -1 };
     }
 
     /// Blend the two open-phase bands toward a common glottal dissipation gate.
@@ -1353,7 +1397,7 @@ impl AirwayNetwork {
         self.muc_weight = zf(n);
         self.muc_y = zf(n);
         self.muc_v = zf(n);
-        for s in 0..3 {
+        for s in 0..4 {
             self.rlc_w[s] = zf(n);
             self.rlc_v[s] = zf(n);
             self.rlc_y[s] = zf(n);
@@ -1741,10 +1785,10 @@ impl AirwayNetwork {
         self.muc_on
     }
 
-    /// Configure a passive positive-real series RLC shunt admittance slot (`0..3`) with per-node weights.
+    /// Configure a passive positive-real series RLC shunt admittance slot (`0..4`) with per-node weights.
     pub fn set_rlc_branch(&mut self, slot: usize, node_weights: &[f64], m: f64, r: f64, k: f64, area_gated: bool) {
         assert!(self.finalized, "network not finalized");
-        if slot >= 3 {
+        if slot >= 4 {
             return;
         }
         self.rlc_w[slot].fill(0.0);
@@ -1782,10 +1826,11 @@ impl AirwayNetwork {
         }
     }
 
-    /// Control-rate dynamic selectivity multiplier (`0..=1.5`) for an RLC admittance slot.
+    /// Control-rate dynamic selectivity multiplier (`0..=3.0`) for an RLC admittance slot.
     pub fn set_rlc_scale(&mut self, slot: usize, scale: f64) {
-        if slot < 3 {
-            self.rlc_scale[slot] = clamp(scale, 0.0, 1.5);
+        if slot < 4 {
+            let cap = if slot == 3 { 3.0 } else { 1.5 };
+            self.rlc_scale[slot] = clamp(scale, 0.0, cap);
         }
     }
 
@@ -2145,8 +2190,10 @@ impl AirwayNetwork {
         let sheen = [
             self.sheen_hp, self.sheen_lp1, self.sheen_lp2, self.sheen_lp3, self.sheen_lp4,
             self.sheen_vortex_env, self.asp_diss_env, self.asp_hp, self.asp_lp1, self.asp_lp2,
+            self.asp_wide_hp, self.asp_wide_lp1, self.asp_wide_lp2,
+            self.vowel_air_hp, self.vowel_air_lp1, self.vowel_air_lp2,
         ].iter().filter(|x| is_denormal(**x)).count();
-        let rlc_d: usize = (0..3)
+        let rlc_d: usize = (0..4)
             .map(|s| {
                 self.rlc_v[s].iter().filter(|x| is_denormal(**x)).count()
                     + self.rlc_y[s].iter().filter(|x| is_denormal(**x)).count()
@@ -2182,7 +2229,7 @@ impl AirwayNetwork {
             tiny(&mut self.th2_p[k]);
             tiny(&mut self.muc_y[k]);
             tiny(&mut self.muc_v[k]);
-            for s in 0..3 {
+            for s in 0..4 {
                 tiny(&mut self.rlc_v[s][k]);
                 tiny(&mut self.rlc_y[s][k]);
             }
@@ -2894,8 +2941,18 @@ impl AirwayNetwork {
             self.rlc_on[0] && self.rlc_scale[0] > 1e-6,
             self.rlc_on[1] && self.rlc_scale[1] > 1e-6,
             self.rlc_on[2] && self.rlc_scale[2] > 1e-6,
+            self.rlc_on[3] && self.rlc_scale[3] > 1e-6,
         ];
-        let rlc_any = rlc_active[0] || rlc_active[1] || rlc_active[2];
+        let rlc_any = rlc_active[0] || rlc_active[1] || rlc_active[2] || rlc_active[3];
+        let glott_damp_g = if self.glott_damp_gain > 0.0 && self.glott_damp_node >= 0 && self.sheen_glottis >= 0 {
+            let g_idx = self.sheen_glottis as usize;
+            let ag = if self.flanagan_rad_out { self.branch_area[g_idx] } else { self.port_area[g_idx] };
+            let open_g = smoothstep(0.008, 0.055, ag);
+            self.glott_damp_gain * open_g * (ag / (RHO * C_SOUND))
+        } else {
+            0.0
+        };
+        let glott_damp_node = self.glott_damp_node;
         for k in 0..n {
             if self.fixed[k] {
                 continue;
@@ -2906,7 +2963,7 @@ impl AirwayNetwork {
                 if rlc_any {
                     let mask = self.rlc_node_mask[k];
                     if mask != 0 {
-                        for s in 0..3 {
+                        for s in 0..4 {
                             if (mask & (1u8 << s)) != 0 && rlc_active[s] {
                                 self.rlc_v[s][k] *= 0.96;
                                 self.rlc_y[s][k] *= 0.96;
@@ -2965,7 +3022,8 @@ impl AirwayNetwork {
             let r = self.rad_of[k];
             let th_active = self.th_g > 0.0 && self.th_node[k];
             let th2_active = self.th2_g > 0.0 && self.th_node[k];
-            if r < 0 && !th_active && !th2_active && (!rlc_any || self.rlc_node_mask[k] == 0) {
+            let g_glott = if k as isize == glott_damp_node { glott_damp_g } else { 0.0 };
+            if r < 0 && !th_active && !th2_active && (!rlc_any || self.rlc_node_mask[k] == 0) && g_glott == 0.0 {
                 self.p[k] += (if c_clamped { t / c } else { self.node_t_over_c[k] }) * self.flow_sum[k];
                 continue;
             }
@@ -2978,14 +3036,14 @@ impl AirwayNetwork {
             let g_th2 = if th2_active { self.th2_g * sa_th * (1.0 - self.th2_alpha) } else { 0.0 };
             let mut g_rlc_tot = 0.0;
             let mut i_eq_tot = 0.0;
-            let mut sk_slot = [0.0f64; 3];
-            let mut veq_slot = [0.0f64; 3];
+            let mut sk_slot = [0.0f64; 4];
+            let mut veq_slot = [0.0f64; 4];
             let rlc_mask = self.rlc_node_mask[k];
             if rlc_any && rlc_mask != 0 {
                 let p_old_k = self.p[k];
                 let vol_w = self.vol[k];
                 let gate = smoothstep(self.rlc_area_lo, self.rlc_area_hi, self.area[k]);
-                for s in 0..3 {
+                for s in 0..4 {
                     if (rlc_mask & (1u8 << s)) == 0 || !rlc_active[s] {
                         continue;
                     }
@@ -3005,11 +3063,11 @@ impl AirwayNetwork {
                 }
             }
             if r < 0 {
-                if th_active || th2_active || g_rlc_tot > 0.0 {
+                if th_active || th2_active || g_rlc_tot > 0.0 || g_glott > 0.0 {
                     let ci = c * inv_t;
                     let th_num = (if th_active { g_th * self.th_p[k] } else { 0.0 })
                         + (if th2_active { g_th2 * self.th2_p[k] } else { 0.0 });
-                    let p_new = (ci * self.p[k] + self.flow_sum[k] + th_num - i_eq_tot) / (ci + g_th + g_th2 + g_rlc_tot);
+                    let p_new = (ci * self.p[k] + self.flow_sum[k] + th_num - i_eq_tot) / (ci + g_th + g_th2 + g_rlc_tot + g_glott);
                     self.p[k] = p_new;
                     if th_active {
                         self.th_p[k] += self.th_alpha * (p_new - self.th_p[k]);
@@ -3111,7 +3169,7 @@ impl AirwayNetwork {
             }
             if g_rlc_tot > 0.0 {
                 let p_new_k = self.p[k];
-                for s in 0..3 {
+                for s in 0..4 {
                     if sk_slot[s] > 0.0 {
                         let v_old = self.rlc_v[s][k];
                         let v_new = rlc_g[s] * p_new_k + veq_slot[s];
@@ -3155,7 +3213,7 @@ impl AirwayNetwork {
     /// while the legacy source favours the closed phase. Its own generator
     /// leaves the turbulence sequence unchanged at zero gain.
     fn inject_sheen(&mut self) {
-        if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0 || self.asp_wide_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
+        if !(self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0 || self.asp_wide_gain > 0.0 || self.vowel_air_gain > 0.0) || self.sheen_fwd < 0 || self.sheen_glottis < 0 {
             return;
         }
         // Before the branch solve, port_area is already the next opening.
@@ -3164,7 +3222,7 @@ impl AirwayNetwork {
         let area = if self.flanagan_rad_out { self.branch_area[glottis] } else { self.port_area[glottis] };
         let scale = self.sqrt_fs_96k;
         let sheen = self.sheen_gain > 0.0 || self.sheen_open_gain > 0.0;
-        let aspiration = self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0 || self.asp_wide_gain > 0.0;
+        let aspiration = self.sheen_open_gain > 0.0 || self.asp_low_gain > 0.0 || self.asp_wide_gain > 0.0 || self.vowel_air_gain > 0.0;
         let use_diss = aspiration && self.v6_asp_diss > 0.0;
         let sqrt_diss = if use_diss || (sheen && self.jet_vortex > 0.0) {
             let dp_g = self.p[self.b_a[glottis]] - self.p[self.b_b[glottis]];
@@ -3242,6 +3300,14 @@ impl AirwayNetwork {
             self.asp_wide_lp1 += self.asp_wide_lp_coef * (hp_out - self.asp_wide_lp1);
             self.asp_wide_lp2 += self.asp_wide_lp_coef * (self.asp_wide_lp1 - self.asp_wide_lp2);
             self.psrc[self.sheen_fwd as usize] += self.asp_wide_gain * open * flow_w * scale * self.asp_wide_lp2;
+        }
+        if self.vowel_air_gain > 0.0 {
+            let w = self.vowel_air_rng.bipolar() * 1.732;
+            self.vowel_air_hp += (1.0 - self.vowel_air_hp_coef) * (w - self.vowel_air_hp);
+            let hp_out = w - self.vowel_air_hp;
+            self.vowel_air_lp1 += self.vowel_air_lp_coef * (hp_out - self.vowel_air_lp1);
+            self.vowel_air_lp2 += self.vowel_air_lp_coef * (self.vowel_air_lp1 - self.vowel_air_lp2);
+            self.psrc[self.sheen_fwd as usize] += self.vowel_air_gain * open * flow_w * scale * self.vowel_air_lp2;
         }
     }
 
