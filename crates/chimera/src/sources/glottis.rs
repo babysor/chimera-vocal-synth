@@ -1168,6 +1168,10 @@ impl ParametricGlottis {
         self.phase
     }
 
+    pub fn zip_sharp(&self) -> f64 {
+        self.zip_sharp
+    }
+
     /// How many of the smoothed values are denormal (for tests: none should be).
     pub fn denormal_states(&self) -> usize {
         [

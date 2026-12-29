@@ -1,0 +1,13 @@
+[package]
+name = "rust_unified36"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep Cargo independent of the enclosing project.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

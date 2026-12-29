@@ -182,6 +182,38 @@ fn validate_jobs(jobs: &[serde_json::Value], restricted: bool, writes_files: boo
     }).collect()
 }
 
+/// Optional standalone `CHKM0001` 48-section Kelly–Lochbaum biomimetic motor weights (`--kl-motor <path>`).
+fn load_kl_motor_flag(a: &[String]) -> Result<Option<std::sync::Arc<chimera::voice::kl_tract::KlArticMotorWeights>>, String> {
+    let Some(pos) = a.iter().position(|s| s == "--kl-motor") else {
+        return Ok(None);
+    };
+    let Some(path) = a.get(pos + 1).map(|s| s.as_str()).filter(|p| !p.starts_with("--")) else {
+        return Err("--kl-motor requires a path".into());
+    };
+    let bytes = if path.ends_with(".gz") {
+        gunzip_bytes(path)?
+    } else {
+        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
+    };
+    chimera::voice::kl_tract::KlArticMotorWeights::from_bytes(&bytes).map(Some)
+}
+
+/// Optional standalone `CHAM0001` biomimetic articulatory motor weights (`--artic-motor <path>`).
+fn load_artic_motor_flag(a: &[String]) -> Result<Option<std::sync::Arc<chimera::voice::artic_motor::ArticMotorWeights>>, String> {
+    let Some(pos) = a.iter().position(|s| s == "--artic-motor") else {
+        return Ok(None);
+    };
+    let Some(path) = a.get(pos + 1).map(|s| s.as_str()).filter(|p| !p.starts_with("--")) else {
+        return Err("--artic-motor requires a path".into());
+    };
+    let bytes = if path.ends_with(".gz") {
+        gunzip_bytes(path)?
+    } else {
+        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
+    };
+    chimera::voice::artic_motor::ArticMotorWeights::from_bytes(&bytes).map(Some)
+}
+
 /// Optional standalone cavity weights (`--cavity <path>`, e.g. `CHCR0001` or `CHCV0002..CHCV0008`),
 /// overriding any cavity embedded in `--conformer`.
 fn load_cavity_flag(a: &[String]) -> Result<Option<std::sync::Arc<chimera::voice::cavity::CavityWeights>>, String> {
@@ -1751,6 +1783,36 @@ fn resolve_job<'a>(
     Ok(ResolvedJob { mix, base_f0, style, job_profile, job_v2, job_emo, job_emo_int, plan })
 }
 
+fn parse_tract_field_track(job: &serde_json::Value) -> Result<(f64, Vec<[f64; 24]>), String> {
+    let hop_ms = job.get("tract_field_hop_ms").and_then(|v| v.as_f64()).unwrap_or(5.0).clamp(1.0, 50.0);
+    let Some(path) = job.get("tract_field_file").and_then(|v| v.as_str()) else {
+        return Ok((hop_ms * 1e-3, Vec::new()));
+    };
+    let bytes = std::fs::read(path).map_err(|e| format!("tract_field_file {path}: {e}"))?;
+    let cols = if bytes.len() % (24 * 4) == 0 {
+        24usize
+    } else if bytes.len() % (20 * 4) == 0 {
+        20usize
+    } else {
+        return Err(format!("tract_field_file {path}: byte len {} not divisible by 96 (24*f32) or 80 (20*f32)", bytes.len()));
+    };
+    let n = bytes.len() / (cols * 4);
+    let mut frames = Vec::with_capacity(n);
+    for k in 0..n {
+        let mut frame = [0.0f64; 24];
+        for j in 0..cols {
+            let off = (k * cols + j) * 4;
+            let val = f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64;
+            if !val.is_finite() {
+                return Err(format!("tract_field_file {path}[{k}][{j}] is non-finite"));
+            }
+            frame[j] = val;
+        }
+        frames.push(frame);
+    }
+    Ok((hop_ms * 1e-3, frames))
+}
+
 fn parse_motor_track(job: &serde_json::Value) -> Result<Vec<[f64; 12]>, String> {
     let Some(track) = job.get("motor_track_100hz") else { return Ok(Vec::new()) };
     let rows = track.as_array().ok_or("motor_track_100hz must be an array of 12-channel frames")?;
@@ -1914,6 +1976,8 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let g = g2p()?;
     let mut renderer = ConformerState::launch(a)?;
     let no_cavity_flag = renderer.no_cavity;
+    let artic_motor = load_artic_motor_flag(a)?;
+    let kl_motor = load_kl_motor_flag(a)?;
     let override_cavity = if no_cavity_flag { None } else { load_cavity_flag(a)? };
     let cjk_lora = if no_cavity_flag { None } else { load_cjk_lora_flag(a)? };
     let zh_cavity = if no_cavity_flag { None } else { load_zh_cavity_flag(a)? };
@@ -2179,8 +2243,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 }
                 out_lock.flush().map_err(|e| e.to_string())?;
             }
-            "render" | "plan_features" => {
+            "render" | "plan_features" | "trace_physics" => {
                 let features_only = cmd == "plan_features";
+                let trace_only = cmd == "trace_physics";
                 let out_dir = if features_only {
                     ""
                 } else if let Some(dir) = req.get("out_dir").and_then(|v| v.as_str()) {
@@ -2202,6 +2267,9 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                 }
                 let save_meta = req.get("save_meta_json").and_then(|v| v.as_bool()).unwrap_or(false);
                 let save_phys = req.get("save_phys").and_then(|v| v.as_bool()).unwrap_or(false);
+                let save_areas = req.get("save_areas").and_then(|v| v.as_bool()).unwrap_or(false);
+                let save_glottal = req.get("save_glottal").and_then(|v| v.as_bool()).unwrap_or(false);
+                let save_artic_feats = req.get("save_artic_feats").and_then(|v| v.as_bool()).unwrap_or(false);
                 let save_phones = req.get("save_phones").and_then(|v| v.as_bool()).unwrap_or(false);
                 let disabled = match disable_flag(&req)
                     .and_then(|flag| validate_jobs(jobs, renderer.no_cavity || flag, !features_only)) {
@@ -2251,6 +2319,17 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                 } else {
                                     match parse_motor_track(job) {
                                         Ok(frames) => frames,
+                                        Err(e) => {
+                                            errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                            continue;
+                                        }
+                                    }
+                                };
+                                let (tf_hop_s, tract_field) = if features_only {
+                                    (0.005, Vec::new())
+                                } else {
+                                    match parse_tract_field_track(job) {
+                                        Ok(pair) => pair,
                                         Err(e) => {
                                             errors.lock().unwrap().push(format!("{stem}: {e}"));
                                             continue;
@@ -2382,10 +2461,143 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     voice.set_motor_track(&motor);
                                 }
                                 drop(motor);
+                                if !tract_field.is_empty() {
+                                    voice.set_tract_field_track(tf_hop_s, &tract_field);
+                                } else if let Some(am) = artic_motor.as_ref() {
+                                    let disable_am = job.get("disable_artic_motor").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    if !disable_am && spoken_voice && !sing_mode {
+                                        let pred = am.predict_from_plan(plan_ref, cached.tail, mix, base_f0);
+                                        voice.set_tract_field_track(am.hop_s, &pred);
+                                    }
+                                }
+                                if let Some(km) = kl_motor.as_ref() {
+                                    let disable_km = job.get("disable_kl_motor").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    if !disable_km && spoken_voice && !sing_mode {
+                                        let pred = km.predict_from_plan(plan_ref, cached.tail, mix, base_f0);
+                                        voice.set_kl_tract_track(km.hop_s, &pred);
+                                    }
+                                }
+                                drop(tract_field);
+                                if save_artic_feats {
+                                    let hop_s = req.get("areas_hop_ms").and_then(|v| v.as_f64()).unwrap_or(5.0).clamp(1.0, 20.0) * 1e-3;
+                                    let (af, aids) = chimera::voice::artic_motor::extract_artic_features(plan_ref, cached.tail, mix, base_f0, hop_s);
+                                    let mut fb = Vec::with_capacity(af.len() * chimera::voice::artic_motor::ARTIC_IN_DIM * 4);
+                                    for row in &af {
+                                        for &v in row {
+                                            fb.extend_from_slice(&v.to_le_bytes());
+                                        }
+                                    }
+                                    let fp = format!("{out_dir}/{stem}.afeats.f32");
+                                    let ip = format!("{out_dir}/{stem}.aids.u8");
+                                    if let Err(e) = std::fs::write(&fp, &fb) {
+                                        errors.lock().unwrap().push(format!("{fp}: {e}"));
+                                    }
+                                    if let Err(e) = std::fs::write(&ip, &aids) {
+                                        errors.lock().unwrap().push(format!("{ip}: {e}"));
+                                    }
+                                    if req.get("feats_only").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                        continue;
+                                    }
+                                }
                                 let cav_lat_s = voice.cavity_latency_samples() as f64 / fs_out;
                                 let total = js_round(fs_out * (plan_ref.end + cached.tail + cav_lat_s)) as usize;
                                 let mut buf = vec![0f32; total];
-                                if save_phys {
+                                if trace_only {
+                                    let mut trace = chimera::voice::human_voice::PhysicsTrace::default();
+                                    for block in buf.chunks_mut(128) {
+                                        voice.render_with_physics_trace(block, &mut trace);
+                                    }
+                                    if let Err(e) = validate_pcm(&buf, true) {
+                                        errors.lock().unwrap().push(format!("{stem}: {e}"));
+                                        continue;
+                                    }
+                                    let wav_file = format!("{out_dir}/{stem}_rust.wav");
+                                    if let Err(e) = crate::wav::write(&wav_file, &buf, fs_out as u32, use_float).map_err(|e| format!("{wav_file}: {e}")) {
+                                        errors.lock().unwrap().push(e);
+                                        continue;
+                                    }
+                                    let write_f32 = |path: &str, data: &[f32]| -> Result<(), String> {
+                                        let bytes = unsafe {
+                                            std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 4)
+                                        };
+                                        std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}"))
+                                    };
+                                    let ag_path = format!("{out_dir}/{stem}_ag96k.f32");
+                                    let ctrl_path = format!("{out_dir}/{stem}_ctrl.f32");
+                                    let aux_file = format!("{stem}_aux.f32");
+                                    let aux_path = format!("{out_dir}/{aux_file}");
+                                    let meta_path = format!("{out_dir}/{stem}_trace.json");
+                                    let tmeta = serde_json::json!({
+                                        "schema_version": 2,
+                                        "stem": stem,
+                                        "fs_out": trace.fs_out,
+                                        "oversample": trace.oversample,
+                                        "fs_internal": trace.fs_out * trace.oversample as f64,
+                                        "ctrl_every": trace.ctrl_every,
+                                        "ctrl_hz": trace.ctrl_hz,
+                                        "n_ph": trace.n_ph,
+                                        "n_or": trace.n_or,
+                                        "n_ctrl": trace.n_ctrl,
+                                        "row_width": trace.row_width(),
+                                        "aux_file": aux_file,
+                                        "aux_cols": trace.aux_width(),
+                                        "aux_names": [
+                                            "p_lung_target", "teeth_s", "labiodental", "lateral",
+                                            "sublingual_area", "sheen_gain", "sheen_open_gain", "asp_low_gain",
+                                            "ph_len_sim", "or_len_sim", "oral_noise_idx_fixed", "noise_level_fixed"
+                                        ],
+                                        "n_samples_out": buf.len(),
+                                        "n_ag_96k": trace.ag_96k.len(),
+                                        "base_f0": base_f0,
+                                        "is_female": mix.female >= 0.5 || base_f0 > 145.0,
+                                        "body_is_female": mix.female >= 0.5,
+                                        "wall_rad": if spoken_voice { 0.26 } else { 0.55 },
+                                    });
+                                    if let Err(e) = write_f32(&ag_path, &trace.ag_96k)
+                                        .and_then(|_| write_f32(&ctrl_path, &trace.ctrl_rows))
+                                        .and_then(|_| write_f32(&aux_path, &trace.aux_rows))
+                                        .and_then(|_| std::fs::write(&meta_path, tmeta.to_string()).map_err(|e| format!("{meta_path}: {e}")))
+                                    {
+                                        errors.lock().unwrap().push(e);
+                                    }
+                                    continue;
+                                }
+                                if save_areas {
+                                    let areas_hop_ms = req.get("areas_hop_ms").and_then(|v| v.as_f64()).unwrap_or(5.0).clamp(1.0, 20.0);
+                                    let hop_n = (js_round(areas_hop_ms * 1e-3 * fs_out) as usize).max(1);
+                                    let cols = voice.airway.n_ph + voice.airway.n_or + 5;
+                                    let n_frames = (total + hop_n - 1) / hop_n;
+                                    let mut area_vals = Vec::with_capacity(n_frames * cols);
+                                    let mut off = 0usize;
+                                    while off < total {
+                                        let end = (off + hop_n).min(total);
+                                        render_blocks(&mut voice, &mut buf[off..end]);
+                                        voice.append_tract_areas(&mut area_vals);
+                                        off = end;
+                                    }
+                                    let mut area_bytes = Vec::with_capacity(area_vals.len() * 4);
+                                    for v in &area_vals {
+                                        area_bytes.extend_from_slice(&v.to_le_bytes());
+                                    }
+                                    let areas_path = format!("{out_dir}/{stem}.areas.f32");
+                                    if let Err(e) = std::fs::write(&areas_path, &area_bytes) {
+                                        errors.lock().unwrap().push(format!("{areas_path}: {e}"));
+                                    }
+                                    let ameta = serde_json::json!({
+                                        "n_ph": voice.airway.n_ph,
+                                        "n_or": voice.airway.n_or,
+                                        "cols": cols,
+                                        "n_frames": area_vals.len() / cols,
+                                        "hop_ms": areas_hop_ms,
+                                        "body_scale": voice.airway.body.scale,
+                                        "fs_sim": voice.fs,
+                                        "fs_out": fs_out,
+                                    });
+                                    let ameta_path = format!("{out_dir}/{stem}.areas.json");
+                                    if let Err(e) = std::fs::write(&ameta_path, ameta.to_string()) {
+                                        errors.lock().unwrap().push(format!("{ameta_path}: {e}"));
+                                    }
+                                } else if save_phys {
                                     let phys_hop_s = req.get("phys_hop_ms").and_then(|v| v.as_f64()).unwrap_or(8.0).clamp(1.0, 20.0) * 1e-3;
                                     let hop_n = (js_round(phys_hop_s * fs_out) as usize).max(1);
                                     let n_frames = (total + hop_n - 1) / hop_n;
@@ -2403,6 +2615,23 @@ pub fn daemon(ctx: &Ctx, a: &[String]) -> Result<(), String> {
                                     if let Err(e) = std::fs::write(&phys_path, &phys_bytes) {
                                         errors.lock().unwrap().push(format!("{phys_path}: {e}"));
                                     }
+                                } else if save_glottal {
+                                    voice.set_telemetry(true);
+                                    let mut ug_all = Vec::with_capacity(total);
+                                    let mut ag_all = Vec::with_capacity(total);
+                                    let mut off = 0usize;
+                                    while off < total {
+                                        let end = (off + 128).min(total);
+                                        voice.render(&mut buf[off..end]);
+                                        voice.read_recent_glottal_scope(end - off, &mut ug_all, &mut ag_all);
+                                        off = end;
+                                    }
+                                    let mut ug_b = Vec::with_capacity(ug_all.len() * 4);
+                                    for &v in &ug_all { ug_b.extend_from_slice(&v.to_le_bytes()); }
+                                    let mut ag_b = Vec::with_capacity(ag_all.len() * 4);
+                                    for &v in &ag_all { ag_b.extend_from_slice(&v.to_le_bytes()); }
+                                    let _ = std::fs::write(format!("{out_dir}/{stem}.ug.f32"), &ug_b);
+                                    let _ = std::fs::write(format!("{out_dir}/{stem}.ag.f32"), &ag_b);
                                 } else {
                                     render_blocks(&mut voice, &mut buf);
                                 }

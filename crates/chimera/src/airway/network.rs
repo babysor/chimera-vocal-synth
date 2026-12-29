@@ -1185,6 +1185,14 @@ impl AirwayNetwork {
         self.sheen_gain
     }
 
+    pub(crate) fn sheen_open_gain(&self) -> f64 {
+        self.sheen_open_gain
+    }
+
+    pub(crate) fn open_asp_low_gain(&self) -> f64 {
+        self.asp_low_gain
+    }
+
     pub fn dual_area_enabled(&self) -> bool {
         self.dual_area
     }
@@ -2108,6 +2116,10 @@ impl AirwayNetwork {
     /// Current port membranous slit width in cm.
     pub fn port_slit(&self, branch: usize) -> f64 {
         self.port_slit[branch]
+    }
+
+    pub(crate) fn port_area_target(&self, branch: usize) -> f64 {
+        self.port_area_target[branch]
     }
 
     /// Immediately set a port area (per-sample sources such as the glottis call this every sample).

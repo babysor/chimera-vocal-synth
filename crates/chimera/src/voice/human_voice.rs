@@ -693,6 +693,18 @@ impl SpokenPropagation {
             out
         }
     }
+    #[inline]
+    fn step_cavity_only(&mut self, x: f64, t_sec: f64) -> f64 {
+        if self.cavity_allowed() {
+            if let Some(cav) = self.cavity.as_mut() {
+                if cav.is_noncausal_active() { x } else { cav.step_at(x, t_sec) }
+            } else {
+                x
+            }
+        } else {
+            x
+        }
+    }
     fn set_v10_dispersion(&mut self, amt: f64, mod_depth: f64) {
         let a = clamp(amt, 0.0, 1.5);
         let m = clamp(mod_depth, 0.0, 1.5);
@@ -1743,6 +1755,35 @@ impl VoiceTelemetry {
     }
 }
 
+/// Synchronized post-control, post-contact pure-physics trace for offline GPU solver parity.
+/// Never allocated or populated on the real-time `render()` path.
+#[derive(Clone, Debug, Default)]
+pub struct PhysicsTrace {
+    pub fs_out: f64,
+    pub oversample: usize,
+    pub ctrl_every: usize,
+    pub ctrl_hz: f64,
+    pub n_ph: usize,
+    pub n_or: usize,
+    pub n_ctrl: usize,
+    pub ag_96k: Vec<f32>,
+    pub ctrl_rows: Vec<f32>,
+    pub aux_rows: Vec<f32>,
+}
+
+impl PhysicsTrace {
+    pub const EXTRA_COLS: usize = 13;
+    pub const AUX_EXTRA_COLS: usize = 12;
+
+    pub fn row_width(&self) -> usize {
+        self.n_ph + self.n_or + Self::EXTRA_COLS
+    }
+
+    pub fn aux_width(&self) -> usize {
+        2 * (self.n_ph + self.n_or) + Self::AUX_EXTRA_COLS
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HumanVoice {
     pub fs_out: f64,
@@ -1874,6 +1915,17 @@ pub struct HumanVoice {
     motor_track: Vec<[f64; 12]>,
     /// Pre-residual values, including parameters held across blocks without a zipper.
     motor_source_base: Option<[f64; 4]>,
+    /// Continuous physical vocal-tract + glottal trajectory on the voice clock (empty = off, bit-identical).
+    /// Ch 0..16: 16 DCT-II log-area modes; 16: log visc; 17: velum add; 18..20: log ph/or len;
+    /// 20: log fold amplitude (dropout-free syllabic dynamics + gentle subglottal coupling);
+    /// 21: d_oq; 22: log fillet mul; 23: log aerodynamic turbulence/burst drive.
+    base_glottis_amplitude: f64,
+    tract_field_hop_s: f64,
+    tract_field_track: Vec<[f64; 24]>,
+    /// Optional causal 48-section time-domain Kelly–Lochbaum 1D acoustic waveguide (empty = off, bit-identical).
+    kl_waveguide: super::kl_tract::KlWaveguide48,
+    kl_hop_s: f64,
+    kl_track: Vec<[f64; super::kl_tract::KL_OUT_DIM]>,
 }
 
 /// White jitter/shimmer floor (experiment 153). Spoken English zeroes both.
@@ -1984,6 +2036,12 @@ impl HumanVoice {
             src_spans: Vec::new(),
             motor_track: Vec::new(),
             motor_source_base: None,
+            base_glottis_amplitude: 0.0,
+            tract_field_hop_s: 0.005,
+            tract_field_track: Vec::new(),
+            kl_waveguide: super::kl_tract::KlWaveguide48::new(fs_out, body.open_phase > 0.04),
+            kl_hop_s: 0.005,
+            kl_track: Vec::new(),
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -3363,6 +3421,69 @@ impl HumanVoice {
         self.propagation.physics_only = self.v2_tuning.physics_only();
     }
 
+    /// Upload a continuous physical vocal-tract + glottal trajectory off the audio thread.
+    /// Ch 0..16: 16 DCT-II log-area modes; 16: log wall viscous scale; 17: velum port delta (cm²/k²);
+    /// 18: log pharynx length scale; 19: log oral length scale; 20: log p_lung pressure scale;
+    /// 21: glottal open-quotient delta; 22: log return-fillet scale; 23: posterior-gap delta.
+    pub fn set_tract_field_track(&mut self, hop_s: f64, frames: &[[f64; 24]]) {
+        self.clear_tract_field_track();
+        self.tract_field_hop_s = clamp(hop_s, 0.001, 0.050);
+        self.tract_field_track.extend_from_slice(frames);
+    }
+
+    /// Clear continuous physical vocal-tract area-field trajectory. No audio-thread allocation.
+    pub fn clear_tract_field_track(&mut self) {
+        if !self.tract_field_track.is_empty() {
+            self.tract_field_track.clear();
+            self.glottis.params.amplitude = self.base_glottis_amplitude;
+        }
+        self.airway.clear_tract_field();
+    }
+
+    /// Upload a continuous 48-section physical Kelly–Lochbaum vocal-tract trajectory (`[LAR_1..48, log_g, pf]`)
+    /// off the audio thread. Empty track leaves the default FDTD airway 100% bit-identical.
+    pub fn set_kl_tract_track(&mut self, hop_s: f64, frames: &[[f64; super::kl_tract::KL_OUT_DIM]]) {
+        self.kl_track.clear();
+        self.kl_hop_s = clamp(hop_s, 0.001, 0.050);
+        self.kl_track.extend_from_slice(frames);
+        let is_f = !self.male_presence || self.airway.body.open_phase > 0.04;
+        self.kl_waveguide.reset(is_f);
+    }
+
+    /// Clear the 48-section Kelly–Lochbaum vocal-tract trajectory (restores default FDTD airway).
+    pub fn clear_kl_tract_track(&mut self) {
+        self.kl_track.clear();
+    }
+
+    #[inline]
+    fn sample_tract_field(&self, t: f64) -> [f64; 24] {
+        let last = self.tract_field_track.len() - 1;
+        let pos = (t / self.tract_field_hop_s).clamp(0.0, last as f64);
+        let i = pos as usize;
+        let u = pos - i as f64;
+        let a = &self.tract_field_track[i];
+        let b = &self.tract_field_track[(i + 1).min(last)];
+        std::array::from_fn(|k| (1.0 - u) * a[k] + u * b[k])
+    }
+
+    /// Append current simulated 1D FDTD vocal-tract areas and acoustic state into `out`:
+    /// `[ph_areas..., or_areas..., ph_sim_cm, or_sim_cm, velum_port_cm2, voicing, f0_hz]`.
+    pub fn append_tract_areas(&self, out: &mut Vec<f32>) {
+        for &a in &self.airway.ph_areas {
+            out.push(a as f32);
+        }
+        for &a in &self.airway.or_areas {
+            out.push(a as f32);
+        }
+        let (ph_sim, or_sim) = self.airway.sim_lengths();
+        let vp = self.airway.frame.as_ref().map_or(0.0, |f| f.velum_port);
+        out.push(ph_sim as f32);
+        out.push(or_sim as f32);
+        out.push(vp as f32);
+        out.push(self.active_voicing() as f32);
+        out.push(self.f0 as f32);
+    }
+
     #[inline]
     fn sample_motor(&self, t: f64) -> [f64; 12] {
         if self.motor_track.is_empty() {
@@ -3399,6 +3520,8 @@ impl HumanVoice {
         self.score.clear();
         self.src_spans.clear();
         self.clear_motor_track();
+        self.clear_tract_field_track();
+        self.clear_kl_tract_track();
         self.propagation.clear_cavity_spans();
         self.phrase_t0 = f64::MAX;
         self.phrase_t1 = 0.0;
@@ -3422,7 +3545,9 @@ impl HumanVoice {
         let op = self.effective_open_phase();
         let anatomy = self.anatomy_weight();
         let g = &mut self.glottis.params;
-        g.amplitude = 0.17 * fl * body.scale * (if s.voiced { 1.0 } else { 0.0 });
+        let base_amp = 0.17 * fl * body.scale * (if s.voiced { 1.0 } else { 0.0 });
+        self.base_glottis_amplitude = base_amp;
+        g.amplitude = base_amp;
         // A source change in the middle of a scored note keeps what the score has put on the
         // abduction, the vibrato and the effort (the control step sets them again): dropping them
         // until that step made a stream of changes (aftertouch) crackle.
@@ -3477,6 +3602,200 @@ impl HumanVoice {
         }
     }
 
+    /// Mirror of `render()` that captures synchronized post-contact controls at `ctrl_hz` (750 Hz)
+    /// and exact `glottis.next()` / `two_mass.next()` aperture `ag_96k` at internal rate (96 kHz).
+    /// Leaves `render()` completely untouched and bit-for-bit identical.
+    pub fn render_with_physics_trace(&mut self, out: &mut [f32], trace: &mut PhysicsTrace) {
+        let m = self.m;
+        let lungs = self.airway.lungs;
+        let (lung_port, lung_excess, lung_coef) = (self.airway.lung_port, self.airway.lung_port_excess, self.airway.lung_port_coef);
+        let sub_node = self.airway.trachea.last_node();
+        let supra = self.airway.pharynx.first_node();
+        let gp = self.airway.glottis_port;
+        let n_ph = self.airway.n_ph;
+        let n_or = self.airway.n_or;
+        let ph_first = self.airway.pharynx.first_node();
+        let or_first = self.airway.oral.first_node();
+        if trace.n_ph == 0 {
+            trace.fs_out = self.fs_out;
+            trace.oversample = m;
+            trace.ctrl_every = self.ctrl_every;
+            trace.ctrl_hz = self.fs / self.ctrl_every as f64;
+            trace.n_ph = n_ph;
+            trace.n_or = n_or;
+        }
+        trace.ag_96k.reserve(out.len() * m);
+        let aux_width = trace.aux_width();
+        let or_branch_base = self.airway.oral.branch_base;
+        let oral_branches = or_branch_base..or_branch_base + (n_or - 1);
+        let mut pending_aux_noise: Option<usize> = None;
+        for o in out.iter_mut() {
+            for _ in 0..m {
+                if self.ctrl_counter <= 0 {
+                    self.control();
+                    for &x in &self.airway.ph_areas {
+                        trace.ctrl_rows.push(x as f32);
+                    }
+                    for &x in &self.airway.or_areas {
+                        trace.ctrl_rows.push(x as f32);
+                    }
+                    let velum_port = if self.airway.nasal_enabled() {
+                        self.airway.frame.as_ref().map_or(0.0, |f| f.velum_port)
+                    } else {
+                        0.0
+                    };
+                    let mut noise_level = 0.0f64;
+                    let mut oral_noise_idx = -1.0f32;
+                    for s in self.airway.net.noise_sources() {
+                        if s.level > noise_level {
+                            noise_level = s.level;
+                            let local = s.src as isize - or_first as isize;
+                            oral_noise_idx = if local >= 0 && (local as usize) < n_or {
+                                local as f32
+                            } else {
+                                -1.0
+                            };
+                        }
+                    }
+                    let f0_now = if self.two_mass_on { self.two_mass.params.f0 } else { self.glottis.f0_now };
+                    let oq = self.glottis.params.open_quotient;
+                    let skew = self.glottis.params.skew;
+                    let abd = self.glottis.params.abduction;
+                    let sharp = self.glottis.zip_sharp();
+                    trace.ctrl_rows.extend_from_slice(&[
+                        self.airway.ph_len as f32,
+                        self.airway.or_len as f32,
+                        velum_port as f32,
+                        self.p_lung_now as f32,
+                        self.airway.net.p[sub_node] as f32,
+                        f0_now as f32,
+                        self.active_voicing() as f32,
+                        oq as f32,
+                        skew as f32,
+                        abd as f32,
+                        sharp as f32,
+                        oral_noise_idx,
+                        noise_level as f32,
+                    ]);
+
+                    let airway = &self.airway;
+                    let net = &airway.net;
+                    let (ph_vol, or_vol) = if net.dual_area_enabled() {
+                        airway.dual_volume_areas()
+                    } else {
+                        (airway.ph_areas.as_slice(), airway.or_areas.as_slice())
+                    };
+                    trace.aux_rows.reserve(aux_width);
+                    for areas in [ph_vol, or_vol, &airway.ph_min, &airway.or_min] {
+                        trace.aux_rows.extend(areas.iter().map(|&a| a as f32));
+                    }
+                    let x = self.effective_artic_for_airway(None);
+                    let sublingual_area = if net.branch_active(airway.sublingual_port) {
+                        net.port_area_target(airway.sublingual_port)
+                    } else {
+                        0.0
+                    };
+                    trace.aux_rows.extend_from_slice(&[
+                        self.p_lung as f32,
+                        airway.frame.as_ref().map_or(0.0, |f| f.teeth_s) as f32,
+                        x.labiodental as f32,
+                        x.lateral as f32,
+                        sublingual_area as f32,
+                        net.sheen_gain() as f32,
+                        net.sheen_open_gain() as f32,
+                        net.open_asp_low_gain() as f32,
+                        net.tube_length[airway.pharynx.index] as f32,
+                        net.tube_length[airway.oral.index] as f32,
+                        -1.0,
+                        0.0,
+                    ]);
+                    pending_aux_noise = Some(trace.n_ctrl);
+                    trace.n_ctrl += 1;
+                }
+                self.ctrl_counter -= 1;
+                let net = &mut self.airway.net;
+                self.p_lung_now += self.p_lung_step;
+                self.lung_flow += lung_coef * (net.u[lung_port] - self.lung_flow);
+                net.set_fixed_pressure(lungs, self.p_lung_now + lung_excess * self.lung_flow);
+                let a = if self.two_mass_on {
+                    self.two_mass.next(net.p[sub_node] - net.p[supra])
+                } else {
+                    self.glottis.next(net.p[sub_node] - net.p[supra])
+                };
+                trace.ag_96k.push(a as f32);
+                net.set_port_area(gp, a);
+                let y = net.step();
+                if let Some(row) = pending_aux_noise.take() {
+                    let mut level = 0.0;
+                    let mut idx = -1.0;
+                    for s in net.noise_sources() {
+                        if oral_branches.contains(&s.src) && s.level > level {
+                            level = s.level;
+                            idx = (s.src - or_branch_base) as f32;
+                        }
+                    }
+                    if level as f32 > 0.0 {
+                        let end = (row + 1) * aux_width;
+                        trace.aux_rows[end - 2] = idx;
+                        trace.aux_rows[end - 1] = level as f32;
+                    }
+                }
+                if self.dec.push(y) {
+                    let mut v = self.dec.value * self.output_gain;
+                    let hp = v - self.dc_x + self.dc_coef * self.dc_y;
+                    self.dc_x = v;
+                    self.dc_y = hp;
+                    v = if self.spoken { self.propagation.step(hp, self.clock) } else { hp };
+                    let av = v.abs();
+                    if av >= self.lim_env {
+                        self.lim_env = av;
+                        self.lim_hold = self.lim_hold_n;
+                    } else if self.lim_hold > 0 {
+                        self.lim_hold -= 1;
+                    } else {
+                        self.lim_env *= self.lim_release;
+                    }
+                    if self.lim_env > 0.75 {
+                        v *= 0.75 / self.lim_env;
+                    }
+                    let al = v.abs();
+                    if al > 0.85 {
+                        v = js_sign(v) * (0.85 + 0.15 * tanh((al - 0.85) / 0.15));
+                    }
+                    *o = v as f32;
+                    if self.telemetry {
+                        self.out_acc += v * v;
+                        self.out_count += 1;
+                        self.scope_area[self.scope_pos] = a as f32;
+                        self.scope_flow[self.scope_pos] = net.u[gp] as f32;
+                        let ph = if self.two_mass_on { self.two_mass.cycle_phase() } else { self.glottis.cycle_phase() };
+                        if ph < self.last_phase {
+                            self.cycle_starts[self.cycle_idx & 7] = self.scope_pos;
+                            self.cycle_idx += 1;
+                        }
+                        self.last_phase = ph;
+                        self.scope_pos = (self.scope_pos + 1) % SCOPE_LEN;
+                    }
+                }
+                if self.telemetry {
+                    self.sub = self.sub.wrapping_add(1);
+                    if self.sub & 3 == 0 {
+                        let p = &self.airway.net.p;
+                        for k in 0..n_ph {
+                            let v = p[ph_first + k];
+                            self.rms_acc[k] += v * v;
+                        }
+                        for k in 0..n_or {
+                            let v = p[or_first + k];
+                            self.rms_acc[n_ph + k] += v * v;
+                        }
+                        self.rms_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
     /// Render `out.len()` output samples.
     pub fn render(&mut self, out: &mut [f32]) {
         let m = self.m;
@@ -3514,12 +3833,32 @@ impl HumanVoice {
                 let y = net.step();
                 if self.dec.push(y) {
                     // output sample
-                    let mut v = self.dec.value * self.output_gain;
+                    let kl_on = !self.kl_track.is_empty();
+                    let fdtd_raw = self.dec.value * self.output_gain;
+                    let mut v = if kl_on {
+                        let ug_now = net.u[gp];
+                        let vo_now = if self.two_mass_on {
+                            if self.two_mass.params.abduction < 0.35 { 1.0 } else { 0.0 }
+                        } else if self.glottis.params.abduction < 0.35 {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        self.kl_waveguide.step(ug_now, a, self.clock, &self.kl_track, self.kl_hop_s, vo_now, self.gate) * 1.15
+                    } else {
+                        fdtd_raw
+                    };
                     // DC blocker
                     let hp = v - self.dc_x + self.dc_coef * self.dc_y;
                     self.dc_x = v;
                     self.dc_y = hp;
-                    v = if self.spoken {
+                    v = if kl_on {
+                        if self.spoken {
+                            self.propagation.step_cavity_only(hp, self.clock)
+                        } else {
+                            hp
+                        }
+                    } else if self.spoken {
                         self.propagation.step(hp, self.clock)
                     } else {
                         let s = if self.sing_prop.active { self.sing_prop.step(hp) } else { hp };
@@ -3581,6 +3920,18 @@ impl HumanVoice {
                     }
                 }
             }
+        }
+    }
+
+    /// Copy the most recent `n` (`<= SCOPE_LEN`) output-rate glottal flow (`net.u[gp]`) and area
+    /// samples captured while `self.telemetry == true`. Zero overhead when telemetry is off.
+    pub fn read_recent_glottal_scope(&self, n: usize, ug_out: &mut Vec<f32>, ag_out: &mut Vec<f32>) {
+        let count = n.min(SCOPE_LEN);
+        let start = (self.scope_pos + SCOPE_LEN - count) % SCOPE_LEN;
+        for i in 0..count {
+            let idx = (start + i) % SCOPE_LEN;
+            ug_out.push(self.scope_flow[idx]);
+            ag_out.push(self.scope_area[idx]);
         }
     }
 
@@ -3663,6 +4014,15 @@ impl HumanVoice {
                 x.larynx = clamp(x.larynx - 0.35 * tune, -1.6, 1.8);
             }
         }
+        let tf_now = if !self.tract_field_track.is_empty() {
+            let tf = self.sample_tract_field(t);
+            let tube: [f64; 20] = std::array::from_fn(|k| tf[k]);
+            self.airway.set_tract_field(&tube);
+            self.airway.set_tract_field_noise_mul(exp(clamp(tf[23], -1.10, 1.10)));
+            Some(tf)
+        } else {
+            None
+        };
         self.airway.apply(&x, dt);
         if self.enforce_contacts(&x) {
             x = self.effective_artic_for_airway(motor.as_ref());
@@ -3700,6 +4060,9 @@ impl HumanVoice {
         crate::airway::network::tiny(&mut self.dc_y);
         crate::airway::network::tiny(&mut self.lim_env);
         crate::airway::network::tiny(&mut self.lung_flow);
+        if !self.kl_track.is_empty() {
+            self.kl_waveguide.flush_tiny();
+        }
         if self.sing_prop.active {
             self.sing_prop.flush_tiny();
         }
@@ -3736,6 +4099,16 @@ impl HumanVoice {
         if let Some(d) = &motor {
             if d[1] != 0.0 {
                 self.p_lung *= 1.0 + d[1].clamp(-0.25, 0.25);
+                self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
+            }
+        }
+        if let Some(tf) = &tf_now {
+            let log_amp = clamp(tf[20], -1.60, 0.55);
+            self.glottis.params.amplitude = self.base_glottis_amplitude * exp(log_amp);
+            if log_amp != 0.0 {
+                // Gentle physiological subglottal pressure coupling that NEVER drops Female below P_th!
+                let pm = exp(clamp(0.22 * log_amp, -0.20, 0.25));
+                self.p_lung = clamp(self.p_lung * pm, -20.0 * CM_H2O, 20.0 * CM_H2O);
                 self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
             }
         }
@@ -3866,6 +4239,14 @@ impl HumanVoice {
                 gp.subglottal_couple = self.zipper.subglottal_couple;
                 gp.chest_subharm = self.zipper.chest_subharm;
                 gp.corr_perturb = self.zipper.corr_perturb;
+                if let Some(tf) = &tf_now {
+                    if tf[21] != 0.0 {
+                        gp.open_quotient = clamp(gp.open_quotient + clamp(tf[21], -0.20, 0.20), 0.25, 0.92);
+                    }
+                    if tf[22] != 0.0 {
+                        gp.return_fillet_ms = clamp(gp.return_fillet_ms * exp(clamp(tf[22], -0.65, 0.65)), 0.02, 0.80);
+                    }
+                }
                 if !self.src_spans.is_empty() {
                     // Zero-alloc, block-size-independent raised-cosine evaluation of per-syllable
                     // glottal source dynamics `[t0, t1, d_oq, d_asym, d_asp]`.
@@ -4107,6 +4488,7 @@ impl HumanVoice {
             + own.iter().filter(|x| is_denormal(**x)).count()
             + self.flow_sm.iter().filter(|x| is_denormal(**x)).count()
             + artic
+            + self.kl_waveguide.denormal_states()
     }
 
     /// Fill a telemetry snapshot and reset the accumulators.

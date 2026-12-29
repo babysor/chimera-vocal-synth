@@ -1182,6 +1182,291 @@ fn v17_jet_tke_phase_jit_and_mucosal_peel_are_zero_default_and_block_invariant()
     }
 }
 
+#[test]
+fn tract_field_track_is_zero_default_stable_and_block_invariant() {
+    use chimera::anatomy::human::{BODY_FEMALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("She sells crisp seashells on the calm shore.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    let mut frames = Vec::new();
+    for k in 0..80 {
+        let mut f = [0.0f64; 24];
+        let ph = k as f64 * 0.15;
+        f[1] = -0.35 * ph.cos();
+        f[2] = 0.20 * (2.0 * ph).sin();
+        f[5] = -0.15 * ph.sin();
+        f[16] = 0.30 * ph.cos();
+        f[17] = 0.08 * ph.sin().max(0.0);
+        f[18] = 0.06 * ph.sin();
+        f[19] = -0.05 * ph.cos();
+        f[20] = -0.20 * ph.sin();
+        f[21] = 0.06 * ph.cos();
+        f[22] = 0.15 * ph.sin();
+        f[23] = 0.01 * ph.sin().max(0.0);
+        frames.push(f);
+    }
+    for (body, mix) in [(BODY_MALE, BodyMix::MALE), (BODY_FEMALE, BodyMix::FEMALE)] {
+        let plan = plan_phrases(&inputs, &PlanOptions { body: mix, english_speech: true, ..Default::default() });
+        // Empty track is bit-identical to default
+        let mut v0 = HumanVoice::new(48_000.0, body, 2);
+        v0.set_spoken_english(true);
+        let mut v1 = HumanVoice::new(48_000.0, body, 2);
+        v1.set_spoken_english(true);
+        v1.set_tract_field_track(0.005, &[]);
+        v0.schedule(&plan.gestures);
+        v1.schedule(&plan.gestures);
+        let mut y0 = vec![0.0f32; 4800];
+        let mut y1 = vec![0.0f32; 4800];
+        for (c0, c1) in y0.chunks_mut(128).zip(y1.chunks_mut(128)) {
+            v0.render(c0);
+            v1.render(c1);
+        }
+        assert_eq!(y0, y1, "empty tract_field_track must be bit-identical");
+
+        // Active track is finite across 16..96 kHz and block-size invariant
+        for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+            let n = (sr * 0.30) as usize;
+            let mut va = HumanVoice::new(sr, body, os);
+            va.set_spoken_english(true);
+            va.set_tract_field_track(0.005, &frames);
+            va.schedule(&plan.gestures);
+            let mut ya = vec![0.0f32; n];
+            for ch in ya.chunks_mut(128) { va.render(ch); }
+            assert!(ya.iter().all(|x| x.is_finite()), "tract_field non-finite at {sr} Hz");
+
+            let mut vb = HumanVoice::new(sr, body, os);
+            vb.set_spoken_english(true);
+            vb.set_tract_field_track(0.005, &frames);
+            vb.schedule(&plan.gestures);
+            let mut yb = vec![0.0f32; n];
+            for ch in yb.chunks_mut(37) { vb.render(ch); }
+            let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-6, "tract_field block-size drift {max_diff} at {sr} Hz");
+        }
+    }
+}
+
+#[test]
+fn artic_motor_cham0001_roundtrip_and_feature_determinism() {
+    use chimera::anatomy::human::BodyMix;
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::artic_motor::{
+        ARTIC_IN_DIM, ARTIC_OUT_DIM, ARTIC_VOCAB, ArticMotorWeights, extract_artic_features,
+    };
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("The old brass lantern swung gently above the doorway.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    let plan = plan_phrases(&inputs, &PlanOptions { body: BodyMix::MALE, english_speech: true, ..Default::default() });
+    let (f1, id1) = extract_artic_features(&plan, 0.1, BodyMix::MALE, 110.0, 0.005);
+    let (f2, id2) = extract_artic_features(&plan, 0.1, BodyMix::MALE, 110.0, 0.005);
+    assert_eq!(f1, f2);
+    assert_eq!(id1, id2);
+    assert!(f1.len() > 100);
+    assert!(f1.iter().all(|row| row.iter().all(|v| v.is_finite())));
+
+    // Synthesize a minimal valid CHAM0001 blob (d=8, h=16, 1 block, k=3, dil=1) and verify inference
+    let d = 8usize;
+    let h = 16usize;
+    let mut blob = Vec::new();
+    blob.extend_from_slice(b"CHAM0001");
+    for v in [d as u32, h as u32, 1u32, ARTIC_IN_DIM as u32, ARTIC_OUT_DIM as u32, ARTIC_VOCAB as u32] {
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
+    blob.extend_from_slice(&5.0f32.to_le_bytes()); // hop_ms
+    for _ in 0..ARTIC_IN_DIM { blob.extend_from_slice(&0.0f32.to_le_bytes()); } // mean
+    for _ in 0..ARTIC_IN_DIM { blob.extend_from_slice(&1.0f32.to_le_bytes()); } // inv_std
+    let push_qlin = |b: &mut Vec<u8>, out_d: usize, in_d: usize| {
+        b.resize(b.len() + out_d * in_d, 0u8);
+        for _ in 0..out_d { b.extend_from_slice(&0.01f32.to_le_bytes()); }
+        for _ in 0..out_d { b.extend_from_slice(&0.0f32.to_le_bytes()); }
+    };
+    let push_ln = |b: &mut Vec<u8>, dim: usize| {
+        for _ in 0..dim { b.extend_from_slice(&1.0f32.to_le_bytes()); }
+        for _ in 0..dim { b.extend_from_slice(&0.0f32.to_le_bytes()); }
+    };
+    push_qlin(&mut blob, d, ARTIC_IN_DIM);
+    for _ in 0..(ARTIC_VOCAB * d) { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    // 1 ConvNeXt block (k=3, dil=1)
+    blob.extend_from_slice(&3u32.to_le_bytes());
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    for _ in 0..(d * 3) { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    for _ in 0..d { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    push_qlin(&mut blob, h, d);
+    push_qlin(&mut blob, d, h);
+    for _ in 0..d { blob.extend_from_slice(&0.01f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    push_qlin(&mut blob, ARTIC_OUT_DIM, d);
+
+    let w = ArticMotorWeights::from_bytes(&blob).expect("parse CHAM0001");
+    let pred = w.predict(&f1, &id1);
+    assert_eq!(pred.len(), f1.len());
+    assert!(pred.iter().all(|row| row[0] == 0.0 && row.iter().all(|v| v.is_finite())));
+}
+
+#[test]
+fn kl_waveguide_and_chkm0001_invariants() {
+    use chimera::anatomy::human::{BODY_FEMALE, BODY_MALE, BodyMix};
+    use chimera::phonetics::english::EnglishG2P;
+    use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
+    use chimera::voice::artic_motor::{ARTIC_IN_DIM, ARTIC_VOCAB};
+    use chimera::voice::kl_tract::{KL_OUT_DIM, KlArticMotorWeights};
+
+    let en = EnglishG2P::new();
+    let phrases = en.to_phrases("Warm sunlight poured through the tall window.");
+    let inputs: Vec<PhraseInput> = phrases.iter().map(|p| PhraseInput {
+        segments: p.segments.clone(),
+        intonation: Some(p.intonation),
+        pause: Some(p.pause),
+    }).collect();
+    let plan = plan_phrases(&inputs, &PlanOptions { body: BodyMix::FEMALE, english_speech: true, ..Default::default() });
+
+    // Build minimal synthetic CHKM0001 weights (d=8, h=16, 1 block)
+    let (d, h) = (8usize, 16usize);
+    let mut blob = Vec::new();
+    blob.extend_from_slice(b"CHKM0001");
+    for &u in &[d as u32, h as u32, 1u32, ARTIC_IN_DIM as u32, KL_OUT_DIM as u32, ARTIC_VOCAB as u32] {
+        blob.extend_from_slice(&u.to_le_bytes());
+    }
+    blob.extend_from_slice(&5.0f32.to_le_bytes());
+    for _ in 0..ARTIC_IN_DIM { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    for _ in 0..ARTIC_IN_DIM { blob.extend_from_slice(&1.0f32.to_le_bytes()); }
+    for _ in 0..(2 * d) { blob.extend_from_slice(&0.0f32.to_le_bytes()); } // spk_m, spk_f
+    let push_qlin = |b: &mut Vec<u8>, out_d: usize, in_d: usize| {
+        b.resize(b.len() + out_d * in_d, 0u8);
+        for _ in 0..out_d { b.extend_from_slice(&0.01f32.to_le_bytes()); }
+        for _ in 0..out_d { b.extend_from_slice(&0.0f32.to_le_bytes()); }
+    };
+    let push_ln = |b: &mut Vec<u8>, dim: usize| {
+        for _ in 0..dim { b.extend_from_slice(&1.0f32.to_le_bytes()); }
+        for _ in 0..dim { b.extend_from_slice(&0.0f32.to_le_bytes()); }
+    };
+    push_qlin(&mut blob, d, ARTIC_IN_DIM);
+    for _ in 0..(ARTIC_VOCAB * d) { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    blob.extend_from_slice(&3u32.to_le_bytes());
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    for _ in 0..(d * 3) { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    for _ in 0..d { blob.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    push_qlin(&mut blob, h, d);
+    push_qlin(&mut blob, d, h);
+    for _ in 0..d { blob.extend_from_slice(&0.01f32.to_le_bytes()); }
+    push_ln(&mut blob, d);
+    push_qlin(&mut blob, KL_OUT_DIM, d);
+
+    let kw = KlArticMotorWeights::from_bytes(&blob).expect("parse CHKM0001");
+    let mut track = kw.predict_from_plan(&plan, 0.08, BodyMix::FEMALE, 195.0);
+    assert!(!track.is_empty());
+    // Set realistic non-zero physical LARs & energy to exercise full 48-section lattice
+    for (i, row) in track.iter_mut().enumerate() {
+        row[0] = -1.2;
+        row[1] = 0.85 * ((i as f64 * 0.07).sin());
+        row[2] = -0.6;
+        row[48] = -2.4;
+        row[49] = 0.85;
+    }
+
+    // 1. Zero-default bit-identical when track is empty
+    for body in [BODY_MALE, BODY_FEMALE] {
+        let mut v0 = HumanVoice::new(48_000.0, body, 2);
+        let mut v1 = HumanVoice::new(48_000.0, body, 2);
+        v0.set_spoken_english(true);
+        v1.set_spoken_english(true);
+        v0.schedule(&plan.gestures);
+        v1.schedule(&plan.gestures);
+        let mut y0 = vec![0.0f32; 2400];
+        let mut y1 = vec![0.0f32; 2400];
+        v0.render(&mut y0);
+        v1.render(&mut y1);
+        assert_eq!(y0, y1);
+    }
+
+    // 2. Stability across 16..=96 kHz + exact block-size invariance (128 vs 37 samples)
+    for &(sr, os) in &[(16_000.0, 4), (48_000.0, 2), (96_000.0, 1)] {
+        let n = (sr * 0.20) as usize;
+        let mut va = HumanVoice::new(sr, BODY_FEMALE, os);
+        va.set_spoken_english(true);
+        va.schedule(&plan.gestures);
+        va.set_kl_tract_track(0.005, &track);
+        let mut ya = vec![0.0f32; n];
+        for ch in ya.chunks_mut(128) { va.render(ch); }
+        assert!(ya.iter().all(|x| x.is_finite()), "KL48 non-finite at {sr} Hz");
+        let rms = (ya.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / n as f64).sqrt();
+        assert!(rms > 1e-4 && rms < 1.0, "KL48 bad RMS {rms} at {sr} Hz");
+
+        let mut vb = HumanVoice::new(sr, BODY_FEMALE, os);
+        vb.set_spoken_english(true);
+        vb.schedule(&plan.gestures);
+        vb.set_kl_tract_track(0.005, &track);
+        let mut yb = vec![0.0f32; n];
+        for ch in yb.chunks_mut(37) { vb.render(ch); }
+        let max_diff = ya.iter().zip(yb.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "KL48 block-size drift {max_diff} at {sr} Hz");
+    }
+
+    // 3. CHKM0002 (convex ERB-80 E_dB -> Wiener–Khinchin cosine transform -> Levinson–Durbin)
+    //    must parse, remain strictly passive (|k_m| <= 0.980), and produce finite audio.
+    use chimera::voice::kl_tract::KL_SPEC_OUT_DIM;
+    let mut blob2 = Vec::new();
+    blob2.extend_from_slice(b"CHKM0002");
+    for &u in &[d as u32, h as u32, 1u32, ARTIC_IN_DIM as u32, KL_SPEC_OUT_DIM as u32, ARTIC_VOCAB as u32] {
+        blob2.extend_from_slice(&u.to_le_bytes());
+    }
+    blob2.extend_from_slice(&5.0f32.to_le_bytes());
+    for _ in 0..ARTIC_IN_DIM { blob2.extend_from_slice(&0.0f32.to_le_bytes()); }
+    for _ in 0..ARTIC_IN_DIM { blob2.extend_from_slice(&1.0f32.to_le_bytes()); }
+    for _ in 0..(2 * d) { blob2.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_qlin(&mut blob2, d, ARTIC_IN_DIM);
+    for _ in 0..(ARTIC_VOCAB * d) { blob2.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob2, d);
+    blob2.extend_from_slice(&3u32.to_le_bytes());
+    blob2.extend_from_slice(&1u32.to_le_bytes());
+    for _ in 0..(d * 3) { blob2.extend_from_slice(&0.0f32.to_le_bytes()); }
+    for _ in 0..d { blob2.extend_from_slice(&0.0f32.to_le_bytes()); }
+    push_ln(&mut blob2, d);
+    push_qlin(&mut blob2, h, d);
+    push_qlin(&mut blob2, d, h);
+    for _ in 0..d { blob2.extend_from_slice(&0.01f32.to_le_bytes()); }
+    push_ln(&mut blob2, d);
+    // Head bias: realistic vowel spectral peak around ERB bin 10..20 (-20 dB) rolling off to -50 dB
+    blob2.resize(blob2.len() + KL_SPEC_OUT_DIM * d, 0u8);
+    for _ in 0..KL_SPEC_OUT_DIM { blob2.extend_from_slice(&0.01f32.to_le_bytes()); }
+    for b in 0..KL_SPEC_OUT_DIM {
+        let bias = if b == KL_SPEC_OUT_DIM - 1 {
+            1.5f32
+        } else {
+            -35.0f32 + 18.0f32 * (-(((b as f32) - 14.0) / 5.0).powi(2)).exp()
+        };
+        blob2.extend_from_slice(&bias.to_le_bytes());
+    }
+    let kw2 = KlArticMotorWeights::from_bytes(&blob2).expect("parse CHKM0002");
+    let track2 = kw2.predict_from_plan(&plan, 0.08, BodyMix::FEMALE, 195.0);
+    assert_eq!(track2.len(), track.len());
+    for row in &track2 {
+        assert!(row.iter().all(|v| v.is_finite()), "CHKM0002 non-finite prediction");
+        for &lar in &row[..48] {
+            let k = (0.5 * lar).tanh();
+            assert!(k.abs() <= 0.981, "CHKM0002 non-passive k={k}");
+        }
+    }
+}
+
+
 
 
 

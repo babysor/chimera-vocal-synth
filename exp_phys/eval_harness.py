@@ -29,22 +29,26 @@ REPO = Path(__file__).resolve().parent.parent
 
 def _default_chimera_bin() -> Path:
     for p in (
+        REPO / "target/release/chimera",
         Path("/workspace/ut-phys/target/release/chimera"),
         Path("/opt/dlami/nvme/ut-target/release/chimera"),
         Path("/var/tmp/ut-target/release/chimera"),
     ):
         if p.exists():
             return p
-    return Path("/var/tmp/ut-target/release/chimera")
+    return REPO / "target/release/chimera"
 
 
 DEFAULT_BIN = _default_chimera_bin()
 DEFAULT_PANEL = REPO / "exp_phys/panel.json"
 DEFAULT_RUNS = REPO / "exp_phys/runs"
-DEFAULT_CONFORMER = REPO / "web/public/data/prosody-en.chcf.gz"
-DEFAULT_SEMANTIC = REPO / "web/public/data/sem-en.chsm.gz"
+DEFAULT_CONFORMER = REPO / "public/data/prosody-en.chcf.gz" if (REPO / "public/data/prosody-en.chcf.gz").exists() else REPO / "web/public/data/prosody-en.chcf.gz"
+DEFAULT_SEMANTIC = REPO / "public/data/sem-en.chsm.gz" if (REPO / "public/data/sem-en.chsm.gz").exists() else REPO / "web/public/data/sem-en.chsm.gz"
 
-os.environ.setdefault("HF_HOME", str(REPO / ".cache/hf"))
+if Path("/root/.cache/huggingface").exists():
+    os.environ.setdefault("HF_HOME", "/root/.cache/huggingface")
+else:
+    os.environ.setdefault("HF_HOME", str(REPO / ".cache/hf"))
 os.environ.setdefault("TORCH_HOME", str(REPO / ".cache/torch"))
 
 BANDS = [
@@ -354,24 +358,43 @@ class Scorer:
         self.utmos.eval()
 
         self.whisper = None
+        self.whisper_backend = None
         self.whisper_device = "cpu"
         if need_whisper:
-            from faster_whisper import WhisperModel
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError:
+                WhisperModel = None
 
-            try_cuda = whisper_device == "cuda" or (whisper_device == "auto" and self.is_cuda)
-            if try_cuda:
-                try:
-                    self.whisper = WhisperModel("small.en", device="cuda", compute_type="float16")
-                    self.whisper_device = "cuda"
-                except Exception as exc:
-                    if whisper_device == "cuda":
-                        raise
-                    print(f"[Scorer] Whisper CUDA unavailable ({exc}); falling back to CPU int8", flush=True)
-                    self.whisper = None
-            if self.whisper is None:
-                n_thr = min(16, os.cpu_count() or 8)
-                self.whisper = WhisperModel("small.en", device="cpu", compute_type="int8", cpu_threads=n_thr)
-                self.whisper_device = "cpu"
+            if WhisperModel is not None:
+                try_cuda = whisper_device == "cuda" or (whisper_device == "auto" and self.is_cuda)
+                if try_cuda:
+                    try:
+                        self.whisper = WhisperModel("small.en", device="cuda", compute_type="float16")
+                        self.whisper_device = "cuda"
+                    except Exception as exc:
+                        if whisper_device == "cuda":
+                            raise
+                        print(f"[Scorer] Whisper CUDA unavailable ({exc}); falling back to CPU int8", flush=True)
+                        self.whisper = None
+                if self.whisper is None:
+                    n_thr = min(16, os.cpu_count() or 8)
+                    self.whisper = WhisperModel("small.en", device="cpu", compute_type="int8", cpu_threads=n_thr)
+                    self.whisper_device = "cpu"
+                self.whisper_backend = "faster_whisper"
+            else:
+                import torch
+                from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+                dev = "cuda" if (whisper_device == "cuda" or (whisper_device == "auto" and self.is_cuda)) else "cpu"
+                dtype = torch.float16 if dev == "cuda" else torch.float32
+                proc = WhisperProcessor.from_pretrained("openai/whisper-small.en", local_files_only=True)
+                mdl = WhisperForConditionalGeneration.from_pretrained(
+                    "openai/whisper-small.en", torch_dtype=dtype, local_files_only=True
+                ).to(dev).eval()
+                self.whisper = (proc, mdl, dev, dtype)
+                self.whisper_device = dev
+                self.whisper_backend = "transformers"
 
     def score_utmos_dir(self, wav_dir: Path, items: list[dict[str, Any]]) -> dict[str, float]:
         # Call deterministic center-crop UTMOSv2 prediction (0.0000 jitter across repeats)
@@ -415,8 +438,17 @@ class Scorer:
             audio = audio.mean(axis=1)
         if sr != 16000:
             audio = soxr.resample(audio, sr, 16000).astype(np.float32)
-        segs, _ = self.whisper.transcribe(audio, language="en", beam_size=1, vad_filter=False)
-        hyp_text = " ".join(s.text.strip() for s in segs).strip()
+        if self.whisper_backend == "transformers":
+            import torch
+
+            proc, mdl, dev, dtype = self.whisper
+            feats = proc(audio, sampling_rate=16000, return_tensors="pt").input_features.to(dev, dtype=dtype)
+            with torch.no_grad():
+                ids = mdl.generate(feats, num_beams=1, do_sample=False)
+            hyp_text = proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
+        else:
+            segs, _ = self.whisper.transcribe(audio, language="en", beam_size=1, vad_filter=False)
+            hyp_text = " ".join(s.text.strip() for s in segs).strip()
         ref = normalize_text(ref_text)
         hyp = normalize_text(hyp_text)
         sub, dele, ins = edit_ops(ref, hyp)

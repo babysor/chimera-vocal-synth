@@ -327,6 +327,19 @@ pub struct HumanAirway {
     profile_dyn_jaw: [f64; 3],
     profile_dyn_tbx: [f64; 2],
     profile_dyn_open_damp: f64,
+    /// Precomputed 16-mode orthogonal DCT-II vocal-tract log-area basis (`cos(m*pi*u)`, `m=0..16`).
+    /// Active only when `tract_field_on` is true (default false: bit-identical zero-cost).
+    field_cos_ph: Vec<[f64; 16]>,
+    field_cos_or: Vec<[f64; 16]>,
+    tract_field_on: bool,
+    tract_field_modes: [f64; 16],
+    tract_field_visc_mul: f64,
+    tract_field_velum_add: f64,
+    tract_field_ph_len_mul: f64,
+    tract_field_or_len_mul: f64,
+    tract_field_noise_mul: f64,
+    last_ph_sim: f64,
+    last_or_sim: f64,
     pub mod0_mode: u8,
     spoken_bio: bool,
     profile_fold_scale: f64,
@@ -546,6 +559,24 @@ impl HumanAirway {
             let u = ((n_ph + i) as f64 + 0.5) / n_tot_dyn;
             dyn_cos_or.push([cos(PI * u), cos(2.0 * PI * u), cos(3.0 * PI * u)]);
         }
+        let mut field_cos_ph = Vec::with_capacity(n_ph);
+        for i in 0..n_ph {
+            let u = (i as f64 + 0.5) / n_tot_dyn;
+            let mut row = [0.0; 16];
+            for m in 0..16 {
+                row[m] = cos(m as f64 * PI * u);
+            }
+            field_cos_ph.push(row);
+        }
+        let mut field_cos_or = Vec::with_capacity(n_or);
+        for i in 0..n_or {
+            let u = ((n_ph + i) as f64 + 0.5) / n_tot_dyn;
+            let mut row = [0.0; 16];
+            for m in 0..16 {
+                row[m] = cos(m as f64 * PI * u);
+            }
+            field_cos_or.push(row);
+        }
         HumanAirway {
             net,
             tract,
@@ -627,6 +658,17 @@ impl HumanAirway {
             profile_dyn_jaw: [0.0; 3],
             profile_dyn_tbx: [0.0; 2],
             profile_dyn_open_damp: 0.0,
+            field_cos_ph,
+            field_cos_or,
+            tract_field_on: false,
+            tract_field_modes: [0.0; 16],
+            tract_field_visc_mul: 1.0,
+            tract_field_velum_add: 0.0,
+            tract_field_ph_len_mul: 1.0,
+            tract_field_or_len_mul: 1.0,
+            tract_field_noise_mul: 1.0,
+            last_ph_sim: 8.8,
+            last_or_sim: 8.3,
             mod0_mode: 0,
             spoken_bio: false,
             profile_fold_scale: 1.0,
@@ -739,6 +781,10 @@ impl HumanAirway {
     /// Current acoustic pharynx length multiplier.
     pub fn spoken_pharynx_scale(&self) -> f64 {
         self.spoken_pharynx_scale
+    }
+
+    pub(crate) fn dual_volume_areas(&self) -> (&[f64], &[f64]) {
+        (&self.ph_vol, &self.or_vol)
     }
 
     /// Enable (`true`, default) or close (`false`) velopharyngeal nasal-cavity coupling. No allocation.
@@ -1101,6 +1147,44 @@ impl HumanAirway {
                 self.profile_tract_cos_or[i] = eval_cos(u);
             }
         }
+    }
+
+    /// Zero-allocation continuous physical vocal-tract field update (16 DCT-II log-area modes +
+    /// dynamic wall viscous damping + velum port delta + pharynx/oral acoustic length scales).
+    pub fn set_tract_field(&mut self, frame: &[f64; 20]) {
+        self.tract_field_on = true;
+        for m in 0..16 {
+            self.tract_field_modes[m] = clamp(frame[m], -1.25, 1.25);
+        }
+        self.tract_field_visc_mul = exp(clamp(frame[16], -1.40, 1.40));
+        self.tract_field_velum_add = clamp(frame[17], -0.35, 0.55);
+        self.tract_field_ph_len_mul = exp(clamp(frame[18], -0.25, 0.25));
+        self.tract_field_or_len_mul = exp(clamp(frame[19], -0.25, 0.25));
+    }
+
+    /// Set continuous aerodynamic turbulence / burst drive multiplier (`0.25..3.0`, `1.0` = neutral). No alloc.
+    pub fn set_tract_field_noise_mul(&mut self, mul: f64) {
+        self.tract_field_noise_mul = clamp(mul, 0.25, 3.0);
+    }
+
+    /// Disable continuous vocal-tract field modulation and restore default viscous damping. No alloc.
+    pub fn clear_tract_field(&mut self) {
+        if self.tract_field_on {
+            self.tract_field_on = false;
+            self.tract_field_modes = [0.0; 16];
+            self.tract_field_visc_mul = 1.0;
+            self.tract_field_velum_add = 0.0;
+            self.tract_field_ph_len_mul = 1.0;
+            self.tract_field_or_len_mul = 1.0;
+            self.tract_field_noise_mul = 1.0;
+            self.net.set_tube_viscous(self.pharynx, 1.0);
+            self.net.set_tube_viscous(self.oral, 1.0);
+        }
+    }
+
+    /// Last simulated pharynx and oral tube lengths (cm) passed to the FDTD network.
+    pub fn sim_lengths(&self) -> (f64, f64) {
+        (self.last_ph_sim, self.last_or_sim)
     }
 
     /// Zero-allocation speaker-profile overrides for the pharyngeal (+ optional oral) mucosal resonator.
@@ -1507,6 +1591,73 @@ impl HumanAirway {
                 self.net.set_tube_viscous(self.oral, 1.0);
             }
         }
+        // Continuous physical vocal-tract area-field modulation (16 orthogonal DCT-II log-area modes
+        // + dynamic wall viscous damping). Applied BEFORE the physical area-rate limiter so dV/dt
+        // remains smooth and click-free; smoothly gated off on sealed consonant constrictions (<0.12*k²).
+        // Crucial physical invariant: sculpting an open vowel NEVER lowers `ph_min`/`or_min` below
+        // `FRICATION_FADE_AREA` (`0.95*k²`) so `update_noise` never fires spurious fricative hiss inside vowels!
+        if self.tract_field_on {
+            let k2 = self.body.scale * self.body.scale;
+            let lo = 0.12 * k2;
+            let hi = 0.35 * k2;
+            let a_max = 18.0 * k2;
+            let vowel_a_floor = 0.45 * k2;
+            let noise_safe_min = 0.95 * k2;
+            // Live physical consonant-constriction protection: smoothly freeze tract warping
+            // whenever the oral cavity narrows for a consonant (<0.18*k²), keeping /s,t,k,p,f/ crisp!
+            let mut oral_min = f64::INFINITY;
+            for &a in &self.or_areas {
+                if a < oral_min {
+                    oral_min = a;
+                }
+            }
+            let open_oral = smooth(0.18 * k2, 0.48 * k2, oral_min);
+            if open_oral > 1e-6 {
+                for i in 0..self.n_ph {
+                    let basis = &self.field_cos_ph[i];
+                    let mut log_s = 0.0;
+                    for m in 0..16 {
+                        log_s += self.tract_field_modes[m] * basis[m];
+                    }
+                    log_s = clamp(log_s, -1.15, 1.15) * open_oral;
+                    if log_s != 0.0 {
+                        let cur = self.ph_areas[i];
+                        let w_a = smooth(lo, hi, cur);
+                        let target_s = exp(log_s * w_a);
+                        let floor_i = js_min(cur, vowel_a_floor);
+                        let clamped_s = if cur > 0.0 { clamp(cur * target_s, floor_i, a_max) / cur } else { 1.0 };
+                        scale_section(&mut self.ph_areas, &mut self.ph_vol, i, clamped_s);
+                        let old_m = self.ph_min[i];
+                        let min_floor = js_min(old_m, noise_safe_min);
+                        self.ph_min[i] = js_max(min_floor, js_min(self.ph_areas[i], old_m * clamped_s));
+                    }
+                }
+                for i in 0..self.n_or {
+                    let basis = &self.field_cos_or[i];
+                    let mut log_s = 0.0;
+                    for m in 0..16 {
+                        log_s += self.tract_field_modes[m] * basis[m];
+                    }
+                    log_s = clamp(log_s, -1.15, 1.15) * open_oral;
+                    if log_s != 0.0 {
+                        let cur = self.or_areas[i];
+                        let w_a = smooth(lo, hi, cur);
+                        let target_s = exp(log_s * w_a);
+                        let floor_i = js_min(cur, vowel_a_floor);
+                        let clamped_s = if cur > 0.0 { clamp(cur * target_s, floor_i, a_max) / cur } else { 1.0 };
+                        scale_section(&mut self.or_areas, &mut self.or_vol, i, clamped_s);
+                        let old_m = self.or_min[i];
+                        let min_floor = js_min(old_m, noise_safe_min);
+                        self.or_min[i] = js_max(min_floor, js_min(self.or_areas[i], old_m * clamped_s));
+                    }
+                }
+            }
+            let visc_eff = 1.0 + open_oral * (self.tract_field_visc_mul - 1.0);
+            if visc_eff != 1.0 || self.tract_field_visc_mul != 1.0 {
+                self.net.set_tube_viscous(self.pharynx, visc_eff);
+                self.net.set_tube_viscous(self.oral, visc_eff);
+            }
+        }
         if dt > 0.0
             && let Some(base) = &self.base
         {
@@ -1616,9 +1767,13 @@ impl HumanAirway {
         self.ph_len = ph_len;
         self.or_len = or_len;
         let ph_scale = if self.profile_pharynx_scale == 1.0 { self.spoken_pharynx_scale } else { self.spoken_pharynx_scale * self.profile_pharynx_scale };
+        let ph_scale = if self.tract_field_on { ph_scale * self.tract_field_ph_len_mul } else { ph_scale };
         let ph_sim = js_max(ph_len * ph_scale, self.n_ph as f64 * self.dx_stable);
         let or_raw = if self.profile_oral_scale == 1.0 { or_len } else { or_len * self.profile_oral_scale };
+        let or_raw = if self.tract_field_on { or_raw * self.tract_field_or_len_mul } else { or_raw };
         let or_sim = js_max(or_raw, self.n_or as f64 * self.dx_stable);
+        self.last_ph_sim = ph_sim;
+        self.last_or_sim = or_sim;
         self.net.set_tube_targets(self.pharynx, &self.ph_areas, Some(ph_sim), Some(&self.ph_min));
         self.net.set_tube_targets(self.oral, &self.or_areas, Some(or_sim), Some(&self.or_min));
         if dual {
@@ -1629,11 +1784,15 @@ impl HumanAirway {
                 self.net.set_node_vol_area(self.oral.node(i), self.or_vol[i]);
             }
         }
-        let vp = if self.nasal_enabled {
+        let mut vp = if self.nasal_enabled {
             if self.nasal_coupling == 1.0 { f.velum_port } else { f.velum_port * self.nasal_coupling }
         } else {
             0.0
         };
+        if self.tract_field_on && self.tract_field_velum_add != 0.0 && self.nasal_enabled {
+            let k2 = self.body.scale * self.body.scale;
+            vp = clamp(vp + self.tract_field_velum_add * k2, 0.0, 1.2 * k2);
+        }
         self.net.set_port_target(self.velum_port, vp);
         if self.sublingual_base_area > 0.0 {
             // Dynamic sublingual opening increases as tongue tip raises toward alveolar ridge / retroflex curl.
@@ -2046,7 +2205,8 @@ impl HumanAirway {
                 }
                 let compliance = clamp(volume, 0.0, 100.0) / RHO_C2;
                 let eta_burst = js_min(0.10, 0.02 * self.stop_mix * (1.0 + self.v12_burst_gain));
-                let mut energy = eta_burst * compliance * dp * dp;
+                let burst_drive = if self.tract_field_on { self.tract_field_noise_mul * self.tract_field_noise_mul } else { 1.0 };
+                let mut energy = eta_burst * compliance * dp * dp * burst_drive;
                 let tau = clamp(0.003 * k * sqrt(0.05 / area), 0.002, 0.008);
                 let point = BranchPoint::at(self.oral, last as f64 + 0.4 * k * self.n_or as f64 / self.or_len);
                 // Place-specific aerodynamic burst spectrum (Fant 1960 / Stevens 1998):
@@ -2119,7 +2279,8 @@ impl HumanAirway {
         let _dental_pos = (teeth - self.ph_len) * self.n_or as f64 / self.or_len + scatter;
         let active = (1.0 - smooth(0.35, FRICATION_FADE_AREA, a)) * self.voice_noise_scale;
         let burst = if self.stop_mix == 0.0 { self.burst_env } else { 0.0 };
-        let level = active * (1.0 + SPOKEN_PTK_BURST * burst);
+        let noise_mul = if self.tract_field_on { self.tract_field_noise_mul } else { 1.0 };
+        let level = active * (1.0 + SPOKEN_PTK_BURST * burst) * noise_mul;
         let src_pt = BranchPoint::at(tube, pos);
         let u_abs = {
             let u_len = self.net.u.len();
