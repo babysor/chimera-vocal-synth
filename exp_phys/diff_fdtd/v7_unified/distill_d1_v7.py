@@ -53,6 +53,10 @@ def loss_weights(args):
     weights = {key: getattr(args, WEIGHT_NAMES.get(key, key) + "_weight") for key in WEIGHTS}
     if args.utt_band_weight:
         weights["L_utt_band"] = args.utt_band_weight
+    for name, key in teacher.EXTRA_LOSSES.items():
+        val = getattr(args, key, 0.)
+        if val:
+            weights[name] = val
     return weights
 
 
@@ -95,6 +99,22 @@ def load_inputs(args):
         for i, x in enumerate(data.get(key, ())):
             if x is not None:
                 data[key][i] = x.clone()
+    pside = getattr(args, "pitch_sidecar", None)
+    if pside is not None:
+        ps = torch.load(pside, map_location="cpu", weights_only=True)
+        assert ps["ids"] == data["ids"], "pitch_sidecar IDs mismatch bundle"
+        for k in ("f0_100hz", "voiced_100hz", "pitch_valid_100hz"):
+            data[k] = [x.clone() for x in ps[k]]
+    f0_sm = float(getattr(args, "f0_scale_male", 1.0))
+    f0_sf = float(getattr(args, "f0_scale_female", 1.0))
+    if f0_sm != 1.0 or f0_sf != 1.0:
+        f0_i = train.v5.BASE_PHYS_V5_SLICES["f0"][0]
+        for i, is_f in enumerate(data["is_female"]):
+            sc = f0_sf if is_f else f0_sm
+            if sc != 1.0:
+                bp = data["base_phys"][i].float()
+                bp[:, f0_i] *= sc
+                data["base_phys"][i] = bp.to(data["base_phys"][i].dtype)
     return data, cache
 
 
@@ -440,7 +460,12 @@ def _trace_batches(args, cfg, device, name, rows, cache, panel_text=None, rank=0
             ref = dict(pcm=torch.from_numpy(wav)[None].to(device), sizes=[n],
                        lengths=torch.tensor([n], device=device),
                        frames=torch.tensor([bp.size(1)], device=device))
-        entries.append((idx, uid, sex, n, bp[0].to(device), plan[0].to(device),
+        bp0 = bp[0].to(device)
+        f0_sc = float(getattr(args, "f0_scale_female", 1.0)) if sex == "female" else float(getattr(args, "f0_scale_male", 1.0))
+        if f0_sc != 1.0:
+            bp0 = bp0.clone()
+            bp0[:, train.v5.BASE_PHYS_V5_SLICES["f0"][0]] *= f0_sc
+        entries.append((idx, uid, sex, n, bp0, plan[0].to(device),
                         words.detach().to(device=device, dtype=torch.float32), ref))
     batches = []
     for start in range(0, len(entries), batch_size):
@@ -765,6 +790,11 @@ def run(args, device, rank=0, world=1):
     cursor, baseline = 0, {}
     if not args.from_rust:
         cursor, baseline = resume_checkpoint(args, planner, optimizer, scheduler, rank, world)
+    elif getattr(args, "init_planner_from", None):
+        st = torch.load(args.init_planner_from, map_location="cpu", weights_only=True)
+        planner.load_state_dict(st["planner"], strict=True)
+        if rank == 0:
+            print(f"[warm-start] Loaded planner weights from {args.init_planner_from} (step={st.get('step')})", flush=True)
     if cursor == args.steps:
         return
     model = _model_for_step(planner, cursor + 1, args.freeze_backbone_steps, world, args.u_only_steps)
@@ -793,7 +823,8 @@ def run(args, device, rank=0, world=1):
                     pending = prefetch(step + 1)
                 lr = optimizer.param_groups[0]["lr"]
                 window.append(train_step(model, criterion, batch, tract, optimizer, weights,
-                                         first=step == 1 and args.from_rust, phys_mode=args.phys_mode,
+                                         first=(step == 1 and args.from_rust and not getattr(args, "init_planner_from", None)),
+                                         phys_mode=args.phys_mode,
                                          teacher_model=teacher_model, u_w=_u_weight(args, step), u_only=u_only))
                 scheduler.step()
                 milestone = step in (args.u_only_steps, args.steps)
@@ -855,6 +886,16 @@ def parse_args(argv=None):
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr-ratio", type=float, default=.05)
     p.add_argument("--profile-lr-scale", type=float, default=10.)
+    p.add_argument("--init-planner-from", type=Path, default=None,
+                   help="warm-start PlannerV7 weights from an existing milestone_*.pt with fresh optimizer/losses")
+    p.add_argument("--f0-scale-male", type=float, default=1.0,
+                   help="optional speaking-register F0 multiplier for male base_phys (1.0 = legacy)")
+    p.add_argument("--f0-scale-female", type=float, default=1.0,
+                   help="optional speaking-register F0 multiplier for female base_phys (1.0 = legacy)")
+    p.add_argument("--pitch-sidecar", type=Path, default=None,
+                   help="optional 100 Hz pitch sidecar (.pt with f0_100hz/voiced_100hz/pitch_valid_100hz)")
+    for key in teacher.EXTRA_LOSSES.values():
+        p.add_argument("--" + key.replace("_", "-"), type=float, default=0.)
     for key, default in WEIGHTS.items():
         p.add_argument("--" + WEIGHT_NAMES.get(key, key) + "-weight", type=float, default=default)
     args = p.parse_args(argv)

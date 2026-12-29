@@ -554,7 +554,7 @@ def training_bundle(args):
     data = load_bundle(args.bundle, enable_ref_encoder=enabled, seed=seed)
     if data.get("bundle_schema") == gt.SCHEMA:
         args.bundle_schema, args.bundle_id = gt.SCHEMA, data["bundle_id"]
-    if getattr(args, "pitch_weight", 0.) and "f0_100hz" not in data:
+    if getattr(args, "pitch_weight", 0.) and "f0_100hz" not in data and not getattr(args, "pitch_sidecar", None):
         raise ValueError("--pitch-weight requires measured 100 Hz labels in --bundle")
     if enabled:
         # Persist the actual query -> reference IDs, including the corpus namespace.
