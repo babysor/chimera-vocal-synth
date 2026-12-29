@@ -99,9 +99,19 @@ interface ActiveJob {
   firstChunkMs: number;
   renderCpuMs: number;
   chunkCount: number;
-  backend?: "webgpu" | "wasm-cpu";
+  backend?: "webgpu" | "wasm-cpu" | "v7-pure-fdtd";
   waitingForCredit: boolean;
   bufferedEstimate: number;
+  v7Req?: {
+    segments: SpeakRequestPayload["segments"];
+    end: number;
+    srcSpans: number[][];
+    lead: number;
+    tail: number;
+    isFemale: boolean;
+    planF0: number;
+    f0Ratio: number;
+  };
 }
 
 // Minimal worker global scope typing (tsconfig uses DOM lib without WebWorker).
@@ -130,6 +140,9 @@ let wasmHasCpuJaCavity = false;
 let loadedSingCavityVersion = 0;
 let cachedSingCavityBytes: Uint8Array | null = null;
 let wasmHasCpuSingCavity = false;
+let loadedV7Version = 0;
+let wasmHasV7 = false;
+const v7TextEnc = new TextEncoder();
 let minStreamId = 0;
 let active: ActiveJob | null = null;
 let tickQueued = false;
@@ -1137,14 +1150,22 @@ function startSpeak(req: SpeakRequestPayload): void {
     x.chimera_free(p, bytes);
   }
 
-  const latencySamples = cavityLatency();
+  const useV7 =
+    Boolean(req.state.useV7Unified) &&
+    !req.voiceClonePack &&
+    (req.state.cavityLang ?? 0) === 0 &&
+    wasmHasV7 &&
+    typeof x.engine_render_v7_phrase === "function";
+
+  const latencySamples = useV7 ? 0 : cavityLatency();
   const mode: "stream" | "phrase" =
-    req.voiceClonePack || req.renderMode === "phrase" || (req.renderMode !== "stream" && hasNoncausalCavity())
+    useV7 || req.voiceClonePack || req.renderMode === "phrase" || (req.renderMode !== "stream" && hasNoncausalCavity())
       ? "phrase"
       : "stream";
   const totalSamples = Math.max(1, Math.round(workerRate * (planOffset + req.end + tail)));
   const rawTotal = totalSamples + latencySamples;
   const body = bodyNow();
+  const isFemale = (req.state.body.female ?? 0) >= 0.5 || (req.state.v7PlanF0 ?? req.state.source.f0 ?? 110) > 145;
 
   const job: ActiveJob = {
     streamId: req.streamId,
@@ -1156,7 +1177,7 @@ function startSpeak(req: SpeakRequestPayload): void {
     latencyToSkip: latencySamples,
     totalSamples,
     rawTotal,
-    rawRendered: 0,
+    rawRendered: useV7 ? rawTotal : 0,
     emittedSamples: 0,
     pendingTele: [],
     phraseChunks: [],
@@ -1181,6 +1202,20 @@ function startSpeak(req: SpeakRequestPayload): void {
     chunkCount: 0,
     waitingForCredit: false,
     bufferedEstimate: 0,
+    ...(useV7
+      ? {
+          v7Req: {
+            segments: req.segments,
+            end: req.end,
+            srcSpans: req.srcSpans ?? [],
+            lead,
+            tail,
+            isFemale,
+            planF0: req.state.v7PlanF0 ?? req.state.source.f0 ?? (isFemale ? 205 : 110),
+            f0Ratio: req.state.v7F0Ratio ?? 1.0,
+          },
+        }
+      : {}),
   };
   active = job;
 
@@ -1319,6 +1354,69 @@ function tick(): void {
         }
       }
       if (!job.phraseProcessed) {
+        if (job.v7Req && x && h) {
+          const ex = x;
+          const v7r = job.v7Req;
+          const tc0 = performance.now();
+          const metaBytes = v7TextEnc.encode(
+            JSON.stringify({
+              segments: v7r.segments,
+              end: v7r.end,
+              srcSpans: v7r.srcSpans,
+              lead: v7r.lead,
+              tail: v7r.tail,
+              isFemale: v7r.isFemale,
+              planF0: v7r.planF0,
+              f0Ratio: v7r.f0Ratio,
+              seed: 1234,
+              teleHop: SPEAK_CHUNK_SAMPLES,
+            }),
+          );
+          const mp = ex.chimera_alloc(metaBytes.length);
+          new Uint8Array(mem(), mp, metaBytes.length).set(metaBytes);
+          const nOut = ex.engine_render_v7_phrase(h, mp, metaBytes.length) >>> 0;
+          ex.chimera_free(mp, metaBytes.length);
+          job.renderCpuMs += performance.now() - tc0;
+          if (nOut > 0) {
+            const pcmPtr = ex.engine_v7_pcm_ptr(h);
+            const pcmCopy = new Float32Array(mem(), pcmPtr, nOut).slice();
+            job.phraseChunks = splitIntoChunks(pcmCopy);
+            job.totalSamples = nOut;
+            job.rawTotal = nOut;
+            job.rawRendered = nOut;
+            job.backend = "v7-pure-fdtd";
+            const teleCount = ex.engine_v7_tele_count(h) >>> 0;
+            const nPh = ex.engine_v7_tele_n_ph(h) >>> 0;
+            const nOr = ex.engine_v7_tele_n_or(h) >>> 0;
+            const teleBody: BodyMix = { female: v7r.isFemale ? 1 : 0, child: 0 };
+            for (let i = 0; i < teleCount; i++) {
+              const sIdx = ex.engine_v7_tele_sample(h, i) >>> 0;
+              const bPtr = ex.engine_v7_tele_block_ptr(h, i);
+              const bLen = ex.engine_v7_tele_block_len(h, i) >>> 0;
+              const lPtr = ex.engine_v7_tele_labels_ptr(h, i);
+              if (bPtr && bLen >= TELE_HEADER && lPtr) {
+                const block = new Float64Array(mem(), bPtr, bLen);
+                const labels = new Uint8Array(mem(), lPtr, TELE_LABELS);
+                const decoded = decodeTelemetry(block, labels);
+                job.phraseTele.push({
+                  sampleIdx: sIdx,
+                  t: decoded.t,
+                  body: teleBody,
+                  nPh: nPh || decoded.nPh,
+                  nOr: nOr || decoded.nOr,
+                });
+              }
+            }
+            job.phraseProcessed = true;
+            scheduleTick();
+            return;
+          }
+          // If V7 unexpectedly returned 0, fall back to standard raw FDTD streaming.
+          job.v7Req = undefined;
+          job.rawRendered = 0;
+          scheduleTick();
+          return;
+        }
         if (!job.phraseProcessing) {
           job.phraseProcessing = true;
           void runPhraseNoncausalAsync(job);
@@ -1420,6 +1518,8 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
         loadedSingCavityVersion = 0;
         cachedSingCavityBytes = null;
         wasmHasCpuSingCavity = false;
+        loadedV7Version = 0;
+        wasmHasV7 = false;
         postMain({ type: "ready", sampleRate: workerRate, noncausal: hasNoncausalCavity() });
         break;
       }
@@ -1554,6 +1654,29 @@ self.onmessage = (e: MessageEvent<ToSpeakWorker>) => {
           }
         } else {
           loadWasmSingCavityFull(cachedSingCavityBytes);
+        }
+        break;
+      }
+      case "v7Weights": {
+        if (!x || !h) break;
+        if (m.version === loadedV7Version) break;
+        if (typeof x.engine_set_v7_weights !== "function") {
+          postMain({ type: "v7Loaded", version: m.version, ok: false });
+          break;
+        }
+        if (!m.bytes || m.bytes.length === 0) {
+          x.engine_set_v7_weights(h, 0, 0);
+          wasmHasV7 = false;
+          loadedV7Version = m.version;
+          postMain({ type: "v7Loaded", version: m.version, ok: true });
+        } else {
+          const p = x.chimera_alloc(m.bytes.length);
+          new Uint8Array(mem(), p, m.bytes.length).set(m.bytes);
+          const ok = x.engine_set_v7_weights(h, p, m.bytes.length) !== 0;
+          x.chimera_free(p, m.bytes.length);
+          wasmHasV7 = ok;
+          if (ok) loadedV7Version = m.version;
+          postMain({ type: "v7Loaded", version: m.version, ok });
         }
         break;
       }

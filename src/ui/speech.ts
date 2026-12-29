@@ -81,18 +81,18 @@ export function userTuningOverrides(
   return out;
 }
 
-const MODEL_PRECISION_KEY = "chimera:model-precision:v1";
+const MODEL_PRECISION_KEY = "chimera:model-precision:v2";
 
 function readInitialModelPrecision(): ModelPrecision {
   try {
     if (typeof localStorage !== "undefined") {
       const saved = localStorage.getItem(MODEL_PRECISION_KEY);
-      if (saved === "f16" || saved === "q8") return saved;
+      if (saved === "v7" || saved === "q8" || saved === "f16") return saved;
     }
   } catch {
     // ignore storage errors
   }
-  return "q8";
+  return "v7";
 }
 
 function saveModelPrecision(p: ModelPrecision): void {
@@ -170,14 +170,25 @@ export const useSpeech = create<SpeechState>((set, get) => ({
   lines: [],
   cursor: 0,
   setModelPrecision: async (next: ModelPrecision) => {
-    if (next === get().modelPrecision && g2p.prosodyLoaded && g2p.prosodyPrecision === next) return;
+    const alreadyReady =
+      next === get().modelPrecision &&
+      g2p.prosodyLoaded &&
+      g2p.prosodyPrecision === next &&
+      (next !== "v7" || g2p.v7Bytes !== null);
+    if (alreadyReady) return;
     const prev = get().modelPrecision;
     set({ modelPrecision: next, modelSwitching: true });
     saveModelPrecision(next);
     if (speakingNow()) stopSpeaking();
     try {
       await g2p.loadProsodyFor(next);
-      if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+      if (next === "v7") {
+        if (g2p.v7Bytes) engine.setV7Weights?.(g2p.v7Bytes);
+        engine.setCavityEnabled?.(false);
+      } else {
+        engine.setV7Enabled?.(false);
+        if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
+      }
     } catch {
       const restored = g2p.prosodyPrecision ?? prev;
       if (get().modelPrecision === next) {
@@ -299,10 +310,13 @@ export function preloadEnglishDict(): void {
   if (inPlugin || g2p.loaded) return;
   const run = () => {
     if (!g2p.loaded) {
-      const prosodyUrl = prosodyUrlForPrecision(useSpeech.getState().modelPrecision);
-      void g2p
-        .load(undefined, prosodyUrl)
+      const mode = useSpeech.getState().modelPrecision;
+      const prosodyUrl = prosodyUrlForPrecision(mode);
+      const tasks: Promise<unknown>[] = [g2p.load(undefined, prosodyUrl)];
+      if (mode === "v7") tasks.push(g2p.loadV7Unified().catch(() => null));
+      void Promise.all(tasks)
         .then(() => {
+          if (g2p.v7Bytes) engine.setV7Weights?.(g2p.v7Bytes);
           if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
         })
         .catch(() => {});
@@ -394,11 +408,24 @@ export function speakPhrases(
     activeBodyOverride = null;
   }
   const cjkLang = o.cavityLang ?? 0;
-  const useNativeZhCavity = cjkLang === 1 && useSpokenVoice && g2p.cavityBytes !== null && g2p.zhCavityBytes !== null;
-  const useNativeJaCavity = cjkLang === 2 && useSpokenVoice && g2p.cavityBytes !== null && g2p.jaCavityBytes !== null;
+  const useNativeZhCavity = cjkLang === 1 && useSpokenVoice && g2p.zhCavityBytes !== null;
+  const useNativeJaCavity = cjkLang === 2 && useSpokenVoice && g2p.jaCavityBytes !== null;
   const useNativeCjkCavity = useNativeZhCavity || useNativeJaCavity;
   const useCjkCavity = useNativeCjkCavity || (cjkLang > 0 && useSpokenVoice && g2p.cavityBytes !== null && g2p.cjkLoraBytes !== null);
+  const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
+  const voiceClonePack =
+    applyWordTuning && preset?.custom && preset.chcvVoiceId
+      ? getSpeakerPackSync(preset.chcvVoiceId) ?? undefined
+      : undefined;
+  const useV7PurePhysics =
+    applyWordTuning &&
+    cjkLang === 0 &&
+    !voiceClonePack &&
+    st.modelPrecision === "v7" &&
+    g2p.v7Bytes !== null;
+
   engine.setCavityLang?.(useCjkCavity ? cjkLang : 0);
+  if (g2p.v7Bytes) engine.setV7Weights?.(g2p.v7Bytes);
   if (g2p.cavityBytes) engine.setCavityWeights?.(g2p.cavityBytes);
   if (g2p.cjkLoraBytes) engine.setCavityCjkLora?.(g2p.cjkLoraBytes);
   if (g2p.zhCavityBytes) engine.setCavityZh?.(g2p.zhCavityBytes);
@@ -406,10 +433,9 @@ export function speakPhrases(
   engine.setSpokenEnglish(useSpokenVoice);
   const emoInt = o.emotionIntensity ?? st.emotionIntensity;
   const emoActive = applyWordTuning && !!o.emotion && o.emotion !== "neutral" && emoInt > 1e-4;
-  engine.setCavityEnabled?.((applyWordTuning && g2p.cavityBytes !== null) || useCjkCavity);
+  engine.setCavityEnabled?.((!useV7PurePhysics && applyWordTuning && g2p.cavityBytes !== null) || useCjkCavity);
   engine.setCavityEmotion?.(emoActive && o.emotion ? EMO_IDS[o.emotion] : 0, emoActive ? emoInt : 0.0);
   let baseProfile: Partial<VoiceProfile> | undefined;
-  const preset = st.voicePresetId !== "default" ? voicePresetById(st.voicePresetId) : undefined;
   if (preset) baseProfile = o.profilePatch ? { ...o.profilePatch, ...preset.profile } : preset.profile;
   else if (o.profilePatch) baseProfile = o.profilePatch;
   const female = (o.body.female ?? 0) >= 0.5 || o.f0 > 145;
@@ -440,6 +466,9 @@ export function speakPhrases(
   const effF0 = emoActive && activeProfile?.f0Hz !== undefined
     ? activeProfile.f0Hz
     : o.f0;
+  const nominalF0 = female ? 205 : 110;
+  const v7F0Ratio = Math.max(0.7, Math.min(1.4, effF0 / nominalF0));
+  engine.setV7Enabled?.(useV7PurePhysics, effF0, v7F0Ratio);
   const effAccent = o.accent ?? (
     emoActive && activeProfile?.accent !== undefined
       ? activeProfile.accent
@@ -458,10 +487,6 @@ export function speakPhrases(
     ...(emoActive && o.emotion ? { emotion: o.emotion, emotionIntensity: emoInt } : {}),
     t0: 0,
   });
-  const voiceClonePack =
-    applyWordTuning && preset?.custom && preset.chcvVoiceId
-      ? getSpeakerPackSync(preset.chcvVoiceId) ?? undefined
-      : undefined;
   const vcModelUrl =
     voiceClonePack && typeof window !== "undefined"
       ? voiceCloneModelUrl()
@@ -571,12 +596,19 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: SpeakLan
   } else if (o.lang === "tr") phrases = turkishPhrases(text);
   else if (o.lang === "fi") phrases = finnishPhrases(text);
   else {
+    const st = useSpeech.getState();
     try {
-      await g2p.load();
+      const prosodyUrl = prosodyUrlForPrecision(st.modelPrecision);
+      await Promise.all([
+        g2p.load(undefined, prosodyUrl),
+        st.modelPrecision === "v7" ? g2p.loadV7Unified().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (st.modelPrecision !== "v7" && (!g2p.cavityBytes || g2p.prosodyPrecision !== st.modelPrecision)) {
+        await g2p.loadProsodyFor(st.modelPrecision).catch(() => {});
+      }
     } catch {
       // dictionary unavailable: the letter-to-sound rules still work
     }
-    const st = useSpeech.getState();
     if (st.spokenProfile) {
       const rawPhrases = g2p.toPhrasesRaw(text);
       if (rawPhrases.length) {

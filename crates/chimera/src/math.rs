@@ -26,6 +26,14 @@ pub fn tan(x: f64) -> f64 {
 pub fn exp(x: f64) -> f64 {
     libm::exp(x)
 }
+#[inline(always)]
+pub fn expm1(x: f64) -> f64 {
+    libm::expm1(x)
+}
+#[inline(always)]
+pub fn erf(x: f64) -> f64 {
+    libm::erf(x)
+}
 /// Natural logarithm (`Math.log`).
 #[inline(always)]
 pub fn ln(x: f64) -> f64 {

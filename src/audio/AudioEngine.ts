@@ -113,6 +113,11 @@ export class AudioEngine {
   private jaCavityVersion = 0;
   private singCavityWeightsSent: Uint8Array | null = null;
   private singCavityVersion = 0;
+  private v7WeightsSent: Uint8Array | null = null;
+  private v7Version = 0;
+  private cachedUseV7 = false;
+  private cachedV7PlanF0 = 110;
+  private cachedV7F0Ratio = 1.0;
   error: string | null = null;
 
   /** The human voice's clock now (s), extrapolated from the latest telemetry; null if none. */
@@ -208,6 +213,9 @@ export class AudioEngine {
         }
         if (this.singCavityWeightsSent) {
           this.speakClient.setCavitySing(this.singCavityVersion, this.singCavityWeightsSent);
+        }
+        if (this.v7WeightsSent) {
+          this.speakClient.setV7Weights(this.v7Version, this.v7WeightsSent);
         }
       } catch (e) {
         console.warn("speak worker unavailable, falling back to AudioWorklet:", e);
@@ -498,6 +506,9 @@ export class AudioEngine {
     if (this.jaCavityWeightsSent) {
       this.speakClient.setCavityJa(this.jaCavityVersion, this.jaCavityWeightsSent);
     }
+    if (this.v7WeightsSent) {
+      this.speakClient.setV7Weights(this.v7Version, this.v7WeightsSent);
+    }
     this.speakClient.speak({
       streamId,
       planId: id,
@@ -514,6 +525,9 @@ export class AudioEngine {
         voiceProfile: this.cachedVoiceProfile ? { ...this.cachedVoiceProfile } : null,
         speechTuning: this.cachedSpeechTuning ? { ...this.cachedSpeechTuning } : null,
         cavityVersion: this.cavityVersion,
+        useV7Unified: this.cachedUseV7 && this.v7WeightsSent !== null && this.cachedCavityLang === 0,
+        v7PlanF0: this.cachedV7PlanF0,
+        v7F0Ratio: this.cachedV7F0Ratio,
       },
       gestures: plan.gestures,
       segments: plan.segments,
@@ -906,6 +920,25 @@ export class AudioEngine {
     if (this.speakClient) {
       this.speakClient.setCavitySing(this.singCavityVersion, bytes);
     }
+  }
+
+  /** Load or clear pure-physics `CHV70001` V7 Unified motor planner weights (`v7-unified-en.chv7.gz`). */
+  setV7Weights(bytes: Uint8Array | null): void {
+    if (inPlugin) return;
+    if (bytes === this.v7WeightsSent) return;
+    this.v7WeightsSent = bytes;
+    this.v7Version++;
+    if (this.speakClient) {
+      this.speakClient.setV7Weights(this.v7Version, bytes);
+    }
+  }
+
+  /** Enable or disable pure-physics V7 Unified synthesis for English speech. */
+  setV7Enabled(on: boolean, planF0 = 110, f0Ratio = 1.0): void {
+    if (inPlugin) return;
+    this.cachedUseV7 = on;
+    this.cachedV7PlanF0 = planF0;
+    this.cachedV7F0Ratio = f0Ratio;
   }
 
   /** Select active cavity language/mode (`0` = English bit-identical, `1` = Mandarin, `2` = Japanese, `3` = Singing). */

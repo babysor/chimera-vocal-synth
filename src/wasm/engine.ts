@@ -118,10 +118,15 @@ async function evictStaleCachedVersions(cache: Cache, currentUrl: string): Promi
   }
 }
 
-/** Spoken acoustic-cavity weight precision: `"q8"` (default 44.5 MB INT8) or `"f16"` (80 MB Full FP16). */
-export type ModelPrecision = "q8" | "f16";
+/** Spoken English synthesis engine mode:
+ * - `"v7"` (default): 100% pure-physics 36-cell closed-loop 1D FDTD (`CHV70001`, 0 B post-filter, ~12 MB)
+ * - `"q8"`: Legacy SOTA INT8 `CHCV0008` RFM/Vocos-24k neural cavity (44.5 MB)
+ * - `"f16"`: Legacy SOTA Full FP16 `CHCV0008` neural cavity (80 MB)
+ */
+export type ModelPrecision = "v7" | "q8" | "f16";
 
 export function prosodyUrlForPrecision(precision: ModelPrecision): string {
+  if (precision === "v7") return `${DATA_BASE}prosody-en-phys.chcf.gz`;
   return precision === "f16" ? `${DATA_BASE}prosody-en-f16.chcf.gz` : `${DATA_BASE}prosody-en.chcf.gz`;
 }
 
@@ -271,8 +276,8 @@ export class EnglishG2P {
   }
 
   /** Load the gzipped pure-Rust CHCF0001 English prosody & coarticulation weights into WASM. */
-  loadProsody(url = `${DATA_BASE}prosody-en.chcf.gz`): Promise<void> {
-    const precision: ModelPrecision = url.includes("-f16") ? "f16" : "q8";
+  loadProsody(url = `${DATA_BASE}prosody-en-phys.chcf.gz`): Promise<void> {
+    const precision: ModelPrecision = url.includes("-phys") ? "v7" : url.includes("-f16") ? "f16" : "q8";
     if (this.isProsodyLoaded && this._prosodyPrecision === precision) return Promise.resolve();
     if (this.prosodyLoading && this._loadingPrecision === precision) return this.prosodyLoading;
     const seq = ++this._prosodyLoadSeq;
@@ -302,8 +307,14 @@ export class EnglishG2P {
     return this.prosodyLoading;
   }
 
-  /** Load prosody & cavity weights for the requested precision (`"q8"` default or `"f16"` full). */
-  loadProsodyFor(precision: ModelPrecision = "q8"): Promise<void> {
+  /** Load prosody (and V7 pure-physics or legacy CHCV0008 cavity weights) for the requested mode. */
+  loadProsodyFor(precision: ModelPrecision = "v7"): Promise<void> {
+    if (precision === "v7") {
+      return Promise.all([
+        this.loadProsody(prosodyUrlForPrecision("v7")),
+        this.loadV7Unified().catch(() => null),
+      ]).then(() => undefined);
+    }
     return this.loadProsody(prosodyUrlForPrecision(precision));
   }
 
@@ -360,6 +371,8 @@ export class EnglishG2P {
   private jaCavityLoading: Promise<Uint8Array | null> | null = null;
   private _singCavityBytes: Uint8Array | null = null;
   private singCavityLoading: Promise<Uint8Array | null> | null = null;
+  private _v7Bytes: Uint8Array | null = null;
+  private v7Loading: Promise<Uint8Array | null> | null = null;
 
   get cjkLoraBytes(): Uint8Array | null {
     return this._cjkLoraBytes;
@@ -375,6 +388,27 @@ export class EnglishG2P {
 
   get singCavityBytes(): Uint8Array | null {
     return this._singCavityBytes;
+  }
+
+  get v7Bytes(): Uint8Array | null {
+    return this._v7Bytes;
+  }
+
+  /** Load pure-physics `CHV70001` V7 Unified motor planner (`v7-unified-en.chv7.gz`, ~6 MB). */
+  loadV7Unified(url = `${DATA_BASE}v7-unified-en.chv7.gz`): Promise<Uint8Array | null> {
+    if (this._v7Bytes) return Promise.resolve(this._v7Bytes);
+    if (this.v7Loading) return this.v7Loading;
+    this.v7Loading = fetchGzBytes(url, true).then(
+      (bytes) => {
+        this._v7Bytes = bytes;
+        return bytes;
+      },
+      () => {
+        this.v7Loading = null;
+        return null;
+      },
+    );
+    return this.v7Loading;
   }
 
   /** Lazy-load optional `CHCL0003` CJK LoRA acoustic cavity adapter (`cavity-cjk-lora.chcl.gz`). */

@@ -135,6 +135,15 @@ pub struct Handle {
     ctele_block: Vec<f64>,
     /// Active hybrid WASM-DSP + WebGPU-Neural `CHCV0008` phrase session.
     chcv8_gpu: Option<chimera::voice::cavity::Chcv8GpuSession>,
+    /// Optional pure-physics `CHV70001` V7 Unified motor planner (loaded in Speak Web Worker).
+    v7_unified: Option<std::sync::Arc<chimera::voice::v7_planner::V7UnifiedModel>>,
+    /// Most recent V7 Unified phrase PCM + telemetry snapshots (Speak Web Worker only).
+    v7_pcm: Vec<f32>,
+    v7_tele_samples: Vec<usize>,
+    v7_tele_blocks: Vec<Vec<f64>>,
+    v7_tele_labels: Vec<Vec<u8>>,
+    v7_tele_n_ph: usize,
+    v7_tele_n_or: usize,
 }
 
 #[unsafe(no_mangle)]
@@ -151,6 +160,13 @@ pub extern "C" fn engine_new(sample_rate: f64) -> *mut Handle {
         ctele: None,
         ctele_block: Vec::new(),
         chcv8_gpu: None,
+        v7_unified: None,
+        v7_pcm: Vec::new(),
+        v7_tele_samples: Vec::new(),
+        v7_tele_blocks: Vec::new(),
+        v7_tele_labels: Vec::new(),
+        v7_tele_n_ph: 0,
+        v7_tele_n_or: 0,
     });
     // size every telemetry buffer once, so later snapshots reuse them
     h.engine.telemetry(&mut h.tele);
@@ -1207,4 +1223,189 @@ pub unsafe extern "C" fn engine_creature_telemetry(h: *mut Handle) -> *const f64
 pub unsafe extern "C" fn engine_score_json(h: *mut Handle) -> u32 {
     let h = handle!(h);
     api::set_result(serde_json::to_value(h.engine.score().gestures()).map_err(|e| e.to_string()))
+}
+
+// ------------------------------------------------------------------ V7 Unified pure-physics FDTD
+
+/// Load or clear pure-physics `CHV70001` V7 Unified motor planner weights (Speak Web Worker).
+/// Pass `ptr = null` or `len = 0` to clear. Returns 1 on success, 0 on parse failure.
+///
+/// # Safety
+/// `h` must be a live handle and `ptr[..len]` must be valid readable bytes when non-empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_v7_weights(h: *mut Handle, ptr: *const u8, len: usize) -> u32 {
+    let h = handle!(h);
+    if ptr.is_null() || len == 0 {
+        h.v7_unified = None;
+        h.v7_pcm.clear();
+        h.v7_tele_samples.clear();
+        h.v7_tele_blocks.clear();
+        h.v7_tele_labels.clear();
+        return 1;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match chimera::voice::v7_planner::V7UnifiedModel::from_bytes(bytes) {
+        Ok(m) => {
+            h.v7_unified = Some(m);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Returns 1 when pure-physics `CHV70001` weights are loaded on this handle, 0 otherwise.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_has_v7_weights(h: *mut Handle) -> u32 {
+    if handle!(h).v7_unified.is_some() { 1 } else { 0 }
+}
+
+/// Synthesize the most recently scheduled gesture list (`h.gestures`) through pure-physics
+/// `V7 Unified` (`CHV70001` + 36-cell closed-loop 1D FDTD, 0 B post-filter).
+/// `meta_ptr[..meta_len]` is UTF-8 JSON carrying `{segments, end, srcSpans, lead, tail, isFemale,
+/// planF0, f0Ratio, seed, teleHop}`. Returns rendered 48 kHz sample count (0 on failure).
+///
+/// # Safety
+/// `h` must be a live handle and `meta_ptr[..meta_len]` readable UTF-8 JSON.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_render_v7_phrase(
+    h: *mut Handle,
+    meta_ptr: *const u8,
+    meta_len: usize,
+) -> usize {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct V7Meta {
+        segments: Vec<chimera::phonetics::PlannedSegment>,
+        end: f64,
+        #[serde(default)]
+        src_spans: Vec<[f64; 5]>,
+        lead: f64,
+        tail: f64,
+        is_female: bool,
+        plan_f0: f64,
+        f0_ratio: f32,
+        seed: u32,
+        tele_hop: usize,
+    }
+    let h = handle!(h);
+    h.v7_pcm.clear();
+    h.v7_tele_samples.clear();
+    h.v7_tele_blocks.clear();
+    h.v7_tele_labels.clear();
+    h.v7_tele_n_ph = 0;
+    h.v7_tele_n_or = 0;
+    let Some(model) = h.v7_unified.clone() else {
+        return 0;
+    };
+    if meta_ptr.is_null() || meta_len == 0 {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(meta_ptr, meta_len) };
+    let Ok(meta) = serde_json::from_slice::<V7Meta>(bytes) else {
+        return 0;
+    };
+    let mut tele = VoiceTelemetry::default();
+    let mut tele_samples = Vec::new();
+    let mut tele_blocks = Vec::new();
+    let mut tele_labels = Vec::new();
+    let mut n_ph = 0usize;
+    let mut n_or = 0usize;
+    let res = model.synthesize_plan(
+        &h.gestures,
+        &meta.segments,
+        meta.end,
+        &meta.src_spans,
+        meta.lead,
+        meta.tail,
+        meta.is_female,
+        meta.plan_f0,
+        meta.f0_ratio,
+        meta.seed,
+        meta.tele_hop,
+        |sample_idx, voice| {
+            voice.telemetry(&mut tele);
+            if n_ph == 0 {
+                n_ph = voice.airway.n_ph;
+                n_or = voice.airway.n_or;
+            }
+            let mut blk = Vec::with_capacity(TELE_HEADER + 256);
+            let mut lbl = vec![0u8; TELE_LABELS];
+            tele.write_flat(&mut blk, &mut lbl);
+            tele_samples.push(sample_idx);
+            tele_blocks.push(blk);
+            tele_labels.push(lbl);
+        },
+    );
+    match res {
+        Ok(pcm) => {
+            let n = pcm.len();
+            h.v7_pcm = pcm;
+            h.v7_tele_samples = tele_samples;
+            h.v7_tele_blocks = tele_blocks;
+            h.v7_tele_labels = tele_labels;
+            h.v7_tele_n_ph = n_ph;
+            h.v7_tele_n_or = n_or;
+            n
+        }
+        Err(_) => 0,
+    }
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_pcm_ptr(h: *mut Handle) -> *const f32 {
+    handle!(h).v7_pcm.as_ptr()
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_count(h: *mut Handle) -> usize {
+    handle!(h).v7_tele_samples.len()
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_sample(h: *mut Handle, i: usize) -> usize {
+    handle!(h).v7_tele_samples.get(i).copied().unwrap_or(0)
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_block_ptr(h: *mut Handle, i: usize) -> *const f64 {
+    handle!(h).v7_tele_blocks.get(i).map_or(core::ptr::null(), |v| v.as_ptr())
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_block_len(h: *mut Handle, i: usize) -> usize {
+    handle!(h).v7_tele_blocks.get(i).map_or(0, |v| v.len())
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_labels_ptr(h: *mut Handle, i: usize) -> *const u8 {
+    handle!(h).v7_tele_labels.get(i).map_or(core::ptr::null(), |v| v.as_ptr())
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_n_ph(h: *mut Handle) -> usize {
+    handle!(h).v7_tele_n_ph
+}
+
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_v7_tele_n_or(h: *mut Handle) -> usize {
+    handle!(h).v7_tele_n_or
 }

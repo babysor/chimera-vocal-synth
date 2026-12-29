@@ -908,7 +908,7 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     expect(studioCss).toContain(".st-dl-fill");
   });
 
-  test("INT8 default and Full FP16 model precision switcher and content-hash versioning are wired", async () => {
+  test("Pure-Physics V7 default and Legacy SOTA model switcher and content-hash versioning are wired", async () => {
     const { readFileSync } = await import("node:fs");
     const { uiText } = await import("../src/ui/i18n.ts");
     const { versionedDataUrl } = await import("../src/wasm/engine.ts");
@@ -923,6 +923,8 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     for (const locale of ["zh", "en", "ja"] as const) {
       const s = uiText(locale);
       expect(s.modelQualityLabel.length).toBeGreaterThan(0);
+      expect(s.modelV7Label.length).toBeGreaterThan(0);
+      expect(s.modelV7Title.length).toBeGreaterThan(0);
       expect(s.modelQ8Label.length).toBeGreaterThan(0);
       expect(s.modelQ8Title.length).toBeGreaterThan(0);
       expect(s.modelF16Label.length).toBeGreaterThan(0);
@@ -933,13 +935,14 @@ describe("Spoken-English tuning presets & BiomechTracker", () => {
     const speechSrc = readFileSync(new URL("../src/ui/speech.ts", import.meta.url), "utf8");
     const studioSrc = readFileSync(new URL("../src/ui/SpeakStudio.tsx", import.meta.url), "utf8");
     const studioCss = readFileSync(new URL("../src/ui/speakStudio.css", import.meta.url), "utf8");
-    expect(uiText("zh").firstDownloadTitle).toContain("韵律");
-    expect(uiText("zh").modelQualityLabel).toContain("韵律");
-    expect(uiText("en").modelQualityLabel).toContain("Prosody");
-    expect(uiText("ja").modelQualityLabel).toContain("韻律");
+    expect(uiText("zh").modelV7Label).toContain("V7");
+    expect(uiText("en").modelV7Label).toContain("V7");
+    expect(uiText("ja").modelV7Label).toContain("V7");
+    expect(engineSrc).toContain("v7-unified-en.chv7.gz");
+    expect(engineSrc).toContain("prosody-en-phys.chcf.gz");
     expect(engineSrc).toContain("prosody-en-f16.chcf.gz");
     expect(engineSrc).toContain("loadProsodyFor");
-    expect(speechSrc).toContain('return "q8"');
+    expect(speechSrc).toContain('return "v7"');
     expect(speechSrc).toContain("setModelPrecision");
     expect(studioSrc).toContain("modelPrecision");
     expect(studioSrc).toContain("setModelPrecision");

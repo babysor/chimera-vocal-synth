@@ -4,12 +4,12 @@
 
 **A first-principles physical-modeling voice synthesizer in the browser, DAW, and CLI—built on a real-time Rust/WASM branched FDTD vocal tract that speaks English, Mandarin, Japanese, Turkish, Finnish & IPA, sings any melody, beatboxes, clones voices, and morphs across human bodies and animal species.**
 
-*100% pure-FDTD for singing, beatbox, creatures, and live organ play; paired in spoken mode with WebGPU-accelerated `CHCV0008` RFM/Vocos-24k cavity refinement, `EMOF0001-Gold` 5-emotion FiLM, and `CHCL0003` CJK LoRA.*
+*100% pure-FDTD across the board—including the default English spoken mode (`V7 Unified`: pure-Rust `CHV70001` motor planner + 36-cell closed-loop 1D FDTD, **0 B neural post-filter**, **~12 MB** prosody+motor download), singing, beatbox, creatures, and live organ play—with one-click switching to the legacy SOTA `CHCV0008` RFM/Vocos-24k neural cavity, `EMOF0001-Gold` 5-emotion FiLM, and `CHCL0003` CJK LoRA.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Engine: Rust + WASM](https://img.shields.io/badge/Engine-Rust%20%2B%20WASM%20SIMD128%20%2B%20WebGPU-000000.svg)](#architecture)
-[![Official UTMOSv2](https://img.shields.io/badge/80--Clip%20UTMOSv2-3.693%20(Seed%203.636)-10b981.svg)](#benchmarks)
-[![Seed-TTS-Eval EN](https://img.shields.io/badge/Seed--TTS--Eval%20EN%20WER-2.41%25%20(2.09%25%20norm)-10b981.svg)](#benchmarks)
+[![Pure-Physics V7 (0 B)](https://img.shields.io/badge/Pure--Physics%20V7%20(0B)-3.59%20MOS%20%7C%200.42%25%20WER-10b981.svg)](#benchmarks)
+[![Legacy SOTA CHCV0008](https://img.shields.io/badge/Legacy%20SOTA%20CHCV8-3.693%20UTMOSv2%20%7C%202.41%25%20Seed%20WER-3b82f6.svg)](#benchmarks)
 [![CJK LoRA Blind A/B](https://img.shields.io/badge/CHCL0003%20ZH%2FJA%20Blind-16--0--0%20Sweep-10b981.svg)](#benchmarks)
 [![Audio Thread](https://img.shields.io/badge/Audio%20Thread-0%20Alloc%20%7C%2016--96%20kHz-3b82f6.svg)](#3-engine-contract--real-time-footprint)
 
@@ -19,9 +19,9 @@
 
 ## Vision & scope
 
-1. **One physical instrument**: every sound starts from a simulated airway (lungs, dynamic vocal folds or dual-voice syrinx, branched vocal tract, lips, nose)—never from sample playback. Singing, beatbox, creatures, and live organ play run 100% pure-FDTD; spoken reading pairs the physical FDTD airway with an optional, bit-exact, zero-allocation/WebGPU neural acoustic cavity (`CHCV0008` + `EMOF0001-Gold` + `CHCL0003`) that can be bypassed at any time.
-2. **The web app is the primary surface**: a clean dark Voice Studio (`SpeakStudio`) with an uncluttered 3D translucent vocal anatomy hero, hover-triggered View & Advanced/Lab panels, language-grouped voice cards, Vocal Age (`6–30 yrs`), and drag-and-drop voice cloning. Mobile is supported via responsive layout; the CLAP/VST3/AU DAW plugin ships alongside it.
-3. **As realistic as we can make it**: continuous hill-climbing toward real human speech (`3.693` deterministic `UTMOSv2` / `4.187–4.212` Official UTMOST qMOS on 80 clips, `2.413%` Official `Seed-TTS-Eval EN` WER / `2.091%` Whisper-normalized across 1,088 utterances) while keeping pure-FDTD and the robotic/Vocaloid-like sound playable as presets ([#93](https://github.com/jamesondh/chimera-vocal-synth/issues/93)).
+1. **One physical instrument**: every sound starts from a simulated airway (lungs, dynamic vocal folds or dual-voice syrinx, branched vocal tract, lips, nose)—never from sample playback. English reading defaults to **100% pure-FDTD `V7 Unified` (`0 B` neural post-filter)**—a 6.15 MB pure-Rust INT8 articulatory motor planner (`CHV70001`) driving a 36-cell closed-loop 96 kHz 1D FDTD vocal tract (`unified36`). Users can switch in one click to the legacy SOTA `CHCV0008` WebGPU/WASM neural acoustic cavity (which also powers Mandarin, Japanese, and custom Voice Cloning).
+2. **The web app is the primary surface**: a clean dark Voice Studio (`SpeakStudio`) with an uncluttered 3D translucent vocal anatomy hero, hover-triggered View & Advanced/Lab panels, a **Pure Physics V7 (default) / Legacy SOTA (CHCV8)** engine switcher, language-grouped voice cards, Vocal Age (`6–30 yrs`), and drag-and-drop voice cloning. Mobile is supported via responsive layout; the CLAP/VST3/AU DAW plugin ships alongside it.
+3. **As realistic as we can make it**: continuous hill-climbing toward real human speech—both on **100% pure 1D FDTD (`0 B` post-filter)** (`3.588` strict 3-arm blind MOS anchored against `CHCV0008 = 4.50` on unseen `held16`, **`0.42%` WER** & **`3.358` UTMOSv2** in pure Rust) and on the optional legacy SOTA `CHCV0008` neural cavity (`3.693` `UTMOSv2` / `4.187–4.212` Official UTMOST qMOS on 80 clips, `2.413%` Official `Seed-TTS-Eval EN` WER across 1,088 utterances)—while keeping raw FDTD and the robotic/Vocaloid-like sound playable as presets ([#93](https://github.com/jamesondh/chimera-vocal-synth/issues/93)).
 4. **Languages enter through one shared front-end design**, not one-off hacks. Mandarin and Japanese adapt the frozen `CHCV0008` backbone via an independent `CHCL0003` CJK LoRA blob while keeping English 100% bit-identical.
 5. **Nothing copyrighted in git**; MIT; a deterministic, real-time-safe engine across 16–96 kHz device sample rates.
 6. **The 3D head can be worn by a body** ([docs/rig.md](docs/rig.md)), posed by joint angles or driven by Mixamo/BVH/glTF motion.
@@ -33,7 +33,7 @@
 - **Speak Studio (Dark Voice Studio, `中 / EN / 日本語`)**:
   - Clean dark studio interface with a unified top-bar language switcher (`中 / EN / 日本語` with browser-language auto-detection) and an uncluttered 3D translucent BodyParts3D CT vocal anatomy hero (parts map, calipers HUD, and organ handles in a hover-triggered **View** popover; 12 physics sliders, transcription, gestural score, area tube, vocal folds, and IPA pad in a hover-triggered **Advanced/Lab** panel).
   - Visual language-grouped voice cards (curated English studio voices `ML/MF/MH/FI/FA/FC`, Mandarin `zh_*`, Japanese `ja_*`), intuitive **Vocal Age** slider (`6–30 yrs` mapped to `body.child` with live 3D preview), 5 emotions (`Neutral`, `Happy`, `Angry`, `Sad`, `Surprise`) with continuous `0–150%` intensity, and drag-and-drop voice cloning.
-  - English (`CMUdict` + 90 KB POS tagger + 1.00 MB `CHGP0001` Neural G2P + 8.14 MB `CHSM0001` Semantic Encoder + `CHCF0002` / `ProsodyBrainV6` `sem_dim=72` + `flags & 64` `SemGate` + `CHCV0008` `soup_v3_v4s500` RFM + `EMOF0001-Gold`, **54.6 MB total EN download**), Mandarin & Japanese (`CHCL0003` CJK LoRA), Turkish, Finnish, and arbitrary IPA.
+  - **English (Default: Pure Physics V7 · 0 B post-filter)**: `CMUdict` (0.85 MB) + 90 KB POS tagger + 1.0 MB `CHGP0001` Neural G2P + 7.8 MB `CHSM0001` Semantic Encoder + 6.0 MB `prosody-en-phys.chcf.gz` (`CHCF0002` + `ProsodyBrainV6` + `SemGate`, cavity stripped) + 5.9 MB `v7-unified-en.chv7.gz` (`CHV70001` INT8 200 Hz motor planner driving the 36-cell 96 kHz closed-loop 1D FDTD tract), **~21.6 MB total EN download**. One-click switch to **Legacy SOTA (`CHCV0008` INT8 44.5 MB / FP16 80 MB)** + `EMOF0001-Gold` remains available in the Voice Engine toggle; Mandarin & Japanese (`CHCL0003` / native `CHCV0008`), Turkish, Finnish, and arbitrary IPA all stay supported.
 - **Play**: drag the tongue, lips, and jaw in a live cutaway of the head; vowel pad, encoders, computer keyboard, and Web MIDI.
 - **Sing**: type words and fit lyrics to a tune or live MIDI across EN, TR, FI, KO (Hangul), JA (kana), and RU; **Record video** exports a 9:16 clip; runs 100% pure-FDTD ([docs/language-front-ends.md](docs/language-front-ends.md)).
 - **Beatbox**: pads and step sequencer where every drum is an articulatory gesture.
@@ -49,7 +49,7 @@
 flowchart LR
     subgraph Frontends["Control & Articulatory Front-Ends (Off Audio Thread)"]
         Text["Text / IPA / Lyrics\nEN · ZH · JA · TR · FI · KO · RU"]
-        Prosody["Pure-Rust CHCF0002 + ProsodyBrainV6 (sem_dim=72) + CHSM0001 (8.14 MB)\n+ flags&64 SemGate + CHCV0008 + EMOF0001-Gold + CHGP0001 G2P (1.00 MB)"]
+        Prosody["Pure-Rust CHCF0002 + ProsodyBrainV6 (sem_dim=72) + CHSM0001 (7.8 MB)\n+ flags&64 SemGate + CHGP0001 G2P (1.0 MB) + CHV70001 Motor Planner (5.9 MB)"]
         Clone["Voice Cloner\n2–15 s Audio → 87-dim .voice.json (~700 B) + optional 24 kHz CHCV8"]
         Live["3D CT Cutaway / MIDI / Beatbox"]
     end
@@ -58,8 +58,8 @@ flowchart LR
         Plan["Gestural Score & Articulator Dynamics"]
         Anat["2D/3D Anatomical Geometry → Area Function"]
         Src["Sources\nPlan-A Velvet / Birkholz–Titze Dynamic Zipper Glottis\nAsymmetric 4-Mass Larynx · Closed-Loop Syrinx · Flow Valves"]
-        FDTD["Branched Staggered-Grid FDTD Airway\n96–192 kHz · Borda–Carnot · Kolmogorov Jet\nSoft Walls · 650 Hz Mucosa · Side Cavities"]
-        Prop["Flanagan Lip Radiation + 3D Head Baffle + Trachea/Torso\nSpoken Mode: CHCV0008 (S1-V9 + RFM + Vocos-24k) + EMOF0001 + CHCL0003"]
+        FDTD["Branched Staggered-Grid FDTD Airway (Default EN: Unified 36-Cell 96 kHz)\nBorda–Carnot · Kolmogorov Jet · Soft Walls · 650 Hz Mucosa · Side Cavities"]
+        Prop["Default EN: 0 B Post-Filter Pure Flanagan Radiation + 3D Baffle/Torso\nOptional Legacy SOTA / CJK: CHCV0008 (S1-V9 + RFM + Vocos-24k) + EMOF0001 + CHCL0003"]
     end
 
     subgraph Surfaces["Surfaces & Telemetry (~60 Hz)"]
@@ -112,11 +112,12 @@ Bridging a 1D physical vocal-tract PDE simulator to studio-grade speech exposes 
 
 All numbers below are measured end-to-end at 48 kHz on exact production Rust (`CHCF0002` + `ProsodyBrainV6` + `CHSM0001` + `flags & 64` `SemGate` + `CHCV0008` `soup_v3_v4s500` + `EMOF0001-Gold` + `CHCL0003`) with **strict 0.00 MOS/UTMOS/UTMOSv2 loss in training** and zero eval leakage.
 
-### 1. English Spoken Quality, Seed-TTS-Eval EN, Cloned Presets & CJK LoRA
+### 1. Pure-Physics `V7 Unified` (`0 B` Post-Filter, Default EN) & Legacy SOTA `CHCV0008`
 
-| Suite | Metric | Previous (`CHCV0002` / Pre-Sprint) | **Current (`CHSM0001` + `ProsodyBrainV6` + `CHCV0008` `soup_v3_v4s500`)** | Notes |
+| Suite | Metric | Previous / Baseline | **Current Production** | Notes |
 | :--- | :--- | :---: | :---: | :--- |
-| **80-Clip EN (`sentences.tsv`)** | Deterministic **`UTMOSv2`** (ALL80 / F40 / M40 / Held) | `3.6329` *(pre-sprint)* | **3.6928 / 3.7029 / 3.6827 / 3.6472** | **`+0.0599`** vs pre-sprint (real studio `ORACLE_24 = 3.8274`); `UTMOST 4.1868` (`4.2117` R1) · `WER 1.66%` |
+| **Unseen `held16` Pure-Physics EN (Default · 0 B)** | Strict 3-Arm Blind Astra MOS (`CHCV0008 = 4.50`) · Pure-Rust `UTMOSv2` / WER | Raw Rust `1.903` MOS / `6.25%` WER | **3.588 MOS** *(M `3.725`, F `3.450`)* · **3.3579** *(M `3.485`, F `3.231`)* · **0.42% WER** *(F `0.00%`)* | **100% pure 36-cell 1D FDTD (`0 B` neural post-filter)** via pure-Rust INT8 `CHV70001` (`5.9 MiB` gz) + `prosody-en-phys.chcf.gz` (`6.0 MiB` gz) |
+| **80-Clip EN (`sentences.tsv`, Legacy SOTA)** | Deterministic **`UTMOSv2`** (ALL80 / F40 / M40 / Held) | `3.6329` *(pre-sprint)* | **3.6928 / 3.7029 / 3.6827 / 3.6472** | **`+0.0599`** vs pre-sprint (real studio `ORACLE_24 = 3.8274`); `UTMOST 4.1868` (`4.2117` R1) · `WER 1.66%` |
 | **40-Clip Unseen Expressive (`expr40`)** | Deterministic **`UTMOSv2`** / `whisper-small.en` WER | `3.5917` / `0.83%` | **3.6390** / **0.62%** *(3/484)* | **`+0.0473`** `UTMOSv2` · `-25%` WER on unseen clause/contrast/expressive/narrative lines |
 | **Official `Seed-TTS-Eval EN` (1,088 utts)** | `whisper-large-v3` WER (Official Mean / Corpus / Norm) | `2.657%` / `2.575%` *(M2)* | **2.413% / 2.397% / 2.091%** *(M `2.23% / 1.85%`)* | **81.43%** perfect (`250/11,943` norm); full 1,088-clip **`UTMOSv2 3.6357`** · `UTMOST 4.0704 / eMOS 4.3282` |
 | **6 English Cloned Studio Presets (`PRE6`)** | `UTMOSv2` / `UTMOST` (`DEV6` 36 · unseen `VAL12` 72) | `3.4224 / 3.8429` *(DEV6)* | **3.5477 / 3.8733** *(DEV6)* · **3.5315 / 3.8675** *(VAL12)* | `ML/MF/MH/FI/FA/FC` physical preset opt (`+0.0686` 18-sent v2; `FC 3.498 / 3.973`, `1.07%` WER) |
@@ -138,7 +139,7 @@ All numbers below are measured end-to-end at 48 kHz on exact production Rust (`C
 | Property | Measured Value | Enforced By |
 | :--- | :--- | :--- |
 | **WASM Engine Binary** | **SIMD128 Release** (`chimera.wasm`) | `bun run wasm` |
-| **Offline Pure-Rust Assets** | `prosody-en.chcf.gz` (**44.57 MB**, INT8 `q8`) + `sem-en.chsm.gz` (**8.14 MB**) + `g2p-en.chgp.gz` (**1.03 MB**) + `cmudict.txt.gz` (**0.87 MB**) = **54.6 MB total EN** (`< 60 MB`) · `cavity-cjk-lora.chcl.gz` (**7.15 MiB**) | Pure-Rust / WebGPU in Web Worker; 0-alloc AudioWorklet |
+| **Offline Pure-Rust Assets** | **Default EN (Pure-Physics V7)**: `prosody-en-phys.chcf.gz` (**6.0 MiB**) + `v7-unified-en.chv7.gz` (**5.9 MiB**) + `sem-en.chsm.gz` (**7.8 MiB**) + `g2p-en.chgp.gz` (**1.0 MiB**) + `cmudict.txt.gz` (**0.85 MiB**) = **~21.6 MiB** · **Optional Legacy SOTA**: `prosody-en.chcf.gz` (**43 MiB**, INT8 `q8`) · `cavity-cjk-lora.chcl.gz` (**7.15 MiB**) | Pure-Rust / WebGPU in Web Worker; 0-alloc AudioWorklet |
 | **Real-Time FDTD CPU Load** *(1 core, 128-sample block)* | **~33.7%** (`os=2`, 96 kHz FDTD) / **~16.8%** (`os=1`) | `cargo run --release -q -p chimera --example bench` |
 | **Audio-Thread Heap Allocations** | **0 bytes** | `cargo test --test core_alloc` & `realtime` |
 | **Sample-Rate Stability** | **16 kHz – 96 kHz** (zero NaN, even Bluetooth headsets) | `cargo test -p chimera --test engine the_voice_holds` |

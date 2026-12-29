@@ -1450,10 +1450,20 @@ export function SpeakStudio() {
               </div>
             )}
 
-            {/* Offline acoustic cavity model precision toggle (INT8 default vs Full FP16) */}
+            {/* Voice engine selector: Pure-Physics V7 (default, 0 B post-filter) vs Legacy SOTA CHCV0008 */}
             <div className="st-model-row">
               <span className="st-model-label">{t.modelQualityLabel}</span>
               <div className="st-model-seg" role="group" aria-label={t.modelQualityLabel}>
+                <button
+                  type="button"
+                  className={`st-model-opt${modelPrecision === "v7" ? " on" : ""}`}
+                  aria-pressed={modelPrecision === "v7"}
+                  disabled={modelSwitching && modelPrecision !== "v7"}
+                  title={t.modelV7Title}
+                  onClick={() => void setModelPrecision("v7")}
+                >
+                  {t.modelV7Label}
+                </button>
                 <button
                   type="button"
                   className={`st-model-opt${modelPrecision === "q8" ? " on" : ""}`}
